@@ -203,10 +203,9 @@ struct WorkspaceSearchView: View {
         )
         .sheet(isPresented: $showingSaveViewSheet) {
             let summary = englishSummary
-            SaveViewNameSheet(initialTitle: summary.isEmpty ? viewAs.label : summary) { title, shareWithGroup in
-                let view = SavedView(
+            SaveViewNameSheet(initialTitle: summary.isEmpty ? viewAs.label : summary) { title, pinToSidebar in
+                var view = SavedView(
                     title: title,
-                    scope: shareWithGroup ? .household : .personal,
                     filter: composedFilterGroup(includingTextQuery: query),
                     sort: sort,
                     viewAs: viewAs,
@@ -216,15 +215,8 @@ struct WorkspaceSearchView: View {
                     kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
                 )
                 do {
-                    if shareWithGroup {
-                        if let sync {
-                            try sync.upsertHouseholdSavedView(view)
-                        } else {
-                            try store.saveHouseholdViews(store.householdSavedViews + [view])
-                        }
-                    } else {
-                        store.upsertPersonalSavedView(view)
-                    }
+                    let createdPath = try store.createViewNote(view, folder: "views", pinForMe: pinToSidebar)
+                    view.id = createdPath
                     onSavedViewCreated?(view)
                 } catch {
                     saveErrorMessage = error.localizedDescription

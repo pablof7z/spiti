@@ -15,6 +15,7 @@ struct KanbanBoardView<FilterBar: View>: View {
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
+    var onCreateCard: ((KanbanColumn) -> Void)? = nil
     let onEditColumns: (() -> Void)?
     let onEnableMaybeColumn: (() -> Void)?
     let onEditFilters: (() -> Void)?
@@ -41,6 +42,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 assigneeLabel: assigneeLabel,
                 onOpenPage: onOpenPage,
                 onMoveCard: onMoveCard,
+                onCreateCard: onCreateCard,
                 filterBar: filterBar
             )
         } else {
@@ -53,6 +55,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                 assigneeLabel: assigneeLabel,
                 onOpenPage: onOpenPage,
                 onMoveCard: onMoveCard,
+                onCreateCard: onCreateCard,
                 filterBar: filterBar
             )
         }
@@ -126,6 +129,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
+    var onCreateCard: ((KanbanColumn) -> Void)? = nil
     @ViewBuilder let filterBar: () -> FilterBar
 
     @State private var expandedByBucketID: [String: Bool] = [:]
@@ -248,6 +252,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
+    var onCreateCard: ((KanbanColumn) -> Void)? = nil
     @ViewBuilder let filterBar: () -> FilterBar
 
     @State private var foldedByBucketID: [String: Bool] = [:]
@@ -405,6 +410,22 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                     .background(bucket.color.swiftUIColor.opacity(0.14), in: Capsule())
 
                 Spacer(minLength: 4)
+
+                if let column = bucket.column, let onCreateCard {
+                    Button {
+                        onCreateCard(column)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 24, minHeight: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .tint(.secondary)
+                    .accessibilityLabel("New card in \(bucket.title)")
+                    .accessibilityIdentifier("kanban-new-card-\(bucket.id)")
+                }
 
                 Button {
                     withAnimation(.snappy(duration: 0.2)) {

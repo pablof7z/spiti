@@ -314,62 +314,39 @@ struct SettingsNode: Equatable, Sendable {
         appearanceFont != nil || appearanceHeadingFont != nil || appearanceFontSize != nil
     }
 
-    var savedViewsSeeded: Bool {
+    var defaultViewsSeeded: Bool {
         get {
-            if case .bool(let flag) = raw["saved_views_seeded"] {
+            if case .bool(let flag) = raw["default_views_seeded"] {
                 return flag
             }
             return false
         }
         set {
-            raw["saved_views_seeded"] = .bool(newValue)
+            raw["default_views_seeded"] = .bool(newValue)
         }
     }
 
-    /// Household-shared saved views stored as a JSON object keyed by view ID so Loro
-    /// CRDT-merges concurrent offline edits per view rather than LWW-overwriting an array.
-    var savedViewsMap: [String: SavedView]? {
+    /// Personal sidebar pins keyed by member ID (`<uuid>` or `"local"`), stored in root `.settings.json`
+    /// so each member's pins sync across their own devices without affecting other household members.
+    var pinnedPathsByPerson: [String: [String]] {
         get {
-            guard case .object(let dict) = raw["saved_views"] else { return nil }
-            var decoded: [String: SavedView] = [:]
-            let decoder = JSONDecoder()
-            for (id, value) in dict {
-                guard let data = try? JSONEncoder().encode(value),
-                      var view = try? decoder.decode(SavedView.self, from: data)
-                else { continue }
-                view.scope = .household
-                decoded[id] = view
+            guard case .object(let dict) = raw["pinned_by_person"] else { return [:] }
+            var result: [String: [String]] = [:]
+            for (personKey, value) in dict {
+                guard case .array(let items) = value else { continue }
+                result[personKey] = items.compactMap { item in
+                    if case .string(let path) = item { return path }
+                    return nil
+                }
             }
-            return decoded
+            return result
         }
         set {
-            guard let newValue else {
-                raw.removeValue(forKey: "saved_views")
-                return
-            }
-            let previousViews = savedViewsMap ?? [:]
-            let previousRows: [String: SettingsJSONValue]
-            if case .object(let rows) = raw["saved_views"] {
-                previousRows = rows
-            } else {
-                previousRows = [:]
-            }
             var dict: [String: SettingsJSONValue] = [:]
-            let encoder = JSONEncoder()
-            let decoder = JSONDecoder()
-            for (id, item) in newValue {
-                var householdItem = item
-                householdItem.scope = .household
-                if previousViews[id] == householdItem, let unchanged = previousRows[id] {
-                    dict[id] = unchanged
-                    continue
-                }
-                if let data = try? encoder.encode(householdItem),
-                   let jsonVal = try? decoder.decode(SettingsJSONValue.self, from: data) {
-                    dict[id] = jsonVal
-                }
+            for (personKey, paths) in newValue {
+                dict[personKey] = .array(paths.map { .string($0) })
             }
-            raw["saved_views"] = .object(dict)
+            raw["pinned_by_person"] = .object(dict)
         }
     }
 
@@ -1093,38 +1070,32 @@ enum LayeredSettingsResolver {
         return ("/", SettingsNode())
     }
 
-    /// Returns the active household saved views, pre-seeding defaults when `saved_views_seeded` is false.
-    static func resolvedHouseholdSavedViews(in shared: [String: SettingsNode]) -> [SavedView] {
+    /// Returns the personal pinned note/view paths for `personKey`, or `nil` if never initialized.
+    static func pinnedPaths(for personKey: String, in shared: [String: SettingsNode]) -> [String]? {
         let root = rootSharedNode(in: shared).node
-        if let map = root.savedViewsMap {
-            return map.values.sorted {
-                if $0.order != $1.order { return $0.order < $1.order }
-                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
-            }
-        }
-        if root.savedViewsSeeded {
-            return []
-        }
-        return SavedView.defaultHouseholdViews
+        return root.pinnedPathsByPerson[personKey]
     }
 
-    /// Computes the next root `.settings.json` node for saving household views while preserving
-    /// `appearance`, `children`, and any unknown keys.
-    static func updatedRootNodeForSavedViews(
-        _ views: [SavedView],
+    /// Updates `pinned_by_person[personKey]` in root `.settings.json` while preserving all other keys and members.
+    static func updatedRootNodeForPinnedPaths(
+        _ paths: [String],
+        personKey: String,
         shared: [String: SettingsNode]
     ) -> (directoryPath: String, node: SettingsNode) {
         let (key, existing) = rootSharedNode(in: shared)
         var node = existing
-        node.savedViewsSeeded = true
-        var map: [String: SavedView] = [:]
-        for (index, item) in views.enumerated() {
-            var copy = item
-            copy.scope = .household
-            copy.order = index
-            map[copy.id] = copy
-        }
-        node.savedViewsMap = map
+        var map = node.pinnedPathsByPerson
+        map[personKey] = paths
+        node.pinnedPathsByPerson = map
+        return (key, node)
+    }
+
+    static func updatedRootNodeMarkingDefaultViewsSeeded(
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode) {
+        let (key, existing) = rootSharedNode(in: shared)
+        var node = existing
+        node.defaultViewsSeeded = true
         return (key, node)
     }
 }

@@ -358,18 +358,17 @@ final class KanbanTests: XCTestCase {
 
         let colMine = KanbanColumn(id: "mine", title: "Mine", rules: [KanbanPropertyRule(key: "assigned_to", target: .currentUser)])
         let view = SavedView(
-            id: "v-mine",
+            id: "/views/mine.md",
             title: "Mine",
-            scope: .personal,
-            isPinned: true,
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [colMine], showMaybeColumn: false)
         )
-        store.upsertPersonalSavedView(view)
-        XCTAssertEqual(store.savedViewSidebarSummaries.first(where: { $0.id == "v-mine" })?.matchingCount, 0)
+        try store.saveViewNote(view, at: view.id)
+        try store.setPinned(true, path: view.id)
+        XCTAssertEqual(store.pinnedViewSummariesByPath[view.id.lowercased()]?.matchingCount, 0)
 
         try store.setProfile(displayName: "Pablo", avatarData: nil)
-        XCTAssertEqual(store.savedViewSidebarSummaries.first(where: { $0.id == "v-mine" })?.matchingCount, 1)
+        XCTAssertEqual(store.pinnedViewSummariesByPath[view.id.lowercased()]?.matchingCount, 1)
 
         // Sticky retention resets when showMaybeColumn toggles off.
         var retention = SavedViewStickyRetention()
@@ -461,8 +460,8 @@ final class KanbanTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        let view = SavedView(id: "kanban-nav-test", title: "Kanban Nav", scope: .personal, viewAs: .kanban)
-        store.upsertPersonalSavedView(view)
+        let view = SavedView(id: "/views/kanban-nav-test.md", title: "Kanban Nav", viewAs: .kanban)
+        try store.saveViewNote(view, at: view.id)
 
         let root = NavigationStack {
             SavedViewDetailView(

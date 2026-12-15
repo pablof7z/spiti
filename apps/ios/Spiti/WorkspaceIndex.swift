@@ -17,6 +17,7 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     let dueDate: Date?
     let tags: [String]
     let isContact: Bool
+    var isView: Bool = false
     let phone: String?
     let email: String?
     let role: String?
@@ -160,6 +161,10 @@ struct WorkspaceIndex {
         entry(forPath: path)?.isContact ?? false
     }
 
+    func isView(path: String) -> Bool {
+        entry(forPath: path)?.isView ?? false
+    }
+
     static func build(
         paths: [String],
         textForPath: (String) -> String,
@@ -227,17 +232,19 @@ struct WorkspaceIndex {
             let preview = WorkspaceIndex.twoLinePreview(from: body, omittingTitle: noteSummary.isUntitled ? nil : noteSummary.title)
             let tags = WorkspaceHashtags.extract(from: body)
             let isContact = document.isContact
+            let isView = document.isView
             let dir = WorkspacePath.parentDirectory(of: path)
 
             var summary = WorkspaceEntrySummary(
                 path: path,
                 title: title,
-                preview: preview,
+                preview: isView ? nil : preview,
                 updatedAt: updatedAt,
                 dueDateString: document.dueDateString,
                 dueDate: document.dueDate,
-                tags: tags,
+                tags: isView ? [] : tags,
                 isContact: isContact,
+                isView: isView,
                 phone: document.propertyValue(forKey: "phone"),
                 email: document.propertyValue(forKey: "email"),
                 role: document.propertyValue(forKey: "role") ?? document.propertyValue(forKey: "company"),
@@ -265,10 +272,10 @@ struct WorkspaceIndex {
             }
             summary.checklistPreview = WorkspaceIndex.twoLinePreview(from: previewBody, omittingTitle: explicitTitle)
             self.summary = summary
-            todo = WorkspaceTodoExtractor.extractPageGroup(
+            todo = isView ? nil : WorkspaceTodoExtractor.extractPageGroup(
                 summary: summary, document: document, pageMetadata: pageMetadata, roster: roster
             )
-            self.calendar = WorkspaceCalendarExtractor.extractItems(
+            self.calendar = isView ? ([], [:]) : WorkspaceCalendarExtractor.extractItems(
                 summary: summary, document: document, pageMetadata: pageMetadata, roster: roster, calendar: calendar
             )
         }

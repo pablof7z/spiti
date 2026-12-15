@@ -814,13 +814,34 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             SavedViewSidebarSummary(view: $0, matchingCount: 2, hasUnread: false)
         }
 
+        let pinnedEntries = SavedView.defaultHouseholdViews.map { view in
+            WorkspaceEntrySummary(
+                path: view.id,
+                title: view.title,
+                preview: nil,
+                updatedAt: Date(),
+                dueDateString: nil,
+                dueDate: nil,
+                tags: [],
+                isContact: false,
+                isView: true,
+                phone: nil,
+                email: nil,
+                role: nil,
+                directoryLabel: "views",
+                icon: nil,
+                isPinned: false
+            )
+        }
+        let summariesByPath = Dictionary(uniqueKeysWithValues: defaultSummaries.map { ($0.view.id.lowercased(), $0) })
+
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()
         controller.update(
             mode: .compactDrawer,
             tree: [parent],
-            savedViews: defaultSummaries,
-            pinnedItems: [],
+            pinnedViewSummariesByPath: summariesByPath,
+            pinnedItems: pinnedEntries,
             rootIcon: nil,
             selection: .home,
             expandedNodeIDs: []
@@ -870,15 +891,35 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let defaultSummaries = SavedView.defaultHouseholdViews.map {
             SavedViewSidebarSummary(view: $0, matchingCount: 5, hasUnread: false)
         }
-        let firstViewID = try XCTUnwrap(defaultSummaries.first?.view.id)
+        let pinnedEntries = SavedView.defaultHouseholdViews.map { view in
+            WorkspaceEntrySummary(
+                path: view.id,
+                title: view.title,
+                preview: nil,
+                updatedAt: Date(),
+                dueDateString: nil,
+                dueDate: nil,
+                tags: [],
+                isContact: false,
+                isView: true,
+                phone: nil,
+                email: nil,
+                role: nil,
+                directoryLabel: "views",
+                icon: nil,
+                isPinned: false
+            )
+        }
+        let firstViewPath = try XCTUnwrap(defaultSummaries.first?.view.id)
+        let summariesByPath = Dictionary(uniqueKeysWithValues: defaultSummaries.map { ($0.view.id.lowercased(), $0) })
 
         controller.update(
             mode: .fullSidebar,
             tree: [],
-            savedViews: defaultSummaries,
-            pinnedItems: [],
+            pinnedViewSummariesByPath: summariesByPath,
+            pinnedItems: pinnedEntries,
             rootIcon: nil,
-            selection: .savedView(id: firstViewID),
+            selection: .note(path: firstViewPath),
             expandedNodeIDs: []
         )
         controller.view.layoutIfNeeded()

@@ -462,7 +462,7 @@ final class TodosTests: XCTestCase {
         }
         try store.reload()
 
-        let todosViewDef = try XCTUnwrap(store.savedView(id: SavedView.defaultTodosID))
+        let todosViewDef = try XCTUnwrap(SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosPath })
         let evalStart = CFAbsoluteTimeGetCurrent()
         let evaluation = store.evaluateSavedView(todosViewDef)
         let evalMs = (CFAbsoluteTimeGetCurrent() - evalStart) * 1000

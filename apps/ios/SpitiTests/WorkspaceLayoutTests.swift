@@ -32,12 +32,12 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(
             controller.splitActivePane(
                 axis: .horizontal,
-                opening: .savedView(id: SavedView.defaultTodosID),
+                opening: .note(path: SavedView.defaultTodosPath),
                 availableSize: CGSize(width: 900, height: 700)
             )
         )
         XCTAssertEqual(controller.activeTab.paneCount, 3)
-        XCTAssertEqual(controller.activeSelection, .savedView(id: SavedView.defaultTodosID))
+        XCTAssertEqual(controller.activeSelection, .note(path: SavedView.defaultTodosPath))
 
         // Reject split when pane width is too small for 2x280
         XCTAssertFalse(
@@ -151,12 +151,12 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "tab1-right.md")))
         XCTAssertEqual(controller.activeTab.paneCount, 2)
 
-        let tab2ID = controller.createTab(opening: .savedView(id: SavedView.defaultCalendarID))
+        let tab2ID = controller.createTab(opening: .note(path: SavedView.defaultCalendarPath))
         XCTAssertTrue(controller.hasMultipleTabs)
         XCTAssertEqual(controller.tabs.count, 2)
         XCTAssertEqual(controller.activeTabID, tab2ID)
         XCTAssertEqual(controller.activeTab.paneCount, 1)
-        XCTAssertEqual(controller.activeSelection, .savedView(id: SavedView.defaultCalendarID))
+        XCTAssertEqual(controller.activeSelection, .note(path: SavedView.defaultCalendarPath))
 
         // Cycle back to tab 1
         controller.selectAdjacentTab(delta: -1)

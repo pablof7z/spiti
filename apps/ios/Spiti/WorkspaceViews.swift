@@ -147,7 +147,7 @@ struct WorkspaceRootView: View {
             return WorkspacePath.companionDirectory(for: path)
         case .newDraft(let directory):
             return directory
-        case .home, .agent, .savedView, .search, .web:
+        case .home, .agent, .search, .web:
             return ""
         }
     }
@@ -269,17 +269,6 @@ struct WorkspaceRootView: View {
                             }
                         },
                         onSwitchGroup: switchGroup,
-                        onDeleteSavedView: { view in
-                            if view.scope == .household {
-                                try? sync.deleteHouseholdSavedView(id: view.id)
-                            } else {
-                                store.deletePersonalSavedView(id: view.id)
-                            }
-                            if sidebarSelection == .savedView(id: view.id) {
-                                compactNavPath = []
-                                navigateSidebar(to: .home)
-                            }
-                        },
                         onCreateNote: { directory in
                             createNewNote(inDirectory: directory)
                         },
@@ -397,9 +386,7 @@ struct WorkspaceRootView: View {
                     }
                 },
                 onTogglePin: { path, isPinned in
-                    if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
-                        store.edit(path, text: updated)
-                    }
+                    try? sync.setPinned(isPinned, path: path)
                 },
                 onDismiss: { showingQuickOpen = false }
             )
@@ -429,7 +416,7 @@ struct WorkspaceRootView: View {
                         onOpenSearch: { openSearch(tag: nil, focusField: true) },
                         onSavedViewCreated: { created in
                             compactNavPath = []
-                            navigateSidebar(to: .savedView(id: created.id))
+                            navigateSidebar(to: .note(path: created.id))
                         }
                     )
                 }
@@ -456,30 +443,6 @@ struct WorkspaceRootView: View {
             )
             .id("compact-home")
 
-        case .savedView(let id):
-            SavedViewDetailView(
-                store: store,
-                sync: sync,
-                viewID: id,
-                onOpenPage: { path in
-                    compactNavPath.append(.file(path: path, autoFocus: false))
-                },
-                onOpenSubNote: { draft in
-                    compactNavPath.append(.file(
-                        path: store.proposedSubNotePath(for: draft),
-                        autoFocus: true,
-                        pendingSubNote: draft
-                    ))
-                },
-                onJumpToHome: {
-                    compactNavPath = []
-                    navigateSidebar(to: .home)
-                },
-                onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
-                onOpenTreeSheet: { showingTreeSheet = true }
-            )
-            .id("compact-view-\(id)")
-
         case .search:
             WorkspaceSearchView(
                 store: store,
@@ -494,7 +457,7 @@ struct WorkspaceRootView: View {
                 onOpenTreeSheet: { showingTreeSheet = true },
                 onSavedViewCreated: { created in
                     compactNavPath = []
-                    navigateSidebar(to: .savedView(id: created.id))
+                    navigateSidebar(to: .note(path: created.id))
                 }
             )
             .id("compact-search")
@@ -615,7 +578,7 @@ struct WorkspaceRootView: View {
         case .contactsRoot:
             splitDetailNavPath = []
             compactNavPath = []
-            navigateSidebar(to: .savedView(id: SavedView.defaultContactsID))
+            navigateSidebar(to: .note(path: SavedView.defaultContactsPath))
         }
     }
 
@@ -974,6 +937,8 @@ struct WorkspaceDocumentScreen: View {
     @State private var showsProperties = false
     @State private var showsIconEditor = false
     @State private var showsPageSettings = false
+    @State private var selectedAttachedViewID: String? = nil
+    @State private var showingAttachViewSheet = false
     @State private var confirmsDelete = false
     @State private var noteActionIssue: String?
     @State private var pageLockIssue: String?
@@ -1168,6 +1133,36 @@ struct WorkspaceDocumentScreen: View {
         let _ = store.revisionTick
         let assetTick = store.assetRevisionTick
         let document = NoteDocument(currentSource)
+        if let activePath, document.isView {
+            SavedViewDetailView(
+                store: store,
+                sync: sync,
+                viewID: activePath,
+                onOpenPage: { targetPath in
+                    onNavigate(.file(path: targetPath, autoFocus: false))
+                },
+                onOpenSubNote: { draft in
+                    onNavigate(.file(
+                        path: store.proposedSubNotePath(for: draft),
+                        autoFocus: true,
+                        pendingSubNote: draft
+                    ))
+                },
+                onJumpToHome: {
+                    onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
+                },
+                onOpenTagSearch: onOpenTagSearch,
+                onOpenTreeSheet: onOpenTreeSheet
+            )
+        } else {
+            regularDocumentBody(document: document, assetTick: assetTick)
+        }
+    }
+
+    @ViewBuilder
+    private func regularDocumentBody(document: NoteDocument, assetTick: Int) -> some View {
+        let attachedViews = activePath != nil ? document.attachedViews : []
+        let activeAttachedSpec = attachedViews.first { $0.id == selectedAttachedViewID }
         let isLocked = document.isLocked
         let documentIsContact = activePath != nil && document.isContact
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
@@ -1214,14 +1209,42 @@ struct WorkspaceDocumentScreen: View {
 
         let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath).effective
         let hasCustomLargeTitleTypography = resolvedAppearance.effectiveHeadingFont != .default || resolvedAppearance.fontSize != .default
-        segmentedEditor(
-            body: editorBody, interactionMode: interactionMode, document: document,
-            hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
-            showsDocumentTitle: !usesNativeLargeTitle
-        )
-        .ignoresSafeArea(.container, edges: .bottom)
+        Group {
+            if let activePath, let activeAttachedSpec {
+                SavedViewDetailView(
+                    store: store,
+                    sync: sync,
+                    source: .attached(hostPath: activePath, spec: activeAttachedSpec),
+                    onOpenPage: { targetPath in
+                        onNavigate(.file(path: targetPath, autoFocus: false))
+                    },
+                    onOpenSubNote: { draft in
+                        onNavigate(.file(
+                            path: store.proposedSubNotePath(for: draft),
+                            autoFocus: true,
+                            pendingSubNote: draft
+                        ))
+                    },
+                    onJumpToHome: {
+                        onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
+                    },
+                    onOpenTagSearch: onOpenTagSearch,
+                    onOpenTreeSheet: onOpenTreeSheet
+                )
+            } else {
+                segmentedEditor(
+                    body: editorBody, interactionMode: interactionMode, document: document,
+                    hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
+                    showsDocumentTitle: !usesNativeLargeTitle
+                )
+                .ignoresSafeArea(.container, edges: .bottom)
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                if !attachedViews.isEmpty {
+                    attachedViewsSwitcher(attachedViews)
+                }
                 if saveFailed {
                     saveFailureBanner
                 } else if isRoot && (store.folderUnavailable || sync.status == .approvalRequired) {
@@ -1283,12 +1306,18 @@ struct WorkspaceDocumentScreen: View {
                                     }
                                     .accessibilityIdentifier("note-edit-toggle")
                                 }
+                                let pinned = store.isPinned(path: path)
                                 Button {
                                     performNoteAction {
-                                        try saveMetadata(NoteDocument(currentSource).settingPinned(!document.isPinned), at: path)
+                                        try sync.setPinned(!pinned, path: path)
                                     }
                                 } label: {
-                                    Label(document.isPinned ? "Unpin" : "Pin", systemImage: document.isPinned ? "pin.slash" : "pin")
+                                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                                }
+                                if hasSavedDocument && !isLocked {
+                                    Button { showingAttachViewSheet = true } label: {
+                                        Label("Attach View…", systemImage: "rectangle.stack.badge.plus")
+                                    }
                                 }
                                 Button { showsPageSettings = true } label: {
                                     Label("Settings", systemImage: "gearshape")
@@ -1422,12 +1451,18 @@ struct WorkspaceDocumentScreen: View {
                                 }
                                 .accessibilityIdentifier("note-edit-toggle")
                             }
+                            let pinned = store.isPinned(path: path)
                             Button {
                                 performNoteAction {
-                                    try saveMetadata(NoteDocument(currentSource).settingPinned(!document.isPinned), at: path)
+                                    try sync.setPinned(!pinned, path: path)
                                 }
                             } label: {
-                                Label(document.isPinned ? "Unpin" : "Pin", systemImage: document.isPinned ? "pin.slash" : "pin")
+                                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                            }
+                            if hasSavedDocument && !isLocked {
+                                Button { showingAttachViewSheet = true } label: {
+                                    Label("Attach View…", systemImage: "rectangle.stack.badge.plus")
+                                }
                             }
                             Button { showsPageSettings = true } label: {
                                 Label("Settings", systemImage: "gearshape")
@@ -1444,6 +1479,23 @@ struct WorkspaceDocumentScreen: View {
                         }
                         .accessibilityValue(isLocked ? "Locked" : "")
                         .accessibilityIdentifier("note-actions")
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showingAttachViewSheet) {
+            if let path = activePath {
+                AttachViewSheet(
+                    store: store,
+                    hostPath: path,
+                    defaultScopeDirectory: currentDirectory
+                ) { newSpec in
+                    performNoteAction {
+                        var specs = store.attachedViews(for: path)
+                        specs.append(newSpec)
+                        let updated = try NoteDocument(currentSource).settingAttachedViews(specs)
+                        try saveMetadata(updated, at: path)
+                        selectedAttachedViewID = newSpec.id
                     }
                 }
             }
@@ -1539,6 +1591,8 @@ struct WorkspaceDocumentScreen: View {
             }
             showsProperties = false
             showsIconEditor = false
+            selectedAttachedViewID = nil
+            showingAttachViewSheet = false
             showsPageSettings = false
             confirmsDelete = false
             reconciledUnlinkedPath = nil
@@ -2040,6 +2094,28 @@ struct WorkspaceDocumentScreen: View {
         }
         .accessibilityLabel("People in this note")
     }
+
+    @ViewBuilder
+    private func attachedViewsSwitcher(_ views: [AttachedViewSpec]) -> some View {
+        let binding = Binding<String>(
+            get: { selectedAttachedViewID ?? "__note__" },
+            set: { selectedAttachedViewID = ($0 == "__note__") ? nil : $0 }
+        )
+        VStack(spacing: 0) {
+            Picker("View", selection: binding) {
+                Text("Note").tag("__note__")
+                ForEach(views) { spec in
+                    Text(spec.displayName).tag(spec.id)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .accessibilityIdentifier("host-note-attached-views-switcher")
+            Divider()
+        }
+        .background(Color(.systemBackground))
+    }
 }
 
 #if !targetEnvironment(macCatalyst)
@@ -2232,5 +2308,98 @@ private struct HierarchyTreePopover: View {
                 .frame(minWidth: iconWidth, alignment: .center)
                 .accessibilityHidden(true)
         }
+    }
+}
+
+private struct AttachViewSheet: View {
+    @ObservedObject var store: WorkspaceStore
+    let hostPath: String
+    let defaultScopeDirectory: String
+    let onAttach: (AttachedViewSpec) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var selectedBasePath: String?
+    @State private var scopeToFolder = true
+
+    private var candidateBaseViews: [SavedView] {
+        store.allSavedViews.filter { $0.extendsPath == nil }
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Base View") {
+                    if candidateBaseViews.isEmpty {
+                        Text("No reusable views yet. Create a view from Search first.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("View", selection: $selectedBasePath) {
+                            Text("Select a view…").tag(String?.none)
+                            ForEach(candidateBaseViews) { view in
+                                Text(view.title).tag(Optional(view.id))
+                            }
+                        }
+                    }
+                }
+
+                if let basePath = selectedBasePath {
+                    Section("Customization") {
+                        TextField(
+                            "Button Name",
+                            text: $name,
+                            prompt: Text(store.savedView(at: basePath)?.title ?? "Board")
+                        )
+                        Toggle("Scope to \(defaultScopeDirectory.isEmpty ? "this folder" : "/\(defaultScopeDirectory)")", isOn: $scopeToFolder)
+                            .toggleStyle(.switch)
+                    }
+                }
+            }
+            .navigationTitle("Attach View")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Attach") {
+                        guard let basePath = selectedBasePath else { return }
+                        let baseTitle = store.savedView(at: basePath)?.title ?? WorkspacePath.displayName(for: basePath)
+                        let finalName = trimmedName.isEmpty ? baseTitle : trimmedName
+                        if !scopeToFolder && trimmedName.isEmpty {
+                            onAttach(.viewNote(path: basePath))
+                        } else {
+                            var filter = FilterGroup(id: "where", match: .all, children: [])
+                            if scopeToFolder && !defaultScopeDirectory.isEmpty {
+                                filter.children.append(
+                                    .rule(FilterRule(
+                                        id: "scope-path",
+                                        field: .path,
+                                        op: .startsWith,
+                                        value: .string("/\(defaultScopeDirectory)")
+                                    ))
+                                )
+                            }
+                            let overlay = SavedViewOverlay(
+                                name: finalName,
+                                extendsPath: basePath,
+                                filter: filter
+                            )
+                            onAttach(.overlay(overlay))
+                        }
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
+                    .disabled(selectedBasePath == nil)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }

@@ -150,20 +150,17 @@ final class AppleCalendarMirrorTests: XCTestCase {
         return dir
     }
 
-    private func makeCalendarView(id: String = "default-calendar", title: String = "Calendar") -> SavedView {
+    private func makeCalendarView(id: String = "/views/calendar.md", title: String = "Calendar") -> SavedView {
         SavedView(
             id: id,
             title: title,
             icon: "calendar",
-            scope: .household,
-            isPinned: true,
             filter: FilterGroup(),
             sort: .defaultDueAscending,
             viewAs: .calendar,
             calendarLayout: .month,
             showMatchingCount: false,
-            showUnreadIndicator: false,
-            order: 0
+            showUnreadIndicator: false
         )
     }
 
@@ -408,8 +405,8 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir, appleCalendarClient: client)
         store.appleCalendarMirrorDebounceMilliseconds = 0
 
-        let calendarView = makeCalendarView(id: "personal-cal", title: "My Cal")
-        store.upsertPersonalSavedView(calendarView)
+        let calendarView = makeCalendarView(id: "/views/my-cal.md", title: "My Cal")
+        try store.saveViewNote(calendarView, at: calendarView.id)
         _ = try await store.appleCalendarMirror.enable(
             view: calendarView,
             items: store.evaluateSavedView(calendarView).calendarItems,

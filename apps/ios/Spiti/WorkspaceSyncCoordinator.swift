@@ -230,42 +230,18 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         try commitSharedPathSettingsUpdate(update)
     }
 
-    func saveHouseholdSavedViews(_ views: [SavedView]) throws {
-        if isLinked && !canRenameGroup {
-            throw WorkspaceError.ApprovalRequired
-        }
-        try store.saveHouseholdViews(views)
+    func setPinned(_ pinned: Bool, path: String) throws {
+        try store.setPinned(pinned, path: path)
         if isLinked {
             store.notes.nudgeSync()
         }
     }
 
-    func upsertHouseholdSavedView(_ view: SavedView) throws {
-        var current = store.householdSavedViews
-        var copy = view
-        copy.scope = .household
-        if let idx = current.firstIndex(where: { $0.id == copy.id }) {
-            current[idx] = copy
-        } else {
-            copy.order = current.count
-            current.append(copy)
+    func saveViewNote(_ view: SavedView, at path: String) throws {
+        try store.saveViewNote(view, at: path)
+        if isLinked {
+            store.notes.nudgeSync()
         }
-        try saveHouseholdSavedViews(current)
-    }
-
-    func deleteHouseholdSavedView(id: String) throws {
-        var current = store.householdSavedViews
-        current.removeAll { $0.id == id }
-        try saveHouseholdSavedViews(current)
-    }
-
-    func restoreDefaultHouseholdSavedViews() throws {
-        var current = store.householdSavedViews
-        let existingIDs = Set(current.map(\.id))
-        for def in SavedView.defaultHouseholdViews where !existingIDs.contains(def.id) {
-            current.append(def)
-        }
-        try saveHouseholdSavedViews(current)
     }
 
     func setActive(_ active: Bool) {

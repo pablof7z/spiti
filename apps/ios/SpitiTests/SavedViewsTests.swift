@@ -156,92 +156,137 @@ final class SavedViewsTests: XCTestCase {
         ])
     }
 
-    func testHouseholdViewsPreserveRootAppearanceAndSeededFlag() throws {
+    func testFileBackedViewsRoundTripAndMetaObjectExclusion() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
-        // Pre-seeded defaults exist on fresh workspace
-        XCTAssertEqual(store.householdSavedViews.map(\.id), [
-            SavedView.defaultTodosID,
-            SavedView.defaultCalendarID,
-            SavedView.defaultContactsID
-        ])
+        store.seedDefaultViewNotesIfNeeded()
+        XCTAssertEqual(Set(store.allSavedViews.map(\.id)), Set(SavedView.defaultViewPaths))
 
-        // Write a root appearance font first
-        var rootNode = SettingsNode()
+        // Add a regular note and verify view notes do NOT pollute ordinary note queries
+        store.edit("projects/spiti/card.md", text: "---\nstatus: backlog\n---\n# Card 1\n")
+        let allNotesView = SavedView(id: "__all__", title: "All Notes", viewAs: .notes)
+        let evalAll = store.evaluateSavedView(allNotesView)
+        XCTAssertEqual(evalAll.entries.map(\.path), ["projects/spiti/card.md"])
+
+        // Explicitly querying type == view includes view notes
+        let viewsOnly = SavedView(
+            id: "__views__",
+            title: "Views",
+            filter: FilterGroup(match: .all, children: [
+                .rule(FilterRule(field: .type, op: .equals, value: .string("view")))
+            ]),
+            viewAs: .notes
+        )
+        let evalViews = store.evaluateSavedView(viewsOnly)
+        XCTAssertEqual(evalViews.entries.count, 3)
+
+        // Custom file-backed view round-trips title, icon, layout, and filter
+        let custom = SavedView(
+            id: "/views/move.md",
+            title: "Move",
+            icon: "📦",
+            viewAs: .todos,
+            todoLayout: .list
+        )
+        try store.saveViewNote(custom, at: custom.id)
+        let reloaded = try WorkspaceStore(rootDirectory: dir)
+        let parsed = try XCTUnwrap(reloaded.savedView(at: "/views/move.md"))
+        XCTAssertEqual(parsed.title, "Move")
+        XCTAssertEqual(parsed.emojiIcon, "📦")
+        XCTAssertEqual(parsed.todoLayout, .list)
+    }
+
+    func testOneLevelExtendsAndAttachedViewsAndCreationDefaults() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/spiti/a.md", text: "---\nstatus: backlog\n---\n# Spiti A\n")
+        store.edit("projects/other/b.md", text: "---\nstatus: backlog\n---\n# Other B\n")
+
+        let colBacklog = KanbanColumn(
+            id: "backlog",
+            title: "Backlog",
+            rules: [
+                KanbanPropertyRule(key: "status", target: .value("backlog")),
+                KanbanPropertyRule(key: "assigned_to", target: .value("dev-agent"))
+            ]
+        )
+        let baseBoard = SavedView(
+            id: "/views/project-board.md",
+            title: "Project Board",
+            filter: FilterGroup(match: .all, children: [
+                .rule(FilterRule(field: .property("status"), op: .notEquals, value: .string("archived")))
+            ]),
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [colBacklog], showMaybeColumn: true)
+        )
+        try store.saveViewNote(baseBoard, at: baseBoard.id)
+
+        // Attach a 1-level overlay to /projects/spiti/README.md
+        let overlay = SavedViewOverlay(
+            id: "board",
+            name: "Board",
+            extendsPath: "/views/project-board.md",
+            filter: FilterGroup(match: .all, children: [
+                .rule(FilterRule(field: .path, op: .startsWith, value: .string("/projects/spiti")))
+            ])
+        )
+        let hostText = try NoteDocument("# Spiti\n").settingAttachedViews([.overlay(overlay)])
+        store.edit("projects/spiti/README.md", text: hostText)
+
+        let attached = store.attachedViews(for: "projects/spiti/README.md")
+        XCTAssertEqual(attached.count, 1)
+        let resolution = store.resolveAttachedView(attached[0], on: "projects/spiti/README.md")
+        guard case .resolved(let resolvedView, let basePath) = resolution else {
+            return XCTFail("Expected resolved view, got \(resolution)")
+        }
+        XCTAssertEqual(basePath, "/views/project-board.md")
+        XCTAssertEqual(resolvedView.viewAs, .kanban)
+
+        let eval = store.evaluateSavedView(resolvedView)
+        XCTAssertTrue(eval.matchingNotePaths.contains("projects/spiti/a.md"))
+        XCTAssertFalse(eval.matchingNotePaths.contains("projects/other/b.md"))
+
+        // + New Card computes folder path + status + assigned_to while ignoring !=
+        let defaults = SavedViewCreationDefaults.compute(from: resolvedView, column: colBacklog)
+        XCTAssertEqual(defaults.folderPath, "projects/spiti")
+        XCTAssertEqual(defaults.assignedTo, "dev-agent")
+        XCTAssertTrue(defaults.properties.contains { $0.key == "status" && $0.value == "backlog" })
+
+        // 2nd-level extends is rejected cleanly
+        let level1 = SavedView(id: "/views/l1.md", title: "L1", extendsPath: "/views/project-board.md")
+        let level2 = SavedView(id: "/views/l2.md", title: "L2", extendsPath: "/views/l1.md")
+        try store.saveViewNote(level1, at: level1.id)
+        try store.saveViewNote(level2, at: level2.id)
+        XCTAssertEqual(store.resolveSavedView(at: "/views/l2.md"), .chainedExtensionNotAllowed(basePath: "/views/l1.md"))
+    }
+
+    func testPersonalPinningIsPerPersonAndPreservesRootAppearance() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.seedDefaultViewNotesIfNeeded()
+        store.edit("notes/groceries.md", text: "# Groceries\n")
+
+        var rootNode = LayeredSettingsResolver.rootSharedNode(in: store.sharedPathSettings).node
         rootNode.appearanceFont = .serif
         try store.notes.setPathSettings(path: "/", settingsJson: rootNode.jsonString())
         try store.reload()
 
-        // Save custom household view -> must preserve appearance.font = serif!
-        let custom = SavedView(
-            id: "custom-move",
-            title: "Move",
-            scope: .household,
-            viewAs: .todos,
-            todoLayout: .list
-        )
-        try store.saveHouseholdViews(store.householdSavedViews + [custom])
+        try store.setPinned(true, path: "notes/groceries.md")
+        XCTAssertTrue(store.isPinned(path: "notes/groceries.md"))
+        XCTAssertFalse(NoteDocument(store.text(for: "notes/groceries.md")).isPinned)
 
         let rootAfter = LayeredSettingsResolver.rootSharedNode(in: store.sharedPathSettings).node
         XCTAssertEqual(rootAfter.appearanceFont, .serif)
-        XCTAssertTrue(rootAfter.savedViewsSeeded)
-        XCTAssertEqual(store.householdSavedViews.count, 4)
-        XCTAssertEqual(store.savedView(id: "custom-move")?.todoLayout, .list)
+        XCTAssertTrue(rootAfter.pinnedPathsByPerson[store.currentPinPersonKey]?.contains("notes/groceries.md") == true)
 
-        // Deleting all household views keeps saved_views_seeded = true so defaults do not reappear
-        try store.saveHouseholdViews([])
-        XCTAssertEqual(store.householdSavedViews, [])
-    }
-
-    func testUpdatingSharedViewOnlyMigratesTheEditedRecord() throws {
-        var root = try XCTUnwrap(SettingsNode.fromJSON("""
-        {"saved_views":{
-          "first":{"id":"first","title":"First","sort":{"field":"due","direction":"ascending"}},
-          "second":{"id":"second","title":"Second","sort":{"field":"due","direction":"ascending"}}
-        }}
-        """))
-        var views = try XCTUnwrap(root.savedViewsMap)
-        views["first"]?.title = "Renamed"
-        root.savedViewsMap = views
-
-        guard case .object(let rows) = root.raw["saved_views"],
-              case .object(let first) = rows["first"],
-              case .object(let second) = rows["second"] else {
-            return XCTFail("Missing stored view records")
-        }
-        XCTAssertEqual(first["sort"], .string("due"))
-        XCTAssertEqual(first["title"], .string("Renamed"))
-        XCTAssertEqual(second["sort"], .object(["field": .string("due"), "direction": .string("ascending")]))
-        XCTAssertEqual(root.savedViewsMap?["second"]?.title, "Second")
-    }
-
-    func testPersonalViewsStoreRoundTripAndIsolation() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        let personal = SavedView(
-            id: "my-personal",
-            title: "My Errands",
-            icon: "👩🏽‍💻",
-            scope: .personal,
-            isPinned: true,
-            viewAs: .notes
-        )
-        store.upsertPersonalSavedView(personal)
-        XCTAssertEqual(store.personalSavedViews.count, 1)
-        XCTAssertTrue(store.allPinnedViews.contains(where: { $0.id == "my-personal" }))
-
-        // Reloading from disk preserves personal views without touching household views
-        let reloaded = try WorkspaceStore(rootDirectory: dir)
-        XCTAssertEqual(reloaded.personalSavedViews.map(\.id), ["my-personal"])
-        XCTAssertEqual(reloaded.savedView(id: "my-personal")?.emojiIcon, "👩🏽‍💻")
-        XCTAssertFalse(reloaded.householdSavedViews.contains(where: { $0.id == "my-personal" }))
-
-        reloaded.deletePersonalSavedView(id: "my-personal")
-        XCTAssertTrue(reloaded.personalSavedViews.isEmpty)
+        try store.setPinned(false, path: "notes/groceries.md")
+        XCTAssertFalse(store.isPinned(path: "notes/groceries.md"))
     }
 
     func testCreatedAtStampingAndUnquotedParsing() throws {
@@ -337,14 +382,14 @@ final class SavedViewsTests: XCTestCase {
         let orEval = store.evaluateSavedView(emptyNestedOr)
         XCTAssertEqual(orEval.matchingCount, 0)
 
-        // Duplicate view IDs passed to sidebar controller must not crash
+        // Pinned view summary dictionary passed to sidebar controller must not crash
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()
         let dup = SavedViewSidebarSummary(view: doneView, matchingCount: 1, hasUnread: true)
         controller.update(
             mode: .fullSidebar,
             tree: [],
-            savedViews: [dup, dup],
+            pinnedViewSummariesByPath: [doneView.id.lowercased(): dup],
             pinnedItems: [],
             rootIcon: nil,
             selection: .home,
@@ -452,7 +497,7 @@ final class SavedViewsTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("errands.md", text: "# Errands\n\n- [ ] Buy milk\n- [ ] Buy eggs\n")
 
-        let openTodosView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosID }!
+        let openTodosView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosPath }!
         let key = SavedViewStickyRetention.ResetKey(
             viewID: openTodosView.id,
             filter: openTodosView.filter,
@@ -636,7 +681,7 @@ final class SavedViewsTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("errands.md", text: "# Errands\n\n- [ ] Buy milk\n- [ ] Buy eggs\n")
 
-        let openTodosView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosID }!
+        let openTodosView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosPath }!
         let key = SavedViewStickyRetention.ResetKey(
             viewID: openTodosView.id,
             filter: openTodosView.filter,
@@ -965,54 +1010,6 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(beforeRename.displaySummary(roster: initialRoster), "Assigned to Alice")
         XCTAssertEqual(beforeRename.displaySummary(roster: renamedRoster), "Assigned to Alicia")
         XCTAssertEqual(beforeRename.semanticKey, afterRename.semanticKey)
-    }
-
-    func testSavedViewScopeLabelsAndConversionBetweenPersonalAndHousehold() throws {
-        XCTAssertEqual(SavedViewScope.household.visibilityLabel, "Shared with group")
-        XCTAssertEqual(SavedViewScope.personal.visibilityLabel, "Only for me")
-        XCTAssertEqual(SavedViewScope.household.toggleActionLabel, "Make Only for Me")
-        XCTAssertEqual(SavedViewScope.personal.toggleActionLabel, "Share with Group")
-        XCTAssertEqual(SavedViewScope.household.toggled, .personal)
-        XCTAssertEqual(SavedViewScope.personal.toggled, .household)
-
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = try WorkspaceStore(rootDirectory: dir)
-        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-
-        let personal = SavedView(
-            id: "scope-test-view",
-            title: "Kitchen Todos",
-            scope: .personal,
-            viewAs: .todos,
-            todoLayout: .grouped
-        )
-        store.upsertPersonalSavedView(personal)
-        XCTAssertTrue(store.personalSavedViews.contains(where: { $0.id == personal.id }))
-        XCTAssertFalse(store.householdSavedViews.contains(where: { $0.id == personal.id }))
-
-        let shared = try SavedViewDetailView.convertScope(
-            of: personal,
-            to: .household,
-            store: store,
-            sync: sync
-        )
-        XCTAssertEqual(shared.id, personal.id)
-        XCTAssertEqual(shared.scope, .household)
-        XCTAssertEqual(shared.todoLayout, .grouped)
-        XCTAssertTrue(store.householdSavedViews.contains(where: { $0.id == personal.id && $0.scope == .household }))
-        XCTAssertFalse(store.personalSavedViews.contains(where: { $0.id == personal.id }))
-
-        let backToPersonal = try SavedViewDetailView.convertScope(
-            of: shared,
-            to: .personal,
-            store: store,
-            sync: sync
-        )
-        XCTAssertEqual(backToPersonal.id, personal.id)
-        XCTAssertEqual(backToPersonal.scope, .personal)
-        XCTAssertTrue(store.personalSavedViews.contains(where: { $0.id == personal.id && $0.scope == .personal }))
-        XCTAssertFalse(store.householdSavedViews.contains(where: { $0.id == personal.id }))
     }
 
     func testFilterTagsUsesQuickOpenFuzzyMatcher() {

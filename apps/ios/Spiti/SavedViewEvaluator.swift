@@ -570,8 +570,12 @@ enum SavedViewEvaluator {
 
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
+        let includeViewNotes = explicitlyQueriesViewNotes(group)
 
         for entry in context.index.entries {
+            if entry.isView && !includeViewNotes {
+                continue
+            }
             if contactsOnlyDefault && !entry.isContact {
                 continue
             }
@@ -581,7 +585,7 @@ enum SavedViewEvaluator {
             let hasOpenTodo = todoGroup?.allItems.contains(where: { !$0.isChecked }) ?? false
             let derivedStatus: String? = hasTodo ? (hasOpenTodo ? "open" : "done") : nil
             let hasCalendar = calendarPathsLower.contains(lowerPath)
-            let kind = entry.isContact ? "contact" : "note"
+            let kind = entry.isView ? "view" : (entry.isContact ? "contact" : "note")
             let searchable = [entry.title, entry.path, entry.preview, entry.phone, entry.email, entry.role]
                 .compactMap { $0 }
                 .joined(separator: "\n")
@@ -745,7 +749,8 @@ enum SavedViewEvaluator {
             case "todo", "todos": return target.itemKind == "todo" || target.hasTodo
             case "contact", "contacts": return target.isContact
             case "calendar", "event", "events": return target.itemKind == "calendar" || target.hasCalendarDate
-            case "note", "notes": return !target.isContact
+            case "view", "views": return target.itemKind == "view"
+            case "note", "notes": return !target.isContact && target.itemKind != "view"
             default:
                 return target.properties["type"]?.lowercased() == raw || target.itemKind == raw
             }
@@ -759,6 +764,22 @@ enum SavedViewEvaluator {
         default:
             return wanted.contains(where: matchesSingle)
         }
+    }
+
+    private static func explicitlyQueriesViewNotes(_ group: FilterGroup) -> Bool {
+        for child in group.children {
+            switch child {
+            case .group(let nested):
+                if explicitlyQueriesViewNotes(nested) { return true }
+            case .rule(let rule):
+                guard rule.field == .type, (rule.op == .equals || rule.op == .inList) else { continue }
+                let wanted = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                if wanted.contains("view") || wanted.contains("views") {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private static func evaluateStatusRule(op: FilterOperator, value: FilterValue, target: EvalTarget) -> Bool {

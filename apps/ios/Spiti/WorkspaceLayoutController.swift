@@ -581,23 +581,6 @@ final class WorkspaceLayoutController: ObservableObject {
         }
     }
 
-    func handleDeletedSavedView(id viewID: String) {
-        var changed = false
-        for idx in tabs.indices {
-            tabs[idx].root = tabs[idx].root.mappingLeaves { pane in
-                var updated = pane
-                if case .savedView(let id) = pane.selection, id == viewID {
-                    updated.navigate(to: .home, recordHistory: false)
-                    changed = true
-                }
-                return updated
-            }
-        }
-        if changed {
-            persistImmediately()
-        }
-    }
-
     func handleAgentDisabled() {
         var changed = false
         for idx in tabs.indices {
@@ -630,11 +613,6 @@ final class WorkspaceLayoutController: ObservableObject {
                 switch pane.selection {
                 case .note(let path):
                     if !store.exists(path) {
-                        updated.navigate(to: .home, recordHistory: false)
-                        changed = true
-                    }
-                case .savedView(let id):
-                    if store.savedView(id: id) == nil {
                         updated.navigate(to: .home, recordHistory: false)
                         changed = true
                     }

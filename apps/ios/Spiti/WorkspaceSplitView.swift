@@ -3,7 +3,6 @@ import SwiftUI
 enum WorkspaceSidebarSelection: Hashable {
     case home
     case agent
-    case savedView(id: String)
     case search
     case note(path: String)
     case newDraft(directory: String)
@@ -15,7 +14,7 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootReadme
         case .note(let path):
             return path
-        case .agent, .savedView, .search, .newDraft, .web:
+        case .agent, .search, .newDraft, .web:
             return nil
         }
     }
@@ -265,8 +264,8 @@ struct WorkspaceSplitView: View {
 
         let outline = WorkspaceSidebarOutlineView(
             tree: tree,
-            savedViews: store.savedViewSidebarSummaries,
-            pinnedItems: store.index.pinnedItems,
+            pinnedViewSummariesByPath: store.pinnedViewSummariesByPath,
+            pinnedItems: store.pinnedEntries,
             rootIcon: rootIcon,
             assetRevisionTick: store.assetRevisionTick,
             unseenPaths: store.unseenPaths,
@@ -281,17 +280,6 @@ struct WorkspaceSplitView: View {
                 #endif
                 onSelectHistoryTarget(target)
             },
-            onDeleteSavedView: { view in
-                if view.scope == .household {
-                    try? sync.deleteHouseholdSavedView(id: view.id)
-                } else {
-                    store.deletePersonalSavedView(id: view.id)
-                }
-                layoutController?.handleDeletedSavedView(id: view.id)
-                if selection == .savedView(id: view.id) {
-                    onSelectHistoryTarget(.home)
-                }
-            },
             onOpenPinned: { entry in
                 #if targetEnvironment(macCatalyst)
                 if handleMacModifiedOpen(target: .note(path: entry.path), sourcePaneID: nil) { return }
@@ -299,9 +287,7 @@ struct WorkspaceSplitView: View {
                 onOpenEntry(entry.path)
             },
             onSetPinned: { path, isPinned in
-                if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
-                    store.edit(path, text: updated)
-                }
+                try? sync.setPinned(isPinned, path: path)
             },
             onCreateNote: onCreateNote,
             onDeleteNotes: { paths in
@@ -699,35 +685,6 @@ struct WorkspaceSplitView: View {
                 }
             )
 
-        case .savedView(let id):
-            SavedViewDetailView(
-                store: store,
-                sync: sync,
-                viewID: id,
-                onOpenPage: { path in
-                    #if targetEnvironment(macCatalyst)
-                    let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
-                        ? .home
-                        : .note(path: path)
-                    if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
-                    #endif
-                    detailNavPath.append(.file(path: path, autoFocus: false))
-                },
-                onOpenSubNote: { draft in
-                    detailNavPath.append(.file(
-                        path: store.proposedSubNotePath(for: draft),
-                        autoFocus: true,
-                        pendingSubNote: draft
-                    ))
-                },
-                onJumpToHome: {
-                    detailNavPath = []
-                    onSelectHistoryTarget(.home)
-                },
-                onOpenTagSearch: { tag in onShowSearch(tag, false) },
-                onOpenTreeSheet: nil
-            )
-
         case .search:
             WorkspaceSearchView(
                 store: store,
@@ -737,7 +694,7 @@ struct WorkspaceSplitView: View {
                 pendingFocus: $pendingSearchFocus,
                 onSelectPath: onOpenEntry,
                 onSavedViewCreated: { created in
-                    onSelectHistoryTarget(.savedView(id: created.id))
+                    onSelectHistoryTarget(.note(path: created.id))
                 }
             )
 
@@ -788,7 +745,7 @@ struct WorkspaceSplitView: View {
         case .note(let path):
             onOpenEntry(path)
         case .contactsRoot:
-            onSelectHistoryTarget(.savedView(id: SavedView.defaultContactsID))
+            onSelectHistoryTarget(.note(path: SavedView.defaultContactsPath))
         }
     }
 
@@ -1016,10 +973,10 @@ struct WorkspaceSplitView: View {
             return ("sparkles", nil, nil, nil)
         case .search:
             return ("magnifyingglass", nil, nil, nil)
-        case .savedView(let id):
-            let view = store.savedView(id: id)
-            return (view?.systemIcon ?? "line.3.horizontal.decrease.circle", nil, nil, view?.icon)
         case .note(let path):
+            if let view = store.savedView(at: path) {
+                return (view.systemIcon, view.emojiIcon, nil, view.icon)
+            }
             let rawIcon = store.index.entry(forPath: path)?.icon
             let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
             let emoji = (img == nil && rawIcon.map { !$0.isEmpty && !WorkspacePath.isSupportedImagePath($0) } == true) ? rawIcon : nil
@@ -1276,7 +1233,7 @@ struct WorkspaceSplitView: View {
                     case .note(let path):
                         controller.navigatePane(id: pane.id, to: .note(path: path))
                     case .contactsRoot:
-                        controller.navigatePane(id: pane.id, to: .savedView(id: SavedView.defaultContactsID))
+                        controller.navigatePane(id: pane.id, to: .note(path: SavedView.defaultContactsPath))
                     }
                 },
                 onOpenTagSearch: { tag in
@@ -1406,7 +1363,7 @@ struct WorkspaceSplitView: View {
                 case .note(let parentPath):
                     controller.navigatePane(id: paneID, to: .note(path: parentPath))
                 case .contactsRoot:
-                    controller.navigatePane(id: paneID, to: .savedView(id: SavedView.defaultContactsID))
+                    controller.navigatePane(id: paneID, to: .note(path: SavedView.defaultContactsPath))
                 }
             }
         }
@@ -1542,7 +1499,7 @@ struct WorkspaceSplitView: View {
             let isDocumentPane: Bool = {
                 switch pane.selection {
                 case .home, .note, .newDraft, .web: return true
-                case .savedView, .search, .agent: return false
+                case .search, .agent: return false
                 }
             }()
             NavigationStack(path: navPathBinding) {
@@ -1579,7 +1536,7 @@ struct WorkspaceSplitView: View {
                                 case .note(let path):
                                     controller.navigatePane(id: pane.id, to: .note(path: path))
                                 case .contactsRoot:
-                                    controller.navigatePane(id: pane.id, to: .savedView(id: SavedView.defaultContactsID))
+                                    controller.navigatePane(id: pane.id, to: .note(path: SavedView.defaultContactsPath))
                                 }
                             },
                             onOpenTagSearch: { tag in
@@ -1669,7 +1626,7 @@ struct WorkspaceSplitView: View {
                     case .note(let path):
                         controller.navigatePane(id: pane.id, to: .note(path: path))
                     case .contactsRoot:
-                        controller.navigatePane(id: pane.id, to: .savedView(id: SavedView.defaultContactsID))
+                        controller.navigatePane(id: pane.id, to: .note(path: SavedView.defaultContactsPath))
                     }
                 },
                 onOpenTagSearch: { tag in
@@ -1700,41 +1657,6 @@ struct WorkspaceSplitView: View {
                 }
             )
 
-        case .savedView(let id):
-            SavedViewDetailView(
-                store: store,
-                sync: sync,
-                viewID: id,
-                onOpenPage: { path in
-                    let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
-                        ? .home
-                        : .note(path: path)
-                    if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
-                    controller.focusPane(id: pane.id)
-                    controller.updatePane(id: pane.id) {
-                        $0.detailNavPath.append(.file(path: path, autoFocus: false))
-                    }
-                },
-                onOpenSubNote: { draft in
-                    controller.focusPane(id: pane.id)
-                    controller.updatePane(id: pane.id) {
-                        $0.detailNavPath.append(.file(
-                            path: store.proposedSubNotePath(for: draft),
-                            autoFocus: true,
-                            pendingSubNote: draft
-                        ))
-                    }
-                },
-                onJumpToHome: {
-                    controller.navigatePane(id: pane.id, to: .home)
-                },
-                onOpenTagSearch: { tag in
-                    controller.focusPane(id: pane.id)
-                    onShowSearch(tag, false)
-                },
-                onOpenTreeSheet: nil
-            )
-
         case .search:
             WorkspaceSearchView(
                 store: store,
@@ -1750,7 +1672,7 @@ struct WorkspaceSplitView: View {
                     controller.navigatePane(id: pane.id, to: target)
                 },
                 onSavedViewCreated: { created in
-                    controller.navigatePane(id: pane.id, to: .savedView(id: created.id))
+                    controller.navigatePane(id: pane.id, to: .note(path: created.id))
                 }
             )
 

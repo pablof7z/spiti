@@ -31,7 +31,6 @@
 		23387480221673B4343E379C /* NotePropertiesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02DA3FF0D701EC584D6D19F0 /* NotePropertiesView.swift */; };
 		23904C5A2E36AADB42911D64 /* QuickOpenModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD36C62C49F197D00C935E24 /* QuickOpenModel.swift */; };
 		253CA1A53FA4B4D6F298CCED /* WorkspaceLayoutStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10769BDDAFDFA14402FFC261 /* WorkspaceLayoutStore.swift */; };
-		25D39FFC0AA0A5FEEBA63D45 /* PersonalViewsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE547B54ACA2CB788B870306 /* PersonalViewsStore.swift */; };
 		2670E1D147D7E09FC2B0A034 /* CalendarDayInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD772AB91962DF48C9CB5F2A /* CalendarDayInspectorView.swift */; };
 		2683D2DC8BC3F32E13479AC7 /* NoteMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EE4C2EA495605EA0157E9E2 /* NoteMarkdown.swift */; };
 		27EB3FDE61DAF02FAC0AE7DB /* SegmentedChecklistSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B45E791E3FD1BF207DEFA24 /* SegmentedChecklistSection.swift */; };
@@ -307,7 +306,6 @@
 		DC482E4AC8408C29F024D438 /* SpitiUIReviewTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SpitiUIReviewTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		DD36C62C49F197D00C935E24 /* QuickOpenModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickOpenModel.swift; sourceTree = "<group>"; };
 		DD4B42B41D86B2BB45BCE1DF /* CalendarAgendaView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarAgendaView.swift; sourceTree = "<group>"; };
-		DE547B54ACA2CB788B870306 /* PersonalViewsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalViewsStore.swift; sourceTree = "<group>"; };
 		E0B9DD09527A602192D07AAF /* WorkspaceScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceScopeTests.swift; sourceTree = "<group>"; };
 		E0E54516852077BF78351FFB /* NoteSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteSummary.swift; sourceTree = "<group>"; };
 		E368138B23743DB98769546F /* WorkspaceWebLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceWebLinkTests.swift; sourceTree = "<group>"; };
@@ -405,7 +403,6 @@
 				E0E54516852077BF78351FFB /* NoteSummary.swift */,
 				8953E93F352F79B912676F21 /* OnboardingView.swift */,
 				B65EB293BC16BDA75385AE5E /* PathAppearanceSheet.swift */,
-				DE547B54ACA2CB788B870306 /* PersonalViewsStore.swift */,
 				2B59AAE707F418012E172FCF /* PhotoViews.swift */,
 				FB4724FEE78E22030243E13F /* PrivacyInfo.xcprivacy */,
 				DD36C62C49F197D00C935E24 /* QuickOpenModel.swift */,
@@ -779,7 +776,6 @@
 				2D6BEAE80C8E3CDF53A50DA2 /* NotesInvite.swift in Sources */,
 				BA3CC5E2522DC46BC0D91818 /* OnboardingView.swift in Sources */,
 				D52F586E29ECC907194A1ABD /* PathAppearanceSheet.swift in Sources */,
-				25D39FFC0AA0A5FEEBA63D45 /* PersonalViewsStore.swift in Sources */,
 				98199606CFBDFCA00D652BA8 /* PhotoViews.swift in Sources */,
 				23904C5A2E36AADB42911D64 /* QuickOpenModel.swift in Sources */,
 				5008E2C9CCCDB1F501752DEC /* QuickOpenView.swift in Sources */,

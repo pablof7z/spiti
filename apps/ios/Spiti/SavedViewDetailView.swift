@@ -1,11 +1,28 @@
 import SwiftUI
 
+enum SavedViewSource: Equatable {
+    case viewNote(path: String)
+    case attached(hostPath: String, spec: AttachedViewSpec)
+
+    var trackingID: String {
+        switch self {
+        case .viewNote(let path): return path
+        case .attached(let hostPath, let spec): return "\(hostPath)#\(spec.id)"
+        }
+    }
+
+    var viewNotePath: String? {
+        if case .viewNote(let path) = self { return path }
+        return nil
+    }
+}
+
 /// Native Saved View screen: clean edge-to-edge content with native inline-editable navigation title,
 /// single toolbar options menu (filters hidden by default until opened), and one-tap Save when dirty.
 struct SavedViewDetailView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    let viewID: String
+    let source: SavedViewSource
     let onOpenPage: (String) -> Void
     let onOpenSubNote: ((PendingSubNote) -> Void)?
     let onJumpToHome: () -> Void
@@ -27,6 +44,7 @@ struct SavedViewDetailView: View {
     @State private var lastSyncedView: SavedView?
     @State private var evalCache = EvaluationCache()
     @State private var saveErrorMessage: String?
+    @State private var showingSaveTargetDialog = false
     @State private var showingKanbanColumnsEditor = false
     @State private var kanbanAlertTitle = ""
     @State private var kanbanAlertMessage: String?
@@ -74,16 +92,45 @@ struct SavedViewDetailView: View {
         onOpenTagSearch: @escaping (String) -> Void,
         onOpenTreeSheet: (() -> Void)?
     ) {
+        self.init(
+            store: store,
+            sync: sync,
+            source: .viewNote(path: viewID),
+            onOpenPage: onOpenPage,
+            onOpenSubNote: onOpenSubNote,
+            onJumpToHome: onJumpToHome,
+            onOpenTagSearch: onOpenTagSearch,
+            onOpenTreeSheet: onOpenTreeSheet
+        )
+    }
+
+    init(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        source: SavedViewSource,
+        onOpenPage: @escaping (String) -> Void,
+        onOpenSubNote: ((PendingSubNote) -> Void)?,
+        onJumpToHome: @escaping () -> Void,
+        onOpenTagSearch: @escaping (String) -> Void,
+        onOpenTreeSheet: (() -> Void)?
+    ) {
         self.store = store
         self.sync = sync
-        self.viewID = viewID
+        self.source = source
         self.onOpenPage = onOpenPage
         self.onOpenSubNote = onOpenSubNote
         self.onJumpToHome = onJumpToHome
         self.onOpenTagSearch = onOpenTagSearch
         self.onOpenTreeSheet = onOpenTreeSheet
 
-        let initial = store.savedView(id: viewID)
+        let initial: SavedView? = {
+            switch source {
+            case .viewNote(let path):
+                return store.resolveSavedView(at: path)?.resolvedView
+            case .attached(let hostPath, let spec):
+                return store.resolveAttachedView(spec, on: hostPath).resolvedView
+            }
+        }()
         _draftTitle = State(initialValue: initial?.title ?? "")
         _draftFilter = State(initialValue: initial?.filter ?? FilterGroup())
         _draftSort = State(initialValue: initial?.sort ?? .defaultRecent)
@@ -96,6 +143,15 @@ struct SavedViewDetailView: View {
         _draftShowUnread = State(initialValue: initial?.showUnreadIndicator ?? false)
         _loadedViewID = State(initialValue: initial?.id)
         _lastSyncedView = State(initialValue: initial)
+    }
+
+    private func currentResolution() -> SavedViewResolution? {
+        switch source {
+        case .viewNote(let path):
+            return store.resolveSavedView(at: path)
+        case .attached(let hostPath, let spec):
+            return store.resolveAttachedView(spec, on: hostPath)
+        }
     }
 
     private func cachedEvaluation(for view: SavedView) -> SavedViewEvaluationResult {
@@ -122,8 +178,7 @@ struct SavedViewDetailView: View {
         return evaluated
     }
 
-    private var liveDraftView: SavedView? {
-        guard let original = store.savedView(id: viewID) else { return nil }
+    private func liveDraftView(from original: SavedView) -> SavedView {
         guard loadedViewID == original.id else { return original }
         var copy = original
         let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -158,20 +213,16 @@ struct SavedViewDetailView: View {
             || draftShowUnread != original.showUnreadIndicator
     }
 
-    private var canToggleScope: Bool {
-        !sync.isLinked || sync.canRenameGroup
-    }
-
     var body: some View {
         let _ = store.revisionTick
-        let _ = store.personalSavedViews
         let _ = store.appleCalendarMirror.configsByViewID
         let _ = store.appleCalendarMirror.syncingViewIDs
 
-        if let original = store.savedView(id: viewID), let activeView = liveDraftView {
+        if case .resolved(let original, let basePath) = currentResolution() {
+            let activeView = liveDraftView(from: original)
             let evaluation = cachedEvaluation(for: activeView)
             let retentionKey = SavedViewStickyRetention.ResetKey(
-                viewID: viewID,
+                viewID: source.trackingID,
                 filter: activeView.filter,
                 viewAs: activeView.viewAs,
                 searchQuery: inlineSearchQuery,
@@ -188,16 +239,44 @@ struct SavedViewDetailView: View {
             baseContentView(
                 original: original,
                 activeView: activeView,
+                basePath: basePath,
                 evaluation: evaluation,
                 resolved: resolved,
                 dirty: dirty
             )
             .sheet(isPresented: $showsIconEditor) {
                     NoteIconEditor(icon: original.emojiIcon) { icon in
-                        guard var current = store.savedView(id: original.id), current.emojiIcon != icon else { return }
-                        current.icon = icon
-                        try save(current)
+                        var updated = activeView
+                        guard updated.emojiIcon != icon else { return }
+                        updated.icon = icon
+                        try saveToCurrentLayer(updated)
                     }
+                }
+                .confirmationDialog(
+                    "Where should these changes be saved?",
+                    isPresented: $showingSaveTargetDialog,
+                    titleVisibility: .visible
+                ) {
+                    Button("Save to This View") {
+                        do {
+                            try saveToCurrentLayer(activeView)
+                            lastSyncedView = activeView
+                        } catch {
+                            saveErrorMessage = error.localizedDescription
+                        }
+                    }
+                    if let basePath {
+                        let baseTitle = store.savedView(at: basePath)?.title ?? WorkspacePath.displayName(for: basePath)
+                        Button("Update Base View (“\(baseTitle)”)") {
+                            do {
+                                try saveToBaseView(activeView, basePath: basePath)
+                                lastSyncedView = activeView
+                            } catch {
+                                saveErrorMessage = error.localizedDescription
+                            }
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
                 }
                 .modifier(SavedViewKanbanPresentationModifier(
                     showingColumnsEditor: $showingKanbanColumnsEditor,
@@ -225,8 +304,8 @@ struct SavedViewDetailView: View {
                     let seedEval = cachedEvaluation(for: seedView)
                     stickyRetention.sync(with: seedEval, key: seedKey, index: store.index)
                 }
-                .onChange(of: viewID) { _, _ in
-                    if let next = store.savedView(id: viewID) {
+                .onChange(of: source) { _, _ in
+                    if case .resolved(let next, _) = currentResolution() {
                         loadDraft(from: next)
                         let nextKey = SavedViewStickyRetention.ResetKey(
                             viewID: next.id,
@@ -245,20 +324,18 @@ struct SavedViewDetailView: View {
                     }
                 }
                 .onChange(of: retentionKey) { _, nextKey in
-                    guard let current = liveDraftView else { return }
-                    let nextEval = cachedEvaluation(for: current)
+                    let nextEval = cachedEvaluation(for: activeView)
                     stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
                 }
                 .onChange(of: store.revisionTick) { _, _ in
-                    guard let current = liveDraftView else { return }
                     let currentKey = SavedViewStickyRetention.ResetKey(
-                        viewID: viewID,
-                        filter: current.filter,
-                        viewAs: current.viewAs,
+                        viewID: source.trackingID,
+                        filter: activeView.filter,
+                        viewAs: activeView.viewAs,
                         searchQuery: inlineSearchQuery,
-                        kanbanConfig: current.viewAs == .kanban ? current.effectiveKanbanConfig : nil
+                        kanbanConfig: activeView.viewAs == .kanban ? activeView.effectiveKanbanConfig : nil
                     )
-                    let nextEval = cachedEvaluation(for: current)
+                    let nextEval = cachedEvaluation(for: activeView)
                     stickyRetention.sync(with: nextEval, key: currentKey, index: store.index)
                 }
                 .onDisappear {
@@ -319,6 +396,16 @@ struct SavedViewDetailView: View {
                 } message: {
                     Text(appleCalendarErrorMessage ?? "")
                 }
+        } else if case .unresolvedBase(let missingPath) = currentResolution() {
+            brokenBaseView(
+                title: "Base View Not Found",
+                message: "This view extends “\(missingPath)”, which no longer exists."
+            )
+        } else if case .chainedExtensionNotAllowed(let basePath) = currentResolution() {
+            brokenBaseView(
+                title: "Nested View Extension",
+                message: "“\(basePath)” already extends another view. Only one level of extension is supported."
+            )
         } else {
             ContentUnavailableView {
                 Label("View Removed", systemImage: "line.3.horizontal.decrease.circle")
@@ -333,9 +420,38 @@ struct SavedViewDetailView: View {
     }
 
     @ViewBuilder
+    private func brokenBaseView(title: String, message: String) -> some View {
+        let candidates = store.allSavedViews.filter {
+            $0.extendsPath == nil && $0.id.lowercased() != source.viewNotePath?.lowercased()
+        }
+        ContentUnavailableView {
+            Label(title, systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            if !candidates.isEmpty {
+                Menu("Choose Base View…") {
+                    ForEach(candidates) { candidate in
+                        Button(candidate.title) {
+                            try? replaceExtendsBase(with: candidate.id)
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            Button("Detach from Base View") {
+                try? replaceExtendsBase(with: nil)
+            }
+            .buttonStyle(.bordered)
+        }
+        .navigationTitle("View")
+    }
+
+    @ViewBuilder
     private func baseContentView(
         original: SavedView,
         activeView: SavedView,
+        basePath: String?,
         evaluation: SavedViewEvaluationResult,
         resolved: SavedViewStickyRetention.Resolved,
         dirty: Bool
@@ -424,12 +540,15 @@ struct SavedViewDetailView: View {
             if dirty {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        guard let updated = liveDraftView else { return }
-                        do {
-                            try save(updated)
-                            lastSyncedView = updated
-                        } catch {
-                            saveErrorMessage = error.localizedDescription
+                        if basePath != nil {
+                            showingSaveTargetDialog = true
+                        } else {
+                            do {
+                                try saveToCurrentLayer(activeView)
+                                lastSyncedView = activeView
+                            } catch {
+                                saveErrorMessage = error.localizedDescription
+                            }
                         }
                     } label: {
                         if activeView.viewAs == .calendar && horizontalSizeClass == .compact {
@@ -493,19 +612,14 @@ struct SavedViewDetailView: View {
             showUnreadIndicator: $draftShowUnread,
             showFilterPillsToggle: !draftFilter.isEmpty,
             isShowingFilterPills: $isShowingFilterPills,
-            viewScope: original.scope,
-            canToggleViewScope: canToggleScope,
-            onToggleViewScope: {
-                do {
-                    let converted = try Self.convertScope(
-                        of: activeView,
-                        to: original.scope.toggled,
-                        store: store,
-                        sync: sync
-                    )
-                    lastSyncedView = converted
-                } catch {
-                    saveErrorMessage = error.localizedDescription
+            isPinned: source.viewNotePath.map { store.isPinned(path: $0) },
+            onTogglePinned: source.viewNotePath.map { path in
+                {
+                    do {
+                        try sync.setPinned(!store.isPinned(path: path), path: path)
+                    } catch {
+                        saveErrorMessage = error.localizedDescription
+                    }
                 }
             },
             onRenameCalendar: activeView.viewAs == .calendar ? {
@@ -555,6 +669,14 @@ struct SavedViewDetailView: View {
             onMoveKanbanCard: { path, targetColumn in
                 handleKanbanMove(path: path, to: targetColumn, in: activeView)
             },
+            onCreateKanbanCard: { column in
+                do {
+                    let createdPath = try store.createKanbanCard(in: activeView, column: column)
+                    onOpenPage(createdPath)
+                } catch {
+                    saveErrorMessage = error.localizedDescription
+                }
+            },
             onEditKanbanColumns: { showingKanbanColumnsEditor = true },
             onEnableKanbanMaybeColumn: { draftKanbanConfig.showMaybeColumn = true },
             onEditKanbanFilters: {
@@ -602,45 +724,77 @@ struct SavedViewDetailView: View {
         draftShowUnread = view.showUnreadIndicator
     }
 
-    private func save(_ view: SavedView) throws {
-        if view.scope == .household {
-            try sync.upsertHouseholdSavedView(view)
-            store.reconcileAppleCalendarMirrorsIfNeeded()
-        } else {
-            store.upsertPersonalSavedView(view)
+    private func saveToCurrentLayer(_ view: SavedView) throws {
+        switch source {
+        case .viewNote(let path):
+            try sync.saveViewNote(view, at: path)
+        case .attached(let hostPath, let spec):
+            switch spec {
+            case .viewNote(let targetPath):
+                try sync.saveViewNote(view, at: targetPath)
+            case .overlay(let existing):
+                var updatedOverlay = existing
+                updatedOverlay.name = view.title
+                updatedOverlay.icon = view.icon
+                updatedOverlay.filter = view.filter
+                updatedOverlay.sort = view.sort
+                updatedOverlay.viewAs = view.viewAs
+                updatedOverlay.notesLayout = view.notesLayout
+                updatedOverlay.todoLayout = view.todoLayout
+                updatedOverlay.calendarLayout = view.calendarLayout
+                if view.viewAs == .kanban {
+                    updatedOverlay.kanbanConfig = view.kanbanConfig
+                }
+                updatedOverlay.showMatchingCount = view.showMatchingCount
+                updatedOverlay.showUnreadIndicator = view.showUnreadIndicator
+                var specs = store.attachedViews(for: hostPath)
+                if let idx = specs.firstIndex(where: { $0.id == spec.id }) {
+                    specs[idx] = .overlay(updatedOverlay)
+                }
+                let updatedText = try NoteDocument(store.text(for: hostPath)).settingAttachedViews(specs)
+                store.edit(hostPath, text: updatedText)
+            }
         }
     }
 
-    @MainActor
-    static func convertScope(
-        of view: SavedView,
-        to targetScope: SavedViewScope,
-        store: WorkspaceStore,
-        sync: WorkspaceSyncCoordinator
-    ) throws -> SavedView {
-        guard view.scope != targetScope else { return view }
-        var converted = view
-        converted.scope = targetScope
-        switch targetScope {
-        case .household:
-            try sync.upsertHouseholdSavedView(converted)
-            store.deletePersonalSavedView(id: converted.id)
-            store.reconcileAppleCalendarMirrorsIfNeeded()
-        case .personal:
-            let hadPersonalBefore = store.personalSavedViews.first(where: { $0.id == converted.id })
-            try store.upsertPersonalSavedViewThrowing(converted)
-            do {
-                try sync.deleteHouseholdSavedView(id: converted.id)
-            } catch {
-                if let previous = hadPersonalBefore {
-                    store.upsertPersonalSavedView(previous)
-                } else {
-                    store.deletePersonalSavedView(id: converted.id)
-                }
-                throw error
-            }
+    private func saveToBaseView(_ edited: SavedView, basePath: String) throws {
+        guard var base = store.savedView(at: basePath) else { return }
+        base.sort = edited.sort
+        base.viewAs = edited.viewAs
+        base.notesLayout = edited.notesLayout
+        base.todoLayout = edited.todoLayout
+        base.calendarLayout = edited.calendarLayout
+        if edited.viewAs == .kanban {
+            base.kanbanConfig = edited.kanbanConfig
         }
-        return converted
+        base.showMatchingCount = edited.showMatchingCount
+        base.showUnreadIndicator = edited.showUnreadIndicator
+        try sync.saveViewNote(base, at: basePath)
+    }
+
+    private func replaceExtendsBase(with newBasePath: String?) throws {
+        switch source {
+        case .viewNote(let path):
+            guard var view = store.savedView(at: path) else { return }
+            view.extendsPath = newBasePath
+            try sync.saveViewNote(view, at: path)
+        case .attached(let hostPath, let spec):
+            var specs = store.attachedViews(for: hostPath)
+            guard let idx = specs.firstIndex(where: { $0.id == spec.id }) else { return }
+            switch spec {
+            case .viewNote:
+                if let newBasePath {
+                    specs[idx] = .viewNote(path: newBasePath)
+                } else {
+                    specs.remove(at: idx)
+                }
+            case .overlay(var overlay):
+                overlay.extendsPath = newBasePath
+                specs[idx] = .overlay(overlay)
+            }
+            let updatedText = try NoteDocument(store.text(for: hostPath)).settingAttachedViews(specs)
+            store.edit(hostPath, text: updatedText)
+        }
     }
 
     private func handleKanbanMove(path: String, to targetColumn: KanbanColumn, in view: SavedView) {
@@ -710,6 +864,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
     var onJumpToHome: () -> Void = {}
     var onOpenTagSearch: (String) -> Void = { _ in }
     var onMoveKanbanCard: ((String, KanbanColumn) -> Void)? = nil
+    var onCreateKanbanCard: ((KanbanColumn) -> Void)? = nil
     var onEditKanbanColumns: (() -> Void)? = nil
     var onEnableKanbanMaybeColumn: (() -> Void)? = nil
     var onEditKanbanFilters: (() -> Void)? = nil
@@ -808,6 +963,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
                         _ = store.applyKanbanMove(path: path, to: target, in: activeView)
                     }
                 },
+                onCreateCard: onCreateKanbanCard,
                 onEditColumns: onEditKanbanColumns,
                 onEnableMaybeColumn: onEnableKanbanMaybeColumn,
                 onEditFilters: onEditKanbanFilters,

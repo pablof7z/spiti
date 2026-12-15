@@ -18,7 +18,6 @@ enum SplitDirection: Equatable, Hashable, Sendable {
 enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
     case home
     case agent
-    case savedView(id: String)
     case search
     case note(path: String)
     case web(url: String, title: String?)
@@ -46,8 +45,6 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
             self = .home
         case .agent:
             self = .agent
-        case .savedView(let id):
-            self = .savedView(id: id)
         case .search:
             self = .search
         case .note(let path):
@@ -68,8 +65,6 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
             return .home
         case .agent:
             return .agent
-        case .savedView(let id):
-            return .savedView(id: id)
         case .search:
             return .search
         case .note(let path):
@@ -98,8 +93,7 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
         case .agent:
             self = .agent
         case .savedView:
-            let id = try container.decode(String.self, forKey: .id)
-            self = .savedView(id: id)
+            self = .home
         case .search:
             self = .search
         case .note:
@@ -124,9 +118,6 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
             try container.encode(Kind.home, forKey: .kind)
         case .agent:
             try container.encode(Kind.agent, forKey: .kind)
-        case .savedView(let id):
-            try container.encode(Kind.savedView, forKey: .kind)
-            try container.encode(id, forKey: .id)
         case .search:
             try container.encode(Kind.search, forKey: .kind)
         case .note(let path):
@@ -249,8 +240,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return "Search"
         case .newDraft:
             return "New Note"
-        case .savedView(let id):
-            return store.savedView(id: id)?.title ?? "View"
         case .note(let path):
             return store.index.entry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
         case .web(let urlString):

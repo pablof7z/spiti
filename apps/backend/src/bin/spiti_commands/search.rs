@@ -22,13 +22,21 @@ Use all and any to combine rules."#;
 
 pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Result<()> {
     let mut view = None;
+    let mut view_path = None;
     let mut text = None;
     let mut member_id = None;
     let mut time_zone = None;
     let mut options = args.chunks_exact(2);
     for pair in &mut options {
         match pair[0].as_str() {
-            "--view" if view.is_none() => view = Some(read_view(&pair[1])?),
+            "--view" if view.is_none() && view_path.is_none() => {
+                let raw = pair[1].as_str();
+                if raw != "-" && !Path::new(raw).is_file() && raw.ends_with(".md") {
+                    view_path = Some(raw.to_string());
+                } else {
+                    view = Some(read_view(raw)?);
+                }
+            }
             "--text" if text.is_none() => text = Some(&pair[1]),
             "--as-member" if member_id.is_none() => {
                 member_id =
@@ -43,7 +51,7 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Re
         "each search flag requires a value"
     );
     ensure!(
-        view.is_some() || text.is_some_and(|text| !text.trim().is_empty()),
+        view.is_some() || view_path.is_some() || text.is_some_and(|text| !text.trim().is_empty()),
         "supply --view FILE or --text TEXT"
     );
 
@@ -63,6 +71,7 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Re
         "peer response used an unexpected search group"
     );
     snapshot["view"] = view.unwrap_or(Value::Null);
+    snapshot["viewPath"] = serde_json::to_value(view_path)?;
     snapshot["extraText"] = serde_json::to_value(text)?;
     snapshot["timeZone"] = serde_json::to_value(time_zone)?;
     if let Some(member_id) = member_id {

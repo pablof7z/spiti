@@ -21,7 +21,6 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
     @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:]
     @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument()
-    @Published private(set) var personalSavedViews: [SavedView] = []
     @Published private(set) var recentSearches: [RecentSearchEntry] = []
     @Published private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
@@ -37,7 +36,6 @@ final class WorkspaceStore: ObservableObject {
     let appleCalendarMirror: AppleCalendarMirrorCoordinator
     @Published private(set) var folderUnavailable = false
     private let seenStore: SeenChangeStore
-    private let personalViewsStore: PersonalViewsStore
     private let recentSearchesStore: RecentSearchesStore
     private var appleCalendarMirrorCancellable: AnyCancellable?
     private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
@@ -118,9 +116,6 @@ final class WorkspaceStore: ObservableObject {
         self.localSettingsStore = resolvedSettingsStore
         self.localSettings = AgentPreferences.migrateLegacyUserDefaultsIfNeeded(into: resolvedSettingsStore)
         self.seenStore = SeenChangeStore(rootDirectory: directory)
-        let resolvedPersonalViews = PersonalViewsStore(rootDirectory: directory)
-        self.personalViewsStore = resolvedPersonalViews
-        self.personalSavedViews = resolvedPersonalViews.views
         let resolvedRecentSearches = RecentSearchesStore(rootDirectory: directory)
         self.recentSearchesStore = resolvedRecentSearches
         self.recentSearches = resolvedRecentSearches.entries
@@ -1629,22 +1624,158 @@ final class WorkspaceStore: ObservableObject {
         edit(WorkspacePath.rootReadme, text: Self.starterHomeMarkdown(groupName: groupName))
     }
 
-    // MARK: - Saved Views (Household + Personal)
+    // MARK: - File-Backed Views & Personal Pinning
 
-    var householdSavedViews: [SavedView] {
-        LayeredSettingsResolver.resolvedHouseholdSavedViews(in: sharedPathSettings)
+    var currentPinPersonKey: String {
+        roster?.currentMember?.id.uuidString ?? "local"
+    }
+
+    func isViewNote(_ path: String) -> Bool {
+        index.isView(path: path)
     }
 
     var allSavedViews: [SavedView] {
-        householdSavedViews + personalSavedViews
+        index.entries
+            .filter(\.isView)
+            .compactMap { SavedViewDocument.parse(path: $0.path, markdown: text(for: $0.path)) }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    var allPinnedViews: [SavedView] {
-        householdSavedViews.filter(\.isPinned) + personalSavedViews.filter(\.isPinned)
+    func savedView(at path: String) -> SavedView? {
+        let normalized = notePath(path) ?? SavedViewDocument.normalizedViewPath(path)
+        guard exists(normalized) else { return nil }
+        return SavedViewDocument.parse(path: normalized, markdown: text(for: normalized))
     }
 
-    func savedView(id: String) -> SavedView? {
-        allSavedViews.first { $0.id == id }
+    func resolveSavedView(at path: String) -> SavedViewResolution? {
+        guard let raw = savedView(at: path) else { return nil }
+        return SavedViewDocument.resolve(raw) { [weak self] basePath in
+            self?.savedView(at: basePath)
+        }
+    }
+
+    func attachedViews(for hostPath: String) -> [AttachedViewSpec] {
+        guard let canonical = notePath(hostPath), exists(canonical) else { return [] }
+        return NoteDocument(text(for: canonical)).attachedViews
+    }
+
+    func resolveAttachedView(_ spec: AttachedViewSpec, on hostPath: String) -> SavedViewResolution {
+        SavedViewDocument.resolve(attached: spec, hostPath: hostPath) { [weak self] basePath in
+            self?.savedView(at: basePath)
+        }
+    }
+
+    var pinnedPaths: [String] {
+        let rawPaths: [String]
+        if let stored = LayeredSettingsResolver.pinnedPaths(for: currentPinPersonKey, in: sharedPathSettings) {
+            rawPaths = stored
+        } else {
+            rawPaths = SavedView.defaultViewPaths
+        }
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in rawPaths {
+            guard let canonical = notePath(raw), exists(canonical) else { continue }
+            let lower = canonical.lowercased()
+            if seen.insert(lower).inserted {
+                result.append(canonical)
+            }
+        }
+        return result
+    }
+
+    var pinnedEntries: [WorkspaceEntrySummary] {
+        pinnedPaths.compactMap { index.entry(forPath: $0) }
+    }
+
+    func isPinned(path: String) -> Bool {
+        let lower = path.lowercased()
+        return pinnedPaths.contains { $0.lowercased() == lower }
+    }
+
+    func setPinned(_ pinned: Bool, path rawPath: String) throws {
+        guard let canonical = notePath(rawPath) ?? (exists(rawPath) ? rawPath : nil) else { return }
+        var current = pinnedPaths
+        let lower = canonical.lowercased()
+        current.removeAll { $0.lowercased() == lower }
+        if pinned {
+            current.append(canonical)
+        }
+        let update = LayeredSettingsResolver.updatedRootNodeForPinnedPaths(
+            current,
+            personKey: currentPinPersonKey,
+            shared: sharedPathSettings
+        )
+        try notes.setPathSettings(
+            path: update.directoryPath,
+            settingsJson: update.node.jsonString()
+        )
+        try reload()
+    }
+
+    func saveViewNote(_ view: SavedView, at rawPath: String) throws {
+        let path = notePath(rawPath) ?? SavedViewDocument.normalizedViewPath(rawPath)
+        let existing = exists(path) ? text(for: path) : nil
+        var copy = view
+        copy.id = path
+        let serialized = SavedViewDocument.serialize(copy, existingMarkdown: existing)
+        try beforeSave?(serialized)
+        try notes.saveNote(path: path, markdown: serialized)
+        let savedText = resolvedSavedText(for: path, fallback: serialized)
+        didWrite([path: savedText])
+        reconcileAppleCalendarMirrorsIfNeeded()
+    }
+
+    @discardableResult
+    func createViewNote(
+        _ view: SavedView,
+        folder: String = "views",
+        pinForMe: Bool = false
+    ) throws -> String {
+        let baseSlug = WorkspacePath.slugify(view.title.isEmpty ? "view" : view.title)
+        let cleanFolder = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let prefix = cleanFolder.isEmpty ? "" : "/\(cleanFolder)"
+        var candidate = "\(prefix)/\(baseSlug).md"
+        var suffix = 2
+        while exists(candidate) {
+            candidate = "\(prefix)/\(baseSlug)-\(suffix).md"
+            suffix += 1
+        }
+        try saveViewNote(view, at: candidate)
+        if pinForMe {
+            try? setPinned(true, path: candidate)
+        }
+        return candidate
+    }
+
+    func deleteViewNote(at rawPath: String) throws {
+        guard let path = notePath(rawPath) else { return }
+        if isPinned(path: path) {
+            try? setPinned(false, path: path)
+        }
+        try notes.applyWorkspaceChanges(writes: [], deletes: [path])
+        try reload()
+        reconcileAppleCalendarMirrorsIfNeeded()
+    }
+
+    func seedDefaultViewNotesIfNeeded() {
+        let root = LayeredSettingsResolver.rootSharedNode(in: sharedPathSettings).node
+        guard !root.defaultViewsSeeded else { return }
+        let hasAnyView = index.entries.contains(where: \.isView)
+        if !hasAnyView {
+            for view in SavedView.defaultHouseholdViews {
+                if !exists(view.id) {
+                    let markdown = SavedViewDocument.serialize(view)
+                    try? notes.saveNote(path: view.id, markdown: markdown)
+                }
+            }
+        }
+        let update = LayeredSettingsResolver.updatedRootNodeMarkingDefaultViewsSeeded(shared: sharedPathSettings)
+        try? notes.setPathSettings(
+            path: update.directoryPath,
+            settingsJson: update.node.jsonString()
+        )
+        try? reload()
     }
 
     var currentMemberMatchNames: Set<String> {
@@ -1687,6 +1818,53 @@ final class WorkspaceStore: ObservableObject {
         case missingCurrentUser
         case invalidColumn
         case failed(String)
+    }
+
+    func createKanbanCard(
+        in view: SavedView,
+        column: KanbanColumn,
+        title: String = "Untitled Card"
+    ) throws -> String {
+        let defaults = SavedViewCreationDefaults.compute(
+            from: view,
+            column: column,
+            currentMemberReference: currentMemberReference
+        )
+        let baseSlug = WorkspacePath.slugify(title.isEmpty ? "card" : title)
+        let cleanFolder = defaults.folderPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let prefix = cleanFolder.isEmpty ? "" : "/\(cleanFolder)"
+        var candidate = "\(prefix)/\(baseSlug).md"
+        var suffix = 2
+        while exists(candidate) {
+            candidate = "\(prefix)/\(baseSlug)-\(suffix).md"
+            suffix += 1
+        }
+
+        let createdTimestamp = ISO8601DateFormatter().string(from: Date())
+        var working = "---\ncreated_at: \(createdTimestamp)\n---\n\n# \(title)\n"
+        var doc = NoteDocument(working)
+        if let typeVal = defaults.type, !typeVal.isEmpty {
+            working = (try? doc.settingType(typeVal)) ?? working
+            doc = NoteDocument(working)
+        }
+        if let assignedTo = defaults.assignedTo, !assignedTo.isEmpty {
+            working = (try? doc.settingPerson(.assignedTo, reference: assignedTo)) ?? working
+            doc = NoteDocument(working)
+        }
+        for (key, value) in defaults.properties {
+            working = (try? doc.settingProperty(key: key, value: value)) ?? working
+            doc = NoteDocument(working)
+        }
+        if !defaults.tags.isEmpty {
+            let tagLine = defaults.tags.map { "#\($0)" }.joined(separator: " ")
+            working = doc.replacingBody(with: "# \(title)\n\n\(tagLine)\n")
+        }
+
+        try beforeSave?(working)
+        try notes.saveNote(path: candidate, markdown: working)
+        let savedText = resolvedSavedText(for: candidate, fallback: working)
+        didWrite([candidate: savedText])
+        return candidate
     }
 
     @discardableResult
@@ -1823,11 +2001,14 @@ final class WorkspaceStore: ObservableObject {
         return nil
     }
 
-    var savedViewSidebarSummaries: [SavedViewSidebarSummary] {
-        let pinned = allPinnedViews
+    var pinnedViewSummariesByPath: [String: SavedViewSidebarSummary] {
+        let pinnedViews: [SavedView] = pinnedPaths.compactMap { path in
+            guard isViewNote(path), let res = resolveSavedView(at: path) else { return nil }
+            return res.resolvedView
+        }
         let key = SavedViewSidebarSummariesCacheKey(
             revisionTick: revisionTick,
-            pinnedViews: pinned,
+            pinnedViews: pinnedViews,
             currentMemberID: roster?.currentMember?.id,
             rosterSignature: WorkspaceMentions.RosterSignature(roster: roster),
             currentMemberNames: currentMemberMatchNames,
@@ -1835,7 +2016,7 @@ final class WorkspaceStore: ObservableObject {
             todayStart: Calendar.current.startOfDay(for: Date())
         )
         if cachedSavedViewSidebarSummariesKey == key {
-            return cachedSavedViewSidebarSummaries
+            return Dictionary(uniqueKeysWithValues: cachedSavedViewSidebarSummaries.map { ($0.view.id.lowercased(), $0) })
         }
         let context = SavedViewEvaluator.Context(
             index: index,
@@ -1845,39 +2026,10 @@ final class WorkspaceStore: ObservableObject {
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: key.unseenPaths
         )
-        let summaries = pinned.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }
+        let summaries = pinnedViews.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }
         cachedSavedViewSidebarSummariesKey = key
         cachedSavedViewSidebarSummaries = summaries
-        return summaries
-    }
-
-    func saveHouseholdViews(_ views: [SavedView]) throws {
-        let update = LayeredSettingsResolver.updatedRootNodeForSavedViews(views, shared: sharedPathSettings)
-        try notes.setPathSettings(
-            path: update.directoryPath,
-            settingsJson: update.node.jsonString()
-        )
-        try reload()
-    }
-
-    func upsertPersonalSavedView(_ view: SavedView) {
-        personalSavedViews = personalViewsStore.upsert(view)
-        reconcileAppleCalendarMirrorsIfNeeded()
-    }
-
-    func upsertPersonalSavedViewThrowing(_ view: SavedView) throws {
-        personalSavedViews = try personalViewsStore.upsertThrowing(view)
-        reconcileAppleCalendarMirrorsIfNeeded()
-    }
-
-    func deletePersonalSavedView(id: String) {
-        personalSavedViews = personalViewsStore.delete(id: id)
-        reconcileAppleCalendarMirrorsIfNeeded()
-    }
-
-    func savePersonalSavedViews(_ views: [SavedView]) {
-        personalSavedViews = personalViewsStore.setViews(views)
-        reconcileAppleCalendarMirrorsIfNeeded()
+        return Dictionary(uniqueKeysWithValues: summaries.map { ($0.view.id.lowercased(), $0) })
     }
 
     private var pendingCalendarMirrorReconcileTask: Task<Void, Never>?

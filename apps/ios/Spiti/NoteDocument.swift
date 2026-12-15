@@ -245,7 +245,7 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "lock", "locked_by", "locked by"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "lock", "locked_by", "locked by", "views"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -349,6 +349,23 @@ struct NoteDocument {
             }
             guard let row = Self.parseRow(line) else { break }
             if let id = row.id, !keys.insert(id).inserted { break }
+            if row.id == "views" && row.value == nil {
+                var blockSource = line.source
+                var lookahead = bytes
+                while let next = Line.take(from: &lookahead) {
+                    if next.text == "---" { break }
+                    let isIndented = next.text.first == " " || next.text.first == "\t"
+                    let isBlank = next.text.trimmingCharacters(in: Self.horizontalWhitespace).isEmpty
+                    if isIndented || isBlank {
+                        blockSource += next.source
+                        bytes = lookahead
+                    } else {
+                        break
+                    }
+                }
+                rows.append(Row(line: Line(text: blockSource, ending: ""), key: row.key, value: nil))
+                continue
+            }
             rows.append(row)
         }
 
@@ -429,7 +446,7 @@ struct NoteDocument {
         rows.contains { row in
             guard row.key != nil && row.value == nil else { return false }
             switch row.id {
-            case "due", "pinned", "lock":
+            case "due", "pinned", "lock", "views":
                 return false
             case "locked_by", "locked by":
                 return lockedBy == nil
@@ -449,6 +466,12 @@ struct NoteDocument {
     var icon: String? {
         guard let value = propertyValue(forKey: "icon"), Self.isEmoji(value) else { return nil }
         return value
+    }
+
+    var rawIconProperty: String? {
+        guard let value = propertyValue(forKey: "icon") else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     var isPinned: Bool {
@@ -523,6 +546,10 @@ struct NoteDocument {
         noteType?.lowercased() == "contact"
     }
 
+    var isView: Bool {
+        noteType?.lowercased() == "view"
+    }
+
     func settingType(_ type: String?) throws -> String {
         let trimmed = type?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawValue = (trimmed?.isEmpty == false) ? trimmed : nil
@@ -543,6 +570,174 @@ struct NoteDocument {
         if let icon, !Self.isEmoji(icon) { throw EditError.invalidIcon }
         let previous = rows.first { $0.id == "icon" }?.key
         return try changingProperty(key: previous ?? "icon", value: icon, replacingKey: previous)
+    }
+
+    func settingRawIconProperty(_ icon: String?) throws -> String {
+        let trimmed = icon?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = (trimmed?.isEmpty == false) ? trimmed : nil
+        let previous = rows.first { $0.id == "icon" }?.key
+        return try changingProperty(key: previous ?? "icon", value: value, replacingKey: previous)
+    }
+
+    var attachedViews: [AttachedViewSpec] {
+        guard let row = rows.first(where: { $0.id == "views" }) else { return [] }
+        let yaml = row.line.source
+        guard let loaded = try? Yams.load(yaml: yaml) as? [String: Any],
+              let rawList = loaded["views"] as? [Any] else {
+            return []
+        }
+        return rawList.enumerated().compactMap { index, item in
+            Self.parseAttachedViewEntry(item, index: index)
+        }
+    }
+
+    func settingAttachedViews(_ views: [AttachedViewSpec]) throws -> String {
+        var frontmatter: Frontmatter
+        switch header {
+        case .opaque: throw EditError.unavailable
+        case .editable(let existing): frontmatter = existing
+        case .absent:
+            guard !views.isEmpty else { return body }
+            let fence = Line(text: "---", ending: "\n")
+            frontmatter = Frontmatter(opening: fence, rows: [], closing: fence, trailingBlankLines: "\n")
+        }
+
+        let existingIndex = frontmatter.rows.firstIndex { $0.id == "views" }
+        guard !views.isEmpty else {
+            if let existingIndex {
+                frontmatter.rows.remove(at: existingIndex)
+                return frontmatter.rows.isEmpty ? body : frontmatter.document(with: body)
+            }
+            return frontmatter.document(with: body)
+        }
+
+        let yamlArray = views.map { Self.encodeAttachedViewEntry($0) }
+        let dumped = try Yams.dump(object: ["views": yamlArray], allowUnicode: true)
+        let normalizedDump = dumped.hasSuffix("\n") ? dumped : dumped + "\n"
+        let newRow = Row(line: Line(text: normalizedDump, ending: ""), key: "views", value: nil)
+        if let existingIndex {
+            frontmatter.rows[existingIndex] = newRow
+        } else {
+            frontmatter.rows.append(newRow)
+        }
+        return frontmatter.document(with: body)
+    }
+
+    private static func parseAttachedViewEntry(_ raw: Any, index: Int) -> AttachedViewSpec? {
+        if let path = raw as? String {
+            let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return .viewNote(path: SavedViewDocument.normalizedViewPath(trimmed))
+        }
+        guard let dict = raw as? [String: Any] else { return nil }
+        let name = (dict["name"] as? String ?? dict["title"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let extendsRaw = (dict["extends"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extendsPath = (extendsRaw?.isEmpty == false) ? SavedViewDocument.normalizedViewPath(extendsRaw!) : nil
+        let id = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? (name.isEmpty ? "view-\(index)" : name.lowercased().replacingOccurrences(of: " ", with: "-"))
+
+        var filter = FilterGroup()
+        if let whereObj = dict["where"] ?? dict["filters"] {
+            if JSONSerialization.isValidJSONObject(whereObj),
+               let data = try? JSONSerialization.data(withJSONObject: whereObj),
+               let node = try? JSONDecoder().decode(FilterNode.self, from: data) {
+                switch node {
+                case .group(let group): filter = group
+                case .rule(let rule): filter = FilterGroup(id: "where", children: [.rule(rule)])
+                }
+            } else if let shorthand = whereObj as? [String: Any] {
+                var rules: [FilterNode] = []
+                for (key, value) in shorthand.sorted(by: { $0.key < $1.key }) {
+                    let strVal = String(describing: value).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !strVal.isEmpty else { continue }
+                    let lowerKey = key.lowercased()
+                    if lowerKey == "path" {
+                        rules.append(.rule(FilterRule(id: "shorthand-path", field: .path, op: .startsWith, value: .string(strVal))))
+                    } else if lowerKey == "type" {
+                        rules.append(.rule(FilterRule(id: "shorthand-type", field: .type, op: .equals, value: .string(strVal))))
+                    } else if lowerKey == "tags" || lowerKey == "tag" {
+                        rules.append(.rule(FilterRule(id: "shorthand-tags", field: .tags, op: .inList, value: .stringList([strVal]))))
+                    } else {
+                        rules.append(.rule(FilterRule(id: "shorthand-\(lowerKey)", field: .property(key), op: .equals, value: .string(strVal))))
+                    }
+                }
+                filter = FilterGroup(id: "where", match: .all, children: rules)
+            }
+        }
+
+        let viewAs = (dict["viewAs"] as? String).flatMap(SavedViewPresentation.init(rawValue:))
+        let notesLayout = (dict["notesLayout"] as? String).flatMap(NotesViewLayout.init(rawValue:))
+        let todoLayout = (dict["todoLayout"] as? String).flatMap(TodoViewLayout.init(rawValue:))
+        let calendarLayout = (dict["calendarLayout"] as? String).flatMap(CalendarViewLayout.init(rawValue:))
+        let icon = (dict["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showMatchingCount = dict["showMatchingCount"] as? Bool
+        let showUnreadIndicator = dict["showUnreadIndicator"] as? Bool
+
+        var sort: SavedViewSort?
+        if let sortObj = dict["sort"],
+           JSONSerialization.isValidJSONObject(sortObj),
+           let data = try? JSONSerialization.data(withJSONObject: sortObj) {
+            sort = try? JSONDecoder().decode(SavedViewSort.self, from: data)
+        }
+        var kanbanConfig: KanbanBoardConfig?
+        if let kanbanObj = dict["kanbanConfig"],
+           JSONSerialization.isValidJSONObject(kanbanObj),
+           let data = try? JSONSerialization.data(withJSONObject: kanbanObj) {
+            kanbanConfig = try? JSONDecoder().decode(KanbanBoardConfig.self, from: data)
+        }
+
+        return .overlay(SavedViewOverlay(
+            id: id,
+            name: name,
+            icon: (icon?.isEmpty == false) ? icon : nil,
+            extendsPath: extendsPath,
+            filter: filter,
+            sort: sort,
+            viewAs: viewAs,
+            notesLayout: notesLayout,
+            todoLayout: todoLayout,
+            calendarLayout: calendarLayout,
+            kanbanConfig: kanbanConfig,
+            showMatchingCount: showMatchingCount,
+            showUnreadIndicator: showUnreadIndicator
+        ))
+    }
+
+    private static func encodeAttachedViewEntry(_ spec: AttachedViewSpec) -> Any {
+        switch spec {
+        case .viewNote(let path):
+            return path
+        case .overlay(let overlay):
+            var dict: [String: Any] = [
+                "id": overlay.id,
+                "name": overlay.name
+            ]
+            if let icon = overlay.icon, !icon.isEmpty { dict["icon"] = icon }
+            if let extendsPath = overlay.extendsPath, !extendsPath.isEmpty { dict["extends"] = extendsPath }
+            if !overlay.filter.children.isEmpty,
+               let data = try? JSONEncoder().encode(overlay.filter),
+               let json = try? JSONSerialization.jsonObject(with: data) {
+                dict["where"] = json
+            }
+            if let viewAs = overlay.viewAs { dict["viewAs"] = viewAs.rawValue }
+            if let notesLayout = overlay.notesLayout { dict["notesLayout"] = notesLayout.rawValue }
+            if let todoLayout = overlay.todoLayout { dict["todoLayout"] = todoLayout.rawValue }
+            if let calendarLayout = overlay.calendarLayout { dict["calendarLayout"] = calendarLayout.rawValue }
+            if let sort = overlay.sort,
+               let data = try? JSONEncoder().encode(sort),
+               let json = try? JSONSerialization.jsonObject(with: data) {
+                dict["sort"] = json
+            }
+            if let kanban = overlay.kanbanConfig,
+               let data = try? JSONEncoder().encode(kanban),
+               let json = try? JSONSerialization.jsonObject(with: data) {
+                dict["kanbanConfig"] = json
+            }
+            if let showCount = overlay.showMatchingCount { dict["showMatchingCount"] = showCount }
+            if let showUnread = overlay.showUnreadIndicator { dict["showUnreadIndicator"] = showUnread }
+            return dict
+        }
     }
 
     func settingPinned(_ pinned: Bool) throws -> String {

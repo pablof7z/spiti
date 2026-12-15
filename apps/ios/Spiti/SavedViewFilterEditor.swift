@@ -491,9 +491,8 @@ struct ViewDisplayToolbarControls: View {
     @Binding var showUnreadIndicator: Bool
     var showFilterPillsToggle: Bool = false
     @Binding var isShowingFilterPills: Bool
-    var viewScope: SavedViewScope? = nil
-    var canToggleViewScope: Bool = true
-    var onToggleViewScope: (() -> Void)? = nil
+    var isPinned: Bool? = nil
+    var onTogglePinned: (() -> Void)? = nil
     var onRenameCalendar: (() -> Void)?
     var onEditCalendarIcon: (() -> Void)?
     var isAppleCalendarMirrored: Bool = false
@@ -514,9 +513,8 @@ struct ViewDisplayToolbarControls: View {
         showUnreadIndicator: Binding<Bool> = .constant(false),
         showFilterPillsToggle: Bool = false,
         isShowingFilterPills: Binding<Bool> = .constant(false),
-        viewScope: SavedViewScope? = nil,
-        canToggleViewScope: Bool = true,
-        onToggleViewScope: (() -> Void)? = nil,
+        isPinned: Bool? = nil,
+        onTogglePinned: (() -> Void)? = nil,
         onRenameCalendar: (() -> Void)? = nil,
         onEditCalendarIcon: (() -> Void)? = nil,
         isAppleCalendarMirrored: Bool = false,
@@ -536,9 +534,8 @@ struct ViewDisplayToolbarControls: View {
         self._showUnreadIndicator = showUnreadIndicator
         self.showFilterPillsToggle = showFilterPillsToggle
         self._isShowingFilterPills = isShowingFilterPills
-        self.viewScope = viewScope
-        self.canToggleViewScope = canToggleViewScope
-        self.onToggleViewScope = onToggleViewScope
+        self.isPinned = isPinned
+        self.onTogglePinned = onTogglePinned
         self.onRenameCalendar = onRenameCalendar
         self.onEditCalendarIcon = onEditCalendarIcon
         self.isAppleCalendarMirrored = isAppleCalendarMirrored
@@ -707,19 +704,15 @@ struct ViewDisplayToolbarControls: View {
                 Toggle("Unread Dot", isOn: $showUnreadIndicator)
             }
 
-            if let viewScope {
-                Section(viewScope.visibilityLabel) {
-                    if let onToggleViewScope {
-                        Button(action: onToggleViewScope) {
-                            Label(
-                                viewScope.toggleActionLabel,
-                                systemImage: viewScope.toggled.systemImage
-                            )
-                        }
-                        .disabled(!canToggleViewScope)
-                        .accessibilityIdentifier("saved-view-toggle-scope-button")
-                    }
+            if let isPinned, let onTogglePinned {
+                Divider()
+                Button(action: onTogglePinned) {
+                    Label(
+                        isPinned ? "Unpin from Sidebar" : "Pin to Sidebar",
+                        systemImage: isPinned ? "pin.slash" : "pin"
+                    )
                 }
+                .accessibilityIdentifier("saved-view-toggle-pin-button")
             }
         } label: {
             Label("View Options", systemImage: "ellipsis.circle")
@@ -1142,7 +1135,6 @@ struct FilterCriterionEditorView: View {
                 WorkspaceSidebarOutlineView(
                     mode: .pathMultiPicker,
                     tree: filtered.nodes,
-                    savedViews: [],
                     pinnedItems: [],
                     rootIcon: nil,
                     assetRevisionTick: store.assetRevisionTick,
@@ -1686,13 +1678,13 @@ struct FilterCriterionEditorView: View {
 }
 
 struct SaveViewNameSheet: View {
-    let onSave: (_ title: String, _ shareWithGroup: Bool) -> Void
+    let onSave: (_ title: String, _ pinToSidebar: Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
-    @State private var shareWithGroup = false
+    @State private var pinToSidebar = false
 
-    init(initialTitle: String, onSave: @escaping (_ title: String, _ shareWithGroup: Bool) -> Void) {
+    init(initialTitle: String, onSave: @escaping (_ title: String, _ pinToSidebar: Bool) -> Void) {
         self.onSave = onSave
         _title = State(initialValue: initialTitle)
     }
@@ -1713,9 +1705,9 @@ struct SaveViewNameSheet: View {
                 }
 
                 Section {
-                    Toggle("Share with group", isOn: $shareWithGroup)
+                    Toggle("Pin to sidebar", isOn: $pinToSidebar)
                         .toggleStyle(.switch)
-                        .accessibilityIdentifier("save-view-share-with-group")
+                        .accessibilityIdentifier("save-view-pin-to-sidebar")
                 }
             }
             .navigationTitle("Save View")
@@ -1726,7 +1718,7 @@ struct SaveViewNameSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        onSave(trimmedTitle, shareWithGroup)
+                        onSave(trimmedTitle, pinToSidebar)
                         dismiss()
                     }
                     .buttonStyle(.borderedProminent)

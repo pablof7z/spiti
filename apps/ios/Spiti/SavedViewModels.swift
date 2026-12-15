@@ -1,45 +1,5 @@
 import Foundation
 
-enum SavedViewScope: String, Codable, CaseIterable, Hashable, Sendable {
-    case household
-    case personal
-
-    var label: String {
-        switch self {
-        case .household: return "Household"
-        case .personal: return "Personal"
-        }
-    }
-
-    var visibilityLabel: String {
-        switch self {
-        case .household: return "Shared with group"
-        case .personal: return "Only for me"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .household: return "person.2"
-        case .personal: return "person"
-        }
-    }
-
-    var toggleActionLabel: String {
-        switch self {
-        case .household: return "Make Only for Me"
-        case .personal: return "Share with Group"
-        }
-    }
-
-    var toggled: SavedViewScope {
-        switch self {
-        case .household: return .personal
-        case .personal: return .household
-        }
-    }
-}
-
 enum SavedViewPresentation: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case notes
     case todos
@@ -1041,11 +1001,12 @@ enum SavedViewAssigneeToken {
 }
 
 struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
+    /// Canonical workspace note path (e.g. `"/views/todos.md"`), or a synthetic ID for ad-hoc Search/CLI queries.
     var id: String
     var title: String
     var icon: String?
-    var scope: SavedViewScope
-    var isPinned: Bool
+    /// Optional path to a base view note (max 1 level of extension).
+    var extendsPath: String?
     var filter: FilterGroup
     var sort: SavedViewSort
     var viewAs: SavedViewPresentation
@@ -1055,14 +1016,12 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     var kanbanConfig: KanbanBoardConfig?
     var showMatchingCount: Bool
     var showUnreadIndicator: Bool
-    var order: Int
 
     init(
         id: String = UUID().uuidString,
         title: String,
         icon: String? = nil,
-        scope: SavedViewScope = .household,
-        isPinned: Bool = true,
+        extendsPath: String? = nil,
         filter: FilterGroup = FilterGroup(),
         sort: SavedViewSort = .defaultRecent,
         viewAs: SavedViewPresentation = .notes,
@@ -1071,14 +1030,12 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         calendarLayout: CalendarViewLayout = .month,
         kanbanConfig: KanbanBoardConfig? = nil,
         showMatchingCount: Bool = true,
-        showUnreadIndicator: Bool = false,
-        order: Int = 0
+        showUnreadIndicator: Bool = false
     ) {
         self.id = id
         self.title = title
         self.icon = icon
-        self.scope = scope
-        self.isPinned = isPinned
+        self.extendsPath = extendsPath
         self.filter = filter
         self.sort = sort
         self.viewAs = viewAs
@@ -1088,7 +1045,6 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.kanbanConfig = kanbanConfig
         self.showMatchingCount = showMatchingCount
         self.showUnreadIndicator = showUnreadIndicator
-        self.order = order
     }
 
     var effectiveKanbanConfig: KanbanBoardConfig {
@@ -1096,10 +1052,12 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, icon, scope, isPinned, sort, viewAs
+        case id, title, icon
+        case extendsPath = "extends"
+        case sort, viewAs
         case query = "where"
         case notesLayout, todoLayout, calendarLayout, kanbanConfig
-        case showMatchingCount, showUnreadIndicator, order
+        case showMatchingCount, showUnreadIndicator
     }
 
     private enum LegacyKeys: String, CodingKey { case filter }
@@ -1118,12 +1076,13 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
             id = try c.decodeIfPresent(String.self, forKey: .id) ?? "__cli_search__"
             title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Search"
         } else {
-            id = try c.decode(String.self, forKey: .id)
-            title = try c.decode(String.self, forKey: .title)
+            id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+            title = try c.decodeIfPresent(String.self, forKey: .title) ?? "View"
         }
         icon = try c.decodeIfPresent(String.self, forKey: .icon)
-        scope = try c.decodeIfPresent(SavedViewScope.self, forKey: .scope) ?? .household
-        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? true
+        let rawExtends = try c.decodeIfPresent(String.self, forKey: .extendsPath)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        extendsPath = (rawExtends?.isEmpty == false) ? rawExtends : nil
         if c.contains(.query) {
             switch try c.decode(FilterNode.self, forKey: .query) {
             case .group(let group): filter = group
@@ -1143,7 +1102,6 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         kanbanConfig = try c.decodeIfPresent(KanbanBoardConfig.self, forKey: .kanbanConfig)
         showMatchingCount = try c.decodeIfPresent(Bool.self, forKey: .showMatchingCount) ?? true
         showUnreadIndicator = try c.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator) ?? false
-        order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1151,8 +1109,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         try c.encode(id, forKey: .id)
         try c.encode(title, forKey: .title)
         try c.encodeIfPresent(icon, forKey: .icon)
-        try c.encode(scope, forKey: .scope)
-        try c.encode(isPinned, forKey: .isPinned)
+        try c.encodeIfPresent(extendsPath, forKey: .extendsPath)
         try c.encode(filter, forKey: .query)
         try c.encode(sort, forKey: .sort)
         try c.encode(viewAs, forKey: .viewAs)
@@ -1162,7 +1119,6 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         try c.encodeIfPresent(kanbanConfig, forKey: .kanbanConfig)
         try c.encode(showMatchingCount, forKey: .showMatchingCount)
         try c.encode(showUnreadIndicator, forKey: .showUnreadIndicator)
-        try c.encode(order, forKey: .order)
     }
 
     var emojiIcon: String? {
@@ -1176,18 +1132,20 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         return icon
     }
 
-    static let defaultTodosID = "default-todos"
-    static let defaultCalendarID = "default-calendar"
-    static let defaultContactsID = "default-contacts"
+    static let defaultTodosPath = "/views/todos.md"
+    static let defaultCalendarPath = "/views/calendar.md"
+    static let defaultContactsPath = "/views/contacts.md"
+
+    static var defaultViewPaths: [String] {
+        [defaultTodosPath, defaultCalendarPath, defaultContactsPath]
+    }
 
     static var defaultHouseholdViews: [SavedView] {
         [
             SavedView(
-                id: defaultTodosID,
+                id: defaultTodosPath,
                 title: "Todos",
                 icon: "checklist",
-                scope: .household,
-                isPinned: true,
                 filter: FilterGroup(
                     id: "default-todos-root",
                     match: .all,
@@ -1201,15 +1159,12 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
                 todoLayout: .nested,
                 calendarLayout: .month,
                 showMatchingCount: true,
-                showUnreadIndicator: false,
-                order: 0
+                showUnreadIndicator: false
             ),
             SavedView(
-                id: defaultCalendarID,
+                id: defaultCalendarPath,
                 title: "Calendar",
                 icon: "calendar",
-                scope: .household,
-                isPinned: true,
                 filter: FilterGroup(
                     id: "default-calendar-root",
                     match: .all,
@@ -1222,15 +1177,12 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
                 todoLayout: .nested,
                 calendarLayout: .month,
                 showMatchingCount: false,
-                showUnreadIndicator: false,
-                order: 1
+                showUnreadIndicator: false
             ),
             SavedView(
-                id: defaultContactsID,
+                id: defaultContactsPath,
                 title: "Contacts",
                 icon: "person.crop.circle",
-                scope: .household,
-                isPinned: true,
                 filter: FilterGroup(
                     id: "default-contacts-root",
                     match: .all,
@@ -1243,10 +1195,492 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
                 todoLayout: .nested,
                 calendarLayout: .month,
                 showMatchingCount: false,
-                showUnreadIndicator: true,
-                order: 2
+                showUnreadIndicator: true
             )
         ]
+    }
+}
+
+/// Overlay fields that can specialize a base view (used by 1-level `extends` on view notes or host-note `views:` entries).
+struct SavedViewOverlay: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var icon: String?
+    var extendsPath: String?
+    var filter: FilterGroup
+    var sort: SavedViewSort?
+    var viewAs: SavedViewPresentation?
+    var notesLayout: NotesViewLayout?
+    var todoLayout: TodoViewLayout?
+    var calendarLayout: CalendarViewLayout?
+    var kanbanConfig: KanbanBoardConfig?
+    var showMatchingCount: Bool?
+    var showUnreadIndicator: Bool?
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        icon: String? = nil,
+        extendsPath: String? = nil,
+        filter: FilterGroup = FilterGroup(),
+        sort: SavedViewSort? = nil,
+        viewAs: SavedViewPresentation? = nil,
+        notesLayout: NotesViewLayout? = nil,
+        todoLayout: TodoViewLayout? = nil,
+        calendarLayout: CalendarViewLayout? = nil,
+        kanbanConfig: KanbanBoardConfig? = nil,
+        showMatchingCount: Bool? = nil,
+        showUnreadIndicator: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+        self.extendsPath = extendsPath
+        self.filter = filter
+        self.sort = sort
+        self.viewAs = viewAs
+        self.notesLayout = notesLayout
+        self.todoLayout = todoLayout
+        self.calendarLayout = calendarLayout
+        self.kanbanConfig = kanbanConfig
+        self.showMatchingCount = showMatchingCount
+        self.showUnreadIndicator = showUnreadIndicator
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, icon
+        case extendsPath = "extends"
+        case filter = "where"
+        case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
+        case showMatchingCount, showUnreadIndicator
+    }
+}
+
+/// An entry in a host note's frontmatter `views:` list.
+enum AttachedViewSpec: Equatable, Hashable, Identifiable, Sendable {
+    case viewNote(path: String)
+    case overlay(SavedViewOverlay)
+
+    var id: String {
+        switch self {
+        case .viewNote(let path): return "note:\(path.lowercased())"
+        case .overlay(let overlay): return "overlay:\(overlay.id)"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .viewNote(let path):
+            return WorkspacePath.displayName(for: path)
+        case .overlay(let overlay):
+            let trimmed = overlay.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            if let base = overlay.extendsPath {
+                return WorkspacePath.displayName(for: base)
+            }
+            return "View"
+        }
+    }
+}
+
+enum SavedViewResolution: Equatable {
+    case resolved(view: SavedView, basePath: String?)
+    case unresolvedBase(missingPath: String)
+    case chainedExtensionNotAllowed(basePath: String)
+
+    var resolvedView: SavedView? {
+        if case .resolved(let view, _) = self { return view }
+        return nil
+    }
+}
+
+/// Parses and serializes file-backed `type: view` Markdown notes and resolves 1-level `extends`.
+enum SavedViewDocument {
+    static let fenceLanguage = "spiti-view"
+
+    private struct BlockPayload: Codable {
+        var extendsPath: String?
+        var filter: FilterGroup?
+        var sort: SavedViewSort?
+        var viewAs: SavedViewPresentation?
+        var notesLayout: NotesViewLayout?
+        var todoLayout: TodoViewLayout?
+        var calendarLayout: CalendarViewLayout?
+        var kanbanConfig: KanbanBoardConfig?
+        var showMatchingCount: Bool?
+        var showUnreadIndicator: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case extendsPath = "extends"
+            case filter = "where"
+            case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
+            case showMatchingCount, showUnreadIndicator
+        }
+    }
+
+    static func extractViewBlockJSON(from body: String) -> String? {
+        let lines = body.components(separatedBy: "\n")
+        var inside = false
+        var collected: [String] = []
+        for rawLine in lines {
+            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !inside {
+                if trimmed == "```\(fenceLanguage)" || trimmed == "``` \(fenceLanguage)" {
+                    inside = true
+                }
+            } else {
+                if trimmed == "```" {
+                    return collected.joined(separator: "\n")
+                }
+                collected.append(line)
+            }
+        }
+        return nil
+    }
+
+    static func parse(path: String, markdown: String) -> SavedView? {
+        let doc = NoteDocument(markdown)
+        guard doc.isView else { return nil }
+        let noteSummary = NoteSummary(text: doc.body, pending: false, blocked: false, showsApproval: false)
+        let fallbackTitle = WorkspacePath.displayName(for: path)
+        let title = noteSummary.isUntitled ? fallbackTitle : noteSummary.title
+        let icon = doc.rawIconProperty
+
+        guard let json = extractViewBlockJSON(from: doc.body),
+              let data = json.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(BlockPayload.self, from: data) else {
+            return SavedView(id: path, title: title, icon: icon)
+        }
+
+        let trimmedExtends = payload.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SavedView(
+            id: path,
+            title: title,
+            icon: icon,
+            extendsPath: (trimmedExtends?.isEmpty == false) ? trimmedExtends : nil,
+            filter: payload.filter ?? FilterGroup(),
+            sort: payload.sort ?? .defaultRecent,
+            viewAs: payload.viewAs ?? .notes,
+            notesLayout: payload.notesLayout ?? .list,
+            todoLayout: payload.todoLayout ?? .nested,
+            calendarLayout: payload.calendarLayout ?? .month,
+            kanbanConfig: payload.kanbanConfig,
+            showMatchingCount: payload.showMatchingCount ?? true,
+            showUnreadIndicator: payload.showUnreadIndicator ?? false
+        )
+    }
+
+    static func serialize(_ view: SavedView, existingMarkdown: String? = nil) -> String {
+        let payload = BlockPayload(
+            extendsPath: view.extendsPath,
+            filter: view.filter,
+            sort: view.sort,
+            viewAs: view.viewAs,
+            notesLayout: view.notesLayout,
+            todoLayout: view.todoLayout,
+            calendarLayout: view.calendarLayout,
+            kanbanConfig: view.kanbanConfig,
+            showMatchingCount: view.showMatchingCount,
+            showUnreadIndicator: view.showUnreadIndicator
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let jsonString: String
+        if let data = try? encoder.encode(payload), let str = String(data: data, encoding: .utf8) {
+            jsonString = str
+        } else {
+            jsonString = "{}"
+        }
+
+        let cleanTitle = view.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let heading = cleanTitle.isEmpty ? WorkspacePath.displayName(for: view.id) : cleanTitle
+        let body = "# \(heading)\n\n```\(fenceLanguage)\n\(jsonString)\n```\n"
+
+        if let existingMarkdown {
+            var working = existingMarkdown
+            var doc = NoteDocument(working)
+            if !doc.isView {
+                working = (try? doc.settingProperty(key: "type", value: "view")) ?? working
+                doc = NoteDocument(working)
+            }
+            let desiredIcon = view.icon?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let desiredIcon, !desiredIcon.isEmpty {
+                working = (try? doc.settingRawIconProperty(desiredIcon)) ?? working
+                doc = NoteDocument(working)
+            } else if doc.rawIconProperty != nil {
+                working = (try? doc.settingRawIconProperty(nil)) ?? working
+                doc = NoteDocument(working)
+            }
+            return doc.replacingBody(with: body)
+        }
+
+        var frontmatterLines = ["---", "type: view"]
+        if let icon = view.icon?.trimmingCharacters(in: .whitespacesAndNewlines), !icon.isEmpty {
+            frontmatterLines.append("icon: \(icon)")
+        }
+        frontmatterLines.append("---")
+        return frontmatterLines.joined(separator: "\n") + "\n\n" + body
+    }
+
+    static func conjoin(_ base: FilterGroup, _ overlay: FilterGroup) -> FilterGroup {
+        let baseEmpty = base.children.isEmpty
+        let overlayEmpty = overlay.children.isEmpty
+        if baseEmpty && overlayEmpty { return FilterGroup(match: .all, children: []) }
+        if baseEmpty { return overlay }
+        if overlayEmpty { return base }
+
+        var children: [FilterNode] = []
+        if base.match == .all {
+            children.append(contentsOf: base.children)
+        } else {
+            children.append(.group(base))
+        }
+        if overlay.match == .all {
+            children.append(contentsOf: overlay.children)
+        } else {
+            children.append(.group(overlay))
+        }
+        return FilterGroup(id: "resolved-where", match: .all, children: children)
+    }
+
+    static func normalizedViewPath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let withSlash = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+        return withSlash.lowercased().hasSuffix(".md") ? withSlash : "\(withSlash).md"
+    }
+
+    /// Resolves a file-backed view note, applying 1-level `extends` if present.
+    static func resolve(
+        _ view: SavedView,
+        lookupView: (String) -> SavedView?
+    ) -> SavedViewResolution {
+        guard let rawExtends = view.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawExtends.isEmpty else {
+            return .resolved(view: view, basePath: nil)
+        }
+        let basePath = normalizedViewPath(rawExtends)
+        guard let base = lookupView(basePath) else {
+            return .unresolvedBase(missingPath: basePath)
+        }
+        if let chained = base.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !chained.isEmpty {
+            return .chainedExtensionNotAllowed(basePath: basePath)
+        }
+        var merged = view
+        merged.filter = conjoin(base.filter, view.filter)
+        if merged.kanbanConfig == nil {
+            merged.kanbanConfig = base.kanbanConfig
+        }
+        return .resolved(view: merged, basePath: basePath)
+    }
+
+    /// Resolves an attached view entry from a host note's `views:` frontmatter.
+    static func resolve(
+        attached: AttachedViewSpec,
+        hostPath: String,
+        lookupView: (String) -> SavedView?
+    ) -> SavedViewResolution {
+        switch attached {
+        case .viewNote(let rawPath):
+            let targetPath = normalizedViewPath(rawPath)
+            guard let target = lookupView(targetPath) else {
+                return .unresolvedBase(missingPath: targetPath)
+            }
+            return resolve(target, lookupView: lookupView)
+
+        case .overlay(let overlay):
+            let resolvedID = "\(hostPath)#view:\(overlay.id)"
+            if let rawExtends = overlay.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawExtends.isEmpty {
+                let basePath = normalizedViewPath(rawExtends)
+                guard let base = lookupView(basePath) else {
+                    return .unresolvedBase(missingPath: basePath)
+                }
+                if let chained = base.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !chained.isEmpty {
+                    return .chainedExtensionNotAllowed(basePath: basePath)
+                }
+                let merged = SavedView(
+                    id: resolvedID,
+                    title: overlay.name.isEmpty ? base.title : overlay.name,
+                    icon: overlay.icon ?? base.icon,
+                    extendsPath: basePath,
+                    filter: conjoin(base.filter, overlay.filter),
+                    sort: overlay.sort ?? base.sort,
+                    viewAs: overlay.viewAs ?? base.viewAs,
+                    notesLayout: overlay.notesLayout ?? base.notesLayout,
+                    todoLayout: overlay.todoLayout ?? base.todoLayout,
+                    calendarLayout: overlay.calendarLayout ?? base.calendarLayout,
+                    kanbanConfig: overlay.kanbanConfig ?? base.kanbanConfig,
+                    showMatchingCount: overlay.showMatchingCount ?? base.showMatchingCount,
+                    showUnreadIndicator: overlay.showUnreadIndicator ?? base.showUnreadIndicator
+                )
+                return .resolved(view: merged, basePath: basePath)
+            }
+
+            let standalone = SavedView(
+                id: resolvedID,
+                title: overlay.name.isEmpty ? "View" : overlay.name,
+                icon: overlay.icon,
+                extendsPath: nil,
+                filter: overlay.filter,
+                sort: overlay.sort ?? .defaultRecent,
+                viewAs: overlay.viewAs ?? .notes,
+                notesLayout: overlay.notesLayout ?? .list,
+                todoLayout: overlay.todoLayout ?? .nested,
+                calendarLayout: overlay.calendarLayout ?? .month,
+                kanbanConfig: overlay.kanbanConfig,
+                showMatchingCount: overlay.showMatchingCount ?? true,
+                showUnreadIndicator: overlay.showUnreadIndicator ?? false
+            )
+            return .resolved(view: standalone, basePath: nil)
+        }
+    }
+}
+
+/// Computes deterministic initial folder path & frontmatter properties when creating a new card/note inside a view.
+struct SavedViewCreationDefaults: Equatable {
+    var folderPath: String
+    var properties: [(key: String, value: String)]
+    var tags: [String]
+    var assignedTo: String?
+    var type: String?
+
+    static func == (lhs: SavedViewCreationDefaults, rhs: SavedViewCreationDefaults) -> Bool {
+        lhs.folderPath == rhs.folderPath
+            && lhs.properties.count == rhs.properties.count
+            && zip(lhs.properties, rhs.properties).allSatisfy { $0.key == $1.key && $0.value == $1.value }
+            && lhs.tags == rhs.tags
+            && lhs.assignedTo == rhs.assignedTo
+            && lhs.type == rhs.type
+    }
+
+    static func compute(
+        from view: SavedView,
+        column: KanbanColumn? = nil,
+        currentMemberReference: String? = nil,
+        defaultFolder: String = ""
+    ) -> SavedViewCreationDefaults {
+        var folderPath = defaultFolder
+        var propertyMap: [String: (key: String, value: String)] = [:]
+        var tags: [String] = []
+        var assignedTo: String?
+        var typeValue: String?
+
+        func visit(_ group: FilterGroup) {
+            guard group.match == .all else { return }
+            for child in group.children {
+                switch child {
+                case .group(let nested):
+                    visit(nested)
+                case .rule(let rule):
+                    switch rule.field {
+                    case .path:
+                        if rule.op == .startsWith || rule.op == .equals {
+                            let raw = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !raw.isEmpty {
+                                folderPath = normalizedFolder(raw)
+                            }
+                        } else if rule.op == .inList {
+                            let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                            if list.count == 1 {
+                                folderPath = normalizedFolder(list[0])
+                            }
+                        }
+                    case .property(let key):
+                        if rule.op == .equals {
+                            let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmedKey.isEmpty, !val.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(trimmedKey) {
+                                propertyMap[trimmedKey.lowercased()] = (trimmedKey, val)
+                            }
+                        }
+                    case .type:
+                        if rule.op == .equals {
+                            let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            if !val.isEmpty, val != "note", val != "todo", val != "calendar" {
+                                typeValue = val
+                            }
+                        }
+                    case .assigned:
+                        if rule.op == .inList || rule.op == .equals {
+                            let tokens = rule.value.listValue.filter { $0.lowercased() != SavedViewAssigneeToken.unassigned }
+                            if tokens.count == 1 {
+                                let token = tokens[0]
+                                if token.lowercased() == SavedViewAssigneeToken.currentUser {
+                                    assignedTo = currentMemberReference
+                                } else {
+                                    assignedTo = token
+                                }
+                            }
+                        }
+                    case .tags:
+                        if rule.op == .inList || rule.op == .equals {
+                            for rawTag in rule.value.listValue {
+                                let cleaned = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+                                if !cleaned.isEmpty, !tags.contains(cleaned) {
+                                    tags.append(cleaned)
+                                }
+                            }
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+
+        visit(view.filter)
+
+        if let column {
+            for rule in column.rules {
+                let key = rule.trimmedKey
+                guard !key.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(key) else { continue }
+                if rule.isAssigneeRule {
+                    switch rule.target {
+                    case .empty:
+                        assignedTo = nil
+                    case .currentUser:
+                        assignedTo = currentMemberReference
+                    case .value(let raw):
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { assignedTo = trimmed }
+                    }
+                } else {
+                    switch rule.target {
+                    case .empty:
+                        propertyMap.removeValue(forKey: key.lowercased())
+                    case .currentUser:
+                        if let ref = currentMemberReference, !ref.isEmpty {
+                            propertyMap[key.lowercased()] = (key, ref)
+                        }
+                    case .value(let raw):
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            propertyMap[key.lowercased()] = (key, trimmed)
+                        }
+                    }
+                }
+            }
+        }
+
+        let orderedProperties = propertyMap.values.sorted { $0.key.lowercased() < $1.key.lowercased() }
+        return SavedViewCreationDefaults(
+            folderPath: folderPath,
+            properties: orderedProperties,
+            tags: tags,
+            assignedTo: assignedTo,
+            type: typeValue
+        )
+    }
+
+    private static func normalizedFolder(_ raw: String) -> String {
+        var cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        if cleaned.lowercased().hasSuffix(".md") {
+            let parent = WorkspacePath.parentDirectory(of: "/\(cleaned)")
+            cleaned = parent.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        }
+        return cleaned
     }
 }
 

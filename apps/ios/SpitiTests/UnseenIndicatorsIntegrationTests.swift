@@ -124,8 +124,25 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             children: [child, siblingChild]
         )
 
-        let contactsView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultContactsID }!
-        let savedViews = [SavedViewSidebarSummary(view: contactsView, matchingCount: 3, hasUnread: true)]
+        let contactsView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultContactsPath }!
+        let pinnedSummary = SavedViewSidebarSummary(view: contactsView, matchingCount: 3, hasUnread: true)
+        let contactsEntry = WorkspaceEntrySummary(
+            path: contactsView.id,
+            title: contactsView.title,
+            preview: nil,
+            updatedAt: Date(),
+            dueDateString: nil,
+            dueDate: nil,
+            tags: [],
+            isContact: false,
+            isView: true,
+            phone: nil,
+            email: nil,
+            role: nil,
+            directoryLabel: "views",
+            icon: nil,
+            isPinned: false
+        )
 
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()
@@ -133,8 +150,8 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         controller.update(
             mode: .fullSidebar,
             tree: [folder],
-            savedViews: savedViews,
-            pinnedItems: [],
+            pinnedViewSummariesByPath: [contactsView.id.lowercased(): pinnedSummary],
+            pinnedItems: [contactsEntry],
             rootIcon: nil,
             unseenPaths: ["path1/path2/path3.md", "path1/other.md", "README.md"],
             selection: nil,
@@ -158,7 +175,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         let homeDot = try XCTUnwrap(homeCell?.unreadDotFrameForTesting)
         XCTAssertLessThan(homeDot.midX, try XCTUnwrap(homeCell).bounds.midX)
 
-        let contactsCell = cells.first { $0.accessibilityIdentifier == "sidebar-view-\(SavedView.defaultContactsID)" }
+        let contactsCell = cells.first { $0.accessibilityIdentifier == "sidebar-pinned-\(SavedView.defaultContactsPath)" }
         XCTAssertEqual(contactsCell?.accessories.count, 0)
         XCTAssertEqual(contactsCell?.accessibilityValue, "Contains unread changes")
         let contactsDot = try XCTUnwrap(contactsCell?.unreadDotFrameForTesting)
@@ -178,8 +195,8 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         controller.update(
             mode: .fullSidebar,
             tree: [folder],
-            savedViews: savedViews,
-            pinnedItems: [],
+            pinnedViewSummariesByPath: [contactsView.id.lowercased(): pinnedSummary],
+            pinnedItems: [contactsEntry],
             rootIcon: nil,
             unseenPaths: ["path1/path2/path3.md", "path1/other.md", "README.md"],
             selection: nil,
@@ -291,7 +308,6 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             controller.update(
                 mode: .fullSidebar,
                 tree: tree,
-                savedViews: [],
                 pinnedItems: [],
                 rootIcon: nil,
                 unseenPaths: unseen,

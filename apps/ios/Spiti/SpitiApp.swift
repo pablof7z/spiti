@@ -957,13 +957,13 @@ struct SpitiApp: App {
             if reviewScenario == .sidebarTitleLayout, store.paths.isEmpty {
                 store.edit("a-long-note.md", text: "# A detailed list of supplies and measurements for the upstairs renovation")
                 store.edit("b-short-note.md", text: "# Supplies")
-                store.upsertPersonalSavedView(SavedView(
-                    id: "long-title",
-                    title: "All supplies and measurements for the upstairs renovation",
-                    scope: .personal,
-                    order: 10
-                ))
-                store.upsertPersonalSavedView(SavedView(id: "short-title", title: "Supplies", scope: .personal, order: 11))
+                try? store.saveViewNote(SavedView(
+                    id: "/views/long-title.md",
+                    title: "All supplies and measurements for the upstairs renovation"
+                ), at: "/views/long-title.md")
+                try? store.setPinned(true, path: "/views/long-title.md")
+                try? store.saveViewNote(SavedView(id: "/views/short-title.md", title: "Supplies"), at: "/views/short-title.md")
+                try? store.setPinned(true, path: "/views/short-title.md")
             }
             if reviewScenario == .linkedNoteRendering, store.paths.isEmpty {
                 store.edit("README.md", text: """

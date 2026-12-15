@@ -16,6 +16,7 @@ private struct MemberInput: Decodable {
 
 private struct Request: Decodable {
     let view: SavedView?
+    let viewPath: String?
     let extraText: String?
     let notes: [Note]
     let memberId: UUID?
@@ -109,11 +110,15 @@ private struct Response: Encodable {
 private enum RequestError: LocalizedError {
     case unknownTimeZone(String)
     case duplicatePath(String)
+    case missingViewNote(String)
+    case invalidViewResolution(String)
 
     var errorDescription: String? {
         switch self {
         case .unknownTimeZone(let value): return "Unknown time zone '\(value)'"
         case .duplicatePath(let path): return "Duplicate note path '\(path)'"
+        case .missingViewNote(let path): return "View note not found at '\(path)'"
+        case .invalidViewResolution(let reason): return reason
         }
     }
 }
@@ -169,8 +174,34 @@ private func evaluate(_ request: Request) throws -> Response {
         roster: roster,
         now: request.nowMs.map(date(milliseconds:)) ?? Date()
     )
+    let activeView: SavedView
+    if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !rawViewPath.isEmpty {
+        let normalized = SavedViewDocument.normalizedViewPath(rawViewPath)
+        let lookupView: (String) -> SavedView? = { target in
+            let targetNorm = SavedViewDocument.normalizedViewPath(target)
+            guard let note = byPath[targetNorm]
+                    ?? byPath.values.first(where: { $0.path.caseInsensitiveCompare(targetNorm) == .orderedSame }) else {
+                return nil
+            }
+            return SavedViewDocument.parse(path: note.path, markdown: note.text)
+        }
+        guard let parsed = lookupView(normalized) else {
+            throw RequestError.missingViewNote(normalized)
+        }
+        switch SavedViewDocument.resolve(parsed, lookupView: lookupView) {
+        case .resolved(let resolved, _):
+            activeView = resolved
+        case .unresolvedBase(let missing):
+            throw RequestError.invalidViewResolution("View '\(normalized)' extends missing base '\(missing)'")
+        case .chainedExtensionNotAllowed(let basePath):
+            throw RequestError.invalidViewResolution("View '\(normalized)' cannot extend '\(basePath)' because only one level of extension is supported")
+        }
+    } else {
+        activeView = request.view ?? SavedView(id: "__cli_search__", title: "Search")
+    }
     return Response(SavedViewEvaluator.evaluate(
-        view: request.view ?? SavedView(id: "__cli_search__", title: "Search"),
+        view: activeView,
         extraSearchText: request.extraText ?? "",
         context: context
     ))

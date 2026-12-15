@@ -24,7 +24,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
     let currentSelection: WorkspaceSidebarSelection
     let onSelectDestination: (WorkspaceSidebarSelection) -> Void
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
-    let onDeleteSavedView: (SavedView) -> Void
     let onCreateNote: (String) -> Void
     let onOpenSettings: () -> Void
 
@@ -93,8 +92,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
                 WorkspaceSidebarOutlineView(
                     mode: .compactDrawer,
                     tree: tree,
-                    savedViews: store.savedViewSidebarSummaries,
-                    pinnedItems: store.index.pinnedItems,
+                    pinnedViewSummariesByPath: store.pinnedViewSummariesByPath,
+                    pinnedItems: store.pinnedEntries,
                     rootIcon: rootIcon,
                     assetRevisionTick: store.assetRevisionTick,
                     unseenPaths: store.unseenPaths,
@@ -106,14 +105,11 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     onSelect: { target in
                         onSelectDestination(target)
                     },
-                    onDeleteSavedView: onDeleteSavedView,
                     onOpenPinned: { entry in
                         onSelectDestination(.note(path: entry.path))
                     },
                     onSetPinned: { path, isPinned in
-                        if let updated = try? NoteDocument(store.text(for: path)).settingPinned(isPinned) {
-                            store.edit(path, text: updated)
-                        }
+                        try? store.setPinned(isPinned, path: path)
                     },
                     onCreateNote: { directory in
                         dismissDrawer()
