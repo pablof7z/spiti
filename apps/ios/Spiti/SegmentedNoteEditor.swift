@@ -286,7 +286,7 @@ struct SegmentedNoteEditor: View {
                                         accentColor: accent,
                                         appearance: appearance,
                                         roster: store.roster,
-                                        workspaceRevisionTick: store.revisionTick,
+                                        workspaceRevisionTick: store.linkMetadataTick,
                                         liveMarkers: session.markers(for: blockID),
                                         liveHighlights: session.highlights(for: blockID),
                                         resolveLinkedEntry: { target in
