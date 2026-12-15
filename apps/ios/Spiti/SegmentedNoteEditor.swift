@@ -275,15 +275,10 @@ struct SegmentedNoteEditor: View {
                                             session.focusedProseID = blockID
                                             session.focusedItemID = nil
                                             onFocusChange(true)
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                                                withAnimation(.easeOut(duration: 0.25)) {
-                                                    proxy.scrollTo(blockID, anchor: .center)
-                                                }
-                                            }
                                         } else if session.focusedProseID == blockID {
-                                            session.flushPendingPersist()
+                                            session.resegmentAfterProseBlur(blockID: blockID)
                                             session.focusedProseID = nil
-                                            if activeField == nil && session.focusedItemID == nil && !isTableFocused {
+                                            if activeField == nil && session.focusedItemID == nil && !isTableFocused && !isLinkListFocused {
                                                 onFocusChange(false)
                                             }
                                         }
@@ -317,7 +312,7 @@ struct SegmentedNoteEditor: View {
                                         session.pasteImage(image, afterBlockIndex: blockIndex)
                                     },
                                     onBackspaceAtStart: {
-                                        session.handleProseBackspaceAtStart(blockIndex: blockIndex)
+                                        session.handleProseBackspaceAtStart(blockID: blockID)
                                     },
                                     liveMarkers: session.markers(for: blockID),
                                     liveHighlights: session.highlights(for: blockID),

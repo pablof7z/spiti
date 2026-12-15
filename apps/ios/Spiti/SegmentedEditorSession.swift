@@ -244,6 +244,7 @@ final class SegmentedEditorSession {
                     changed = true
                     if items.isEmpty {
                         parsed.blocks.remove(at: idx)
+                        mergeAdjacentProseBlocks()
                     } else {
                         parsed.blocks[idx] = .checklist(id: id, items: items)
                     }
@@ -611,6 +612,27 @@ final class SegmentedEditorSession {
         }
     }
 
+    func resegmentAfterProseBlur(blockID: UUID) {
+        flushPendingPersist()
+        guard let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .prose(_, let text) = parsed.blocks[blockIndex] else { return }
+        let reparsed = SegmentedDocumentCodec.parse(text).blocks
+        let promotedWidget = reparsed.contains { block in
+            switch block {
+            case .prose: return false
+            default: return true
+            }
+        }
+        guard promotedWidget else { return }
+        parsed = SegmentedDocumentCodec.parse(persistedBody, preservingIDsFrom: parsed.blocks)
+        persistedDocument = parsed
+    }
+
+    func handleProseBackspaceAtStart(blockID: UUID) -> Bool {
+        guard let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
+        return handleProseBackspaceAtStart(blockIndex: blockIndex)
+    }
+
     func handleProseBackspaceAtStart(blockIndex: Int) -> Bool {
         guard interactionMode.allowsDocumentEditing,
               blockIndex < parsed.blocks.count,
@@ -626,6 +648,17 @@ final class SegmentedEditorSession {
                 return true
             }
             return false
+        }
+
+        if case .prose(let prevID, let prevText) = parsed.blocks[blockIndex - 1] {
+            let joinOffset = (prevText as NSString).length
+            let merged = isEmpty ? prevText : (prevText.isEmpty ? text : "\(prevText)\n\(text)")
+            parsed.blocks[blockIndex - 1] = .prose(id: prevID, text: merged)
+            parsed.blocks.remove(at: blockIndex)
+            mergeAdjacentProseBlocks()
+            persist(scope: .document)
+            focusProseBlock(prevID, at: joinOffset)
+            return true
         }
 
         if case .image = parsed.blocks[blockIndex - 1] {
@@ -883,6 +916,7 @@ final class SegmentedEditorSession {
         body(&items)
         if items.isEmpty {
             parsed.blocks.remove(at: blockIndex)
+            mergeAdjacentProseBlocks()
         } else {
             parsed.blocks[blockIndex] = .checklist(id: id, items: items)
         }
