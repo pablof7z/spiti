@@ -1632,14 +1632,17 @@ struct PageIconButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            icon
-                .frame(minWidth: minimumTapSize, minHeight: minimumTapSize)
-                .contentShape(Rectangle())
+        if allowsEditing {
+            Button(action: action) {
+                icon
+                    .frame(minWidth: minimumTapSize, minHeight: minimumTapSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(text == nil && image == nil ? "Add page icon" : "Change page icon")
+        } else {
+            icon.accessibilityHidden(true)
         }
-        .buttonStyle(.plain)
-        .disabled(!allowsEditing)
-        .accessibilityLabel(text == nil && image == nil ? "Add page icon" : "Change page icon")
     }
 
     @ViewBuilder

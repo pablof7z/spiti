@@ -1685,6 +1685,33 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testPageIconOnlyOffersEditingInEditMode() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "link-list-showcase"
+        app.launch()
+
+        let project = app.descendants(matching: .any)["markdown-link-list-row-0"].firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 10), app.debugDescription)
+        project.tap()
+
+        let menu = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
+        let changeIcon = app.buttons["Change page icon"].firstMatch
+        capture("Page icon in reading mode", in: app)
+        XCTAssertFalse(changeIcon.exists)
+
+        menu.tap()
+        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertTrue(changeIcon.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(changeIcon.isEnabled)
+        capture("Page icon in edit mode", in: app)
+        changeIcon.tap()
+        XCTAssertTrue(app.navigationBars["Icon"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
     func testInlinePhotoFitsAndOpensFullScreen() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
