@@ -786,6 +786,18 @@ private final class BackspaceAwareUITextField: UITextField {
         onMoveDown?()
     }
 
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.count == 1,
+           (text ?? "").isEmpty,
+           let key = presses.first?.key,
+           key.keyCode == .keyboardDeleteOrBackspace,
+           key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty {
+            onDeleteWhenEmpty?()
+            return
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
     override func deleteBackward() {
         if (text ?? "").isEmpty {
             onDeleteWhenEmpty?()
@@ -882,6 +894,8 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             if isEditable {
                 DispatchQueue.main.async {
                     uiView.becomeFirstResponder()
+                    let end = uiView.endOfDocument
+                    uiView.selectedTextRange = uiView.textRange(from: end, to: end)
                 }
             }
         }
@@ -1067,6 +1081,7 @@ private struct RowHorizontalPan: UIGestureRecognizerRepresentable {
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
         let recognizer = UIPanGestureRecognizer()
         recognizer.maximumNumberOfTouches = 1
+        recognizer.allowedScrollTypesMask = .continuous
         recognizer.delegate = context.coordinator
         return recognizer
     }
@@ -1080,8 +1095,16 @@ private struct RowHorizontalPan: UIGestureRecognizerRepresentable {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   let window = pan.view?.window else { return false }
             let speed = pan.velocity(in: window)
-            let startX = pan.location(in: window).x - pan.translation(in: window).x
-            return abs(speed.x) > abs(speed.y) * 1.4 && startX > 28 && startX < window.bounds.width - 28
+            let translation = pan.translation(in: window)
+            let isHorizontal = abs(speed.x) > abs(speed.y) * 1.2
+                || (speed == .zero && abs(translation.x) > abs(translation.y) * 1.2)
+            guard isHorizontal else { return false }
+            #if targetEnvironment(macCatalyst)
+            return true
+            #else
+            let startX = pan.location(in: window).x - translation.x
+            return startX > 28 && startX < window.bounds.width - 28
+            #endif
         }
     }
 }

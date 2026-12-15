@@ -301,6 +301,20 @@ final class MarkdownInputTextView: UITextView {
     @objc private func handleCodeShiftTab() { onCodeShiftTab?() }
     @objc private func handleCodeExitDown() { onCodeExitDown?() }
 
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.count == 1,
+           !isComposing,
+           selectedRange.length == 0,
+           selectedRange.location == 0,
+           let key = presses.first?.key,
+           key.keyCode == .keyboardDeleteOrBackspace,
+           key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty,
+           onDeleteAtStart?() == true {
+            return
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
     override func deleteBackward() {
         if !isComposing && selectedRange.length == 0 {
             if selectedRange.location == 0, onDeleteAtStart?() == true {

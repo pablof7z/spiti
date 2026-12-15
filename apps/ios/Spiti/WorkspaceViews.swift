@@ -1244,7 +1244,8 @@ struct WorkspaceDocumentScreen: View {
             }
             return .reading
         }()
-        let usesNativeLargeTitle = onOpenTreeSheet != nil && !interactionMode.allowsDocumentEditing
+        let showsContactRenderer = documentIsContact && !interactionMode.allowsDocumentEditing && !isDraft && activeAttachedSpec == nil
+        let usesNativeLargeTitle = onOpenTreeSheet != nil && !interactionMode.allowsDocumentEditing && !showsContactRenderer
         let scopeHeader = documentScopeHeader(for: summary)
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
         let inlinePageIconText: String? = {
@@ -1288,6 +1289,24 @@ struct WorkspaceDocumentScreen: View {
                     onOpenTagSearch: onOpenTagSearch,
                     onOpenTreeSheet: onOpenTreeSheet,
                     hostViewSwitcher: viewSwitcher
+                )
+            } else if showsContactRenderer {
+                ContactDetailView(
+                    store: store,
+                    path: effectivePath,
+                    document: document,
+                    appearance: resolvedAppearance,
+                    isLocked: isLocked,
+                    pageIconImage: pageIconImage,
+                    liveMarkers: isLocked ? [] : sync.liveMarkers,
+                    liveHighlights: isLocked ? [] : sync.liveHighlights,
+                    onOpenLinkedTarget: handleOpenLinkedTarget,
+                    onOpenTag: onOpenTagSearch,
+                    onRequestEdit: {
+                        guard !isLocked else { return }
+                        isEditing = true
+                        focusEditorTrigger += 1
+                    }
                 )
             } else {
                 segmentedEditor(

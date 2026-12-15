@@ -48,6 +48,15 @@ enum ContactMessagingURL {
         return URL(string: "mailto:\(trimmed)")
     }
 
+    static func maps(address raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+            return nil
+        }
+        return URL(string: "https://maps.apple.com/?q=\(encoded)")
+    }
+
     static func web(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -368,15 +377,18 @@ struct InlinePropertiesPanel: View {
         let custom = document.customProperties
 
         if isContact {
+            let contactCustom = custom.filter { prop in
+                !(prop.id == "type" && prop.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "contact")
+            }
             let priority = ["role", "phone", "mobile", "tel", "email", "company", "address", "website", "url"]
             var addedIDs: Set<String> = []
             for key in priority {
-                if let prop = custom.first(where: { $0.id == key }) {
+                if let prop = contactCustom.first(where: { $0.id == key }) {
                     result.append(.custom(prop))
                     addedIDs.insert(prop.id)
                 }
             }
-            for prop in custom where !addedIDs.contains(prop.id) {
+            for prop in contactCustom where !addedIDs.contains(prop.id) {
                 result.append(.custom(prop))
             }
             if document.dueDate != nil || !document.canEditDueDate {

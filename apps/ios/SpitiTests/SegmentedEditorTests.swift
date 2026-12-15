@@ -1254,4 +1254,37 @@ final class SegmentedEditorTests: XCTestCase {
             XCTAssertEqual(mentions, ["@Pablo"], "Failed for: \(md)")
         }
     }
+
+    @MainActor
+    func testTrailingEmptyProseBackspaceFocusesPreviousChecklistItem() throws {
+        let session = SegmentedEditorSession()
+        session.interactionMode = .editing
+        session.persistDebounceNanoseconds = 0
+        var requestedFields: [SegmentedNoteEditor.ActiveField?] = []
+        session.onEdit = { _, _ in true }
+        session.onRequestActiveField = { requestedFields.append($0) }
+
+        let body = """
+        # Kitchen
+
+        - [ ] Food tongs (pinzas comida)
+        """
+        session.loadFromBody(body)
+        session.handleBottomCanvasTap()
+
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        guard case .checklist(_, let items) = session.parsed.blocks[0],
+              let lastItem = items.last,
+              case .prose(_, let trailingText) = session.parsed.blocks[1] else {
+            return XCTFail("Expected checklist followed by trailing prose block")
+        }
+        XCTAssertEqual(trailingText, "")
+
+        XCTAssertTrue(session.handleProseBackspaceAtStart(blockIndex: 1))
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        XCTAssertEqual(session.focusedItemID, lastItem.id)
+        XCTAssertNil(session.focusedProseID)
+        XCTAssertEqual(session.itemFocusTokens[lastItem.id], 1)
+        XCTAssertEqual(requestedFields.last, .checklistItem(lastItem.id))
+    }
 }

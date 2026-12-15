@@ -235,6 +235,8 @@ final class Spec010FeatureTests: XCTestCase {
         XCTAssertEqual(ContactMessagingURL.viber(phone: "+30 697 688-7165")?.absoluteString, "viber://chat?number=%2B306976887165")
         XCTAssertEqual(ContactMessagingURL.sms(phone: "(555) 564-8583")?.absoluteString, "sms:5555648583")
         XCTAssertEqual(ContactMessagingURL.email("kate@example.com")?.absoluteString, "mailto:kate@example.com")
+        XCTAssertEqual(ContactMessagingURL.maps(address: "Mama Caffé, Pothia")?.absoluteString, "https://maps.apple.com/?q=Mama%20Caff%C3%A9,%20Pothia")
+        XCTAssertNil(ContactMessagingURL.maps(address: "   "))
 
         let initialSource = "---\n\"phone\": \"+306976887165\"\n---\n# Κατίνα Katina Γιαννούλη\n"
         let doc = NoteDocument(initialSource)
