@@ -421,7 +421,7 @@ struct WorkspaceSplitView: View {
     }
 
     #if targetEnvironment(macCatalyst)
-    private struct Breadcrumb {
+    struct MacBreadcrumb {
         let title: String
         let icon: String?
         let iconImage: UIImage?
@@ -433,6 +433,11 @@ struct WorkspaceSplitView: View {
             self.iconImage = iconImage
             self.open = open
         }
+    }
+
+    private var macMaxBreadcrumbWidth: CGFloat {
+        let containerWidth = macSplitContainerSize.width > 0 ? macSplitContainerSize.width : 900
+        return max(240, containerWidth - 260)
     }
 
     private var rootBreadcrumbDestination: WorkspaceDestination? {
@@ -464,12 +469,14 @@ struct WorkspaceSplitView: View {
         let rootPath = WorkspacePath.rootReadme
         let rootEntry = index.entry(forPath: rootPath)
         let rootTitle = rootEntry?.title ?? "Home"
-        var crumbs = [Breadcrumb(
+        var crumbs = [MacBreadcrumb(
             title: rootTitle,
             icon: rootEntry?.icon,
             iconImage: store.noteIconImage(forPath: rootPath, frontmatterIcon: rootEntry?.icon)
         ) { onOpenEntry(rootPath) }]
-        if path?.caseInsensitiveCompare(rootPath) == .orderedSame { return AnyView(macBreadcrumbTitle(crumbs)) }
+        if path?.caseInsensitiveCompare(rootPath) == .orderedSame {
+            return AnyView(macBreadcrumbTitle(crumbs, maxWidth: macMaxBreadcrumbWidth))
+        }
 
         let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: path,
@@ -484,14 +491,14 @@ struct WorkspaceSplitView: View {
                 }
                 return nil
             }()
-            return Breadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
+            return MacBreadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
                 // The ancestor may already be selected behind a pushed note.
                 detailNavPath = []
                 handleJumpToHierarchy(parent.target)
             }
         }
         if let draftTitle {
-            crumbs.append(Breadcrumb(title: draftTitle, open: nil))
+            crumbs.append(MacBreadcrumb(title: draftTitle, open: nil))
         } else if let path {
             let entry = index.entry(forPath: path)
             let rawTitle = hierarchy.siblings.first(where: \.isCurrent)?.title
@@ -500,28 +507,37 @@ struct WorkspaceSplitView: View {
             let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
             let icon = hierarchy.siblings.first(where: \.isCurrent)?.icon ?? entry?.icon
             let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
-            crumbs.append(Breadcrumb(title: title, icon: icon, iconImage: iconImage) { onOpenEntry(path) })
+            crumbs.append(MacBreadcrumb(title: title, icon: icon, iconImage: iconImage) { onOpenEntry(path) })
         }
-        return AnyView(macBreadcrumbTitle(crumbs))
+        return AnyView(macBreadcrumbTitle(crumbs, maxWidth: macMaxBreadcrumbWidth))
     }
 
-    private func measuredBreadcrumbWidth(_ breadcrumbs: [Breadcrumb], maxWidth: CGFloat) -> CGFloat {
-        var total: CGFloat = 12 // horizontal padding + breathing room
+    static func measuredBreadcrumbWidth(_ breadcrumbs: [MacBreadcrumb], maxWidth: CGFloat) -> CGFloat {
+        var total: CGFloat = 16 // 8pt horizontal padding + 8pt breathing room
+        let emojiFont = UIFont.systemFont(ofSize: 13)
         for (index, crumb) in breadcrumbs.enumerated() {
             if index > 0 {
-                total += 6 + 8 + 6 // spacing + chevron + spacing
+                total += 6 + 10 + 6 // spacing + chevron + spacing
             }
             let isCurrent = (index == breadcrumbs.count - 1)
             let font = UIFont.systemFont(ofSize: 13, weight: isCurrent ? .semibold : .regular)
             let textWidth = ceil((crumb.title as NSString).size(withAttributes: [.font: font]).width)
-            let hasIcon = crumb.iconImage != nil || (crumb.icon.map { !$0.isEmpty && !WorkspacePath.isSupportedImagePath($0) } ?? false)
-            total += textWidth + (hasIcon ? 19 : 0) + 2
+            let iconWidth: CGFloat
+            if crumb.iconImage != nil {
+                iconWidth = 14 + 5
+            } else if let icon = crumb.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+                let measuredIcon = ceil((icon as NSString).size(withAttributes: [.font: emojiFont]).width)
+                iconWidth = max(18, measuredIcon) + 5
+            } else {
+                iconWidth = 0
+            }
+            total += textWidth + iconWidth + 4
         }
         return min(max(total, 64), maxWidth)
     }
 
     @ViewBuilder
-    private func breadcrumbLabel(_ crumb: Breadcrumb, isCurrent: Bool) -> some View {
+    private static func breadcrumbLabel(_ crumb: MacBreadcrumb, isCurrent: Bool) -> some View {
         HStack(spacing: 5) {
             if let iconImage = crumb.iconImage {
                 Image(uiImage: iconImage)
@@ -542,13 +558,12 @@ struct WorkspaceSplitView: View {
         }
     }
 
-    private func macBreadcrumbTitle(_ breadcrumbs: [Breadcrumb], maxWidth: CGFloat = 520) -> some View {
-        let width = measuredBreadcrumbWidth(breadcrumbs, maxWidth: maxWidth)
-        return HStack(spacing: 6) {
+    static func macBreadcrumbRow(_ breadcrumbs: [MacBreadcrumb]) -> some View {
+        HStack(spacing: 6) {
             ForEach(breadcrumbs.indices, id: \.self) { index in
                 if index > 0 {
                     Image(systemName: "chevron.forward")
-                        .font(.caption2.weight(.semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .fixedSize()
                         .accessibilityHidden(true)
@@ -571,10 +586,23 @@ struct WorkspaceSplitView: View {
         }
         .padding(.horizontal, 4)
         .lineLimit(1)
-        .frame(width: width, height: 32, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Current path")
-        .accessibilityValue(breadcrumbs.map(\.title).joined(separator: ", "))
+    }
+
+    @ViewBuilder
+    private func macBreadcrumbTitle(
+        _ breadcrumbs: [MacBreadcrumb],
+        maxWidth: CGFloat? = nil
+    ) -> some View {
+        let row = Self.macBreadcrumbRow(breadcrumbs)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Current path")
+            .accessibilityValue(breadcrumbs.map(\.title).joined(separator: ", "))
+        if let maxWidth {
+            let width = Self.measuredBreadcrumbWidth(breadcrumbs, maxWidth: maxWidth)
+            row.frame(width: width, height: 32, alignment: .leading)
+        } else {
+            row.frame(maxWidth: .infinity, minHeight: 28, maxHeight: 32, alignment: .leading)
+        }
     }
     #endif
 
@@ -1028,8 +1056,7 @@ struct WorkspaceSplitView: View {
         let activeCrumbs = macBreadcrumbDestination(for: activePane.selection).flatMap {
             macBreadcrumbs(for: $0, inPane: activePane.id, controller: controller)
         }
-        let containerWidth = macSplitContainerSize.width > 0 ? macSplitContainerSize.width : 900
-        let maxBreadcrumbWidth: CGFloat = min(520, max(200, containerWidth - 220))
+        let maxBreadcrumbWidth = macMaxBreadcrumbWidth
 
         Group {
             if controller.isSingleTabSinglePane {
@@ -1322,7 +1349,7 @@ struct WorkspaceSplitView: View {
         for destination: WorkspaceDestination,
         inPane paneID: UUID,
         controller: WorkspaceLayoutController
-    ) -> [Breadcrumb]? {
+    ) -> [MacBreadcrumb]? {
         let path: String?
         let draftDirectory: String?
         let draftTitle: String?
@@ -1344,7 +1371,7 @@ struct WorkspaceSplitView: View {
         let rootPath = WorkspacePath.rootReadme
         let rootEntry = index.entry(forPath: rootPath)
         let rootTitle = rootEntry?.title ?? "Home"
-        var crumbs = [Breadcrumb(
+        var crumbs = [MacBreadcrumb(
             title: rootTitle,
             icon: rootEntry?.icon,
             iconImage: store.noteIconImage(forPath: rootPath, frontmatterIcon: rootEntry?.icon)
@@ -1364,7 +1391,7 @@ struct WorkspaceSplitView: View {
                 }
                 return nil
             }()
-            return Breadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
+            return MacBreadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
                 switch parent.target {
                 case .note(let parentPath):
                     controller.navigatePane(id: paneID, to: .note(path: parentPath))
@@ -1374,7 +1401,7 @@ struct WorkspaceSplitView: View {
             }
         }
         if let draftTitle {
-            crumbs.append(Breadcrumb(title: draftTitle, open: nil))
+            crumbs.append(MacBreadcrumb(title: draftTitle, open: nil))
         } else if let path {
             let entry = index.entry(forPath: path)
             let rawTitle = hierarchy.siblings.first(where: \.isCurrent)?.title
@@ -1383,7 +1410,7 @@ struct WorkspaceSplitView: View {
             let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
             let icon = hierarchy.siblings.first(where: \.isCurrent)?.icon ?? entry?.icon
             let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
-            crumbs.append(Breadcrumb(title: title, icon: icon, iconImage: iconImage) {
+            crumbs.append(MacBreadcrumb(title: title, icon: icon, iconImage: iconImage) {
                 controller.navigatePane(id: paneID, to: .note(path: path))
             })
         }

@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Spiti
 
@@ -424,4 +425,25 @@ final class WorkspaceLayoutTests: XCTestCase {
         let decoded = try JSONDecoder().decode(PersistedPaneSelection.self, from: invalidJSON)
         XCTAssertEqual(decoded, .home)
     }
+
+    #if targetEnvironment(macCatalyst)
+    func testMacBreadcrumbMeasuredWidthFitsEmojiTrailWithoutTruncation() {
+        let crumbs = [
+            WorkspaceSplitView.MacBreadcrumb(title: "Personal", icon: "🧭") {},
+            WorkspaceSplitView.MacBreadcrumb(title: "Projects", icon: "🛠️") {},
+            WorkspaceSplitView.MacBreadcrumb(title: "Spiti+", icon: "🏠") {},
+            WorkspaceSplitView.MacBreadcrumb(title: "Plans", icon: "🗺️") {}
+        ]
+        let measured = WorkspaceSplitView.measuredBreadcrumbWidth(crumbs, maxWidth: 840)
+        let host = UIHostingController(rootView: WorkspaceSplitView.macBreadcrumbRow(crumbs))
+        let rendered = host.sizeThatFits(in: CGSize(width: 2000, height: 32))
+
+        XCTAssertGreaterThanOrEqual(
+            measured,
+            ceil(rendered.width),
+            "Measured breadcrumb width (\(measured)) must fit rendered emoji trail (\(rendered.width)) without truncating ancestors"
+        )
+        XCTAssertLessThan(measured, 840)
+    }
+    #endif
 }
