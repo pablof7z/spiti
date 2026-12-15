@@ -354,7 +354,7 @@ struct NoteDocument {
                 var lookahead = bytes
                 while let next = Line.take(from: &lookahead) {
                     if next.text == "---" { break }
-                    let isIndented = next.text.first == " " || next.text.first == "\t"
+                    let isIndented = next.text.first == " " || next.text.first == "\t" || next.text.hasPrefix("- ") || next.text == "-"
                     let isBlank = next.text.trimmingCharacters(in: Self.horizontalWhitespace).isEmpty
                     if isIndented || isBlank {
                         blockSource += next.source
