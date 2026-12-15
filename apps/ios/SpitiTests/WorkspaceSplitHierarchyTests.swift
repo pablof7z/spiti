@@ -169,4 +169,111 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         let afterIDs = Set(navBarsAfter.map { ObjectIdentifier($0) })
         XCTAssertEqual(beforeIDs, afterIDs, "Updating one split pane must preserve sibling UINavigationBar instances")
     }
+
+    private func collectAccessibilityIdentifiers(in root: UIView) -> Set<String> {
+        var result = Set<String>()
+        if let id = root.accessibilityIdentifier, !id.isEmpty {
+            result.insert(id)
+        }
+        if let navBar = root as? UINavigationBar {
+            let items = (navBar.topItem?.leftBarButtonItems ?? []) + (navBar.topItem?.rightBarButtonItems ?? [])
+            for item in items {
+                if let id = item.accessibilityIdentifier, !id.isEmpty {
+                    result.insert(id)
+                }
+            }
+        }
+        for child in root.subviews {
+            result.formUnion(collectAccessibilityIdentifiers(in: child))
+        }
+        return result
+    }
+
+    private func savedViewTitleFieldValue(in root: UIView) -> String? {
+        if root.accessibilityIdentifier == "saved-view-title-field" {
+            if let field = root as? UITextField { return field.text }
+            if let tv = root as? UITextView { return tv.text }
+            if let value = root.accessibilityValue, !value.isEmpty { return value }
+        }
+        for child in root.subviews {
+            if let found = savedViewTitleFieldValue(in: child) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    func testWorkspaceDocumentScreenNavigatesOutOfSavedViewBackToNoteAndToAnotherSavedView() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-nav-regression-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        store.edit(WorkspacePath.rootReadme, text: "# Home Landing Note\n\nWelcome home.")
+        let workBoard = SavedView(id: "views/work-board.md", title: "Work Board", viewAs: .kanban)
+        try store.saveViewNote(workBoard, at: workBoard.id)
+        let needsPablo = SavedView(id: "views/needs-pablo.md", title: "Needs Pablo", viewAs: .notes)
+        try store.saveViewNote(needsPablo, at: needsPablo.id)
+
+        func makeScreen(path: String) -> some View {
+            NavigationStack {
+                WorkspaceDocumentScreen(
+                    path: path,
+                    isRoot: path == WorkspacePath.rootReadme,
+                    autoFocus: false,
+                    showsBackButton: false,
+                    store: store,
+                    sync: sync,
+                    onNavigate: { _ in },
+                    onNavigateBack: {},
+                    onJumpToHierarchy: { _ in },
+                    onOpenTagSearch: { _ in }
+                )
+            }
+        }
+
+        let (window, host) = hostView(
+            makeScreen(path: WorkspacePath.rootReadme),
+            size: CGSize(width: 900, height: 700)
+        )
+        defer { window.isHidden = true }
+
+        func navigate(to path: String) {
+            host.rootView = makeScreen(path: path)
+            for _ in 0..<3 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+
+        let initialIDs = collectAccessibilityIdentifiers(in: window)
+        XCTAssertTrue(initialIDs.contains("note-actions"), "Expected regular note screen initially, got IDs: \(initialIDs)")
+        XCTAssertFalse(initialIDs.contains("saved-view-filter-button"))
+
+        // Navigate Home -> Work Board (SavedView)
+        navigate(to: workBoard.id)
+        let workBoardIDs = collectAccessibilityIdentifiers(in: window)
+        XCTAssertTrue(workBoardIDs.contains("saved-view-filter-button"), "Expected SavedViewDetailView after switching to Work Board, got IDs: \(workBoardIDs)")
+        XCTAssertFalse(workBoardIDs.contains("note-actions"))
+        if let titleValue = savedViewTitleFieldValue(in: window) {
+            XCTAssertEqual(titleValue, "Work Board")
+        }
+
+        // Navigate Work Board -> Home (regression: previously stuck on Work Board!)
+        navigate(to: WorkspacePath.rootReadme)
+        let backHomeIDs = collectAccessibilityIdentifiers(in: window)
+        XCTAssertTrue(backHomeIDs.contains("note-actions"), "Expected regular Home note after switching back from Work Board, got IDs: \(backHomeIDs)")
+        XCTAssertFalse(backHomeIDs.contains("saved-view-filter-button"), "SavedViewDetailView must not remain mounted after navigating back to Home")
+
+        // Navigate Home -> Work Board -> Needs Pablo (SavedView -> different SavedView)
+        navigate(to: workBoard.id)
+        navigate(to: needsPablo.id)
+        let needsPabloIDs = collectAccessibilityIdentifiers(in: window)
+        XCTAssertTrue(needsPabloIDs.contains("saved-view-filter-button"), "Expected SavedViewDetailView for Needs Pablo, got IDs: \(needsPabloIDs)")
+        if let titleValue = savedViewTitleFieldValue(in: window) {
+            XCTAssertEqual(titleValue, "Needs Pablo")
+        }
+    }
 }

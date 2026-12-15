@@ -1133,29 +1133,81 @@ struct WorkspaceDocumentScreen: View {
         let _ = store.revisionTick
         let assetTick = store.assetRevisionTick
         let document = NoteDocument(currentSource)
-        if let activePath, document.isView {
-            SavedViewDetailView(
-                store: store,
-                sync: sync,
-                viewID: activePath,
-                onOpenPage: { targetPath in
-                    onNavigate(.file(path: targetPath, autoFocus: false))
-                },
-                onOpenSubNote: { draft in
-                    onNavigate(.file(
-                        path: store.proposedSubNotePath(for: draft),
-                        autoFocus: true,
-                        pendingSubNote: draft
-                    ))
-                },
-                onJumpToHome: {
-                    onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
-                },
-                onOpenTagSearch: onOpenTagSearch,
-                onOpenTreeSheet: onOpenTreeSheet
-            )
-        } else {
-            regularDocumentBody(document: document, assetTick: assetTick)
+        Group {
+            if let activePath, document.isView {
+                SavedViewDetailView(
+                    store: store,
+                    sync: sync,
+                    viewID: activePath,
+                    onOpenPage: { targetPath in
+                        onNavigate(.file(path: targetPath, autoFocus: false))
+                    },
+                    onOpenSubNote: { draft in
+                        onNavigate(.file(
+                            path: store.proposedSubNotePath(for: draft),
+                            autoFocus: true,
+                            pendingSubNote: draft
+                        ))
+                    },
+                    onJumpToHome: {
+                        onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
+                    },
+                    onOpenTagSearch: onOpenTagSearch,
+                    onOpenTreeSheet: onOpenTreeSheet
+                )
+                .id(activePath)
+            } else {
+                regularDocumentBody(document: document, assetTick: assetTick)
+            }
+        }
+        .onChange(of: documentRouteKey) { _, _ in
+            handleDocumentRouteChange()
+        }
+    }
+
+    private func handleDocumentRouteChange() {
+        // If we just committed a draft to `initialPath`, `activePath` already matches it.
+        if let targetPath = initialPath, activePath == targetPath {
+            return
+        }
+        editorFlushHandle.flush?()
+        pendingDraftSaveTask?.cancel()
+        pendingDraftSaveTask = nil
+        if isDraft { commitDraftIfReady(force: true) }
+        if let oldPath = activePath {
+            sync.hideNote(oldPath)
+        }
+        showsProperties = false
+        showsIconEditor = false
+        selectedAttachedViewID = nil
+        showingAttachViewSheet = false
+        showsPageSettings = false
+        confirmsDelete = false
+        reconciledUnlinkedPath = nil
+
+        let isUnwrittenSubNote = pendingSubNote != nil
+            && !(initialPath.map { store.exists($0) || store.didFailSave($0) } ?? false)
+        let nextActivePath = isUnwrittenSubNote ? nil : initialPath
+        let nextDraftBody = pendingSubNote?.initialBody ?? ""
+        let nextDocument = nextActivePath.map { NoteDocument(store.text(for: $0)) }
+        let nextIsLocked = nextDocument?.isLocked ?? false
+        let nextIsView = nextDocument?.isView ?? false
+        let nextIsEditing = !nextIsLocked && !nextIsView && (autoFocus || initialPath == nil || isUnwrittenSubNote)
+
+        activePath = nextActivePath
+        draftBody = nextDraftBody
+        isEditing = nextIsEditing
+        if let nextActivePath, isActivePane, !nextIsLocked, !nextIsView {
+            sync.showNote(nextActivePath, editing: false)
+        }
+        if nextActivePath == nil && autoFocus && !nextIsLocked {
+            focusTitleTrigger += 1
+        }
+        if !nextIsView {
+            onRegisterFlush?(flushRegistrationToken) {
+                editorFlushHandle.flush?()
+                if isDraft { commitDraftIfReady(force: true) }
+            }
         }
     }
 
@@ -1575,47 +1627,6 @@ struct WorkspaceDocumentScreen: View {
                 if let activePath, shouldKeepPresenceOpen?(activePath) != true {
                     sync.hideNote(activePath)
                 }
-            }
-        }
-        .onChange(of: documentRouteKey) { _, _ in
-            // If we just committed a draft to `initialPath`, `activePath` already matches it.
-            if let targetPath = initialPath, activePath == targetPath {
-                return
-            }
-            editorFlushHandle.flush?()
-            pendingDraftSaveTask?.cancel()
-            pendingDraftSaveTask = nil
-            if isDraft { commitDraftIfReady(force: true) }
-            if let oldPath = activePath {
-                sync.hideNote(oldPath)
-            }
-            showsProperties = false
-            showsIconEditor = false
-            selectedAttachedViewID = nil
-            showingAttachViewSheet = false
-            showsPageSettings = false
-            confirmsDelete = false
-            reconciledUnlinkedPath = nil
-
-            let isUnwrittenSubNote = pendingSubNote != nil
-                && !(initialPath.map { store.exists($0) || store.didFailSave($0) } ?? false)
-            let nextActivePath = isUnwrittenSubNote ? nil : initialPath
-            let nextDraftBody = pendingSubNote?.initialBody ?? ""
-            let nextIsLocked = nextActivePath.map { NoteDocument(store.text(for: $0)).isLocked } ?? false
-            let nextIsEditing = !nextIsLocked && (autoFocus || initialPath == nil || isUnwrittenSubNote)
-
-            activePath = nextActivePath
-            draftBody = nextDraftBody
-            isEditing = nextIsEditing
-            if let nextActivePath, isActivePane, !nextIsLocked {
-                sync.showNote(nextActivePath, editing: false)
-            }
-            if nextActivePath == nil && autoFocus && !nextIsLocked {
-                focusTitleTrigger += 1
-            }
-            onRegisterFlush?(flushRegistrationToken) {
-                editorFlushHandle.flush?()
-                if isDraft { commitDraftIfReady(force: true) }
             }
         }
         .onChange(of: activePath) { oldPath, newPath in
