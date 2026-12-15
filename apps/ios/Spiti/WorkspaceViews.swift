@@ -120,6 +120,14 @@ struct WorkspaceRootView: View {
         #endif
     }
 
+    private var activeAttachedViewID: String? {
+        #if targetEnvironment(macCatalyst)
+        layoutController.activeAttachedViewID
+        #else
+        sidebarAttachedViewID
+        #endif
+    }
+
     private var canGoBack: Bool {
         #if targetEnvironment(macCatalyst)
         let _ = webViewPool.navigationRevision
@@ -248,7 +256,7 @@ struct WorkspaceRootView: View {
                     onOpenEntry: openEntry,
                     onCreateNote: createNewNote(inDirectory:),
                     onSelectHistoryTarget: navigateSidebar(to:),
-                    selectedAttachedViewID: sidebarAttachedViewID,
+                    selectedAttachedViewID: activeAttachedViewID,
                     onSelectAttachedView: { nextID, recordHistory in
                         setSidebarAttachedView(nextID, recordHistory: recordHistory)
                     },

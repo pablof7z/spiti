@@ -701,8 +701,33 @@ struct WorkspaceSplitView: View {
                         controller.activeSelection.activeNotePath?.caseInsensitiveCompare(path) == .orderedSame
                     }
                 },
-                externalAttachedViewID: selectedAttachedViewID,
-                onSelectAttachedView: onSelectAttachedView
+                externalAttachedViewID: layoutController?.activeAttachedViewID ?? selectedAttachedViewID,
+                onSelectAttachedView: onSelectAttachedView,
+                onOpenInSplit: layoutController.map { controller in
+                    { targetPath, autoFocus in
+                        let target: WorkspaceSidebarSelection = targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                            ? .home
+                            : .note(path: targetPath)
+                        let paneID = controller.activePaneID
+                        #if targetEnvironment(macCatalyst)
+                        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                        #else
+                        let size: CGSize? = nil
+                        #endif
+                        if !controller.splitPane(
+                            id: paneID,
+                            axis: .vertical,
+                            opening: target,
+                            autoFocus: autoFocus,
+                            availableSize: size
+                        ) {
+                            controller.updatePane(id: paneID) {
+                                $0.pendingAutoFocusPath = autoFocus ? targetPath : nil
+                            }
+                            controller.navigatePane(id: paneID, to: target)
+                        }
+                    }
+                }
             )
 
         case .search:
