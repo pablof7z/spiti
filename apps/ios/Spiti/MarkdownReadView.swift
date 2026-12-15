@@ -743,7 +743,17 @@ struct MarkdownReadView: View {
             renderTable(alignments: alignments, header: header, rows: rows)
 
         case .codeBlock(_, let language, let code):
-            MarkdownCodeBlockCard(language: language, code: code, fontSize: appearance.fontSize)
+            MarkdownBlockRendererView(
+                language: language,
+                code: code,
+                context: MarkdownBlockRenderContext(
+                    appearance: appearance,
+                    accentColor: accentColor,
+                    resolveLinkedEntry: resolveLinkedEntry,
+                    resolveEntryIconImage: resolveEntryIconImage,
+                    onOpenLink: onOpenLink
+                )
+            )
 
         case .thematicBreak:
             Divider()
@@ -1601,7 +1611,7 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
     }
 }
 
-private struct MarkdownCodeBlockCard: View {
+struct MarkdownCodeBlockCard: View {
     let language: String?
     let code: String
     var fontSize: FontSizeSetting = .default

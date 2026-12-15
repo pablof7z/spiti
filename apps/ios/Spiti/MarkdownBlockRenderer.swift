@@ -1,0 +1,617 @@
+import SwiftUI
+import UIKit
+
+/// Context passed from `MarkdownReadView` to registered fenced-code-block renderers.
+struct MarkdownBlockRenderContext {
+    let appearance: AppearanceSettings
+    let accentColor: Color
+    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    let resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage?
+    let onOpenLink: (String) -> Void
+}
+
+/// Dispatches fenced code blocks (`` ```<renderer> ``) to registered native SwiftUI
+/// renderers, falling back to `MarkdownCodeBlockCard` for unknown languages or
+/// blocks that do not parse into a valid renderable payload.
+struct MarkdownBlockRendererView: View {
+    let language: String?
+    let code: String
+    let context: MarkdownBlockRenderContext
+
+    var body: some View {
+        switch MarkdownBlockRendererRegistry.resolve(language: language, code: code) {
+        case .cards(let spec):
+            MarkdownCardsGridView(spec: spec, context: context)
+        case nil:
+            MarkdownCodeBlockCard(
+                language: language,
+                code: code,
+                fontSize: context.appearance.fontSize
+            )
+        }
+    }
+}
+
+/// Registry mapping fenced code block language tags to declarative rendered payloads.
+enum MarkdownBlockRendererRegistry {
+    enum ResolvedBlock: Equatable {
+        case cards(CardsBlockSpec)
+    }
+
+    static func normalizedRendererName(_ language: String?) -> String? {
+        guard let raw = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
+    static func resolve(language: String?, code: String) -> ResolvedBlock? {
+        guard let name = normalizedRendererName(language) else {
+            return nil
+        }
+        switch name {
+        case "cards":
+            guard let spec = CardsBlockParser.parse(code) else {
+                return nil
+            }
+            return .cards(spec)
+        default:
+            return nil
+        }
+    }
+}
+
+// MARK: - Cards Block Spec & Parser
+
+struct CardColorSpec: Equatable {
+    let red: Double
+    let green: Double
+    let blue: Double
+    let alpha: Double
+
+    var swiftUIColor: Color {
+        Color(red: red, green: green, blue: blue, opacity: alpha)
+    }
+
+    var uiColor: UIColor {
+        UIColor(red: red, green: green, blue: blue, alpha: alpha)
+    }
+
+    /// Parses CSS `hsl(...)` / `hsla(...)`, `#RGB` / `#RRGGBB` / `#RRGGBBAA`,
+    /// or common named colors into an sRGB `CardColorSpec`.
+    static func parse(_ raw: String) -> CardColorSpec? {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        if lower.hasPrefix("hsl(") || lower.hasPrefix("hsla(") {
+            return parseHSL(lower)
+        }
+        if lower.hasPrefix("#") {
+            return parseHex(lower)
+        }
+        return parseNamedColor(lower)
+    }
+
+    private static func parseHSL(_ lower: String) -> CardColorSpec? {
+        guard let open = lower.firstIndex(of: "("),
+              let close = lower.lastIndex(of: ")"),
+              open < close else {
+            return nil
+        }
+        let inner = String(lower[lower.index(after: open)..<close])
+            .replacingOccurrences(of: "/", with: " ")
+            .replacingOccurrences(of: ",", with: " ")
+        let tokens = inner.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard tokens.count == 3 || tokens.count == 4 else { return nil }
+
+        let hString = tokens[0]
+            .replacingOccurrences(of: "deg", with: "")
+        guard let rawH = Double(hString) else { return nil }
+
+        guard let sVal = parsePercentageOrUnit(tokens[1], defaultScale: 100),
+              let lVal = parsePercentageOrUnit(tokens[2], defaultScale: 100) else {
+            return nil
+        }
+
+        let alpha: Double
+        if tokens.count == 4 {
+            guard let aVal = parseAlpha(tokens[3]) else { return nil }
+            alpha = aVal
+        } else {
+            alpha = 1.0
+        }
+
+        let h = ((rawH.truncatingRemainder(dividingBy: 360)) + 360)
+            .truncatingRemainder(dividingBy: 360)
+        let s = min(max(sVal, 0), 1)
+        let l = min(max(lVal, 0), 1)
+
+        let c = (1.0 - abs(2.0 * l - 1.0)) * s
+        let x = c * (1.0 - abs((h / 60.0).truncatingRemainder(dividingBy: 2.0) - 1.0))
+        let m = l - c / 2.0
+
+        let (r1, g1, b1): (Double, Double, Double)
+        switch h {
+        case 0..<60:    (r1, g1, b1) = (c, x, 0)
+        case 60..<120:  (r1, g1, b1) = (x, c, 0)
+        case 120..<180: (r1, g1, b1) = (0, c, x)
+        case 180..<240: (r1, g1, b1) = (0, x, c)
+        case 240..<300: (r1, g1, b1) = (x, 0, c)
+        default:        (r1, g1, b1) = (c, 0, x)
+        }
+
+        return CardColorSpec(
+            red: min(max(r1 + m, 0), 1),
+            green: min(max(g1 + m, 0), 1),
+            blue: min(max(b1 + m, 0), 1),
+            alpha: min(max(alpha, 0), 1)
+        )
+    }
+
+    private static func parsePercentageOrUnit(_ token: String, defaultScale: Double) -> Double? {
+        if token.hasSuffix("%") {
+            guard let value = Double(token.dropLast()) else { return nil }
+            return value / 100.0
+        }
+        guard let value = Double(token) else { return nil }
+        return value > 1.0 ? value / defaultScale : value
+    }
+
+    private static func parseAlpha(_ token: String) -> Double? {
+        if token.hasSuffix("%") {
+            guard let value = Double(token.dropLast()) else { return nil }
+            return min(max(value / 100.0, 0), 1)
+        }
+        guard let value = Double(token) else { return nil }
+        return min(max(value, 0), 1)
+    }
+
+    private static func parseHex(_ lower: String) -> CardColorSpec? {
+        let hex = String(lower.dropFirst())
+        let expanded: String
+        switch hex.count {
+        case 3:
+            expanded = hex.map { "\($0)\($0)" }.joined() + "ff"
+        case 4:
+            expanded = hex.map { "\($0)\($0)" }.joined()
+        case 6:
+            expanded = hex + "ff"
+        case 8:
+            expanded = hex
+        default:
+            return nil
+        }
+        guard let value = UInt64(expanded, radix: 16) else { return nil }
+        let r = Double((value >> 24) & 0xff) / 255.0
+        let g = Double((value >> 16) & 0xff) / 255.0
+        let b = Double((value >> 8) & 0xff) / 255.0
+        let a = Double(value & 0xff) / 255.0
+        return CardColorSpec(red: r, green: g, blue: b, alpha: a)
+    }
+
+    private static func parseNamedColor(_ lower: String) -> CardColorSpec? {
+        switch lower {
+        case "red":    return CardColorSpec(red: 0.90, green: 0.28, blue: 0.26, alpha: 1)
+        case "orange": return CardColorSpec(red: 0.95, green: 0.55, blue: 0.18, alpha: 1)
+        case "yellow": return CardColorSpec(red: 0.92, green: 0.74, blue: 0.16, alpha: 1)
+        case "green":  return CardColorSpec(red: 0.24, green: 0.72, blue: 0.36, alpha: 1)
+        case "mint":   return CardColorSpec(red: 0.18, green: 0.76, blue: 0.64, alpha: 1)
+        case "teal":   return CardColorSpec(red: 0.18, green: 0.66, blue: 0.76, alpha: 1)
+        case "cyan":   return CardColorSpec(red: 0.20, green: 0.68, blue: 0.90, alpha: 1)
+        case "blue":   return CardColorSpec(red: 0.22, green: 0.52, blue: 0.95, alpha: 1)
+        case "indigo": return CardColorSpec(red: 0.36, green: 0.38, blue: 0.88, alpha: 1)
+        case "purple": return CardColorSpec(red: 0.62, green: 0.36, blue: 0.88, alpha: 1)
+        case "pink":   return CardColorSpec(red: 0.92, green: 0.32, blue: 0.56, alpha: 1)
+        case "brown":  return CardColorSpec(red: 0.64, green: 0.46, blue: 0.32, alpha: 1)
+        case "gray", "grey":
+            return CardColorSpec(red: 0.55, green: 0.56, blue: 0.60, alpha: 1)
+        default:
+            return nil
+        }
+    }
+}
+
+struct CardsBlockItem: Equatable {
+    let target: String
+    let label: String
+    let alias: String?
+    let usesWikilink: Bool
+    let explicitSubtitle: String?
+}
+
+struct CardsBlockSpec: Equatable {
+    let items: [CardsBlockItem]
+    let colors: [CardColorSpec]
+
+    /// Returns the cycling palette color for the card at `index`, if any colors were declared.
+    func color(at index: Int) -> CardColorSpec? {
+        guard !colors.isEmpty, index >= 0 else { return nil }
+        return colors[index % colors.count]
+    }
+}
+
+enum CardsBlockParser {
+    /// Parses the body of a `` ```cards `` fenced code block.
+    ///
+    /// Supports link items (`- [Title](path)` or `- [[path|Title]]`) and an optional
+    /// cycling color palette declared as:
+    /// ```
+    /// - colors:
+    ///   - hsl(210, 70%, 50%)
+    ///   - hsl(340, 70%, 50%)
+    /// ```
+    /// (or unbulleted `colors:` with indented `- <color>` lines).
+    static func parse(_ code: String) -> CardsBlockSpec? {
+        let lines = code.components(separatedBy: .newlines)
+        var items: [CardsBlockItem] = []
+        var colors: [CardColorSpec] = []
+        var inColorsSection = false
+        var colorsSectionIndent = 0
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                continue
+            }
+
+            let indent = line.prefix(while: { $0 == " " || $0 == "\t" }).count
+
+            if inColorsSection {
+                if indent > colorsSectionIndent {
+                    let value = stripBulletPrefix(trimmed)
+                    if let parsedColor = CardColorSpec.parse(value) {
+                        colors.append(parsedColor)
+                    }
+                    continue
+                } else {
+                    inColorsSection = false
+                }
+            }
+
+            let withoutBullet = stripBulletPrefix(trimmed)
+            let loweredHeader = withoutBullet.lowercased()
+            if loweredHeader == "colors:" || loweredHeader.hasPrefix("colors:") {
+                let inlineRest = String(withoutBullet.dropFirst("colors:".count))
+                    .trimmingCharacters(in: .whitespaces)
+                if !inlineRest.isEmpty {
+                    colors.append(contentsOf: parseInlineColorList(inlineRest))
+                } else {
+                    inColorsSection = true
+                    colorsSectionIndent = indent
+                }
+                continue
+            }
+
+            if let item = parseLinkLine(withoutBullet) {
+                items.append(item)
+            }
+        }
+
+        guard !items.isEmpty else { return nil }
+        return CardsBlockSpec(items: items, colors: colors)
+    }
+
+    private static func stripBulletPrefix(_ trimmed: String) -> String {
+        for prefix in ["- ", "* ", "+ "] {
+            if trimmed.hasPrefix(prefix) {
+                return String(trimmed.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return trimmed
+    }
+
+    private static func parseInlineColorList(_ raw: String) -> [CardColorSpec] {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("[") && cleaned.hasSuffix("]") {
+            cleaned = String(cleaned.dropFirst().dropLast())
+        }
+        // Split on commas outside parentheses so `hsl(210, 70%, 50%), hsl(340, 70%, 50%)` works.
+        var parts: [String] = []
+        var current = ""
+        var depth = 0
+        for ch in cleaned {
+            if ch == "(" { depth += 1 }
+            else if ch == ")" { depth = max(0, depth - 1) }
+            if ch == "," && depth == 0 {
+                parts.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty {
+            parts.append(current)
+        }
+        return parts.compactMap { CardColorSpec.parse($0) }
+    }
+
+    private static func parseLinkLine(_ text: String) -> CardsBlockItem? {
+        if let wikilink = parseWikilink(text) {
+            return wikilink
+        }
+        return parseMarkdownLink(text)
+    }
+
+    private static func parseWikilink(_ text: String) -> CardsBlockItem? {
+        guard text.hasPrefix("[["),
+              let closeRange = text.range(of: "]]") else {
+            return nil
+        }
+        let inner = String(text[text.index(text.startIndex, offsetBy: 2)..<closeRange.lowerBound])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !inner.isEmpty else { return nil }
+
+        let target: String
+        let alias: String?
+        if let pipe = inner.firstIndex(of: "|") {
+            target = String(inner[..<pipe]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawAlias = String(inner[inner.index(after: pipe)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            alias = rawAlias.isEmpty ? nil : rawAlias
+        } else {
+            target = inner
+            alias = nil
+        }
+        guard !target.isEmpty else { return nil }
+
+        let trailing = String(text[closeRange.upperBound...])
+        let subtitle = parseTrailingSubtitle(trailing)
+        return CardsBlockItem(
+            target: target,
+            label: alias ?? target,
+            alias: alias,
+            usesWikilink: true,
+            explicitSubtitle: subtitle
+        )
+    }
+
+    private static func parseMarkdownLink(_ text: String) -> CardsBlockItem? {
+        guard text.hasPrefix("[") else { return nil }
+        guard let midRange = text.range(of: "](") else { return nil }
+        let label = String(text[text.index(after: text.startIndex)..<midRange.lowerBound])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Find matching closing parenthesis, supporting balanced parens in URLs.
+        var depth = 1
+        var cursor = midRange.upperBound
+        var closeIndex: String.Index?
+        while cursor < text.endIndex {
+            let ch = text[cursor]
+            if ch == "(" {
+                depth += 1
+            } else if ch == ")" {
+                depth -= 1
+                if depth == 0 {
+                    closeIndex = cursor
+                    break
+                }
+            }
+            cursor = text.index(after: cursor)
+        }
+        guard let endParen = closeIndex else { return nil }
+
+        var rawTarget = String(text[midRange.upperBound..<endParen])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawTarget.hasPrefix("<") && rawTarget.hasSuffix(">") && rawTarget.count >= 2 {
+            rawTarget = String(rawTarget.dropFirst().dropLast())
+        }
+        guard !rawTarget.isEmpty else { return nil }
+
+        let trailing = String(text[text.index(after: endParen)...])
+        let subtitle = parseTrailingSubtitle(trailing)
+        return CardsBlockItem(
+            target: rawTarget,
+            label: label,
+            alias: nil,
+            usesWikilink: false,
+            explicitSubtitle: subtitle
+        )
+    }
+
+    private static func parseTrailingSubtitle(_ trailing: String) -> String? {
+        var s = trailing.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        for separator in ["—", "–", "-", ":"] {
+            if s.hasPrefix(separator) {
+                s = String(s.dropFirst(separator.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        return s.isEmpty ? nil : s
+    }
+}
+
+// MARK: - Native Card Grid View
+
+struct MarkdownCardsGridView: View {
+    let spec: CardsBlockSpec
+    let context: MarkdownBlockRenderContext
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    #endif
+
+    private var columns: [GridItem] {
+        if typeSize.isAccessibilitySize {
+            return [GridItem(.flexible(), spacing: 12)]
+        }
+        return [GridItem(.adaptive(minimum: 180, maximum: 280), spacing: 12)]
+    }
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+            ForEach(Array(spec.items.enumerated()), id: \.offset) { index, item in
+                let resolved = resolveCard(item, index: index)
+                Button {
+                    context.onOpenLink(resolved.target)
+                } label: {
+                    MarkdownLinkCard(card: resolved, appearance: context.appearance, colorScheme: colorScheme)
+                }
+                .buttonStyle(.plain)
+                #if targetEnvironment(macCatalyst)
+                .contextMenu {
+                    if let openLinkInSplit {
+                        Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
+                            openLinkInSplit(resolved.target, .newTab)
+                        }
+                        Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
+                            openLinkInSplit(resolved.target, .splitVertical)
+                        }
+                        Button("Open in Split Down", systemImage: "rectangle.split.1x2") {
+                            openLinkInSplit(resolved.target, .splitHorizontal)
+                        }
+                    }
+                }
+                #endif
+                .accessibilityIdentifier("markdown-card-\(index)")
+                .accessibilityHint(resolved.isExternal ? "Opens external link" : "Opens page")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func resolveCard(_ item: CardsBlockItem, index: Int) -> ResolvedMarkdownCard {
+        let entry = context.resolveLinkedEntry(item.target)
+        let title: String
+        if item.usesWikilink {
+            title = item.alias ?? entry?.title ?? item.label
+        } else {
+            title = item.label.isEmpty
+                ? (entry?.title ?? WorkspacePath.displayName(for: item.target))
+                : item.label
+        }
+
+        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+        let subtitle = item.explicitSubtitle ?? descriptions.short ?? descriptions.long
+
+        let iconImage = entry.flatMap(context.resolveEntryIconImage)
+        let emojiIcon: String? = {
+            guard iconImage == nil,
+                  let icon = entry?.icon,
+                  !icon.isEmpty,
+                  !WorkspacePath.isSupportedImagePath(icon) else {
+                return nil
+            }
+            return icon
+        }()
+
+        let lower = item.target.lowercased()
+        let isExternal = lower.hasPrefix("http://")
+            || lower.hasPrefix("https://")
+            || lower.hasPrefix("mailto:")
+
+        return ResolvedMarkdownCard(
+            target: item.target,
+            title: title,
+            subtitle: subtitle,
+            emojiIcon: emojiIcon,
+            iconImage: iconImage,
+            isExternal: isExternal,
+            accentColor: spec.color(at: index)
+        )
+    }
+}
+
+private struct ResolvedMarkdownCard {
+    let target: String
+    let title: String
+    let subtitle: String?
+    let emojiIcon: String?
+    let iconImage: UIImage?
+    let isExternal: Bool
+    let accentColor: CardColorSpec?
+}
+
+private struct MarkdownLinkCard: View {
+    let card: ResolvedMarkdownCard
+    let appearance: AppearanceSettings
+    let colorScheme: ColorScheme
+
+    private var surfaceFill: Color {
+        guard let accent = card.accentColor?.swiftUIColor else {
+            return Color(uiColor: .secondarySystemGroupedBackground)
+        }
+        return accent.opacity(colorScheme == .dark ? 0.16 : 0.10)
+    }
+
+    private var borderStroke: Color {
+        guard let accent = card.accentColor?.swiftUIColor else {
+            return Color(uiColor: .separator).opacity(0.35)
+        }
+        return accent.opacity(colorScheme == .dark ? 0.45 : 0.38)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let iconImage = card.iconImage {
+                    Image(uiImage: iconImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 22, height: 22)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .accessibilityHidden(true)
+                } else if let emojiIcon = card.emojiIcon {
+                    Text(emojiIcon)
+                        .font(.body)
+                        .accessibilityHidden(true)
+                }
+
+                Text(card.title)
+                    .font(AppearanceTypography.swiftUIFont(
+                        for: appearance.bodyFont,
+                        textStyle: .headline,
+                        weight: .semibold,
+                        fontSize: appearance.fontSize
+                    ))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                Spacer(minLength: 4)
+
+                if card.isExternal {
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+            }
+
+            if let subtitle = card.subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(AppearanceTypography.swiftUIFont(
+                        for: appearance.bodyFont,
+                        textStyle: .subheadline,
+                        fontSize: appearance.fontSize
+                    ))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 108, alignment: .topLeading)
+        .padding(14)
+        .background(
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(card.accentColor == nil ? .clear : surfaceFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(borderStroke, lineWidth: card.accentColor == nil ? 0.5 : 1)
+        )
+    }
+}
