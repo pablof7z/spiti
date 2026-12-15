@@ -746,6 +746,17 @@ struct FilterGroup: Codable, Equatable, Hashable, Identifiable, Sendable {
         }
     }
 
+    var dependsOnBodyOrUpdatedAt: Bool {
+        children.contains(where: { node in
+            switch node {
+            case .rule(let rule):
+                return rule.field == .text || rule.field == .updatedAt
+            case .group(let group):
+                return group.dependsOnBodyOrUpdatedAt
+            }
+        })
+    }
+
     var ruleCount: Int {
         children.reduce(0) { acc, node in
             switch node {

@@ -142,6 +142,27 @@ struct SegmentedNoteEditor: View {
                                 }
 
                                 if allowsDocumentEditing {
+                                    #if targetEnvironment(macCatalyst)
+                                    MacPlainTitleTextView(
+                                        text: Binding(
+                                            get: { session.parsed.title },
+                                            set: { session.updateTitle($0) }
+                                        ),
+                                        placeholder: "Title",
+                                        font: AppearanceTypography.headingUIFont(for: appearance, level: 1),
+                                        isFocused: Binding(
+                                            get: { activeField == .title },
+                                            set: { focused in
+                                                if focused {
+                                                    activeField = .title
+                                                } else if activeField == .title {
+                                                    activeField = nil
+                                                }
+                                            }
+                                        )
+                                    )
+                                    .accessibilityIdentifier("segmented-note-title")
+                                    #else
                                     TextField("Title", text: Binding(
                                         get: { session.parsed.title },
                                         set: { session.updateTitle($0) }
@@ -149,10 +170,8 @@ struct SegmentedNoteEditor: View {
                                         .font(AppearanceTypography.titleSwiftUIFont(for: appearance))
                                         .foregroundStyle(.primary)
                                         .focused($activeField, equals: .title)
-                                        #if targetEnvironment(macCatalyst)
-                                        .autocorrectionDisabled(true)
-                                        #endif
                                         .accessibilityIdentifier("segmented-note-title")
+                                    #endif
                                 } else {
                                     let readTitle = WorkspaceArchiveDisplay.titled(session.parsed.title, isArchived: isArchived)
                                     Text(readTitle.isEmpty ? "Title" : readTitle)
@@ -697,3 +716,121 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
         #endif
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Native multi-line title input on Mac Catalyst with all system text substitutions disabled.
+private struct MacPlainTitleTextView: UIViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let font: UIFont
+    @Binding var isFocused: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.delegate = context.coordinator
+        tv.isScrollEnabled = false
+        tv.backgroundColor = .clear
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.font = font
+        tv.textColor = .label
+        tv.adjustsFontForContentSizeCategory = true
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.autocorrectionType = .no
+        tv.autocapitalizationType = .none
+        tv.spellCheckingType = .no
+        tv.inlinePredictionType = .no
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        tv.smartInsertDeleteType = .no
+        tv.accessibilityIdentifier = "segmented-note-title"
+        tv.text = text
+
+        let placeholderLabel = UILabel()
+        placeholderLabel.text = placeholder
+        placeholderLabel.font = font
+        placeholderLabel.textColor = .tertiaryLabel
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        placeholderLabel.isHidden = !text.isEmpty
+        tv.addSubview(placeholderLabel)
+        NSLayoutConstraint.activate([
+            placeholderLabel.leadingAnchor.constraint(equalTo: tv.leadingAnchor),
+            placeholderLabel.topAnchor.constraint(equalTo: tv.topAnchor)
+        ])
+        context.coordinator.placeholderLabel = placeholderLabel
+        return tv
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if uiView.font != font {
+            uiView.font = font
+            context.coordinator.placeholderLabel?.font = font
+        }
+        if !context.coordinator.isSyncing && uiView.text != text {
+            uiView.text = text
+        }
+        context.coordinator.placeholderLabel?.isHidden = !(uiView.text ?? "").isEmpty
+        if isFocused && !uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if self.isFocused && !uiView.isFirstResponder {
+                    uiView.becomeFirstResponder()
+                }
+            }
+        } else if !isFocused && uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if !self.isFocused && uiView.isFirstResponder {
+                    uiView.resignFirstResponder()
+                }
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let rawWidth = proposal.width ?? 680
+        let width = rawWidth.isFinite ? max(1, rawWidth) : 680
+        if abs(uiView.textContainer.size.width - width) > 0.25
+            || uiView.textContainer.size.height != .greatestFiniteMagnitude {
+            uiView.textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        }
+        uiView.layoutManager.ensureLayout(for: uiView.textContainer)
+        let used = uiView.layoutManager.usedRect(for: uiView.textContainer)
+        let minHeight = ceil(font.lineHeight)
+        return CGSize(width: width, height: max(minHeight, ceil(used.height)))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: MacPlainTitleTextView
+        weak var placeholderLabel: UILabel?
+        var isSyncing = false
+
+        init(_ parent: MacPlainTitleTextView) {
+            self.parent = parent
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused {
+                parent.isFocused = true
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused {
+                parent.isFocused = false
+            }
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            let value = textView.text ?? ""
+            placeholderLabel?.isHidden = !value.isEmpty
+            isSyncing = true
+            parent.text = value
+            isSyncing = false
+        }
+    }
+}
+#endif

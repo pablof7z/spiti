@@ -335,6 +335,14 @@ final class MarkdownInputTextView: UITextView {
             if onCodeBackspace?() == true {
                 return
             }
+            let loc = selectedRange.location
+            if loc >= 2 {
+                let ns = textStorage.string as NSString
+                if loc <= ns.length, ns.character(at: loc - 1) == 10, ns.character(at: loc - 2) == 13 {
+                    // Delete the full CRLF pair instead of leaving an orphan CR.
+                    selectedRange = NSRange(location: loc - 2, length: 2)
+                }
+            }
         }
         super.deleteBackward()
     }
@@ -1526,6 +1534,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
             (codeUnit >= 65 && codeUnit <= 90) || (codeUnit >= 97 && codeUnit <= 122)
         }
 
+        private static func isSafePlainLetter(_ text: String) -> Bool {
+            guard !text.isEmpty else { return false }
+            return text.unicodeScalars.allSatisfy { scalar in
+                if scalar.value < 128 {
+                    return isPlainASCIILetter(UInt16(scalar.value))
+                }
+                return CharacterSet.letters.contains(scalar)
+            }
+        }
+
         private static func isSafePlainASCII(_ codeUnit: UInt16) -> Bool {
             isPlainASCIILetter(codeUnit)
                 || (codeUnit >= 48 && codeUnit <= 57)  // 0-9
@@ -1533,6 +1551,61 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 || codeUnit == 44                      // ,
                 || codeUnit == 46                      // .
                 || codeUnit == 39                      // '
+        }
+
+        private func hasPlainBodyTextAttributes(
+            in textView: UITextView,
+            at displayOffset: Int,
+            alreadyAppliedInStorage: Bool
+        ) -> Bool {
+            let expectedFont = AppearanceTypography.uiFont(
+                for: parent.appearance.bodyFont,
+                textStyle: .body,
+                fontSize: parent.appearance.fontSize
+            )
+            func matchesBody(_ attrs: [NSAttributedString.Key: Any]) -> Bool {
+                if attrs[.segmentedPillColor] != nil || attrs[.link] != nil || attrs[.codeBlockSurface] != nil {
+                    return false
+                }
+                if let font = attrs[.font] as? UIFont, !font.isEqual(expectedFont) {
+                    return false
+                }
+                if let color = attrs[.foregroundColor] as? UIColor,
+                   !color.isEqual(UIColor.label) {
+                    return false
+                }
+                if let para = attrs[.paragraphStyle] as? NSParagraphStyle {
+                    if para.headIndent != 0 || para.firstLineHeadIndent != 0 || abs(para.paragraphSpacing - 4) > 0.5 {
+                        return false
+                    }
+                }
+                return true
+            }
+
+            if !alreadyAppliedInStorage && !matchesBody(textView.typingAttributes) {
+                return false
+            }
+            let storage = textView.textStorage
+            if storage.length > 0 {
+                if alreadyAppliedInStorage {
+                    let curIdx = displayOffset < storage.length ? displayOffset : (storage.length - 1)
+                    if !matchesBody(storage.attributes(at: curIdx, effectiveRange: nil)) {
+                        return false
+                    }
+                    if displayOffset > 0 {
+                        let prevIdx = min(displayOffset - 1, storage.length - 1)
+                        if !matchesBody(storage.attributes(at: prevIdx, effectiveRange: nil)) {
+                            return false
+                        }
+                    }
+                } else {
+                    let sampleIdx = displayOffset > 0 ? min(displayOffset - 1, storage.length - 1) : 0
+                    if !matchesBody(storage.attributes(at: sampleIdx, effectiveRange: nil)) {
+                        return false
+                    }
+                }
+            }
+            return true
         }
 
         private func isPlainProseLine(in ns: NSString, lineRange: NSRange) -> Bool {
@@ -1553,8 +1626,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
             if idx >= lineEnd { return true }
             let first = ns.character(at: idx)
             switch first {
-            case 9, 35, 42, 43, 45, 61, 62, 91, 95, 96, 124, 126:
-                // tab, '#', '*', '+', '-', '=', '>', '[', '_', '`', '|', '~'
+            case 9, 35, 42, 43, 45, 58, 60, 61, 62, 91, 95, 96, 124, 126:
+                // tab, '#', '*', '+', '-', ':', '<', '=', '>', '[', '_', '`', '|', '~'
                 return false
             case 48...57:
                 // Reject ordered-list prefixes like "1. " or "1) ".
@@ -1573,23 +1646,64 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         return false
                     }
                 }
-                return true
             default:
-                return true
+                break
             }
+            // Reject lines containing backtick '`' (potential inline code span).
+            var scan = idx
+            while scan < lineEnd {
+                if ns.character(at: scan) == 96 { return false }
+                scan += 1
+            }
+            return true
         }
 
-        private func startsWithSetextMarker(in ns: NSString, lineStart: Int) -> Bool {
+        private func hasLineSyntaxTrigger(in ns: NSString, lineRange: NSRange) -> Bool {
+            let lineEnd = NSMaxRange(lineRange)
+            var idx = lineRange.location
+            while idx < lineEnd {
+                switch ns.character(at: idx) {
+                case 42, 58, 60, 91, 93, 95, 96, 124, 126:
+                    // '*', ':', '<', '[', ']', '_', '`', '|', '~'
+                    return true
+                default:
+                    idx += 1
+                }
+            }
+            return false
+        }
+
+        private func nextLineStart(after lineEnd: Int, in ns: NSString) -> Int? {
+            guard lineEnd < ns.length else { return nil }
+            let ch = ns.character(at: lineEnd)
+            if ch == 13 {
+                let afterCR = lineEnd + 1
+                if afterCR < ns.length && ns.character(at: afterCR) == 10 {
+                    return afterCR + 1 < ns.length ? afterCR + 1 : nil
+                }
+                return afterCR < ns.length ? afterCR : nil
+            }
+            if ch == 10 {
+                return lineEnd + 1 < ns.length ? lineEnd + 1 : nil
+            }
+            return lineEnd
+        }
+
+        private func startsWithBlockContinuationOrSetext(in ns: NSString, lineStart: Int) -> Bool {
             guard lineStart < ns.length else { return false }
             let lineRange = currentLineRange(in: ns, at: lineStart)
             var idx = lineRange.location
             let end = NSMaxRange(lineRange)
+            var leadingSpaces = 0
             while idx < end && ns.character(at: idx) == 32 {
+                leadingSpaces += 1
                 idx += 1
             }
+            if leadingSpaces >= 4 { return true }
             guard idx < end else { return false }
             let ch = ns.character(at: idx)
-            return ch == 45 || ch == 61 // '-' or '='
+            // tab, '-', ':', '<', '=', '|'
+            return ch == 9 || ch == 45 || ch == 58 || ch == 60 || ch == 61 || ch == 124
         }
 
         private func preparePlainNewlineFastEdit(
@@ -1609,21 +1723,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let displayNS = projection.displayText as NSString
             guard range.location >= 0, NSMaxRange(range) <= displayNS.length else { return nil }
             guard projection.isOutsideAllSpans(displayRange: range) else { return nil }
-
-            if isNewlineInsert {
-                if alreadyAppliedInStorage {
-                    if range.location < textView.textStorage.length {
-                        if textView.textStorage.attribute(.segmentedPillColor, at: range.location, effectiveRange: nil) != nil
-                            || textView.textStorage.attribute(.link, at: range.location, effectiveRange: nil) != nil {
-                            return nil
-                        }
-                    }
-                } else {
-                    if textView.typingAttributes[.segmentedPillColor] != nil
-                        || textView.typingAttributes[.link] != nil {
-                        return nil
-                    }
-                }
+            guard hasPlainBodyTextAttributes(
+                in: textView,
+                at: range.location,
+                alreadyAppliedInStorage: alreadyAppliedInStorage
+            ) else {
+                return nil
             }
 
             let editStart = range.location
@@ -1648,6 +1753,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
             if isNewlineDelete {
                 guard sourceNS.character(at: sourceRange.location) == 10 else { return nil }
+                // Never split a CRLF pair (\r\n) by deleting only \n and leaving an orphan \r.
+                if sourceRange.location > 0 && sourceNS.character(at: sourceRange.location - 1) == 13 {
+                    return nil
+                }
             }
 
             for block in fencedCodeBlocks {
@@ -1674,16 +1783,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 }
                 if tailIdx < lineEnd {
                     let tailFirst = sourceNS.character(at: tailIdx)
-                    if !Self.isPlainASCIILetter(tailFirst) {
+                    if tailFirst < 128 && !Self.isPlainASCIILetter(tailFirst) {
                         return nil
                     }
                 }
-                // Ensure the following line isn't a setext heading underline.
-                if lineEnd < sourceNS.length {
-                    let nextLineStart = lineEnd + (sourceNS.character(at: lineEnd) == 10 ? 1 : 0)
-                    if startsWithSetextMarker(in: sourceNS, lineStart: nextLineStart) {
-                        return nil
-                    }
+                // Ensure the following line isn't a setext underline, indented code block, table row, or HTML block.
+                if let nextStart = nextLineStart(after: lineEnd, in: sourceNS),
+                   startsWithBlockContinuationOrSetext(in: sourceNS, lineStart: nextStart) {
+                    return nil
                 }
             } else {
                 let prevLineRange = currentLineRange(in: sourceNS, at: sourceRange.location)
@@ -1700,12 +1807,21 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 if prevLineRange.length == 0 && sourceRange.location > 0 {
                     let aboveLineRange = currentLineRange(in: sourceNS, at: sourceRange.location - 1)
                     guard isPlainProseLine(in: sourceNS, lineRange: aboveLineRange) else { return nil }
+                    if nextLineRange.length > 0
+                        && (hasLineSyntaxTrigger(in: sourceNS, lineRange: aboveLineRange)
+                            || hasLineSyntaxTrigger(in: sourceNS, lineRange: nextLineRange)) {
+                        return nil
+                    }
                 }
                 if nextLineRange.length == 0 {
-                    let afterNextEnd = NSMaxRange(nextLineRange)
-                    if afterNextEnd < sourceNS.length {
-                        let followingStart = afterNextEnd + (sourceNS.character(at: afterNextEnd) == 10 ? 1 : 0)
-                        if startsWithSetextMarker(in: sourceNS, lineStart: followingStart) {
+                    if let followingStart = self.nextLineStart(after: NSMaxRange(nextLineRange), in: sourceNS) {
+                        if startsWithBlockContinuationOrSetext(in: sourceNS, lineStart: followingStart) {
+                            return nil
+                        }
+                        let followingLine = currentLineRange(in: sourceNS, at: followingStart)
+                        if followingLine.length > 0
+                            && (hasLineSyntaxTrigger(in: sourceNS, lineRange: prevLineRange)
+                                || hasLineSyntaxTrigger(in: sourceNS, lineRange: followingLine)) {
                             return nil
                         }
                     }
@@ -1743,7 +1859,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let isSingleDelete = range.length == 1 && text.isEmpty
             guard isPlainInsert || isSingleDelete else { return nil }
             if isPlainInsert {
-                guard text.utf16.allSatisfy(Self.isSafePlainASCII) else { return nil }
+                guard text.utf16.allSatisfy(Self.isSafePlainASCII) || Self.isSafePlainLetter(text) else { return nil }
                 if alreadyAppliedInStorage {
                     if range.location < textView.textStorage.length {
                         if textView.textStorage.attribute(.segmentedPillColor, at: range.location, effectiveRange: nil) != nil
@@ -1785,12 +1901,36 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
             let prevChar = sourceNS.character(at: sourceRange.location - 1)
             if prevChar == 10 {
-                let isFirstLetterInsert = isPlainInsert && text.utf16.allSatisfy(Self.isPlainASCIILetter)
+                let isFirstLetterInsert = isPlainInsert && Self.isSafePlainLetter(text)
+                let afterSource = NSMaxRange(sourceRange)
                 let isSoleLetterDelete = isSingleDelete
                     && Self.isPlainASCIILetter(sourceNS.character(at: sourceRange.location))
-                    && (NSMaxRange(sourceRange) == sourceNS.length || sourceNS.character(at: NSMaxRange(sourceRange)) == 10)
-                guard (isFirstLetterInsert || isSoleLetterDelete),
-                      isPlainProseLine(in: sourceNS, lineRange: currentLineRange(in: sourceNS, at: sourceRange.location)) else {
+                    && (afterSource == sourceNS.length
+                        || sourceNS.character(at: afterSource) == 10
+                        || sourceNS.character(at: afterSource) == 13)
+                guard isFirstLetterInsert || isSoleLetterDelete else { return nil }
+                guard hasPlainBodyTextAttributes(
+                    in: textView,
+                    at: range.location,
+                    alreadyAppliedInStorage: alreadyAppliedInStorage
+                ) else {
+                    return nil
+                }
+                let currentLine = currentLineRange(in: sourceNS, at: sourceRange.location)
+                guard isPlainProseLine(in: sourceNS, lineRange: currentLine) else { return nil }
+                // Reject if immediately after a fenced code block, blockquote, table, list, or heading.
+                for block in fencedCodeBlocks {
+                    if sourceRange.location >= block.fullRange.location && sourceRange.location <= NSMaxRange(block.fullRange) + 1 {
+                        return nil
+                    }
+                }
+                if sourceRange.location >= 2 {
+                    let prevLine = currentLineRange(in: sourceNS, at: sourceRange.location - 2)
+                    guard isPlainProseLine(in: sourceNS, lineRange: prevLine) else { return nil }
+                }
+                // Reject if the next line starts with a setext underline, indented code, table alignment, or HTML block.
+                if let nextStart = nextLineStart(after: NSMaxRange(currentLine), in: sourceNS),
+                   startsWithBlockContinuationOrSetext(in: sourceNS, lineStart: nextStart) {
                     return nil
                 }
             } else {
@@ -1822,7 +1962,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
             // Guard against turning a line prefix into an indented code block ("    ") or ordered list ("1. ").
             let needsLinePrefixCheck = (isPlainInsert && text.utf16.contains(where: { $0 == 32 || $0 == 46 }))
-                || (isSingleDelete && nextChar == 46)
+                || (isSingleDelete && (nextChar == 46 || nextChar == 32))
             if needsLinePrefixCheck {
                 var lineStart = sourceRange.location
                 while lineStart > 0 {

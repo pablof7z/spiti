@@ -75,6 +75,10 @@ final class WorkspaceStore: ObservableObject {
     private var cachedPinnedEntriesTick = -1
     private var cachedPinnedEntriesPaths: [String] = []
     private var cachedPinnedEntries: [WorkspaceEntrySummary] = []
+    private var cachedActiveUnseenTick = -1
+    private var cachedActiveUnseenSidebarTick = -1
+    private var cachedActiveUnseenSource: Set<String> = []
+    private var cachedActiveUnseenPaths: Set<String> = []
     private var sidebarSignatureByPath: [String: WorkspaceSidebarTree.SidebarSignature] = [:]
     private struct NoteSummaryCacheKey: Hashable {
         let path: String
@@ -1145,12 +1149,25 @@ final class WorkspaceStore: ObservableObject {
                         || WorkspaceHashtags.extract(from: prevDoc.body) != WorkspaceHashtags.extract(from: nextDoc.body) {
                         viewsMetadataChanged = true
                     } else if roster != nil,
-                              (prevDoc.body.contains("@") || nextDoc.body.contains("@")),
-                              WorkspaceMentions.extract(from: prevDoc.body, roster: roster).map(\.id)
-                                != WorkspaceMentions.extract(from: nextDoc.body, roster: roster).map(\.id) {
-                        viewsMetadataChanged = true
+                              (prevDoc.body.contains("@") || nextDoc.body.contains("@")) {
+                        let placeholder = WorkspaceEntrySummary(
+                            path: path, title: "", preview: "", updatedAt: now,
+                            dueDateString: nil, dueDate: nil, tags: [],
+                            isContact: false, isView: false, phone: nil, email: nil, role: nil,
+                            directoryLabel: "", icon: nil, isPinned: false
+                        )
+                        let prevMentions = WorkspacePageFilterMetadata.extract(summary: placeholder, document: prevDoc, roster: roster).allMentionedMemberIDs
+                        let nextMentions = WorkspacePageFilterMetadata.extract(summary: placeholder, document: nextDoc, roster: roster).allMentionedMemberIDs
+                        if prevMentions != nextMentions {
+                            viewsMetadataChanged = true
+                        }
                     }
                 } else {
+                    viewsMetadataChanged = true
+                }
+            }
+            if !viewsMetadataChanged && !sidebarChanged && !todosChanged {
+                if hasPinnedViewDependingOnBodyOrUpdatedAt() {
                     viewsMetadataChanged = true
                 }
             }
@@ -1828,8 +1845,30 @@ final class WorkspaceStore: ObservableObject {
         try reload()
     }
 
+    private func hasPinnedViewDependingOnBodyOrUpdatedAt() -> Bool {
+        for pinnedPath in pinnedPaths {
+            guard isViewNote(pinnedPath),
+                  let resolved = resolveSavedView(at: pinnedPath)?.resolvedView else { continue }
+            if resolved.filter.dependsOnBodyOrUpdatedAt {
+                return true
+            }
+        }
+        return false
+    }
+
     var activeUnseenPaths: Set<String> {
-        unseenPaths.filter { !isArchived(path: $0) }
+        let currentUnseen = unseenPaths
+        if cachedActiveUnseenTick == pinnedViewSummariesTick
+            && cachedActiveUnseenSidebarTick == sidebarRevisionTick
+            && cachedActiveUnseenSource == currentUnseen {
+            return cachedActiveUnseenPaths
+        }
+        let filtered = currentUnseen.filter { !isArchived(path: $0) }
+        cachedActiveUnseenTick = pinnedViewSummariesTick
+        cachedActiveUnseenSidebarTick = sidebarRevisionTick
+        cachedActiveUnseenSource = currentUnseen
+        cachedActiveUnseenPaths = filtered
+        return filtered
     }
 
     func isDirectlyArchived(path: String) -> Bool {

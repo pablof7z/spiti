@@ -364,14 +364,29 @@ private struct SegmentedChecklistRow: View {
                 }
             }
 
+            #if targetEnvironment(macCatalyst)
+            MacPlainQuickNoteTextField(
+                text: $quickNoteDraft,
+                placeholder: "Add Note",
+                isFocused: Binding(
+                    get: { activeField == .quickNote(item.id) },
+                    set: { focused in
+                        if focused {
+                            activeField = .quickNote(item.id)
+                        } else if activeField == .quickNote(item.id) {
+                            activeField = nil
+                        }
+                    }
+                )
+            )
+            .padding(.top, 2)
+            #else
             TextField("Add Note", text: $quickNoteDraft)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .focused($activeField, equals: .quickNote(item.id))
-                #if targetEnvironment(macCatalyst)
-                .autocorrectionDisabled(true)
-                #endif
                 .padding(.top, 2)
+            #endif
 
             HStack(spacing: 10) {
                 SegmentedQuickPill(
@@ -1120,3 +1135,91 @@ private struct RowHorizontalPan: UIGestureRecognizerRepresentable {
         }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Native single-line quick-note input on Mac Catalyst with all system text substitutions disabled.
+private struct MacPlainQuickNoteTextField: UIViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    @Binding var isFocused: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextField {
+        let tf = UITextField()
+        tf.delegate = context.coordinator
+        tf.placeholder = placeholder
+        tf.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        tf.textColor = .secondaryLabel
+        tf.adjustsFontForContentSizeCategory = true
+        tf.borderStyle = .none
+        tf.backgroundColor = .clear
+        tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tf.autocorrectionType = .no
+        tf.autocapitalizationType = .none
+        tf.spellCheckingType = .no
+        tf.inlinePredictionType = .no
+        tf.smartQuotesType = .no
+        tf.smartDashesType = .no
+        tf.smartInsertDeleteType = .no
+        tf.text = text
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
+        return tf
+    }
+
+    func updateUIView(_ uiView: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if !context.coordinator.isSyncing && uiView.text != text {
+            uiView.text = text
+        }
+        if isFocused && !uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if self.isFocused && !uiView.isFirstResponder {
+                    uiView.becomeFirstResponder()
+                }
+            }
+        } else if !isFocused && uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if !self.isFocused && uiView.isFirstResponder {
+                    uiView.resignFirstResponder()
+                }
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextField, context: Context) -> CGSize? {
+        let intrinsic = uiView.intrinsicContentSize
+        let width = proposal.width ?? intrinsic.width
+        return CGSize(width: width, height: max(20, ceil(intrinsic.height)))
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: MacPlainQuickNoteTextField
+        var isSyncing = false
+
+        init(_ parent: MacPlainQuickNoteTextField) {
+            self.parent = parent
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            if !parent.isFocused {
+                parent.isFocused = true
+            }
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            if parent.isFocused {
+                parent.isFocused = false
+            }
+        }
+
+        @objc func textDidChange(_ textField: UITextField) {
+            isSyncing = true
+            parent.text = textField.text ?? ""
+            isSyncing = false
+        }
+    }
+}
+#endif

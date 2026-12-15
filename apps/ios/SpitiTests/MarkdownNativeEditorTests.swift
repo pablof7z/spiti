@@ -937,6 +937,289 @@ final class MarkdownNativeEditorTests: XCTestCase {
         XCTAssertEqual(store.pinnedViewSummariesTick, viewsAfterTag + 1)
     }
 
+    func testInterrogateRegressionsFastPathParityAcrossMarkdownConstructs() throws {
+        func assertFullParity(
+            _ editor: UITextView,
+            _ coordinator: SegmentedProseTextView.Coordinator,
+            markdown: String,
+            label: String,
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) {
+            let fresh = MarkdownProseStyler.style(markdown: markdown, accentColor: .systemBlue, appearance: .default)
+            let snap = coordinator.debugMetadataSnapshot()
+            XCTAssertEqual(snap.projection.source, fresh.projection.source, "\(label): source", file: file, line: line)
+            XCTAssertEqual(snap.projection.displayText, fresh.projection.displayText, "\(label): displayText", file: file, line: line)
+            XCTAssertEqual(editor.text, fresh.projection.displayText, "\(label): editor.text", file: file, line: line)
+            XCTAssertEqual(snap.headings.map(\.range), fresh.headingSourceRanges.map(\.range), "\(label): headings", file: file, line: line)
+            XCTAssertEqual(snap.links.map(\.range), fresh.links.map(\.range), "\(label): links", file: file, line: line)
+            XCTAssertEqual(snap.hashtags.map(\.range), fresh.hashtags.map(\.range), "\(label): hashtags", file: file, line: line)
+            let expectedStorage = NSTextStorage(attributedString: fresh.attributedText)
+            XCTAssertEqual(editor.textStorage.length, expectedStorage.length, "\(label): attr length", file: file, line: line)
+            let displayNS = editor.textStorage.string as NSString
+            for offset in 0..<min(editor.textStorage.length, expectedStorage.length) {
+                let unit = displayNS.character(at: offset)
+                let isSurrogate = (unit >= 0xD800 && unit <= 0xDFFF)
+                if !isSurrogate {
+                    let actualFont = editor.textStorage.attribute(.font, at: offset, effectiveRange: nil) as? UIFont
+                    let expectedFont = expectedStorage.attribute(.font, at: offset, effectiveRange: nil) as? UIFont
+                    XCTAssertEqual(actualFont, expectedFont, "\(label): font mismatch at \(offset)", file: file, line: line)
+                }
+                let actualPara = editor.textStorage.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle
+                let expectedPara = expectedStorage.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle
+                XCTAssertEqual(actualPara?.headIndent, expectedPara?.headIndent, "\(label): headIndent at \(offset)", file: file, line: line)
+                XCTAssertEqual(actualPara?.paragraphSpacing, expectedPara?.paragraphSpacing, "\(label): paragraphSpacing at \(offset)", file: file, line: line)
+            }
+        }
+
+        // 1. First-letter insert on blank line before Setext underline (=== and ---).
+        for underline in ["===", "---"] {
+            try withEditor(markdown: "Hello\n\n\(underline)") { editor, document in
+                let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+                editor.selectedRange = NSRange(location: 6, length: 0)
+                editor.insertText("A")
+                assertFullParity(editor, coordinator, markdown: document.markdown, label: "setext-\(underline)")
+            }
+        }
+
+        // 2. First-letter insert after fenced code block keeps body paragraphStyle.
+        try withEditor(markdown: "```swift\nlet x = 1\n```\n") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.insertText("a")
+            assertFullParity(editor, coordinator, markdown: document.markdown, label: "after-code-block")
+        }
+
+        // 3. Blockquote lazy continuations: first-letter after quote, Enter twice + letter, and Backspace-newline.
+        try withEditor(markdown: "> quote\n") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.insertText("a")
+            assertFullParity(editor, coordinator, markdown: document.markdown, label: "blockquote-first-letter")
+        }
+        try withEditor(markdown: "> quote\nlazy") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.insertText("\n")
+            editor.insertText("\n")
+            editor.insertText("a")
+            assertFullParity(editor, coordinator, markdown: document.markdown, label: "blockquote-lazy-exit")
+        }
+
+        // 4. Indented code block created by Enter before 4 spaces or delete before space.
+        try withEditor(markdown: "hello\n    **bold**") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.selectedRange = NSRange(location: 5, length: 0)
+            editor.insertText("\n")
+            assertFullParity(editor, coordinator, markdown: document.markdown, label: "indented-code-enter")
+        }
+        try withEditor(markdown: "hello\n\n   a **b**") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.selectedRange = NSRange(location: 11, length: 0)
+            editor.deleteBackward()
+            assertFullParity(editor, coordinator, markdown: document.markdown, label: "indented-code-delete-before-space")
+        }
+
+        // 5. GFM pipe table break/join and trailing prose after table.
+        try withEditor(markdown: "Name | Age\n:--- | :---\nAlice | 30") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.selectedRange = NSRange(location: 10, length: 0)
+            editor.insertText("\n")
+            assertFullParity(editor, coordinator, markdown: document.markdown, label: "gfm-table-break")
+        }
+        try withEditor(markdown: "Name | Age\n--- | ---\nAlice | 30") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.insertText("\n")
+            editor.insertText("\n")
+            editor.insertText("h")
+            assertFullParity(editor, coordinator, markdown: document.markdown, label: "gfm-table-trailing-prose")
+        }
+
+        // 6. Multiline inline code, bold, link, and HTML block across blank-line deletion.
+        for (label, md, delOffset) in [
+            ("multiline-code-join", "Run `foo\n\nbar` now", 10),
+            ("multiline-bold-join", "hello **bold\n\nmore**", 14),
+            ("multiline-link-join", "See [click\n\nhere](https://example.com)", 12),
+            ("html-block-join", "<div>\n\nhello #tag", 7),
+        ] {
+            try withEditor(markdown: md) { editor, document in
+                let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+                editor.selectedRange = NSRange(location: delOffset, length: 0)
+                editor.deleteBackward()
+                assertFullParity(editor, coordinator, markdown: document.markdown, label: label)
+            }
+        }
+
+        // 7. CRLF: no orphan CR on Backspace-newline; sole-letter delete before CRLF takes fast path.
+        try withEditor(markdown: "Hello\r\n\r\nWorld") { editor, document in
+            editor.selectedRange = NSRange(location: 9, length: 0)
+            editor.deleteBackward()
+            XCTAssertFalse(document.markdown.contains("\rWorld"), "Must not leave orphan CR: \(document.markdown.debugDescription)")
+        }
+        try withEditor(markdown: "Hello\r\na\r\nWorld") { editor, _ in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            let before = coordinator.nativeFastPathEditCount
+            editor.selectedRange = NSRange(location: 8, length: 0)
+            editor.deleteBackward()
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, before + 1)
+        }
+
+        // 8. Enter before emoji and first-letter non-ASCII insert take fast path.
+        try withEditor(markdown: "Hello 👋 world") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            let before = coordinator.nativeFastPathEditCount
+            editor.selectedRange = NSRange(location: 6, length: 0)
+            editor.insertText("\n")
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, before + 1)
+            assertFullParity(editor, coordinator, markdown: document.markdown, label: "enter-before-emoji")
+        }
+        try withEditor(markdown: "Hello\n") { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            let before = coordinator.nativeFastPathEditCount
+            editor.selectedRange = NSRange(location: 6, length: 0)
+            editor.insertText("é")
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, before + 1)
+            assertFullParity(editor, coordinator, markdown: document.markdown, label: "first-letter-non-ascii")
+        }
+    }
+
+    func testPinnedSavedViewWithTextAndUpdatedAtFiltersInvalidatesOnProseEdit() throws {
+        let scratchDir = FileManager.default.temporaryDirectory.appendingPathComponent("views-inv-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratchDir) }
+
+        let store = try WorkspaceStore(rootDirectory: scratchDir)
+        let notePath = store.createNote(inDirectory: "", title: "Errands", body: "# Errands\n\nInitial line\n")
+        let viewPath = "views/text-view.md"
+        let textView = SavedView(
+            id: viewPath,
+            title: "Groceries View",
+            filter: FilterGroup(match: .all, children: [
+                .rule(FilterRule(field: .text, op: .contains, value: .string("groceries")))
+            ]),
+            viewAs: .notes
+        )
+        try store.saveViewNote(textView, at: viewPath)
+        try store.setPinned(true, path: viewPath)
+
+        XCTAssertEqual(store.pinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 0)
+
+        let updated = store.text(for: notePath) + "\nBuy groceries tonight\n"
+        store.edit(notePath, text: updated)
+        XCTAssertEqual(store.pinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 1)
+
+        // Also verify .updatedAt filter invalidates on prose edit.
+        let updatedViewPath = "views/updated-today.md"
+        let updatedView = SavedView(
+            id: updatedViewPath,
+            title: "Updated Today",
+            filter: FilterGroup(match: .all, children: [
+                .rule(FilterRule(field: .updatedAt, op: .equals, value: .date(.relativeDays(0))))
+            ]),
+            viewAs: .notes
+        )
+        try store.saveViewNote(updatedView, at: updatedViewPath)
+        try store.setPinned(true, path: updatedViewPath)
+        let oldDate = Date().addingTimeInterval(-10 * 86400)
+        store.setReviewModifiedAt(oldDate, for: notePath)
+        let beforeUpdatedCount = store.pinnedViewSummariesByPath[updatedViewPath.lowercased()]?.matchingCount ?? -1
+        store.edit(notePath, text: updated + "Another prose line\n")
+        let afterUpdatedCount = store.pinnedViewSummariesByPath[updatedViewPath.lowercased()]?.matchingCount ?? -1
+        XCTAssertEqual(afterUpdatedCount, beforeUpdatedCount + 1)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    func testMacCatalystHostedTitleAndQuickNoteDisableAllSystemSubstitutions() throws {
+        let scratchDir = FileManager.default.temporaryDirectory.appendingPathComponent("hosted-traits-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratchDir) }
+
+        let store = try WorkspaceStore(rootDirectory: scratchDir)
+        let path = store.createNote(inDirectory: "", title: "My Note", body: "# My Note\n\nProse line\n\n- [ ] Task one\n")
+        let body = NoteDocument(store.text(for: path)).body
+
+        let view = SegmentedNoteEditor(
+            store: store,
+            path: path,
+            bodyText: body,
+            interactionMode: .editing,
+            autoFocus: false,
+            focusTitleTrigger: 0,
+            focusEditorTrigger: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            pendingInsertToken: 0,
+            pendingInsertText: nil,
+            showsProperties: false,
+            canShowProperties: false,
+            propertiesSource: "",
+            workspacePropertyKeys: [],
+            roster: nil,
+            isContact: false,
+            pageIcon: nil,
+            onTapIcon: {},
+            onShowProperties: {},
+            onHideProperties: {},
+            onPropertyChange: { _ in },
+            imageProvider: { _ in nil },
+            onEdit: { _, _ in true },
+            onOpenLinkedTarget: { _, _ in },
+            onOpenCreatedPage: { _ in },
+            onOpenPendingSubNote: { _ in },
+            onOpenTag: { _ in },
+            onTapImage: { _, _ in },
+            onInsertPhoto: {},
+            onDismissKeyboard: {},
+            onFocusChange: { _ in },
+            onSelectionChange: { _ in }
+        )
+
+        let host = UIHostingController(rootView: view)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 760, height: 900)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        func collectTextInputs(in root: UIView) -> [UIView] {
+            var result: [UIView] = []
+            if root is UITextView || root is UITextField {
+                result.append(root)
+            }
+            for sub in root.subviews {
+                result.append(contentsOf: collectTextInputs(in: sub))
+            }
+            return result
+        }
+
+        let inputs = collectTextInputs(in: host.view)
+        XCTAssertGreaterThanOrEqual(inputs.count, 3)
+        for input in inputs {
+            if let tv = input as? UITextView {
+                XCTAssertEqual(tv.autocorrectionType, .no)
+                XCTAssertEqual(tv.autocapitalizationType, .none)
+                XCTAssertEqual(tv.spellCheckingType, .no)
+                XCTAssertEqual(tv.inlinePredictionType, .no)
+                XCTAssertEqual(tv.smartQuotesType, .no)
+                XCTAssertEqual(tv.smartDashesType, .no)
+                XCTAssertEqual(tv.smartInsertDeleteType, .no)
+            } else if let tf = input as? UITextField {
+                XCTAssertEqual(tf.autocorrectionType, .no)
+                XCTAssertEqual(tf.autocapitalizationType, .none)
+                XCTAssertEqual(tf.spellCheckingType, .no)
+                XCTAssertEqual(tf.inlinePredictionType, .no)
+                XCTAssertEqual(tf.smartQuotesType, .no)
+                XCTAssertEqual(tf.smartDashesType, .no)
+                XCTAssertEqual(tf.smartInsertDeleteType, .no)
+            }
+        }
+    }
+    #endif
+
     private func findEditor(in view: UIView) -> UITextView? {
         if let editor = view as? UITextView { return editor }
         for child in view.subviews {
