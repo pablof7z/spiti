@@ -78,8 +78,31 @@ struct CardColorSpec: Equatable {
         UIColor(red: red, green: green, blue: blue, alpha: alpha)
     }
 
-    /// Parses CSS `hsl(...)` / `hsla(...)`, `#RGB` / `#RRGGBB` / `#RRGGBBAA`,
-    /// or common named colors into an sRGB `CardColorSpec`.
+    /// High-contrast foreground text color (white or black) chosen via WCAG relative luminance.
+    /// Semi-transparent colors composite against the light/dark surface background dynamically.
+    var contrastingTextUIColor: UIColor {
+        if alpha >= 0.999 {
+            return Self.relativeLuminance(r: red, g: green, b: blue) <= 0.179 ? .white : .black
+        }
+        let r = red, g = green, b = blue, a = alpha
+        return UIColor { traits in
+            let bg: Double = traits.userInterfaceStyle == .dark ? 0.0 : 1.0
+            let cr = r * a + bg * (1.0 - a)
+            let cg = g * a + bg * (1.0 - a)
+            let cb = b * a + bg * (1.0 - a)
+            return Self.relativeLuminance(r: cr, g: cg, b: cb) <= 0.179 ? .white : .black
+        }
+    }
+
+    private static func relativeLuminance(r: Double, g: Double, b: Double) -> Double {
+        func linearize(_ c: Double) -> Double {
+            c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+    }
+
+    /// Parses CSS `hsl(...)` / `hsla(...)`, `rgb(...)` / `rgba(...)`,
+    /// `#RGB` / `#RGBA` / `#RRGGBB` / `#RRGGBBAA`, or common named colors into an sRGB `CardColorSpec`.
     static func parse(_ raw: String) -> CardColorSpec? {
         let trimmed = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,14 +114,38 @@ struct CardColorSpec: Equatable {
         if lower.hasPrefix("hsl(") || lower.hasPrefix("hsla(") {
             return parseHSL(lower)
         }
+        if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
+            return parseRGB(lower)
+        }
         if lower.hasPrefix("#") {
             return parseHex(lower)
         }
         return parseNamedColor(lower)
     }
 
+    /// Parses explicit color literals inside inline Markdown code spans
+    /// (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, `rgba(...)`, `hsl(...)`, `hsla(...)`).
+    /// Intentionally excludes bare named words like `red` or `blue` to avoid false positives in prose/code.
+    static func parseInlineCodeColor(_ raw: String) -> CardColorSpec? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        if lower.hasPrefix("#") {
+            return parseHex(lower)
+        }
+        if lower.hasPrefix("hsl(") || lower.hasPrefix("hsla(") {
+            return parseHSL(lower)
+        }
+        if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
+            return parseRGB(lower)
+        }
+        return nil
+    }
+
     private static func parseHSL(_ lower: String) -> CardColorSpec? {
-        guard let open = lower.firstIndex(of: "("),
+        guard lower.hasSuffix(")"),
+              let open = lower.firstIndex(of: "("),
               let close = lower.lastIndex(of: ")"),
               open < close else {
             return nil
@@ -153,6 +200,45 @@ struct CardColorSpec: Equatable {
         )
     }
 
+    private static func parseRGB(_ lower: String) -> CardColorSpec? {
+        guard lower.hasSuffix(")"),
+              let open = lower.firstIndex(of: "("),
+              let close = lower.lastIndex(of: ")"),
+              open < close else {
+            return nil
+        }
+        let inner = String(lower[lower.index(after: open)..<close])
+            .replacingOccurrences(of: "/", with: " ")
+            .replacingOccurrences(of: ",", with: " ")
+        let tokens = inner.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard tokens.count == 3 || tokens.count == 4 else { return nil }
+
+        guard let r = parseRGBChannel(tokens[0]),
+              let g = parseRGBChannel(tokens[1]),
+              let b = parseRGBChannel(tokens[2]) else {
+            return nil
+        }
+
+        let alpha: Double
+        if tokens.count == 4 {
+            guard let aVal = parseAlpha(tokens[3]) else { return nil }
+            alpha = aVal
+        } else {
+            alpha = 1.0
+        }
+
+        return CardColorSpec(red: r, green: g, blue: b, alpha: alpha)
+    }
+
+    private static func parseRGBChannel(_ token: String) -> Double? {
+        if token.hasSuffix("%") {
+            guard let value = Double(token.dropLast()), value >= 0, value <= 100 else { return nil }
+            return value / 100.0
+        }
+        guard let value = Double(token), value >= 0, value <= 255 else { return nil }
+        return value / 255.0
+    }
+
     private static func parsePercentageOrUnit(_ token: String, defaultScale: Double) -> Double? {
         if token.hasSuffix("%") {
             guard let value = Double(token.dropLast()) else { return nil }
@@ -173,6 +259,7 @@ struct CardColorSpec: Equatable {
 
     private static func parseHex(_ lower: String) -> CardColorSpec? {
         let hex = String(lower.dropFirst())
+        guard hex.allSatisfy(\.isHexDigit) else { return nil }
         let expanded: String
         switch hex.count {
         case 3:

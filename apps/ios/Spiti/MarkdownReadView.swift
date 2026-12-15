@@ -1136,11 +1136,19 @@ struct MarkdownReadView: View {
                 combined.append(NSAttributedString(string: s, attributes: attrs))
 
             case .code(let code):
-                combined.append(NSAttributedString(string: code, attributes: [
-                    .font: codeFont,
-                    .foregroundColor: UIColor.label,
-                    .backgroundColor: UIColor.secondarySystemFill
-                ]))
+                if let parsedColor = CardColorSpec.parseInlineCodeColor(code) {
+                    combined.append(NSAttributedString(string: code, attributes: [
+                        .font: codeFont,
+                        .foregroundColor: parsedColor.contrastingTextUIColor,
+                        .backgroundColor: parsedColor.uiColor
+                    ]))
+                } else {
+                    combined.append(NSAttributedString(string: code, attributes: [
+                        .font: codeFont,
+                        .foregroundColor: UIColor.label,
+                        .backgroundColor: UIColor.secondarySystemFill
+                    ]))
+                }
 
             case .link(let target, let label, let alias, let usesWikilink, let traits):
                 let resolved = resolveLinkedEntry(target)

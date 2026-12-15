@@ -195,4 +195,99 @@ final class MarkdownBlockRendererTests: XCTestCase {
         let fitted = host.sizeThatFits(in: CGSize(width: 640, height: UIView.layoutFittingExpandedSize.height))
         XCTAssertGreaterThan(fitted.height, 120, "Rendered cards grid should occupy card height")
     }
+
+    func testParseInlineCodeColorSupportsExplicitFormatsAndRejectsBareWords() throws {
+        let hex6 = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("#7e4325"))
+        XCTAssertEqual(hex6.red, Double(0x7e) / 255.0, accuracy: 0.001)
+        XCTAssertEqual(hex6.green, Double(0x43) / 255.0, accuracy: 0.001)
+        XCTAssertEqual(hex6.blue, Double(0x25) / 255.0, accuracy: 0.001)
+        XCTAssertEqual(hex6.alpha, 1.0, accuracy: 0.001)
+
+        let hex3 = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("#0f0"))
+        XCTAssertEqual(hex3.green, 1.0, accuracy: 0.001)
+
+        let hex8 = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("#254c7e80"))
+        XCTAssertEqual(hex8.alpha, Double(0x80) / 255.0, accuracy: 0.005)
+
+        let rgb = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("rgb(126, 67, 37)"))
+        XCTAssertEqual(rgb.red, 126.0 / 255.0, accuracy: 0.001)
+        XCTAssertEqual(rgb.green, 67.0 / 255.0, accuracy: 0.001)
+        XCTAssertEqual(rgb.blue, 37.0 / 255.0, accuracy: 0.001)
+
+        let rgba = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("rgba(255, 0, 128, 0.5)"))
+        XCTAssertEqual(rgba.red, 1.0, accuracy: 0.001)
+        XCTAssertEqual(rgba.alpha, 0.5, accuracy: 0.001)
+
+        let hsl = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("hsl(214, 55%, 32%)"))
+        XCTAssertGreaterThan(hsl.blue, hsl.red)
+
+        // Bare words and trailing tokens must not be treated as inline color swatches.
+        XCTAssertNil(CardColorSpec.parseInlineCodeColor("red"))
+        XCTAssertNil(CardColorSpec.parseInlineCodeColor("blue"))
+        XCTAssertNil(CardColorSpec.parseInlineCodeColor("#7e4325 foo"))
+        XCTAssertNil(CardColorSpec.parseInlineCodeColor("rgb(1, 2, 3).alpha"))
+        XCTAssertNil(CardColorSpec.parseInlineCodeColor("hsl(20, 50%, 50%) + 1"))
+        XCTAssertNil(CardColorSpec.parseInlineCodeColor("#-12345"))
+        XCTAssertNil(CardColorSpec.parseInlineCodeColor("rgb(999, 0, 0)"))
+    }
+
+    func testContrastingTextUIColorAdaptsToLuminanceAndAlpha() throws {
+        let darkBrown = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("#7e4325"))
+        XCTAssertEqual(darkBrown.contrastingTextUIColor, .white)
+
+        let darkBlue = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("#25317e"))
+        XCTAssertEqual(darkBlue.contrastingTextUIColor, .white)
+
+        let lightYellow = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("#f5e6a3"))
+        XCTAssertEqual(lightYellow.contrastingTextUIColor, .black)
+
+        let translucent = try XCTUnwrap(CardColorSpec.parseInlineCodeColor("rgba(0, 0, 0, 0.1)"))
+        let onLight = translucent.contrastingTextUIColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        let onDark = translucent.contrastingTextUIColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+        XCTAssertEqual(onLight, .black)
+        XCTAssertEqual(onDark, .white)
+    }
+
+    func testReadAndEditModesRenderInlineCodeColors() throws {
+        let readView = MarkdownReadView(
+            markdown: "Colors: `#7e4325` and `red`",
+            accentColor: .orange,
+            workspaceRevisionTick: 1,
+            liveMarkers: [],
+            liveHighlights: [],
+            resolveLinkedEntry: { _ in nil },
+            onOpenLink: { _ in },
+            onOpenTag: { _ in }
+        )
+
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        let hexAttr = readView.buildNSAttributedString([.code("#7e4325")], baseFont: font, baseColor: .label, lineSpacing: 0)
+        let hexBg = try XCTUnwrap(hexAttr.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        let hexFg = try XCTUnwrap(hexAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        hexBg.getRed(&r, green: &g, blue: &b, alpha: &a)
+        XCTAssertEqual(Double(r), Double(0x7e) / 255.0, accuracy: 0.01)
+        XCTAssertEqual(Double(g), Double(0x43) / 255.0, accuracy: 0.01)
+        XCTAssertEqual(Double(b), Double(0x25) / 255.0, accuracy: 0.01)
+        XCTAssertEqual(hexFg, .white)
+
+        let wordAttr = readView.buildNSAttributedString([.code("red")], baseFont: font, baseColor: .label, lineSpacing: 0)
+        let wordBg = try XCTUnwrap(wordAttr.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        XCTAssertEqual(wordBg, .secondarySystemFill)
+
+        let editStyled = MarkdownProseStyler.style(markdown: "`#7e4325` `red`", accentColor: .systemOrange)
+        let renderedNS = editStyled.attributedText.string as NSString
+        let hexRange = renderedNS.range(of: "#7e4325")
+        XCTAssertNotEqual(hexRange.location, NSNotFound)
+        let editHexBg = try XCTUnwrap(editStyled.attributedText.attribute(.backgroundColor, at: hexRange.location, effectiveRange: nil) as? UIColor)
+        let editHexFg = try XCTUnwrap(editStyled.attributedText.attribute(.foregroundColor, at: hexRange.location, effectiveRange: nil) as? UIColor)
+        editHexBg.getRed(&r, green: &g, blue: &b, alpha: &a)
+        XCTAssertEqual(Double(r), Double(0x7e) / 255.0, accuracy: 0.01)
+        XCTAssertEqual(editHexFg, UIColor.white)
+
+        let redRange = renderedNS.range(of: "red")
+        XCTAssertNotEqual(redRange.location, NSNotFound)
+        let editWordBg = try XCTUnwrap(editStyled.attributedText.attribute(.backgroundColor, at: redRange.location, effectiveRange: nil) as? UIColor)
+        XCTAssertEqual(editWordBg, UIColor.secondarySystemFill)
+    }
 }

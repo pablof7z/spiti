@@ -1973,7 +1973,15 @@ enum MarkdownProseStyler {
             case let code as InlineCode:
                 if let range, range.length > 0 {
                     excludedForHashtags.append(range)
-                    output.addAttributes([.font: monoFont, .backgroundColor: UIColor.secondarySystemFill], range: range)
+                    if let parsedColor = CardColorSpec.parseInlineCodeColor(code.code) {
+                        output.addAttributes([
+                            .font: monoFont,
+                            .foregroundColor: parsedColor.contrastingTextUIColor,
+                            .backgroundColor: parsedColor.uiColor
+                        ], range: range)
+                    } else {
+                        output.addAttributes([.font: monoFont, .backgroundColor: UIColor.secondarySystemFill], range: range)
+                    }
                     let literal = source.substring(with: range)
                     let width = literal.prefix(while: { $0 == "`" }).count
                     if width > 0, range.length > width * 2,
