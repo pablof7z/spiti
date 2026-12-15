@@ -1433,6 +1433,7 @@ private struct NativeMarkdownLinkListView: UIViewRepresentable {
                     content.secondaryTextProperties.numberOfLines = isAccessibilitySize ? 0 : 2
                 }
                 content.textToSecondaryTextVerticalPadding = 3
+                content.imageToTextPadding = 16
 
                 let iconPointSize = Self.iconPointSize(isAccessibilitySize: isAccessibilitySize)
                 let iconSize = CGSize(width: iconPointSize, height: iconPointSize)

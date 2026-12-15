@@ -427,6 +427,9 @@ struct SpitiApp: App {
                 height: CGFloat.greatestFiniteMagnitude
             )
             windowScene.sizeRestrictions?.allowsFullScreen = true
+            for window in windowScene.windows {
+                MacKeyModifiers.installTrackerIfNeeded(on: window)
+            }
         }
     }
     #endif

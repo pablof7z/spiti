@@ -134,7 +134,45 @@ struct WorkspaceRootView: View {
     }
 
     var body: some View {
-        Group {
+        let commandActions = WorkspaceCommandActions(
+            openQuickSwitcher: {
+                showingQuickOpen = true
+            },
+            showHome: {
+                splitDetailNavPath = []
+                compactNavPath = []
+                navigateSidebar(to: .home)
+            },
+            showAgent: agentStore.isEnabled ? {
+                if usesSidebarNavigation {
+                    splitDetailNavPath = []
+                    navigateSidebar(to: .agent)
+                } else {
+                    showingAgentSheet = true
+                }
+            } : nil,
+            newNote: {
+                createNewNote(inDirectory: activeNewNoteDirectory)
+            },
+            showSearch: {
+                openSearch(tag: nil, focusField: true)
+            },
+            showSettings: openSettings,
+            goBack: canGoBack ? goBackInSidebar : nil,
+            goForward: canGoForward ? goForwardInSidebar : nil,
+            newTab: macNewTabAction,
+            splitVertically: macSplitVerticallyAction,
+            splitHorizontally: macSplitHorizontallyAction,
+            closePaneOrTab: macClosePaneOrTabAction,
+            focusPane: macFocusPaneAction,
+            previousTab: macPreviousTabAction,
+            nextTab: macNextTabAction
+        )
+        #if targetEnvironment(macCatalyst)
+        let _ = { MacWorkspaceCommandRouter.shared.actions = commandActions }()
+        #endif
+
+        return Group {
             #if DEBUG && targetEnvironment(simulator)
             let _ = IdleRenderReview.record("workspace")
             #endif
@@ -279,40 +317,7 @@ struct WorkspaceRootView: View {
                 compactNavPath = splitDetailNavPath
             }
         }
-        .focusedSceneValue(\.workspaceActions, WorkspaceCommandActions(
-            openQuickSwitcher: {
-                showingQuickOpen = true
-            },
-            showHome: {
-                splitDetailNavPath = []
-                compactNavPath = []
-                navigateSidebar(to: .home)
-            },
-            showAgent: agentStore.isEnabled ? {
-                if usesSidebarNavigation {
-                    splitDetailNavPath = []
-                    navigateSidebar(to: .agent)
-                } else {
-                    showingAgentSheet = true
-                }
-            } : nil,
-            newNote: {
-                createNewNote(inDirectory: activeNewNoteDirectory)
-            },
-            showSearch: {
-                openSearch(tag: nil, focusField: true)
-            },
-            showSettings: openSettings,
-            goBack: canGoBack ? goBackInSidebar : nil,
-            goForward: canGoForward ? goForwardInSidebar : nil,
-            newTab: macNewTabAction,
-            splitVertically: macSplitVerticallyAction,
-            splitHorizontally: macSplitHorizontallyAction,
-            closePaneOrTab: macClosePaneOrTabAction,
-            focusPane: macFocusPaneAction,
-            previousTab: macPreviousTabAction,
-            nextTab: macNextTabAction
-        ))
+        .focusedSceneValue(\.workspaceActions, commandActions)
         .sheet(isPresented: $showingAgentSheet) {
             NavigationStack {
                 AgentSessionsView(
@@ -889,6 +894,9 @@ struct WorkspaceDocumentScreen: View {
     let onOpenTreeSheet: (() -> Void)?
     let onOpenSearch: (() -> Void)?
     let isActivePane: Bool
+    let embedsToolbarInPaneHeader: Bool
+    let paneHeaderLeading: AnyView?
+    let onClosePane: (() -> Void)?
     let onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)?
     let onUnregisterFlush: ((UUID) -> Void)?
     let shouldKeepPresenceOpen: ((String) -> Bool)?
@@ -950,6 +958,9 @@ struct WorkspaceDocumentScreen: View {
         onOpenTreeSheet: (() -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
         isActivePane: Bool = true,
+        embedsToolbarInPaneHeader: Bool = false,
+        paneHeaderLeading: AnyView? = nil,
+        onClosePane: (() -> Void)? = nil,
         onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)? = nil,
         onUnregisterFlush: ((UUID) -> Void)? = nil,
         shouldKeepPresenceOpen: ((String) -> Bool)? = nil,
@@ -971,6 +982,9 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenTreeSheet = onOpenTreeSheet
         self.onOpenSearch = onOpenSearch
         self.isActivePane = isActivePane
+        self.embedsToolbarInPaneHeader = embedsToolbarInPaneHeader
+        self.paneHeaderLeading = paneHeaderLeading
+        self.onClosePane = onClosePane
         self.onRegisterFlush = onRegisterFlush
         self.onUnregisterFlush = onUnregisterFlush
         self.shouldKeepPresenceOpen = shouldKeepPresenceOpen
@@ -1176,7 +1190,85 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         #endif
+        .safeAreaBar(edge: .top, spacing: 0) {
+            if embedsToolbarInPaneHeader {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        if let paneHeaderLeading {
+                            paneHeaderLeading
+                        }
+                        Spacer(minLength: 8)
+                        if !isDraft && !isLocked && !sync.collaborators.isEmpty {
+                            peopleMenu
+                        }
+                        if !isLocked && !isDraft && isEditing {
+                            Button("Done") {
+                                editorFlushHandle.flush?()
+                                isEditing = false
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("note-edit-toggle")
+                        }
+                        if let path = activePath {
+                            Menu {
+                                if !isLocked && !isDraft && !isEditing {
+                                    Button {
+                                        isEditing = true
+                                        focusEditorTrigger += 1
+                                    } label: {
+                                        Label("Edit", systemImage: "pencil")
+                                    }
+                                    .accessibilityIdentifier("note-edit-toggle")
+                                }
+                                Button {
+                                    performNoteAction {
+                                        try saveMetadata(NoteDocument(currentSource).settingPinned(!document.isPinned), at: path)
+                                    }
+                                } label: {
+                                    Label(document.isPinned ? "Unpin" : "Pin", systemImage: document.isPinned ? "pin.slash" : "pin")
+                                }
+                                Button { showsPageSettings = true } label: {
+                                    Label("Settings", systemImage: "gearshape")
+                                }
+                                .accessibilityIdentifier("note-settings-action")
+                                if hasSavedDocument && !isLocked {
+                                    Divider()
+                                    Button(role: .destructive) { confirmsDelete = true } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .frame(width: 24, height: 24)
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Note Actions")
+                            .accessibilityValue(isLocked ? "Locked" : "")
+                            .accessibilityIdentifier("note-actions")
+                        }
+                        if let onClosePane {
+                            Button(action: onClosePane) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Close Pane")
+                            .accessibilityLabel("Close Pane")
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(isActivePane ? Color(.secondarySystemBackground) : Color(.systemBackground))
+                    Divider()
+                }
+            }
+        }
         .toolbar {
+            if !embedsToolbarInPaneHeader {
             if usesNativeLargeTitle, (pageIconImage != nil || inlinePageIconText != nil || hasCustomLargeTitleTypography) {
                 ToolbarItem(placement: .largeTitle) {
                     HStack(alignment: .center, spacing: 10) {
@@ -1287,6 +1379,7 @@ struct WorkspaceDocumentScreen: View {
                         .accessibilityIdentifier("note-actions")
                     }
                 }
+            }
         }
         .sheet(isPresented: $showsIconEditor) {
             NoteIconEditor(icon: document.icon) { icon in

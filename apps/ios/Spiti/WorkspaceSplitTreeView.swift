@@ -139,9 +139,12 @@ struct WorkspaceSplitTreeView<LeafContent: View>: View {
                         }
                     )
                     .overlay {
-                        if showsFocusIndicator && isActive {
+                        if showsFocusIndicator {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1.5)
+                                .strokeBorder(
+                                    isActive ? Color.accentColor.opacity(0.7) : Color(.separator).opacity(0.45),
+                                    lineWidth: isActive ? 1.5 : 1
+                                )
                                 .allowsHitTesting(false)
                         }
                     }

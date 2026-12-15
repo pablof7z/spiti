@@ -1,4 +1,7 @@
 import SwiftUI
+#if targetEnvironment(macCatalyst)
+import UIKit
+#endif
 
 struct WorkspaceCommandActions {
     let openQuickSwitcher: () -> Void
@@ -18,6 +21,53 @@ struct WorkspaceCommandActions {
     var nextTab: (() -> Void)? = nil
 }
 
+#if targetEnvironment(macCatalyst)
+/// Keeps active workspace command actions reachable from the macOS menu bar even when
+/// first responder is inside a UIKit view (`UITextView` / `UICollectionView`) where
+/// SwiftUI's `@FocusedValue` can momentarily resolve to `nil`.
+@MainActor
+final class MacWorkspaceCommandRouter: ObservableObject {
+    static let shared = MacWorkspaceCommandRouter()
+    @Published var actions: WorkspaceCommandActions?
+}
+
+@MainActor
+enum MacKeyModifiers {
+    static var isShiftPressed: Bool = false
+
+    static func installTrackerIfNeeded(on window: UIWindow) {
+        let alreadyInstalled = window.gestureRecognizers?.contains(where: { $0 is MacShiftTrackingGestureRecognizer }) ?? false
+        guard !alreadyInstalled else { return }
+        window.addGestureRecognizer(MacShiftTrackingGestureRecognizer())
+    }
+}
+
+private final class MacShiftTrackingGestureRecognizer: UIGestureRecognizer {
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        let shift = event.modifierFlags.contains(.shift)
+        MainActor.assumeIsolated {
+            MacKeyModifiers.isShiftPressed = shift
+        }
+        state = .failed
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        let shift = event.modifierFlags.contains(.shift)
+        MainActor.assumeIsolated {
+            MacKeyModifiers.isShiftPressed = shift
+        }
+        state = .failed
+    }
+}
+#endif
+
 private struct WorkspaceCommandActionsKey: FocusedValueKey {
     typealias Value = WorkspaceCommandActions
 }
@@ -32,7 +82,18 @@ extension FocusedValues {
 struct SpitiCommands: Commands {
     var openSettings: (() -> Void)? = nil
     var createNewNote: (() -> Void)? = nil
-    @FocusedValue(\.workspaceActions) private var actions
+    @FocusedValue(\.workspaceActions) private var focusedActions
+    #if targetEnvironment(macCatalyst)
+    @ObservedObject private var commandRouter = MacWorkspaceCommandRouter.shared
+    #endif
+
+    private var actions: WorkspaceCommandActions? {
+        #if targetEnvironment(macCatalyst)
+        focusedActions ?? commandRouter.actions
+        #else
+        focusedActions
+        #endif
+    }
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {

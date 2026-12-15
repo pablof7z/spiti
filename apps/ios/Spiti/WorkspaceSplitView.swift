@@ -256,6 +256,13 @@ struct WorkspaceSplitView: View {
             selection: $selection,
             expandedNodeIDs: $expandedNodeIDs,
             onSelect: { target in
+                #if targetEnvironment(macCatalyst)
+                if MacKeyModifiers.isShiftPressed, let layoutController {
+                    let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                    layoutController.splitActivePane(axis: .vertical, opening: target, availableSize: size)
+                    return
+                }
+                #endif
                 onSelectHistoryTarget(target)
             },
             onDeleteSavedView: { view in
@@ -270,6 +277,13 @@ struct WorkspaceSplitView: View {
                 }
             },
             onOpenPinned: { entry in
+                #if targetEnvironment(macCatalyst)
+                if MacKeyModifiers.isShiftPressed, let layoutController {
+                    let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                    layoutController.splitActivePane(axis: .vertical, opening: .note(path: entry.path), availableSize: size)
+                    return
+                }
+                #endif
                 onOpenEntry(entry.path)
             },
             onSetPinned: { path, isPinned in
@@ -659,6 +673,16 @@ struct WorkspaceSplitView: View {
                 sync: sync,
                 viewID: id,
                 onOpenPage: { path in
+                    #if targetEnvironment(macCatalyst)
+                    if MacKeyModifiers.isShiftPressed, let layoutController {
+                        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                            ? .home
+                            : .note(path: path)
+                        layoutController.splitActivePane(axis: .vertical, opening: target, availableSize: size)
+                        return
+                    }
+                    #endif
                     detailNavPath.append(.file(path: path, autoFocus: false))
                 },
                 onOpenSubNote: { draft in
@@ -724,6 +748,25 @@ struct WorkspaceSplitView: View {
     }
 
     private func handleDocumentNavigate(_ destination: WorkspaceDestination) {
+        #if targetEnvironment(macCatalyst)
+        if MacKeyModifiers.isShiftPressed, let layoutController {
+            let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+            switch destination {
+            case .file(let path, _, _):
+                let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                    ? .home
+                    : .note(path: path)
+                layoutController.splitActivePane(axis: .vertical, opening: target, availableSize: size)
+                return
+            case .newDraft(let directory):
+                layoutController.splitActivePane(axis: .vertical, opening: .newDraft(directory: directory), availableSize: size)
+                return
+            case .search:
+                layoutController.splitActivePane(axis: .vertical, opening: .search, availableSize: size)
+                return
+            }
+        }
+        #endif
         switch destination {
         case .file(_, _, .some):
             detailNavPath.append(destination)
@@ -866,6 +909,176 @@ struct WorkspaceSplitView: View {
     }
 
     @ViewBuilder
+    private func macPaneHeaderLeading(
+        pane: WorkspacePaneState,
+        controller: WorkspaceLayoutController
+    ) -> some View {
+        let isFirstLeaf = pane.id == controller.activeTab.root.firstLeafID
+        let showsSidebarToggle = isFirstLeaf && columnVisibility == .detailOnly
+        HStack(spacing: 6) {
+            if showsSidebarToggle {
+                Button {
+                    withAnimation { columnVisibility = .all }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help("Show Sidebar")
+                .accessibilityLabel("Show Sidebar")
+                .accessibilityIdentifier("mac-sidebar-toggle")
+            }
+            if pane.canGoBack || pane.canGoForward {
+                HStack(spacing: 2) {
+                    Button {
+                        _ = controller.goBack(inPane: pane.id)
+                    } label: {
+                        Image(systemName: "chevron.backward")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 20, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!pane.canGoBack)
+                    .foregroundStyle(pane.canGoBack ? .primary : .quaternary)
+                    .help("Back")
+
+                    Button {
+                        _ = controller.goForward(inPane: pane.id)
+                    } label: {
+                        Image(systemName: "chevron.forward")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 20, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!pane.canGoForward)
+                    .foregroundStyle(pane.canGoForward ? .primary : .quaternary)
+                    .help("Forward")
+                }
+            }
+            if let destination = macBreadcrumbDestination(for: pane.selection),
+               let breadcrumb = macBreadcrumbView(for: destination, inPane: pane.id, controller: controller) {
+                breadcrumb
+                    .font(.footnote)
+            } else {
+                Text(pane.displayTitle(using: store))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func macBreadcrumbDestination(for selection: WorkspaceSidebarSelection) -> WorkspaceDestination? {
+        if case .newDraft(let directory) = selection { return .newDraft(directory: directory) }
+        guard let path = selection.activeNotePath else { return nil }
+        return .file(path: path, autoFocus: false)
+    }
+
+    private func macBreadcrumbView(
+        for destination: WorkspaceDestination,
+        inPane paneID: UUID,
+        controller: WorkspaceLayoutController
+    ) -> AnyView? {
+        let path: String?
+        let draftDirectory: String?
+        let draftTitle: String?
+        switch destination {
+        case .file(let destinationPath, _, let pending):
+            path = destinationPath
+            draftDirectory = nil
+            draftTitle = store.exists(destinationPath) ? nil : pending?.title
+        case .newDraft(let directory):
+            path = nil
+            draftDirectory = directory
+            draftTitle = "New Note"
+        case .search:
+            return nil
+        }
+
+        let index = store.index
+        let _ = store.assetRevisionTick
+        let rootPath = WorkspacePath.rootReadme
+        let rootEntry = index.entry(forPath: rootPath)
+        let rootTitle = rootEntry?.title ?? "Home"
+        var crumbs = [Breadcrumb(
+            title: rootTitle,
+            icon: rootEntry?.icon,
+            iconImage: store.noteIconImage(forPath: rootPath, frontmatterIcon: rootEntry?.icon)
+        ) { controller.navigatePane(id: paneID, to: .home) }]
+        if path?.caseInsensitiveCompare(rootPath) == .orderedSame { return AnyView(macBreadcrumbTitle(crumbs)) }
+
+        let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
+            forPath: path,
+            draftDirectory: draftDirectory,
+            in: index,
+            sidebarTree: store.sidebarTree
+        )
+        crumbs += hierarchy.parents.map { parent in
+            let parentImage: UIImage? = {
+                if case .note(let parentPath) = parent.target {
+                    return store.noteIconImage(forPath: parentPath, frontmatterIcon: parent.icon)
+                }
+                return nil
+            }()
+            return Breadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
+                switch parent.target {
+                case .note(let parentPath):
+                    controller.navigatePane(id: paneID, to: .note(path: parentPath))
+                case .contactsRoot:
+                    controller.navigatePane(id: paneID, to: .savedView(id: SavedView.defaultContactsID))
+                }
+            }
+        }
+        if let draftTitle {
+            crumbs.append(Breadcrumb(title: draftTitle, open: nil))
+        } else if let path {
+            let entry = index.entry(forPath: path)
+            let title = hierarchy.siblings.first(where: \.isCurrent)?.title
+                ?? entry?.title
+                ?? WorkspacePath.displayName(for: path)
+            let icon = hierarchy.siblings.first(where: \.isCurrent)?.icon ?? entry?.icon
+            let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
+            crumbs.append(Breadcrumb(title: title, icon: icon, iconImage: iconImage) {
+                controller.navigatePane(id: paneID, to: .note(path: path))
+            })
+        }
+        return AnyView(macBreadcrumbTitle(crumbs))
+    }
+
+    @ViewBuilder
+    private func macGenericPaneHeaderBar(
+        pane: WorkspacePaneState,
+        isActive: Bool,
+        controller: WorkspaceLayoutController
+    ) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                macPaneHeaderLeading(pane: pane, controller: controller)
+                Spacer(minLength: 8)
+                if controller.hasMultiplePanesInActiveTab {
+                    Button {
+                        controller.closePane(id: pane.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Close Pane")
+                    .accessibilityLabel("Close Pane")
+                    .accessibilityIdentifier("pane-close-\(pane.id.uuidString)")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(isActive ? Color(.secondarySystemBackground) : Color(.systemBackground))
+            Divider()
+        }
+    }
+
+    @ViewBuilder
     private func macSplitLeafView(
         pane: WorkspacePaneState,
         isActive: Bool,
@@ -883,9 +1096,7 @@ struct WorkspaceSplitView: View {
                 controller.updatePane(id: pane.id) { $0.agentNavPath = updated }
             }
         )
-        let showsCloseButton = controller.hasMultiplePanesInActiveTab
-        let isFirstLeaf = pane.id == controller.activeTab.root.firstLeafID
-        let showsSidebarToggle = isFirstLeaf && columnVisibility == .detailOnly
+        let isMultiPane = controller.hasMultiplePanesInActiveTab
         let paneTitle = pane.displayTitle(using: store)
         let perPaneLinkHandler: (String, WorkspaceLinkOpenMode) -> Void = { target, mode in
             let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootReadme
@@ -910,7 +1121,15 @@ struct WorkspaceSplitView: View {
                     agentStore: agentStore,
                     groupName: store.groupName,
                     onOpenNote: { path in
-                        controller.navigatePane(id: pane.id, to: .note(path: path))
+                        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                            ? .home
+                            : .note(path: path)
+                        if MacKeyModifiers.isShiftPressed {
+                            let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                            controller.splitPane(id: pane.id, axis: .vertical, opening: target, availableSize: size)
+                        } else {
+                            controller.navigatePane(id: pane.id, to: target)
+                        }
                     },
                     onShowSettings: nil,
                     onOpenSession: { route in
@@ -920,46 +1139,10 @@ struct WorkspaceSplitView: View {
                 )
                 .navigationTitle(paneTitle)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if showsSidebarToggle {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button {
-                                withAnimation { columnVisibility = .all }
-                            } label: {
-                                Label("Show Sidebar", systemImage: "sidebar.left")
-                            }
-                            .help("Show Sidebar")
-                            .accessibilityIdentifier("mac-sidebar-toggle")
-                        }
-                    }
-                    if pane.canGoBack || pane.canGoForward {
-                        ToolbarItemGroup(placement: .topBarLeading) {
-                            if pane.canGoBack {
-                                Button {
-                                    _ = controller.goBack(inPane: pane.id)
-                                } label: {
-                                    Label("Back", systemImage: "chevron.backward")
-                                }
-                            }
-                            if pane.canGoForward {
-                                Button {
-                                    _ = controller.goForward(inPane: pane.id)
-                                } label: {
-                                    Label("Forward", systemImage: "chevron.forward")
-                                }
-                            }
-                        }
-                    }
-                    if showsCloseButton {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button {
-                                controller.closePane(id: pane.id)
-                            } label: {
-                                Label("Close Pane", systemImage: "xmark")
-                            }
-                            .help("Close Pane")
-                            .accessibilityIdentifier("pane-close-\(pane.id.uuidString)")
-                        }
+                .toolbar(isMultiPane ? .hidden : .automatic, for: .navigationBar)
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    if isMultiPane {
+                        macGenericPaneHeaderBar(pane: pane, isActive: isActive, controller: controller)
                     }
                 }
                 .navigationDestination(for: AgentSessionsView.AgentSessionRoute.self) { route in
@@ -970,7 +1153,15 @@ struct WorkspaceSplitView: View {
                             return nil
                         }(),
                         onOpenNote: { path in
-                            controller.navigatePane(id: pane.id, to: .note(path: path))
+                            let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                                ? .home
+                                : .note(path: path)
+                            if MacKeyModifiers.isShiftPressed {
+                                let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                                controller.splitPane(id: pane.id, axis: .vertical, opening: target, availableSize: size)
+                            } else {
+                                controller.navigatePane(id: pane.id, to: target)
+                            }
                         }
                     )
                 }
@@ -978,50 +1169,20 @@ struct WorkspaceSplitView: View {
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
             .id(pane.id)
         } else {
+            let isDocumentPane: Bool = {
+                switch pane.selection {
+                case .home, .note, .newDraft: return true
+                case .savedView, .search, .agent: return false
+                }
+            }()
             NavigationStack(path: navPathBinding) {
                 macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
                     .navigationTitle(paneTitle)
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        if showsSidebarToggle {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button {
-                                    withAnimation { columnVisibility = .all }
-                                } label: {
-                                    Label("Show Sidebar", systemImage: "sidebar.left")
-                                }
-                                .help("Show Sidebar")
-                                .accessibilityIdentifier("mac-sidebar-toggle")
-                            }
-                        }
-                        if pane.canGoBack || pane.canGoForward {
-                            ToolbarItemGroup(placement: .topBarLeading) {
-                                if pane.canGoBack {
-                                    Button {
-                                        _ = controller.goBack(inPane: pane.id)
-                                    } label: {
-                                        Label("Back", systemImage: "chevron.backward")
-                                    }
-                                }
-                                if pane.canGoForward {
-                                    Button {
-                                        _ = controller.goForward(inPane: pane.id)
-                                    } label: {
-                                        Label("Forward", systemImage: "chevron.forward")
-                                    }
-                                }
-                            }
-                        }
-                        if showsCloseButton {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button {
-                                    controller.closePane(id: pane.id)
-                                } label: {
-                                    Label("Close Pane", systemImage: "xmark")
-                                }
-                                .help("Close Pane")
-                                .accessibilityIdentifier("pane-close-\(pane.id.uuidString)")
-                            }
+                    .toolbar(isMultiPane ? .hidden : .automatic, for: .navigationBar)
+                    .safeAreaBar(edge: .top, spacing: 0) {
+                        if isMultiPane && !isDocumentPane {
+                            macGenericPaneHeaderBar(pane: pane, isActive: isActive, controller: controller)
                         }
                     }
                     .navigationDestination(for: WorkspaceDestination.self) { destination in
@@ -1031,7 +1192,15 @@ struct WorkspaceSplitView: View {
                             sync: sync,
                             onNavigate: { next in
                                 controller.focusPane(id: pane.id)
-                                controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
+                                if MacKeyModifiers.isShiftPressed, case .file(let path, _, _) = next {
+                                    let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                                        ? .home
+                                        : .note(path: path)
+                                    let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                                    controller.splitPane(id: pane.id, axis: .vertical, opening: target, availableSize: size)
+                                } else {
+                                    controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
+                                }
                             },
                             onNavigateBack: {
                                 controller.updatePane(id: pane.id) {
@@ -1096,6 +1265,23 @@ struct WorkspaceSplitView: View {
                 store: store,
                 sync: sync,
                 onNavigate: { destination in
+                    if MacKeyModifiers.isShiftPressed {
+                        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                        switch destination {
+                        case .file(let path, _, _):
+                            let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                                ? .home
+                                : .note(path: path)
+                            controller.splitPane(id: pane.id, axis: .vertical, opening: target, availableSize: size)
+                            return
+                        case .newDraft(let directory):
+                            controller.splitPane(id: pane.id, axis: .vertical, opening: .newDraft(directory: directory), availableSize: size)
+                            return
+                        case .search:
+                            controller.splitPane(id: pane.id, axis: .vertical, opening: .search, availableSize: size)
+                            return
+                        }
+                    }
                     controller.focusPane(id: pane.id)
                     switch destination {
                     case .file(_, _, .some):
@@ -1128,6 +1314,13 @@ struct WorkspaceSplitView: View {
                 },
                 onDraftCommitted: route.onDraftCommitted,
                 isActivePane: isActive,
+                embedsToolbarInPaneHeader: controller.hasMultiplePanesInActiveTab,
+                paneHeaderLeading: controller.hasMultiplePanesInActiveTab
+                    ? AnyView(macPaneHeaderLeading(pane: pane, controller: controller))
+                    : nil,
+                onClosePane: controller.hasMultiplePanesInActiveTab
+                    ? { controller.closePane(id: pane.id) }
+                    : nil,
                 onRegisterFlush: { token, handler in
                     controller.registerFlushHandler(for: pane.id, token: token, handler: handler)
                 },
@@ -1148,6 +1341,14 @@ struct WorkspaceSplitView: View {
                 sync: sync,
                 viewID: id,
                 onOpenPage: { path in
+                    if MacKeyModifiers.isShiftPressed {
+                        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                            ? .home
+                            : .note(path: path)
+                        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                        controller.splitPane(id: pane.id, axis: .vertical, opening: target, availableSize: size)
+                        return
+                    }
                     controller.focusPane(id: pane.id)
                     controller.updatePane(id: pane.id) {
                         $0.detailNavPath.append(.file(path: path, autoFocus: false))
@@ -1181,7 +1382,15 @@ struct WorkspaceSplitView: View {
                 selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
                 onSelectPath: { path in
-                    controller.navigatePane(id: pane.id, to: .note(path: path))
+                    let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        ? .home
+                        : .note(path: path)
+                    if MacKeyModifiers.isShiftPressed {
+                        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                        controller.splitPane(id: pane.id, axis: .vertical, opening: target, availableSize: size)
+                    } else {
+                        controller.navigatePane(id: pane.id, to: target)
+                    }
                 },
                 onSavedViewCreated: { created in
                     controller.navigatePane(id: pane.id, to: .savedView(id: created.id))
