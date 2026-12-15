@@ -478,7 +478,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
         .frame(width: 300)
         .frame(maxHeight: .infinity)
         .background(
-            Color(.tertiarySystemGroupedBackground),
+            Color(.secondarySystemBackground),
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
         .overlay(
