@@ -681,9 +681,12 @@ struct NoteDocument {
         let showUnreadIndicator = dict["showUnreadIndicator"] as? Bool
 
         var sort: SavedViewSort?
-        if let sortObj = dict["sort"],
-           JSONSerialization.isValidJSONObject(sortObj),
-           let data = try? JSONSerialization.data(withJSONObject: sortObj) {
+        if let sortStr = dict["sort"] as? String,
+           let data = try? JSONEncoder().encode(sortStr) {
+            sort = try? JSONDecoder().decode(SavedViewSort.self, from: data)
+        } else if let sortObj = dict["sort"],
+                  JSONSerialization.isValidJSONObject(sortObj),
+                  let data = try? JSONSerialization.data(withJSONObject: sortObj) {
             sort = try? JSONDecoder().decode(SavedViewSort.self, from: data)
         }
         var kanbanConfig: KanbanBoardConfig?
@@ -732,10 +735,8 @@ struct NoteDocument {
             if let notesLayout = overlay.notesLayout { dict["notesLayout"] = notesLayout.rawValue }
             if let todoLayout = overlay.todoLayout { dict["todoLayout"] = todoLayout.rawValue }
             if let calendarLayout = overlay.calendarLayout { dict["calendarLayout"] = calendarLayout.rawValue }
-            if let sort = overlay.sort,
-               let data = try? JSONEncoder().encode(sort),
-               let json = try? JSONSerialization.jsonObject(with: data) {
-                dict["sort"] = nativeSwiftJSONValue(json)
+            if let sort = overlay.sort {
+                dict["sort"] = (sort.direction == .descending ? "-" : "") + sort.field.rawValue
             }
             if let kanban = overlay.kanbanConfig,
                let data = try? JSONEncoder().encode(kanban),

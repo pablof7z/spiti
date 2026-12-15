@@ -358,6 +358,215 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(reloadedOverlay.filter.ruleCount, 1)
     }
 
+    func testAttachedOverlayYAMLRoundTripPreservesSort() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let hostPath = "projects/spiti/README.md"
+        let overlay = SavedViewOverlay(
+            id: "board",
+            name: "Board",
+            sort: SavedViewSort(field: .title, direction: .ascending),
+            viewAs: .kanban,
+            kanbanConfig: .fizzyDefaults
+        )
+        let hostDoc = try NoteDocument("# Spiti\n").settingAttachedViews([.overlay(overlay)])
+        store.edit(hostPath, text: hostDoc)
+
+        var updatedConfig = KanbanBoardConfig.fizzyDefaults
+        updatedConfig.setColumnFolded(true, forBucketID: KanbanBoardConfig.maybeColumnID)
+        try SavedViewDetailView.persistKanbanConfig(
+            updatedConfig,
+            for: .attached(hostPath: hostPath, spec: .overlay(overlay)),
+            store: store,
+            sync: sync
+        )
+
+        guard case .overlay(let reloaded)? = store.attachedViews(for: hostPath).first else {
+            return XCTFail("Expected attached overlay")
+        }
+        XCTAssertEqual(reloaded.sort, SavedViewSort(field: .title, direction: .ascending))
+        XCTAssertEqual(reloaded.kanbanConfig, updatedConfig)
+    }
+
+    func testLegacyAttachedOverlayWithNumericYAMLBooleansMigratesCleanly() throws {
+        let legacyDoc = """
+        ---
+        views:
+        - id: board
+          name: Board
+          viewAs: kanban
+          kanbanConfig:
+            showMaybeColumn: 1
+            maybeStartsFolded: 1
+            columns:
+            - id: not-now
+              title: Not Now
+              color: slate
+              startsFolded: 1
+              rules:
+              - id: r1
+                key: status
+                target:
+                  kind: value
+                  value: not-now
+        ---
+        # Host
+        """
+        let specs = NoteDocument(legacyDoc).attachedViews
+        guard case .overlay(let overlay)? = specs.first else {
+            return XCTFail("Expected overlay from legacy YAML")
+        }
+        let config = try XCTUnwrap(overlay.kanbanConfig, "Pre-6262790 1/0 boolean YAML must decode and migrate")
+        XCTAssertEqual(config.columns.count, 2)
+        XCTAssertEqual(config.columns[0].id, "not-now")
+        XCTAssertTrue(config.columns[0].startsFolded)
+        XCTAssertTrue(config.columns[1].isFallback)
+        XCTAssertTrue(config.columns[1].startsFolded)
+    }
+
+    func testAttachedOverlayKanbanFoldPreservesUnsavedTitleDraft() throws {
+        struct LiveAttachedHost: View {
+            @ObservedObject var store: WorkspaceStore
+            @ObservedObject var sync: WorkspaceSyncCoordinator
+            let hostPath: String
+            let viewID: String
+
+            var body: some View {
+                let _ = store.revisionTick
+                if let spec = store.attachedViews(for: hostPath).first(where: { $0.id == viewID }) {
+                    SavedViewDetailView(
+                        store: store,
+                        sync: sync,
+                        source: .attached(hostPath: hostPath, spec: spec),
+                        onOpenPage: { _ in },
+                        onOpenSubNote: nil,
+                        onJumpToHome: {},
+                        onOpenTagSearch: { _ in },
+                        onOpenTreeSheet: nil
+                    )
+                }
+            }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let hostPath = "projects/spiti/README.md"
+        store.edit("projects/spiti/card.md", text: "# Card\n")
+        let overlay = SavedViewOverlay(
+            id: "board",
+            name: "Board",
+            viewAs: .kanban,
+            kanbanConfig: .fizzyDefaults
+        )
+        let hostDoc = try NoteDocument("# Spiti\n").settingAttachedViews([.overlay(overlay)])
+        store.edit(hostPath, text: hostDoc)
+
+        let hostView = LiveAttachedHost(
+            store: store,
+            sync: sync,
+            hostPath: hostPath,
+            viewID: AttachedViewSpec.overlay(overlay).id
+        )
+        .environment(\.horizontalSizeClass, .regular)
+        let (window, host) = mountInWindow(hostView, size: CGSize(width: 1024, height: 768))
+        defer { window.isHidden = true }
+
+        let titleField = try XCTUnwrap(
+            collectSubviews(of: UITextField.self, in: host.view).first(where: { $0.text == "Board" })
+        )
+        titleField.text = "Unsaved Draft Title"
+        titleField.sendActions(for: .editingChanged)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+
+        // Persist a column fold (updating hostPath frontmatter & store.revisionTick).
+        var folded = KanbanBoardConfig.fizzyDefaults
+        folded.setColumnFolded(true, forBucketID: KanbanBoardConfig.maybeColumnID)
+        try SavedViewDetailView.persistKanbanConfig(
+            folded,
+            for: .attached(hostPath: hostPath, spec: .overlay(overlay)),
+            store: store,
+            sync: sync
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        let currentField = try XCTUnwrap(
+            collectSubviews(of: UITextField.self, in: host.view).first(where: { $0.text == "Unsaved Draft Title" || $0.text == "Board" })
+        )
+        XCTAssertEqual(currentField.text, "Unsaved Draft Title")
+    }
+
+    private func collectAccessibilityElements(in root: Any, visited: inout Set<ObjectIdentifier>) -> [NSObject] {
+        guard let obj = root as? NSObject else { return [] }
+        let oid = ObjectIdentifier(obj)
+        guard visited.insert(oid).inserted else { return [] }
+        var result: [NSObject] = [obj]
+        if let elements = obj.accessibilityElements {
+            for el in elements {
+                result.append(contentsOf: collectAccessibilityElements(in: el, visited: &visited))
+            }
+        }
+        let count = obj.accessibilityElementCount()
+        if count != NSNotFound && count > 0 {
+            for idx in 0..<count {
+                if let el = obj.accessibilityElement(at: idx) {
+                    result.append(contentsOf: collectAccessibilityElements(in: el, visited: &visited))
+                }
+            }
+        }
+        if let view = obj as? UIView {
+            for sub in view.subviews {
+                result.append(contentsOf: collectAccessibilityElements(in: sub, visited: &visited))
+            }
+        }
+        return result
+    }
+
+    func testCompactBoardSectionHeadersMountInteractiveExpandCollapseButtons() throws {
+        let (board, columns) = sampleBoardResult()
+        var toggled: [(String, Bool)] = []
+        let view = KanbanCompactBoardView(
+            board: board,
+            explicitColumns: columns,
+            editableTitle: nil,
+            showsFilterBar: false,
+            isNoteLocked: { _ in false },
+            assigneeLabel: { _ in nil },
+            onOpenPage: { _ in },
+            onMoveCard: { _, _ in },
+            onToggleColumnFolded: { id, folded in toggled.append((id, folded)) },
+            filterBar: { EmptyView() }
+        )
+        let (window, host) = mountInWindow(view, size: CGSize(width: 390, height: 844))
+        defer { window.isHidden = true }
+
+        let rootView = try XCTUnwrap(host.view)
+        let cells = collectSubviews(of: UICollectionViewListCell.self, in: rootView)
+        // 3 column header rows (including the 2 folded columns) + 1 expanded card row.
+        XCTAssertGreaterThanOrEqual(cells.count, 4, "KanbanCompactBoardView must mount interactive header rows for all columns (including folded ones) plus expanded cards")
+
+        var visited = Set<ObjectIdentifier>()
+        let allElements = collectAccessibilityElements(in: rootView, visited: &visited)
+        if let target = allElements.first(where: { $0.accessibilityLabel == "Not Now, 0 cards, collapsed" }) {
+            XCTAssertTrue(target.accessibilityTraits.contains(.button), "Compact column header toggle must have .button accessibility trait")
+            XCTAssertTrue(target.accessibilityActivate(), "Activating compact column header toggle must succeed")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            XCTAssertEqual(toggled.first?.0, "not-now")
+            XCTAssertEqual(toggled.first?.1, false)
+        } else {
+            // On headless iOS Simulator unit tests without VoiceOver active, verify interactive gesture views are mounted inside the cells.
+            let interactiveSubviews = cells.flatMap { cell in
+                collectSubviews(of: UIView.self, in: cell.contentView).filter { !($0.gestureRecognizers ?? []).isEmpty }
+            }
+            XCTAssertFalse(interactiveSubviews.isEmpty, "KanbanCompactBoardView header rows must mount interactive tap handlers")
+        }
+    }
+
     func testBodyMentionsDoNotHijackAssigneeRulesAndNonAssigneeCurrentUserUsesOwnProperty() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

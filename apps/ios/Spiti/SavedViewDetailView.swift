@@ -520,7 +520,7 @@ struct SavedViewDetailView: View {
                     let seedEval = cachedEvaluation(for: seedView)
                     stickyRetention.sync(with: seedEval, key: seedKey, index: store.index)
                 }
-                .onChange(of: source) { _, _ in
+                .onChange(of: source.trackingID) { _, _ in
                     if case .resolved(let next, _) = currentResolution() {
                         loadDraft(from: next)
                         let nextKey = SavedViewStickyRetention.ResetKey(

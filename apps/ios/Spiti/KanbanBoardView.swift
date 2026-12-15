@@ -162,48 +162,43 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
             }
 
             ForEach(board.buckets) { bucket in
-                Section(isExpanded: expansionBinding(for: bucket)) {
-                    if let column = bucket.column, composingColumnID == bucket.id, let onCreateCard {
-                        KanbanInlineCardComposer(
-                            columnTitle: bucket.title,
-                            accentColor: bucket.color.swiftUIColor,
-                            supportsSplitOpen: supportsSplitOpen,
-                            onSubmit: { title, description, openInSplit in
-                                composingColumnID = nil
-                                onCreateCard(column, title, description, openInSplit)
-                            },
-                            onCancel: {
-                                composingColumnID = nil
-                            }
-                        )
-                    }
-                    if bucket.entries.isEmpty && composingColumnID != bucket.id {
-                        Text("No cards")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(bucket.entries) { entry in
-                            KanbanCardView(
-                                entry: entry,
-                                currentColumnID: bucket.id,
-                                moveTargets: explicitColumns,
-                                isLocked: isNoteLocked(entry.path),
-                                assigneeLabel: assigneeLabel(entry),
-                                onOpen: { onOpenPage(entry.path) },
-                                onMove: { target in onMoveCard(entry.path, target) }
-                            )
-                        }
-                    }
-                } header: {
+                let isExpanded = expandedByBucketID[bucket.id] ?? !bucket.startsFolded
+                Section {
                     HStack(spacing: 8) {
-                        Circle()
-                            .fill(bucket.color.swiftUIColor)
-                            .frame(width: 9, height: 9)
-                            .accessibilityHidden(true)
-                        Text(bucket.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Spacer()
+                        Button {
+                            let nextExpanded = !isExpanded
+                            withAnimation(.snappy(duration: 0.2)) {
+                                expandedByBucketID[bucket.id] = nextExpanded
+                            }
+                            onToggleColumnFolded?(bucket.id, !nextExpanded)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 12)
+                                    .accessibilityHidden(true)
+                                Circle()
+                                    .fill(bucket.color.swiftUIColor)
+                                    .frame(width: 9, height: 9)
+                                    .accessibilityHidden(true)
+                                Text(bucket.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 4)
+                                Text("\(bucket.entries.count)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            .frame(minHeight: 28)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(bucket.title), \(bucket.entries.count) cards, \(isExpanded ? "expanded" : "collapsed")")
+                        .accessibilityHint(isExpanded ? "Collapse column" : "Expand column")
+                        .accessibilityIdentifier("kanban-compact-toggle-\(bucket.id)")
+
                         if let issue = columnValidationIssues[bucket.id] {
                             Button {
                                 activeIssueAlert = (bucket.title, issue)
@@ -237,12 +232,41 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                             .accessibilityLabel("New card in \(bucket.title)")
                             .accessibilityIdentifier("kanban-new-card-\(bucket.id)")
                         }
-                        Text("\(bucket.entries.count)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
                     }
-                    .accessibilityIdentifier("kanban-compact-section-\(bucket.id)")
+
+                    if isExpanded {
+                        if let column = bucket.column, composingColumnID == bucket.id, let onCreateCard {
+                            KanbanInlineCardComposer(
+                                columnTitle: bucket.title,
+                                accentColor: bucket.color.swiftUIColor,
+                                supportsSplitOpen: supportsSplitOpen,
+                                onSubmit: { title, description, openInSplit in
+                                    composingColumnID = nil
+                                    onCreateCard(column, title, description, openInSplit)
+                                },
+                                onCancel: {
+                                    composingColumnID = nil
+                                }
+                            )
+                        }
+                        if bucket.entries.isEmpty && composingColumnID != bucket.id {
+                            Text("No cards")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(bucket.entries) { entry in
+                                KanbanCardView(
+                                    entry: entry,
+                                    currentColumnID: bucket.id,
+                                    moveTargets: explicitColumns,
+                                    isLocked: isNoteLocked(entry.path),
+                                    assigneeLabel: assigneeLabel(entry),
+                                    onOpen: { onOpenPage(entry.path) },
+                                    onMove: { target in onMoveCard(entry.path, target) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -264,19 +288,6 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
         } message: {
             Text(activeIssueAlert?.message ?? "")
         }
-    }
-
-    private func expansionBinding(for bucket: KanbanColumnBucket) -> Binding<Bool> {
-        Binding(
-            get: { expandedByBucketID[bucket.id] ?? !bucket.startsFolded },
-            set: { isExpanded in
-                let previous = expandedByBucketID[bucket.id] ?? !bucket.startsFolded
-                expandedByBucketID[bucket.id] = isExpanded
-                if previous != isExpanded {
-                    onToggleColumnFolded?(bucket.id, !isExpanded)
-                }
-            }
-        )
     }
 
     private func seedCompactExpansionIfNeeded() {

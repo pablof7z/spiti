@@ -214,8 +214,8 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
         color = try c.decode(KanbanColumnColor.self, forKey: .color)
-        startsFolded = try c.decodeIfPresent(Bool.self, forKey: .startsFolded) ?? false
-        isFallback = try c.decodeIfPresent(Bool.self, forKey: .isFallback) ?? false
+        startsFolded = (try? c.decodeFlexibleBoolIfPresent(forKey: .startsFolded)) ?? false
+        isFallback = (try? c.decodeFlexibleBoolIfPresent(forKey: .isFallback)) ?? false
         let decodedRules = try c.decodeIfPresent([KanbanPropertyRule].self, forKey: .rules) ?? []
         rules = isFallback ? [] : decodedRules
     }
@@ -274,8 +274,8 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         var decodedColumns = try c.decode([KanbanColumn].self, forKey: .columns)
-        let legacyShowMaybe = try c.decodeIfPresent(Bool.self, forKey: .showMaybeColumn)
-        let legacyMaybeFolded = try c.decodeIfPresent(Bool.self, forKey: .maybeStartsFolded) ?? false
+        let legacyShowMaybe = try? c.decodeFlexibleBoolIfPresent(forKey: .showMaybeColumn)
+        let legacyMaybeFolded = (try? c.decodeFlexibleBoolIfPresent(forKey: .maybeStartsFolded)) ?? false
         if legacyShowMaybe == true, !decodedColumns.contains(where: \.isFallback) {
             let fallback = KanbanColumn.defaultFallback(startsFolded: legacyMaybeFolded)
             if let first = decodedColumns.first,
@@ -323,6 +323,19 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
                 )
             ]
         )
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// Decodes a YAML/JSON boolean that may have been serialized as `1`/`0` integers by older builds.
+    func decodeFlexibleBoolIfPresent(forKey key: Key) throws -> Bool? {
+        if let value = try? decodeIfPresent(Bool.self, forKey: key) {
+            return value
+        }
+        if let intValue = try? decodeIfPresent(Int.self, forKey: key) {
+            return intValue != 0
+        }
+        return nil
     }
 }
 
