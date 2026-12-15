@@ -78,16 +78,21 @@ struct SpitiCommands: Commands {
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
             .disabled(actions?.splitHorizontally == nil)
-
-            if let closePaneOrTab = actions?.closePaneOrTab {
-                Divider()
-                Button("Close Pane") {
-                    closePaneOrTab()
-                }
-                .keyboardShortcut("w", modifiers: .command)
-            }
             #endif
         }
+
+        #if targetEnvironment(macCatalyst)
+        CommandGroup(replacing: .saveItem) {
+            Button(actions?.closePaneOrTab != nil ? "Close Pane" : "Close Window") {
+                if let closePaneOrTab = actions?.closePaneOrTab {
+                    closePaneOrTab()
+                } else {
+                    Self.closeActiveMacWindow()
+                }
+            }
+            .keyboardShortcut("w", modifiers: .command)
+        }
+        #endif
 
         CommandGroup(after: .textEditing) {
             Divider()
@@ -188,4 +193,16 @@ struct SpitiCommands: Commands {
             #endif
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    @MainActor
+    private static func closeActiveMacWindow() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let targetScene = scenes.first(where: { scene in
+            scene.activationState == .foregroundActive && scene.windows.contains(where: \.isKeyWindow)
+        }) ?? scenes.first(where: { $0.activationState == .foregroundActive })
+        guard let targetScene else { return }
+        UIApplication.shared.requestSceneSessionDestruction(targetScene.session, options: nil, errorHandler: nil)
+    }
+    #endif
 }

@@ -187,8 +187,23 @@ private final class SimulatedWorkspaceSaveFault {
 }
 #endif
 
+#if targetEnvironment(macCatalyst)
+final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .main else { return }
+        // Remove UIKit's default File > Close (⌘W) so SpitiCommands owns ⌘W
+        // (closes active split pane / tab first, and only closes the window at 1 tab × 1 pane).
+        builder.remove(menu: .close)
+    }
+}
+#endif
+
 @main
 struct SpitiApp: App {
+    #if targetEnvironment(macCatalyst)
+    @UIApplicationDelegateAdaptor(SpitiMacAppDelegate.self) private var macAppDelegate
+    #endif
     @Environment(\.scenePhase) private var phase
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
