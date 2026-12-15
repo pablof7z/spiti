@@ -495,17 +495,37 @@ struct WorkspaceWebErrorViewRepresentable: UIViewRepresentable {
     let onRetry: () -> Void
     let onOpenExternalBrowser: (URL) -> Void
 
+    final class Coordinator {
+        var lastError: WebPaneLoadError?
+        var onRetry: () -> Void
+        var onOpenExternalBrowser: (URL) -> Void
+
+        init(onRetry: @escaping () -> Void, onOpenExternalBrowser: @escaping (URL) -> Void) {
+            self.onRetry = onRetry
+            self.onOpenExternalBrowser = onOpenExternalBrowser
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onRetry: onRetry, onOpenExternalBrowser: onOpenExternalBrowser)
+    }
+
     func makeUIView(context: Context) -> UIContentUnavailableView {
-        let view = UIContentUnavailableView(configuration: makeConfiguration())
+        context.coordinator.lastError = error
+        let view = UIContentUnavailableView(configuration: makeConfiguration(coordinator: context.coordinator))
         view.accessibilityIdentifier = "web-pane-error-view"
         return view
     }
 
     func updateUIView(_ uiView: UIContentUnavailableView, context: Context) {
-        uiView.configuration = makeConfiguration()
+        context.coordinator.onRetry = onRetry
+        context.coordinator.onOpenExternalBrowser = onOpenExternalBrowser
+        guard context.coordinator.lastError != error else { return }
+        context.coordinator.lastError = error
+        uiView.configuration = makeConfiguration(coordinator: context.coordinator)
     }
 
-    private func makeConfiguration() -> UIContentUnavailableConfiguration {
+    private func makeConfiguration(coordinator: Coordinator) -> UIContentUnavailableConfiguration {
         var config = UIContentUnavailableConfiguration.empty()
         config.image = UIImage(systemName: "wifi.exclamationmark")
         config.text = "Couldn’t Load Page"
@@ -514,15 +534,16 @@ struct WorkspaceWebErrorViewRepresentable: UIViewRepresentable {
         var retryConfig = UIButton.Configuration.filled()
         retryConfig.title = "Retry"
         config.button = retryConfig
-        config.buttonProperties.primaryAction = UIAction(title: "Retry") { _ in
-            onRetry()
+        config.buttonProperties.primaryAction = UIAction(title: "Retry") { [weak coordinator] _ in
+            coordinator?.onRetry()
         }
 
+        let targetURL = error.url
         var browserConfig = UIButton.Configuration.tinted()
         browserConfig.title = "Open in Browser"
         config.secondaryButton = browserConfig
-        config.secondaryButtonProperties.primaryAction = UIAction(title: "Open in Browser") { _ in
-            onOpenExternalBrowser(error.url)
+        config.secondaryButtonProperties.primaryAction = UIAction(title: "Open in Browser") { [weak coordinator] _ in
+            coordinator?.onOpenExternalBrowser(targetURL)
         }
         return config
     }

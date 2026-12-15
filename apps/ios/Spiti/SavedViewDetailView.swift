@@ -9,26 +9,32 @@ struct HostNoteViewSwitcher {
 struct HostNoteViewSwitcherMenu: View {
     let switcher: HostNoteViewSwitcher
 
+    private var resolvedSelectedSpec: AttachedViewSpec? {
+        guard let selectedID = switcher.selectedID else { return nil }
+        return switcher.views.first(where: { $0.id == selectedID })
+    }
+
+    private var effectiveSelectedID: String? {
+        resolvedSelectedSpec?.id
+    }
+
     private var activeTitle: String {
-        if let selectedID = switcher.selectedID,
-           let spec = switcher.views.first(where: { $0.id == selectedID }) {
-            return spec.displayName
-        }
-        return "Note"
+        resolvedSelectedSpec?.displayName ?? "Note"
     }
 
     private var activeIcon: String {
-        switcher.selectedID == nil ? "doc.text" : "rectangle.stack"
+        effectiveSelectedID == nil ? "doc.text" : "rectangle.stack"
     }
 
     var body: some View {
         #if targetEnvironment(macCatalyst)
         MacHostNoteViewSwitcherButton(
             switcher: switcher,
+            effectiveSelectedID: effectiveSelectedID,
             activeTitle: activeTitle,
             activeIcon: activeIcon
         )
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityLabel("Active view: \(activeTitle)")
         .accessibilityIdentifier("host-note-view-switcher-menu")
         #else
@@ -36,7 +42,7 @@ struct HostNoteViewSwitcherMenu: View {
             Button {
                 switcher.onSelect(nil)
             } label: {
-                if switcher.selectedID == nil {
+                if effectiveSelectedID == nil {
                     Label("Note", systemImage: "checkmark")
                 } else {
                     Label("Note", systemImage: "doc.text")
@@ -47,7 +53,7 @@ struct HostNoteViewSwitcherMenu: View {
                 Button {
                     switcher.onSelect(spec.id)
                 } label: {
-                    if switcher.selectedID == spec.id {
+                    if effectiveSelectedID == spec.id {
                         Label(spec.displayName, systemImage: "checkmark")
                     } else {
                         Label(spec.displayName, systemImage: "rectangle.stack")
@@ -67,67 +73,115 @@ struct HostNoteViewSwitcherMenu: View {
 #if targetEnvironment(macCatalyst)
 private struct MacHostNoteViewSwitcherButton: UIViewRepresentable {
     let switcher: HostNoteViewSwitcher
+    let effectiveSelectedID: String?
     let activeTitle: String
     let activeIcon: String
+
+    struct MenuItemSignature: Equatable {
+        let id: String
+        let displayName: String
+    }
+
+    struct LabelSignature: Equatable {
+        let title: String
+        let icon: String
+    }
+
+    struct MenuSignature: Equatable {
+        let selectedID: String?
+        let items: [MenuItemSignature]
+    }
+
+    final class Coordinator {
+        var onSelect: (String?) -> Void
+        var lastLabelSignature: LabelSignature?
+        var lastMenuSignature: MenuSignature?
+
+        init(onSelect: @escaping (String?) -> Void) {
+            self.onSelect = onSelect
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: switcher.onSelect)
+    }
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
         button.showsMenuAsPrimaryAction = true
         button.setContentHuggingPriority(.required, for: .horizontal)
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        configure(button)
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.accessibilityIdentifier = "host-note-view-switcher-menu"
+        configureIfNeeded(button, coordinator: context.coordinator)
         return button
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
-        configure(button)
+        context.coordinator.onSelect = switcher.onSelect
+        configureIfNeeded(button, coordinator: context.coordinator)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
-        uiView.intrinsicContentSize
+        let size = uiView.intrinsicContentSize
+        guard size.width > 0, size.height > 0 else { return nil }
+        if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth > 0 {
+            return CGSize(width: min(size.width, proposedWidth), height: size.height)
+        }
+        return size
     }
 
-    private func configure(_ button: UIButton) {
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: activeIcon)
-        config.title = activeTitle
-        config.imagePadding = 5
-        config.baseForegroundColor = .label
-        config.titleLineBreakMode = .byTruncatingTail
-        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 4)
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = UIFont.systemFont(ofSize: 13, weight: .medium)
-            return out
-        }
-        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-        config.indicator = .automatic
-        button.configuration = config
+    private func configureIfNeeded(_ button: UIButton, coordinator: Coordinator) {
+        let labelSignature = LabelSignature(title: activeTitle, icon: activeIcon)
+        let menuSignature = MenuSignature(
+            selectedID: effectiveSelectedID,
+            items: switcher.views.map { MenuItemSignature(id: $0.id, displayName: $0.displayName) }
+        )
 
-        let noteAction = UIAction(
-            title: "Note",
-            image: UIImage(systemName: switcher.selectedID == nil ? "checkmark" : "doc.text"),
-            state: .off
-        ) { _ in
-            switcher.onSelect(nil)
-        }
-
-        let viewActions = switcher.views.map { spec in
-            UIAction(
-                title: spec.displayName,
-                image: UIImage(systemName: switcher.selectedID == spec.id ? "checkmark" : "rectangle.stack"),
-                state: .off
-            ) { _ in
-                switcher.onSelect(spec.id)
+        if coordinator.lastLabelSignature != labelSignature {
+            coordinator.lastLabelSignature = labelSignature
+            var config = UIButton.Configuration.plain()
+            config.image = UIImage(systemName: activeIcon)
+            config.title = activeTitle
+            config.imagePadding = 5
+            config.baseForegroundColor = .label
+            config.titleLineBreakMode = .byTruncatingTail
+            config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 4)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = UIFont.systemFont(ofSize: 13, weight: .medium)
+                return out
             }
+            config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            config.indicator = .automatic
+            button.configuration = config
+            button.accessibilityLabel = "Active view: \(activeTitle)"
+            button.invalidateIntrinsicContentSize()
         }
 
-        let noteSection = UIMenu(options: .displayInline, children: [noteAction])
-        let viewsSection = UIMenu(options: .displayInline, children: viewActions)
-        button.menu = UIMenu(children: [noteSection, viewsSection])
-        button.accessibilityLabel = "Active view: \(activeTitle)"
-        button.accessibilityIdentifier = "host-note-view-switcher-menu"
-        button.invalidateIntrinsicContentSize()
+        if coordinator.lastMenuSignature != menuSignature {
+            coordinator.lastMenuSignature = menuSignature
+            let noteAction = UIAction(
+                title: "Note",
+                image: UIImage(systemName: effectiveSelectedID == nil ? "checkmark" : "doc.text"),
+                state: .off
+            ) { [weak coordinator] _ in
+                coordinator?.onSelect(nil)
+            }
+
+            let viewActions = switcher.views.map { spec in
+                UIAction(
+                    title: spec.displayName,
+                    image: UIImage(systemName: effectiveSelectedID == spec.id ? "checkmark" : "rectangle.stack"),
+                    state: .off
+                ) { [weak coordinator] _ in
+                    coordinator?.onSelect(spec.id)
+                }
+            }
+
+            let noteSection = UIMenu(options: .displayInline, children: [noteAction])
+            let viewsSection = UIMenu(options: .displayInline, children: viewActions)
+            button.menu = UIMenu(children: [noteSection, viewsSection])
+        }
     }
 }
 #endif

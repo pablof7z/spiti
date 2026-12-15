@@ -2131,7 +2131,7 @@ struct WorkspaceDocumentScreen: View {
                     },
                     onOpenTagSearch: onOpenTagSearch,
                     onOpenTreeSheet: onOpenTreeSheet,
-                    hostViewSwitcher: viewSwitcher
+                    hostViewSwitcher: embedsToolbarInPaneHeader ? nil : viewSwitcher
                 )
             } else if showsContactRenderer {
                 ContactDetailView(
