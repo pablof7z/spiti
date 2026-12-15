@@ -546,7 +546,13 @@ struct WorkspaceSplitView: View {
         DetailHistoryToolbarModifier(
             showsSidebarToggle: columnVisibility == .detailOnly,
             onShowSidebar: {
+                #if targetEnvironment(macCatalyst)
                 toggleMacSidebar()
+                #else
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    columnVisibility = .all
+                }
+                #endif
             },
             canGoBack: canGoBack,
             canGoForward: canGoForward,
