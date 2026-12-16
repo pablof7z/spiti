@@ -63,6 +63,10 @@ class MarkdownParityTests {
         assertEquals(ProseSegment("gap", ""), document.segments.first())
         assertEquals("Keep this", (document.segments.last() as ChecklistSegment).items.single().title)
         assertEquals("- [ ] Keep this\r", document.segmentRanges.last().substring(note))
+        val checklist = document.segments.last() as ChecklistSegment
+        val edited = SegmentedDocumentCodec.updateChecklistItemTitle(note, document, checklist.items.single().id, "Changed")
+        assertEquals(note.replace("Keep this", "Changed"), edited)
+        assertEquals("linked.md", SegmentedDocumentCodec.parseChecklistLine("- [ ] [[linked.md]]\r")?.linkTarget)
     }
 
     @Test

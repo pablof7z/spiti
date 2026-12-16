@@ -629,7 +629,8 @@ object SegmentedDocumentCodec {
     fun parseChecklistLine(line: String): ChecklistItem? {
         val leadingSpaces = line.takeWhile { it == ' ' || it == '\t' }
         val indentCount = indentColumns(leadingSpaces) / 2
-        val trimmed = line.substring(leadingSpaces.length)
+        // Source ranges retain the original line ending; editable titles don't include its CR.
+        val trimmed = line.substring(leadingSpaces.length).removeSuffix("\r")
 
         val isChecked: Boolean
         val remainder: String
@@ -1057,7 +1058,8 @@ object SegmentedDocumentCodec {
             val renderedTo = to.toMarkdownLine()
             val dropLen = minOf(renderedTo.length, to.indentLevel * 2 + 6)
             val newContent = renderedTo.substring(dropLen)
-            result = "$oldIndent$prefix $newContent"
+            val cr = if (line.endsWith('\r')) "\r" else ""
+            result = "$oldIndent$prefix $newContent$cr"
         }
         if (from.isChecked != to.isChecked) {
             val indentLen = result.takeWhile { it == ' ' || it == '\t' }.length

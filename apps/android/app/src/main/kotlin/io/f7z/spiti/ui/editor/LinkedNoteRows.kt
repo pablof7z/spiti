@@ -116,7 +116,13 @@ internal fun LinkedNoteRows(
                         Key.DirectionDown -> 1
                         else -> return@onPreviewKeyEvent false
                     }
-                    rowFocus.getOrNull(position + direction)?.requestFocus() ?: (onMoveOutside?.invoke(direction) == true)
+                    val target = rowFocus.getOrNull(position + direction)
+                    if (target == null) {
+                        onMoveOutside?.invoke(direction) == true
+                    } else {
+                        target.requestFocus()
+                        true
+                    }
                 }
             ListItem(
                 headlineContent = { Text(title) },
