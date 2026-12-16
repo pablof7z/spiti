@@ -44,6 +44,13 @@ data class KanbanRuleTarget(val kind: KanbanRuleKind, val value: String? = null)
 data class KanbanPropertyRule(val id: String, val key: String, val target: KanbanRuleTarget)
 
 @Serializable
+enum class KanbanChildNotesMode {
+    @SerialName("separate") SEPARATE,
+    @SerialName("grouped") GROUPED,
+    @SerialName("hidden") HIDDEN,
+}
+
+@Serializable
 data class KanbanColumn(
     val id: String,
     val title: String,
@@ -51,10 +58,14 @@ data class KanbanColumn(
     val startsFolded: Boolean = false,
     val isFallback: Boolean = false,
     val rules: List<KanbanPropertyRule> = emptyList(),
+    val childPropertyKey: String? = null,
 )
 
 @Serializable
-data class KanbanBoardConfig(val columns: List<KanbanColumn>) {
+data class KanbanBoardConfig(
+    val columns: List<KanbanColumn>,
+    val childNotes: KanbanChildNotesMode = KanbanChildNotesMode.SEPARATE,
+) {
     fun withColumnFolded(id: String, folded: Boolean): KanbanBoardConfig =
         copy(columns = columns.map { if (it.id == id) it.copy(startsFolded = folded) else it })
 

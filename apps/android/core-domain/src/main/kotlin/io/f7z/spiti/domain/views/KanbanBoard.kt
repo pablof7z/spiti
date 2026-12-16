@@ -4,6 +4,7 @@ import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceDateRange
 import io.f7z.spiti.domain.workspace.HouseholdMember
+import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -25,10 +26,14 @@ data class KanbanIdentity(
     }
 }
 
-data class KanbanBucket(val column: KanbanColumn, val entries: List<WorkspaceEntrySummary>)
+data class KanbanChildCard(val entry: WorkspaceEntrySummary, val propertyValue: String?)
+
+data class KanbanCardItem(val entry: WorkspaceEntrySummary, val children: List<KanbanChildCard> = emptyList())
+
+data class KanbanBucket(val column: KanbanColumn, val cards: List<KanbanCardItem>)
 
 data class KanbanBoardResult(val buckets: List<KanbanBucket>) {
-    val totalVisibleCount: Int get() = buckets.sumOf { it.entries.size }
+    val totalVisibleCount: Int get() = buckets.sumOf { it.cards.size }
 }
 
 sealed interface KanbanMove {
@@ -49,19 +54,71 @@ object KanbanBoard {
         entries: List<WorkspaceEntrySummary>,
         config: KanbanBoardConfig,
         identity: KanbanIdentity,
+        roster: HouseholdRoster? = null,
     ): KanbanBoardResult {
         val columns = config.columns.distinctBy { it.id }
-        val byColumn = entries.groupBy { entry -> firstMatchingColumn(
-            entry.frontmatterProperties, KanbanBoardConfig(columns), identity,
-        )?.id }
-        var assignedUnmatched = false
-        return KanbanBoardResult(columns.map { column ->
-            val cards = if (column.isFallback && !assignedUnmatched) {
-                assignedUnmatched = true
-                byColumn[null].orEmpty()
-            } else if (column.isFallback) emptyList() else byColumn[column.id].orEmpty()
-            KanbanBucket(column, cards)
-        })
+        val fallback = columns.firstOrNull { it.isFallback }
+        val uniqueConfig = config.copy(columns = columns)
+        val placements = entries.mapNotNull { entry ->
+            val column = firstMatchingColumn(entry.frontmatterProperties, uniqueConfig, identity) ?: fallback
+            column?.let { entry to it }
+        }
+        val parents = if (config.childNotes == KanbanChildNotesMode.SEPARATE) emptyMap()
+            else nearestParents(placements.map { it.first })
+        val directChildren = if (config.childNotes == KanbanChildNotesMode.GROUPED) {
+            placements.map { it.first }.filter { entry ->
+                val parent = parents[pathKey(entry.path)]
+                parent != null && parent !in parents
+            }.groupBy { parents.getValue(pathKey(it.path)) }
+        } else emptyMap()
+        val cards = placements.filter { (entry, _) -> pathKey(entry.path) !in parents }
+            .groupBy({ (_, column) -> column.id }) { (entry, column) ->
+                val children = directChildren[pathKey(entry.path)].orEmpty().map { child ->
+                    KanbanChildCard(child, childPropertyValue(column.childPropertyKey, child, roster))
+                }
+                KanbanCardItem(entry, children)
+            }
+        return KanbanBoardResult(columns.map { KanbanBucket(it, cards[it.id].orEmpty()) })
+    }
+
+    private fun pathKey(path: String): String =
+        (WorkspacePath.normalize(path) ?: path).trim('/').lowercase(Locale.ROOT)
+
+    private fun nearestParents(entries: List<WorkspaceEntrySummary>): Map<String, String> {
+        val directories = entries.associate { pathKey(it.path) to pathKey(WorkspacePath.companionDirectory(it.path)) }
+        val owners = mutableMapOf<String, String>()
+        for ((path, directory) in directories) {
+            if (directory.isEmpty()) continue
+            val owner = owners[directory]
+            if (owner == null || (WorkspacePath.isReadme(owner) && !WorkspacePath.isReadme(path))) {
+                owners[directory] = path
+            }
+        }
+        return buildMap {
+            for ((path, directory) in directories) {
+                var ancestor = directory
+                while (ancestor.isNotEmpty()) {
+                    val owner = owners[ancestor]
+                    if (owner != null && owner != path) {
+                        put(path, owner)
+                        break
+                    }
+                    ancestor = WorkspacePath.parentDirectory(ancestor)
+                }
+            }
+        }
+    }
+
+    private fun childPropertyValue(key: String?, entry: WorkspaceEntrySummary, roster: HouseholdRoster?): String? {
+        val property = key?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val properties = entry.frontmatterProperties
+        if (isAssignee(property)) {
+            val raw = (properties["assigned to"] ?: properties.toSortedMap().entries.firstOrNull { isAssignee(it.key) }?.value)
+                ?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            return roster?.memberForReference(raw)?.name ?: HouseholdMember.fallbackName(raw).trim().ifEmpty { raw }
+        }
+        return (properties[property] ?: properties.entries.firstOrNull { it.key.equals(property, ignoreCase = true) }?.value)
+            ?.trim()?.takeIf(String::isNotEmpty)
     }
 
     fun firstMatchingColumn(

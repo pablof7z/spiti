@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain.views
 
+import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.DomainCollator
@@ -42,6 +43,7 @@ object SavedViewEvaluator {
         val now: Instant = Instant.now(),
         val zoneId: ZoneId = ZoneId.systemDefault(),
         val currentMemberNames: Set<String> = emptySet(),
+        val roster: HouseholdRoster? = null,
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
         val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
@@ -83,9 +85,16 @@ object SavedViewEvaluator {
                     base.entries,
                     view.effectiveKanbanConfig,
                     KanbanIdentity(context.currentMemberId, context.currentMemberNames),
+                    context.roster,
                 )
-                val visible = board.buckets.flatMap { it.entries }
-                val paths = visible.mapTo(linkedSetOf()) { it.path.lowercase(Locale.ROOT) }
+                val cards = board.buckets.flatMap { it.cards }
+                val visible = cards.map { it.entry }
+                val paths = buildSet {
+                    for (card in cards) {
+                        add(card.entry.path.lowercase(Locale.ROOT))
+                        for (child in card.children) add(child.entry.path.lowercase(Locale.ROOT))
+                    }
+                }
                 base.copy(
                     entries = visible,
                     matchingNotePaths = paths,

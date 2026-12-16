@@ -47,7 +47,7 @@ The original request was a completely compatible app with full feature parity an
 - `54689/transcript^133` and `2aea70b` remove the Quick Action edit-mode toggle. A newly created note opens with editor focus even if an older action stored `open_in_edit_mode: false`.
 - `1f8ab8b` fixes re-entrant layout in the iPhone link list. Android uses its own Compose row measurement.
 - `54678/transcript^0,^47,^96` and `ec5057c` separate typing from expensive refreshes. The shared peer now reports remote content and synchronization coverage independently. Android refreshes only pending paths on coverage-only changes. Its Compose editor and drawer already have separate rendering and lifecycle owners from UIKit, AppKit, and RTI.
-- `54691/transcript^10,^40,^43` records a decision to add Kanban descendant visibility and a request to ship it in separate work. The current iPhone baseline has no implementation of that option.
+- `54691/transcript^10,^40,^43` records a decision to add Kanban descendant visibility and a request to ship it in separate work. `8d9848f` and `c6c06c5` ship and verify it on iPhone. Android uses the same wire format and visible hierarchy. The shipped implementation and contract give `foo.md` precedence over `foo/README.md` for the same companion directory.
 
 ## Runtime checkpoints
 

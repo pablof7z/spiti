@@ -40,6 +40,8 @@ import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.KanbanBoardConfig
 import io.f7z.spiti.domain.views.KanbanBoardResult
 import io.f7z.spiti.domain.views.KanbanBucket
+import io.f7z.spiti.domain.views.KanbanCardItem
+import io.f7z.spiti.domain.views.KanbanChildCard
 import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewDocument
@@ -157,7 +159,7 @@ class KanbanBoardUiTest {
         val card = WorkspaceIndex.build(notes.keys.toList(), notes::getValue).entries.single()
         val columns = KanbanBoardConfig.defaults.columns.filterNot { it.isFallback }
         val buckets = listOf(
-            KanbanBucket(columns.first().copy(startsFolded = false), listOf(card)),
+            KanbanBucket(columns.first().copy(startsFolded = false), listOf(KanbanCardItem(card))),
             KanbanBucket(columns.last(), emptyList()),
         )
         val movedTo = mutableListOf<String>()
@@ -196,6 +198,43 @@ class KanbanBoardUiTest {
         cardNode.performTouchInput { longClick() }
         composeRule.onNodeWithTag("kanban-move-to-done").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(listOf("done", "done"), movedTo) }
+    }
+
+    @Test
+    fun groupedChildrenDiscloseAndOpenTheirOwnPages() {
+        val parent = "projects/plan.md"
+        val notes = mapOf(parent to "# Plan") + (1..6).associate { "projects/plan/task-$it.md" to "# Task $it" }
+        val index = WorkspaceIndex.build(notes.keys.toList(), notes::getValue)
+        val children = (1..6).map { KanbanChildCard(requireNotNull(index.entry("projects/plan/task-$it.md")), "Blocked") }
+        val card = KanbanCardItem(requireNotNull(index.entry(parent)), children)
+        val opened = mutableListOf<String>()
+        composeRule.setContent {
+            SpitiTheme {
+                KanbanScreen(
+                    viewKey = "child-fixture",
+                    board = KanbanBoardResult(listOf(KanbanBucket(KanbanBoardConfig.fallback(), listOf(card)))),
+                    notesMap = notes,
+                    issues = emptyMap(),
+                    readOnly = false,
+                    onOpenPage = { opened.add(it) },
+                    onMove = { _, _ -> error("A child cannot be moved on its own") },
+                    onSetFolded = { _, _ -> },
+                    onCreate = { _, _, _ -> null },
+                    onEditColumns = {},
+                    onEditFilters = {},
+                )
+            }
+        }
+        val firstChild = composeRule.onNodeWithTag("kanban-child-row-projects/plan/task-1.md")
+        firstChild.assertTextContains("Blocked").performClick()
+        composeRule.onNodeWithTag("kanban-child-row-projects/plan/task-6.md").assertDoesNotExist()
+        composeRule.onNodeWithText("Show 1 more").performClick()
+        composeRule.onNodeWithTag("kanban-child-row-projects/plan/task-6.md").performClick()
+        composeRule.onNodeWithText("Show less").performClick()
+        composeRule.onNodeWithTag("kanban-card-$parent").performClick()
+        composeRule.runOnIdle {
+            assertEquals(listOf("projects/plan/task-1.md", "projects/plan/task-6.md", parent), opened)
+        }
     }
 
     private fun dragThroughAndroid(from: Offset, to: Offset) {

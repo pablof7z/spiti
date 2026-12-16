@@ -896,6 +896,7 @@ class WorkspaceStore(
             textForPath = { notesMap[it] ?: "" },
             currentMemberId = snapshotData.roster?.currentMember?.id,
             unseenPaths = nextUnseen,
+            roster = snapshotData.roster,
         )
         val viewSummaries = withContext(Dispatchers.Default) {
             pinnedViews.map { SavedViewEvaluator.sidebarSummary(it, evalCtx) }
@@ -2484,6 +2485,7 @@ class WorkspaceStore(
             textForPath = { state.notesMap[it].orEmpty() },
             currentMemberId = state.roster?.currentMember?.id,
             unseenPaths = state.unseenPaths,
+            roster = state.roster,
         )
         return SavedViewEvaluator.evaluate(view, extraSearchText = extraSearch, context = ctx)
     }
