@@ -725,10 +725,15 @@ final class MarkdownNativeEditorTests: XCTestCase {
     private func withEditor(
         markdown: String,
         onSpawnChecklist: @escaping (String, String, String) -> Void = { _, _, _ in },
+        onActiveStateChanged: @escaping (SegmentedProseActiveState) -> Void = { _ in },
         _ test: (UITextView, Document) throws -> Void
     ) throws {
         let document = Document(markdown: markdown)
-        let host = UIHostingController(rootView: EditorHost(document: document, onSpawnChecklist: onSpawnChecklist))
+        let host = UIHostingController(rootView: EditorHost(
+            document: document,
+            onSpawnChecklist: onSpawnChecklist,
+            onActiveStateChanged: onActiveStateChanged
+        ))
         let frame = CGRect(x: 0, y: 0, width: 390, height: 600)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.keyWindow
@@ -1476,6 +1481,178 @@ final class MarkdownNativeEditorTests: XCTestCase {
         XCTAssertLessThan(keyP95, 16.0, "Single-renderer p95 keystroke latency exceeded 16ms frame budget: \(keyP95)ms")
     }
 
+    func testTypingHashAtLineStartWaitsForSpaceBeforeCommittingHeadingOrHashtag() throws {
+        var activeState = SegmentedProseActiveState()
+        try withEditor(markdown: "", onActiveStateChanged: { activeState = $0 }) { editor, document in
+            let expectedH1 = AppearanceTypography.headingUIFont(for: .default, level: 1)
+            let expectedBody = AppearanceTypography.uiFont(for: AppearanceSettings.default.bodyFont, textStyle: .body, fontSize: AppearanceSettings.default.fontSize)
+
+            editor.insertText("#")
+            XCTAssertEqual(document.markdown, "#")
+            XCTAssertEqual(editor.text, "#")
+            XCTAssertEqual(activeState.heading, .h1)
+            XCTAssertEqual(editor.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, expectedH1)
+            XCTAssertEqual(editor.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .secondaryLabel)
+            XCTAssertEqual(
+                SegmentedAutocompleteTrigger.detect(in: editor.text, caretLocation: editor.selectedRange.location),
+                .hashtag(query: "", range: NSRange(location: 0, length: 1))
+            )
+
+            for ch in "tag" {
+                editor.insertText(String(ch))
+            }
+            XCTAssertEqual(document.markdown, "#tag")
+            XCTAssertEqual(editor.text, "#tag")
+            XCTAssertEqual(activeState.heading, .body)
+            XCTAssertEqual(editor.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, expectedBody)
+            XCTAssertNotNil(editor.textStorage.attribute(.segmentedPillColor, at: 0, effectiveRange: nil))
+            XCTAssertEqual(
+                SegmentedAutocompleteTrigger.detect(in: editor.text, caretLocation: editor.selectedRange.location),
+                .hashtag(query: "tag", range: NSRange(location: 0, length: 4))
+            )
+        }
+    }
+
+    func testTypingMultipleHashesThenSpaceCommitsMatchingHeadingLevel() throws {
+        var activeState = SegmentedProseActiveState()
+        try withEditor(markdown: "", onActiveStateChanged: { activeState = $0 }) { editor, document in
+            let expectedH1 = AppearanceTypography.headingUIFont(for: .default, level: 1)
+            let expectedH2 = AppearanceTypography.headingUIFont(for: .default, level: 2)
+
+            editor.insertText("#")
+            XCTAssertEqual(document.markdown, "#")
+            XCTAssertEqual(editor.text, "#")
+            XCTAssertEqual(activeState.heading, .h1)
+            XCTAssertEqual(editor.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, expectedH1)
+
+            editor.insertText("#")
+            XCTAssertEqual(document.markdown, "##")
+            XCTAssertEqual(editor.text, "##")
+            XCTAssertEqual(activeState.heading, .h2)
+            XCTAssertEqual(editor.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, expectedH2)
+            XCTAssertNil(SegmentedAutocompleteTrigger.detect(in: editor.text, caretLocation: editor.selectedRange.location))
+
+            editor.insertText(" ")
+            XCTAssertEqual(document.markdown, "## ")
+            XCTAssertEqual(editor.text, "")
+            XCTAssertEqual(activeState.heading, .h2)
+            XCTAssertEqual(editor.typingAttributes[.font] as? UIFont, expectedH2)
+
+            for ch in "Plan" {
+                editor.insertText(String(ch))
+            }
+            XCTAssertEqual(document.markdown, "## Plan")
+            XCTAssertEqual(editor.text, "Plan")
+            XCTAssertEqual(activeState.heading, .h2)
+            XCTAssertEqual(editor.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, expectedH2)
+        }
+    }
+
+    func testTypingHeadingFollowedBySpaceThenHashtagProducesHeadingWithTag() throws {
+        var activeState = SegmentedProseActiveState()
+        try withEditor(markdown: "", onActiveStateChanged: { activeState = $0 }) { editor, document in
+            let expectedH1 = AppearanceTypography.headingUIFont(for: .default, level: 1)
+
+            editor.insertText("#")
+            editor.insertText(" ")
+            XCTAssertEqual(document.markdown, "# ")
+            XCTAssertEqual(editor.text, "")
+            XCTAssertEqual(activeState.heading, .h1)
+
+            editor.insertText("#")
+            XCTAssertEqual(document.markdown, "# #")
+            XCTAssertEqual(editor.text, "#")
+
+            for ch in "tag" {
+                editor.insertText(String(ch))
+            }
+            XCTAssertEqual(document.markdown, "# #tag")
+            XCTAssertEqual(editor.text, "#tag")
+            XCTAssertEqual(activeState.heading, .h1)
+            XCTAssertEqual(editor.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, expectedH1)
+            XCTAssertNotNil(editor.textStorage.attribute(.segmentedPillColor, at: 0, effectiveRange: nil))
+        }
+
+        try withEditor(markdown: "# Title ") { editor, document in
+            let expectedH1 = AppearanceTypography.headingUIFont(for: .default, level: 1)
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.insertText("#")
+            XCTAssertEqual(document.markdown, "# Title #")
+            XCTAssertEqual(editor.text, "Title #")
+            for ch in "tag" {
+                editor.insertText(String(ch))
+            }
+            XCTAssertEqual(document.markdown, "# Title #tag")
+            XCTAssertEqual(editor.text, "Title #tag")
+            let tagRange = (editor.text as NSString).range(of: "#tag")
+            XCTAssertNotEqual(tagRange.location, NSNotFound)
+            XCTAssertEqual(editor.textStorage.attribute(.font, at: tagRange.location, effectiveRange: nil) as? UIFont, expectedH1)
+            XCTAssertNotNil(editor.textStorage.attribute(.segmentedPillColor, at: tagRange.location, effectiveRange: nil))
+        }
+    }
+
+    func testTypingHashOnNewLineAndBackspacingDoesNotDeleteNewline() throws {
+        var activeState = SegmentedProseActiveState()
+        try withEditor(markdown: "Intro\n", onActiveStateChanged: { activeState = $0 }) { editor, document in
+            editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+            editor.insertText("#")
+            XCTAssertEqual(document.markdown, "Intro\n#")
+            XCTAssertEqual(editor.text, "Intro\n#")
+            XCTAssertEqual(activeState.heading, .h1)
+
+            editor.deleteBackward()
+            XCTAssertEqual(document.markdown, "Intro\n")
+            XCTAssertEqual(editor.text, "Intro\n")
+            XCTAssertEqual(activeState.heading, .body)
+
+            for ch in "#mosaico" {
+                editor.insertText(String(ch))
+            }
+            XCTAssertEqual(document.markdown, "Intro\n#mosaico")
+            XCTAssertEqual(editor.text, "Intro\n#mosaico")
+            XCTAssertEqual(activeState.heading, .body)
+            let tagRange = (editor.text as NSString).range(of: "#mosaico")
+            XCTAssertNotEqual(tagRange.location, NSNotFound)
+            XCTAssertNotNil(editor.textStorage.attribute(.segmentedPillColor, at: tagRange.location, effectiveRange: nil))
+        }
+    }
+
+    func testBackspaceAndToolbarHeadingActionsOnBareHashAndConfirmedHeading() throws {
+        let expectedBody = AppearanceTypography.uiFont(for: AppearanceSettings.default.bodyFont, textStyle: .body, fontSize: AppearanceSettings.default.fontSize)
+        var activeState = SegmentedProseActiveState()
+
+        try withEditor(markdown: "#", onActiveStateChanged: { activeState = $0 }) { editor, document in
+            editor.selectedRange = NSRange(location: 1, length: 0)
+            editor.deleteBackward()
+            XCTAssertEqual(document.markdown, "")
+            XCTAssertEqual(editor.text, "")
+            XCTAssertEqual(activeState.heading, .body)
+        }
+
+        try withEditor(markdown: "# ", onActiveStateChanged: { activeState = $0 }) { editor, document in
+            editor.selectedRange = NSRange(location: 0, length: 0)
+            editor.deleteBackward()
+            XCTAssertEqual(document.markdown, "")
+            XCTAssertEqual(editor.text, "")
+            XCTAssertEqual(activeState.heading, .body)
+            XCTAssertEqual(editor.typingAttributes[.font] as? UIFont, expectedBody)
+        }
+
+        try withEditor(markdown: "#", onActiveStateChanged: { activeState = $0 }) { editor, document in
+            let coordinator = try XCTUnwrap(editor.delegate as? SegmentedProseTextView.Coordinator)
+            editor.selectedRange = NSRange(location: 1, length: 0)
+            coordinator.perform(action: .setHeading(.h2))
+            XCTAssertEqual(document.markdown, "## ")
+            XCTAssertEqual(editor.text, "")
+            XCTAssertEqual(activeState.heading, .h2)
+
+            coordinator.perform(action: .setHeading(.body))
+            XCTAssertEqual(document.markdown, "")
+            XCTAssertEqual(editor.text, "")
+            XCTAssertEqual(activeState.heading, .body)
+        }
+    }
+
     private func findEditor(in view: UIView) -> UITextView? {
         if let editor = view as? UITextView { return editor }
         for child in view.subviews {
@@ -1495,6 +1672,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
     private struct EditorHost: View {
         @ObservedObject var document: Document
         var onSpawnChecklist: (String, String, String) -> Void = { _, _, _ in }
+        var onActiveStateChanged: (SegmentedProseActiveState) -> Void = { _ in }
 
         var body: some View {
             SegmentedProseTextView(
@@ -1506,7 +1684,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 workspaceRevisionTick: 0,
                 resolveLinkedEntry: { _ in nil },
                 onFocusChanged: { _ in },
-                onActiveStateChanged: { _ in },
+                onActiveStateChanged: onActiveStateChanged,
                 onOpenLink: { _ in },
                 onOpenTag: { _ in },
                 onPromoteLine: { _ in nil },

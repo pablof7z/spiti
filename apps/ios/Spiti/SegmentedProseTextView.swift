@@ -792,6 +792,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private var needsRefreshAfterComposition = false
         private var sourceCaret: Int?
         private var typingBold = false
+        private var appliedEmptyHeadingTypingFont = false
         var lastIsEditable: Bool = false
         var lastAppearance: AppearanceSettings = .default
         var lastRosterSignature: WorkspaceMentions.RosterSignature = WorkspaceMentions.RosterSignature(roster: nil)
@@ -1189,14 +1190,63 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private func updateTypingAttributes(forcePlainBody: Bool = false) {
             guard let tv = textView else { return }
             let insideCode = isCaretInsideCodeBlock
-            guard tv.textStorage.length == 0 || typingBold || forcePlainBody || insideCode else { return }
+            let emptyHeadingLevel: Int? = {
+                guard !forcePlainBody, !insideCode, !typingBold, !headings.isEmpty else { return nil }
+                let displaySel = tv.selectedRange
+                guard displaySel.length == 0 else { return nil }
+                // O(1) gate: an empty confirmed heading can only occur on an empty display line
+                // that coincides with a projected (hidden prefix) span.
+                let storage = tv.textStorage.mutableString
+                let len = storage.length
+                let loc = displaySel.location
+                let atLineStart = loc == 0 || (loc <= len && {
+                    let prev = storage.character(at: loc - 1)
+                    return prev == 10 || prev == 13
+                }())
+                let atLineEnd = loc >= len || {
+                    let cur = storage.character(at: loc)
+                    return cur == 10 || cur == 13
+                }()
+                guard atLineStart && atLineEnd, !projection.isOutsideAllSpans(displayRange: displaySel) else {
+                    return nil
+                }
+                let sel = sourceSelection
+                guard sel.length == 0 else { return nil }
+                return headings.first(where: { heading in
+                    guard let prefix = heading.delimiters.first,
+                          heading.range.location == prefix.location,
+                          NSMaxRange(prefix) == NSMaxRange(heading.range),
+                          sel.location == NSMaxRange(prefix) else { return false }
+                    let prefixText = (projection.source as NSString).substring(with: prefix)
+                    return prefixText.last == " " || prefixText.last == "\t"
+                })?.level
+            }()
+            let shouldResetEmptyHeadingFont = emptyHeadingLevel == nil && appliedEmptyHeadingTypingFont
+            guard tv.textStorage.length == 0
+                || typingBold
+                || forcePlainBody
+                || insideCode
+                || emptyHeadingLevel != nil
+                || shouldResetEmptyHeadingFont else { return }
             let baseFont = AppearanceTypography.uiFont(for: parent.appearance.bodyFont, textStyle: .body, fontSize: parent.appearance.fontSize)
             let desiredFont: UIFont
             if insideCode {
+                appliedEmptyHeadingTypingFont = false
                 desiredFont = UIFont.monospacedSystemFont(ofSize: max(11, baseFont.pointSize - 1.5), weight: .regular)
+            } else if let emptyHeadingLevel {
+                appliedEmptyHeadingTypingFont = true
+                desiredFont = AppearanceTypography.headingUIFont(for: parent.appearance, level: emptyHeadingLevel)
             } else if typingBold {
+                appliedEmptyHeadingTypingFont = false
                 desiredFont = baseFont.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: baseFont.pointSize) } ?? baseFont
+            } else if shouldResetEmptyHeadingFont, !forcePlainBody, tv.textStorage.length > 0 {
+                appliedEmptyHeadingTypingFont = false
+                let sampleIndex = tv.selectedRange.location > 0
+                    ? min(tv.selectedRange.location - 1, tv.textStorage.length - 1)
+                    : 0
+                desiredFont = (tv.textStorage.attribute(.font, at: sampleIndex, effectiveRange: nil) as? UIFont) ?? baseFont
             } else {
+                appliedEmptyHeadingTypingFont = false
                 desiredFont = baseFont
             }
             if let existingFont = tv.typingAttributes[.font] as? UIFont,
@@ -1511,7 +1561,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let marker = rest.prefix(while: { $0 == "#" })
             guard (1...6).contains(marker.count) else { return "" }
             let suffix = rest.dropFirst(marker.count)
-            guard suffix.first?.isWhitespace != false else { return "" }
+            guard let first = suffix.first, first == " " || first == "\t" else { return "" }
             return String(indent) + String(marker) + String(suffix.prefix(while: { $0 == " " || $0 == "\t" }))
         }
 
@@ -2899,14 +2949,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     NSMaxRange($0.opening) <= position && position <= $0.closing.location
                 }
                 let wraps = !insideCode && typingBold && !inStrong
-                let textToInsert = wraps ? "**" + text + "**" : text
-                let raw = projection.source as NSString
-                let line = currentLineRange(in: raw, at: position)
-                let prefix = insideCode ? "" : Self.headingPrefix(in: raw.substring(with: line))
-                let needsHeadingSpace = !insideCode
-                    && prefix.last.map { !$0.isWhitespace } == true
-                    && position == line.location + prefix.utf16.count
-                let replacement = needsHeadingSpace ? " " + textToInsert : textToInsert
+                let replacement = wraps ? "**" + text + "**" : text
                 edit = MarkdownEdit(
                     range: NSRange(location: position, length: 0),
                     replacement: replacement,

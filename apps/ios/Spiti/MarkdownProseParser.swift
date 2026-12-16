@@ -1743,25 +1743,34 @@ enum MarkdownProseStyler {
             return end
         }
 
-        func headingDetails(_ heading: Heading, range: NSRange) -> (range: NSRange, delimiters: [NSRange])? {
+        func headingDetails(_ heading: Heading, range: NSRange) -> (range: NSRange, delimiters: [NSRange], hidesPrefix: Bool)? {
             let firstLineEnd = lineContentEnd(at: range.location)
             let firstLine = source.substring(with: NSRange(location: range.location, length: firstLineEnd - range.location))
             let hashes = firstLine.prefix(while: { $0 == "#" })
             let afterHashes = firstLine.dropFirst(hashes.count)
-            if !hashes.isEmpty, hashes.count == heading.level,
-               afterHashes.first.map({ $0 == " " || $0 == "\t" }) ?? true {
-                let padding = afterHashes.prefix(while: { $0 == " " || $0 == "\t" })
-                let prefix = NSRange(location: range.location, length: hashes.utf16.count + padding.utf16.count)
-                let suffixStart = max(NSMaxRange(prefix), NSMaxRange(range))
-                var markers = [prefix]
-                if suffixStart < firstLineEnd {
-                    let suffix = NSRange(location: suffixStart, length: firstLineEnd - suffixStart)
-                    let trimmed = source.substring(with: suffix).trimmingCharacters(in: .whitespaces)
-                    if !trimmed.isEmpty, trimmed.allSatisfy({ $0 == "#" }) {
-                        markers.append(suffix)
+            if !hashes.isEmpty, hashes.count == heading.level {
+                if let first = afterHashes.first, first == " " || first == "\t" {
+                    let padding = afterHashes.prefix(while: { $0 == " " || $0 == "\t" })
+                    let prefix = NSRange(location: range.location, length: hashes.utf16.count + padding.utf16.count)
+                    let suffixStart = max(NSMaxRange(prefix), NSMaxRange(range))
+                    var markers = [prefix]
+                    if heading.childCount > 0, suffixStart < firstLineEnd {
+                        let suffix = NSRange(location: suffixStart, length: firstLineEnd - suffixStart)
+                        let trimmed = source.substring(with: suffix).trimmingCharacters(in: .whitespaces)
+                        let isTypingTrailingHash = trimmed == "#"
+                            && activeSourceSelection?.length == 0
+                            && activeSourceSelection?.location == firstLineEnd
+                        if !isTypingTrailingHash, !trimmed.isEmpty, trimmed.allSatisfy({ $0 == "#" }) {
+                            markers.append(suffix)
+                        }
                     }
+                    return (NSRange(location: range.location, length: firstLineEnd - range.location), markers, true)
+                } else if afterHashes.isEmpty {
+                    // Bare `#` / `##` / ... without trailing whitespace: preview heading typography
+                    // while keeping the `#` characters visible so typing `#tag` or adding `#` works naturally.
+                    let prefix = NSRange(location: range.location, length: hashes.utf16.count)
+                    return (NSRange(location: range.location, length: firstLineEnd - range.location), [prefix], false)
                 }
-                return (NSRange(location: range.location, length: firstLineEnd - range.location), markers)
             }
 
             // cmark can report the end of a setext heading on the following paragraph.
@@ -1777,7 +1786,8 @@ enum MarkdownProseStyler {
             guard !underline.isEmpty, underline.allSatisfy({ $0 == marker }) else { return nil }
             return (
                 NSRange(location: range.location, length: underlineEnd - range.location),
-                [NSRange(location: lastContentEnd, length: underlineEnd - lastContentEnd)]
+                [NSRange(location: lastContentEnd, length: underlineEnd - lastContentEnd)],
+                true
             )
         }
 
@@ -1854,18 +1864,22 @@ enum MarkdownProseStyler {
                     output.addAttributes([.font: font, .paragraphStyle: para], range: details?.range ?? range)
                     if let details {
                         headings.append((details.range, heading.level, details.delimiters))
-                        for marker in details.delimiters {
-                            replacements.append(.init(
-                                range: marker,
-                                text: "",
-                                startsHeading: marker.location == details.range.location
-                            ))
-                        }
-                        if let suffix = details.delimiters.last, suffix.location > details.range.location {
-                            let contentStart = details.delimiters.count == 2
-                                ? NSMaxRange(details.delimiters[0])
-                                : details.range.location
-                            delimiters.append(.init(opening: NSRange(location: contentStart, length: 0), closing: suffix))
+                        if details.hidesPrefix {
+                            for marker in details.delimiters {
+                                replacements.append(.init(
+                                    range: marker,
+                                    text: "",
+                                    startsHeading: marker.location == details.range.location
+                                ))
+                            }
+                            if let suffix = details.delimiters.last, suffix.location > details.range.location {
+                                let contentStart = details.delimiters.count == 2
+                                    ? NSMaxRange(details.delimiters[0])
+                                    : details.range.location
+                                delimiters.append(.init(opening: NSRange(location: contentStart, length: 0), closing: suffix))
+                            }
+                        } else {
+                            output.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: details.range)
                         }
                     }
                 }
