@@ -225,6 +225,32 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
     });
     assert.equal(sent.length, sentBeforeGrocery + 1);
     assert.equal(sent.at(-1)?.chatId, -1006056286750);
+
+    // The deployed inbox bridge never sends group errors or raw model output.
+    tgConfig.inbox = { url: 'https://test.invalid/telegram/inbox', token: 'test-worker' };
+    const sentBeforeGroupChecks = sent.length;
+    const groupMessage = {
+      date: 1765280011,
+      chat: { id: -1005780982225, type: 'supergroup' },
+      from: { id: 101, is_bot: false },
+    };
+    await bridge.handleBatch([{ update_id: 21, message: {
+      ...groupMessage, message_id: 21, text: '@transparent_agent_bot ERROR: tool unavailable',
+    } }]);
+    await bridge.handleBatch([{ update_id: 22, message: {
+      ...groupMessage, message_id: 22, text: '@transparent_agent_bot',
+      voice: { file_id: 'too-long', duration: 301 },
+    } }]);
+    store.setPaused(group.groupId, true, 'test');
+    await bridge.handleBatch([{ update_id: 23, message: {
+      ...groupMessage, message_id: 23, text: '@transparent_agent_bot please update the list',
+    } }]);
+    assert.equal(sent.length, sentBeforeGroupChecks);
+    store.setPaused(group.groupId, false, 'test');
+    await bridge.handleBatch([{ update_id: 24, message: {
+      ...groupMessage, message_id: 24, text: '@transparent_agent_bot EDIT_NOTE compare kitchen tiles',
+    } }]);
+    assert.equal(sent.at(-1)?.text, 'Updated projects/kitchen.md');
   } finally {
     pi.shutdownAll();
     store.close();
