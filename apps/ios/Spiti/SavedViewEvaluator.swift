@@ -1088,7 +1088,7 @@ enum SavedViewEvaluator {
         case .text:
             return evaluateTextRule(op: rule.op, value: rule.value, target: target, context: context, typoCache: typoCache)
         case .property(let key):
-            return evaluatePropertyRule(key: key, op: rule.op, value: rule.value, properties: target.properties)
+            return evaluatePropertyRule(key: key, op: rule.op, value: rule.value, properties: target.properties, context: context)
         }
     }
 
@@ -1348,6 +1348,20 @@ enum SavedViewEvaluator {
         case .relativeDays(let offset):
             guard let candidateOffset = candidateDayOffset() else { return false }
             return compareDays(candidateOffset, op: op, threshold: offset)
+        case .relative(let amount, let unit, let direction):
+            let clamped = max(amount, 0)
+            let signedAmount = direction == .ago ? -clamped : clamped
+            if unit.isSubDay {
+                guard let threshold = context.calendar.date(byAdding: unit.calendarComponent, value: signedAmount, to: context.now) else {
+                    return false
+                }
+                return compareDays(candidate, op: op, threshold: threshold)
+            }
+            guard let thresholdDate = context.calendar.date(byAdding: unit.calendarComponent, value: signedAmount, to: today) else {
+                return false
+            }
+            let thresholdDay = context.calendar.startOfDay(for: thresholdDate)
+            return compareDays(candidateDay, op: op, threshold: thresholdDay)
         case .absolute(let iso):
             guard let parsed = NoteDocument.parseCreatedAt(iso) else { return false }
             let threshold = context.calendar.startOfDay(for: parsed)
@@ -1439,7 +1453,8 @@ enum SavedViewEvaluator {
         key: String,
         op: FilterOperator,
         value: FilterValue,
-        properties: [String: String]
+        properties: [String: String],
+        context: Context
     ) -> Bool {
         let normalizedKey = WorkspaceSearchIndex.canonicalPropertyKey(key)
         let actual = properties[normalizedKey] ?? properties[key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
@@ -1450,6 +1465,14 @@ enum SavedViewEvaluator {
             return actual == nil || (actual?.isEmpty ?? true)
         default:
             break
+        }
+        let isDateComparison: Bool = {
+            if case .date = value { return true }
+            return op == .lessThan || op == .lessThanOrEqual || op == .greaterThan || op == .greaterThanOrEqual
+        }()
+        if isDateComparison {
+            let parsedCandidate = actual.flatMap { NoteDocument.parseCreatedAt($0) }
+            return evaluateDateRule(op: op, value: value, candidate: parsedCandidate, context: context)
         }
         guard let actual else {
             return op == .notEquals || op == .notInList

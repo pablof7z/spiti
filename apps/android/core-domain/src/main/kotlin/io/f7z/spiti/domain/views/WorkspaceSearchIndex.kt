@@ -604,6 +604,10 @@ class WorkspaceSearchIndex internal constructor(
                 if (wanted.isEmpty()) return CandidatePlan.Unindexed
                 CandidatePlan.Bounded(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
             }
+            FilterOperator.LESS_THAN, FilterOperator.LESS_THAN_OR_EQUAL,
+            FilterOperator.GREATER_THAN, FilterOperator.GREATER_THAN_OR_EQUAL -> {
+                CandidatePlan.Bounded(tables.byPropertyKey[canonical] ?: PostingList.EMPTY)
+            }
             else -> CandidatePlan.Unindexed
         }
     }
@@ -753,6 +757,18 @@ class WorkspaceSearchIndex internal constructor(
                 DateFilterPreset.PAST_7_DAYS -> CandidatePlan.Bounded(index.docIds(today - 8, today + 1))
             }
             is FilterDateValue.RelativeDays -> planDateComparison(op, today + dateValue.days, index)
+            is FilterDateValue.Relative -> {
+                val clamped = dateValue.amount.coerceAtLeast(0).toLong()
+                val signed = if (dateValue.direction == RelativeDateDirection.AGO) -clamped else clamped
+                val targetDay = when (dateValue.unit) {
+                    RelativeDateUnit.MINUTES -> context.now.plusSeconds(signed * 60).atZone(context.zoneId).toLocalDate().toEpochDay()
+                    RelativeDateUnit.HOURS -> context.now.plusSeconds(signed * 3600).atZone(context.zoneId).toLocalDate().toEpochDay()
+                    RelativeDateUnit.DAYS -> today + signed
+                    RelativeDateUnit.WEEKS -> context.today.plusWeeks(signed).toEpochDay()
+                    RelativeDateUnit.MONTHS -> context.today.plusMonths(signed).toEpochDay()
+                }
+                planDateComparison(op, targetDay, index)
+            }
             is FilterDateValue.Absolute -> {
                 val parsed = NoteDocument.parseCreatedAt(dateValue.iso, context.zoneId)
                     ?.atZone(context.zoneId)?.toLocalDate()?.toEpochDay()

@@ -858,7 +858,8 @@ pub fn query_candidate_rooms(
                             narrowed_by_index = true;
                         }
                     }
-                    "contains" | "startsWith" => {
+                    "contains" | "startsWith" | "<" | "<=" | ">" | ">=" | "lessThan"
+                    | "lessThanOrEqual" | "greaterThan" | "greaterThanOrEqual" => {
                         join_idx += 1;
                         let alias = format!("spr{join_idx}");
                         let p1 = bind_values.len() + 1;

@@ -487,7 +487,7 @@ object SavedViewEvaluator {
         FilterField.CreatedAt -> evaluateDateRule(rule.op, rule.value, target.createdAtDay, context)
         FilterField.UpdatedAt -> evaluateDateRule(rule.op, rule.value, target.updatedAtDay, context)
         FilterField.Text -> evaluateTextRule(rule.op, rule.value, target, context, typoCache)
-        is FilterField.Property -> evaluatePropertyRule(rule.field.key, rule.op, rule.value, target.properties)
+        is FilterField.Property -> evaluatePropertyRule(rule.field.key, rule.op, rule.value, target.properties, context)
     }
 
     private fun evaluateTypeRule(op: FilterOperator, value: FilterValue, target: EvalTarget): Boolean {
@@ -643,6 +643,18 @@ object SavedViewEvaluator {
                 val threshold = today.plusDays(dateValue.days.toLong())
                 compareDays(candidateDay, op, threshold)
             }
+            is FilterDateValue.Relative -> {
+                val clamped = dateValue.amount.coerceAtLeast(0).toLong()
+                val signed = if (dateValue.direction == RelativeDateDirection.AGO) -clamped else clamped
+                val threshold = when (dateValue.unit) {
+                    RelativeDateUnit.MINUTES -> context.now.plusSeconds(signed * 60).atZone(context.zoneId).toLocalDate()
+                    RelativeDateUnit.HOURS -> context.now.plusSeconds(signed * 3600).atZone(context.zoneId).toLocalDate()
+                    RelativeDateUnit.DAYS -> today.plusDays(signed)
+                    RelativeDateUnit.WEEKS -> today.plusWeeks(signed)
+                    RelativeDateUnit.MONTHS -> today.plusMonths(signed)
+                }
+                compareDays(candidateDay, op, threshold)
+            }
             is FilterDateValue.Absolute -> {
                 val parsed = NoteDocument.parseCreatedAt(dateValue.iso, context.zoneId)
                     ?: return false
@@ -692,7 +704,8 @@ object SavedViewEvaluator {
         key: String,
         op: FilterOperator,
         value: FilterValue,
-        properties: Map<String, String>
+        properties: Map<String, String>,
+        context: Context,
     ): Boolean {
         val canonicalKey = WorkspaceSearchIndex.canonicalPropertyKey(key)
         val actual = properties[canonicalKey] ?: properties[key.trim().lowercase(Locale.ROOT)]
@@ -700,6 +713,14 @@ object SavedViewEvaluator {
             FilterOperator.EXISTS -> return !actual.isNullOrEmpty()
             FilterOperator.IS_EMPTY -> return actual.isNullOrEmpty()
             else -> {}
+        }
+        val isDateComparison = value is FilterValue.DateVal ||
+            op == FilterOperator.LESS_THAN || op == FilterOperator.LESS_THAN_OR_EQUAL ||
+            op == FilterOperator.GREATER_THAN || op == FilterOperator.GREATER_THAN_OR_EQUAL
+        if (isDateComparison) {
+            val candidateDay = actual?.let { NoteDocument.parseCreatedAt(it, context.zoneId) }
+                ?.atZone(context.zoneId)?.toLocalDate()
+            return evaluateDateRule(op, value, candidateDay, context)
         }
         if (actual == null) {
             return op == FilterOperator.NOT_EQUALS || op == FilterOperator.NOT_IN_LIST

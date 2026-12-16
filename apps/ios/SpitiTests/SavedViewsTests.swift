@@ -966,8 +966,7 @@ final class SavedViewsTests: XCTestCase {
         let state = FilterCriterionEditorState(existingRuleID: rule.id, field: .due, initialRule: rule)
 
         XCTAssertTrue(state.useAbsoluteDate)
-        XCTAssertNil(state.selectedDatePreset)
-        XCTAssertFalse(state.useRelativeDays)
+        XCTAssertEqual(state.dateTargetKind, .specificDate)
         XCTAssertFalse(state.showsExcludeSwitch)
         XCTAssertEqual(state.dateComparisonOp, .greaterThanOrEqual)
         XCTAssertEqual(state.builtRule, rule)
@@ -1585,5 +1584,160 @@ final class SavedViewsTests: XCTestCase {
         let switches = valueViews.compactMap { $0 as? UISwitch }
         XCTAssertGreaterThanOrEqual(switches.count, 5, "Expected Exclude, 2 values (planning, in-progress), Any value, and No value switches")
         valueWindow.isHidden = true
+    }
+
+    // MARK: - Unified Date Expression & Values | Date Property Mode Tests
+
+    func testSubDayRelativeDateAndPropertyDateQueryRoundTripAndEvaluation() throws {
+        let now = try XCTUnwrap(NoteDocument.parseCreatedAt("2026-12-16T15:00:00Z"))
+        let texts: [String: String] = [
+            "recent.md": "---\ncreated_at: 2026-12-16T12:00:00Z\nmy-silly-date: 2026-12-15\n---\n# Recent\n",
+            "older.md": "---\ncreated_at: 2026-12-16T05:00:00Z\nmy-silly-date: 2026-12-01\n---\n# Older\n",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(texts.keys).sorted(),
+            textForPath: { texts[$0] ?? "" },
+            modifiedAtForPath: { _ in now }
+        )
+
+        // 1. created_at > [7, "hours", "ago"]
+        let createdMarkdown = """
+        ---
+        type: view
+        viewAs: notes
+        ---
+
+        # Last 7 Hours
+
+        ```spiti-view
+        {
+          "where": {
+            "all": [
+              ["created_at", ">", [7, "hours", "ago"]]
+            ]
+          }
+        }
+        ```
+        """
+        let createdView = try XCTUnwrap(SavedViewDocument.parse(path: "views/recent.md", markdown: createdMarkdown))
+        let createdRes = SavedViewEvaluator.evaluate(
+            view: createdView,
+            context: SavedViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
+        )
+        XCTAssertEqual(createdRes.matchingNotePaths, Set(["recent.md"]))
+        if case .rule(let r) = createdView.filter.children.first {
+            XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: r, roster: nil), "Created after 7 hours ago")
+        } else {
+            XCTFail("Expected parsed created_at rule")
+        }
+
+        // 2. property:my-silly-date > [7, "days", "ago"]
+        let propMarkdown = """
+        ---
+        type: view
+        viewAs: notes
+        ---
+
+        # Silly Date
+
+        ```spiti-view
+        {
+          "where": {
+            "all": [
+              ["property:my-silly-date", ">", [7, "days", "ago"]]
+            ]
+          }
+        }
+        ```
+        """
+        let propView = try XCTUnwrap(SavedViewDocument.parse(path: "views/silly.md", markdown: propMarkdown))
+        let propRes = SavedViewEvaluator.evaluate(
+            view: propView,
+            context: SavedViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
+        )
+        XCTAssertEqual(propRes.matchingNotePaths, Set(["recent.md"]))
+        if case .rule(let r) = propView.filter.children.first {
+            XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: r, roster: nil), "my-silly-date after 7 days ago")
+        } else {
+            XCTFail("Expected parsed property:my-silly-date rule")
+        }
+
+        // 3. Auto-detect property filter mode
+        XCTAssertEqual(FilterCriterionEditorView.inferredPropertyMode(forKey: "my-silly-date", in: index), .date)
+    }
+
+    func testUnifiedDateFilterCriterionStateAndPropertyDateMode() throws {
+        var createdState = FilterCriterionEditorState(existingRuleID: nil, field: .createdAt, initialRule: nil)
+        XCTAssertFalse(createdState.showsExcludeSwitch)
+        XCTAssertNil(createdState.builtRule)
+        createdState.dateComparisonOp = .greaterThan
+        createdState.relativeAmountText = "7"
+        createdState.relativeUnit = .hours
+        createdState.relativeDirection = .ago
+        createdState.isDateExpressionActive = true
+        let createdRule = try XCTUnwrap(createdState.builtRule)
+        XCTAssertEqual(createdRule.op, .greaterThan)
+        XCTAssertEqual(createdRule.value, .date(.relative(amount: 7, unit: .hours, direction: .ago)))
+
+        let reloaded = FilterCriterionEditorState(existingRuleID: createdRule.id, field: .createdAt, initialRule: createdRule)
+        XCTAssertEqual(reloaded.builtRule, createdRule)
+        XCTAssertEqual(reloaded.relativeUnit, .hours)
+        XCTAssertEqual(reloaded.relativeAmountText, "7")
+        XCTAssertEqual(reloaded.relativeDirection, .ago)
+
+        // Custom property switched to Date mode
+        var propState = FilterCriterionEditorState(existingRuleID: nil, field: .property("my-silly-date"), initialRule: nil)
+        XCTAssertEqual(propState.propertyMode, .values)
+        XCTAssertTrue(propState.showsExcludeSwitch)
+        propState.propertyMode = .date
+        XCTAssertFalse(propState.showsExcludeSwitch)
+        propState.dateComparisonOp = .lessThan
+        propState.relativeAmountText = "0"
+        propState.relativeUnit = .days
+        propState.relativeDirection = .fromNow
+        propState.isDateExpressionActive = true
+        let propRule = try XCTUnwrap(propState.builtRule)
+        XCTAssertEqual(propRule.field, .property("my-silly-date"))
+        XCTAssertEqual(propRule.op, .lessThan)
+        XCTAssertEqual(propRule.value, .date(.relativeDays(0)))
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: propRule, roster: nil), "my-silly-date before today")
+    }
+
+    @MainActor
+    func testUnifiedDateEditorMountsNativeControlsWithoutExcludeSwitch() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("a.md", text: "---\nmy-silly-date: 2026-12-15\n---\n# A\n")
+
+        func allDescendants(of root: UIView) -> [UIView] {
+            var out: [UIView] = [root]
+            for sub in root.subviews { out.append(contentsOf: allDescendants(of: sub)) }
+            return out
+        }
+
+        var filter = FilterGroup()
+        let host = UIHostingController(rootView: NavigationStack {
+            FilterCriterionEditorView(
+                store: store,
+                filter: Binding(get: { filter }, set: { filter = $0 }),
+                existingRuleID: nil,
+                field: .createdAt,
+                initialRule: nil,
+                isStandalone: true
+            )
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let views = allDescendants(of: host.view)
+        XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView })
+        XCTAssertTrue(views.contains { $0 is UISegmentedControl })
+        XCTAssertTrue(views.contains { $0 is UITextField })
+        XCTAssertTrue(views.contains { $0 is UIStepper })
+        XCTAssertTrue(views.compactMap { $0 as? UISwitch }.isEmpty, "Date filter should not mount an Exclude UISwitch")
+        window.isHidden = true
     }
 }

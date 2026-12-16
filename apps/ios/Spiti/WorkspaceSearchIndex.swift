@@ -1024,6 +1024,8 @@ extension WorkspaceSearchIndex {
             guard !wanted.isEmpty else { return .unindexed }
             // Narrow to documents that even define this property key.
             return .bounded(tables.byPropertyKey[canonical] ?? [])
+        case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
+            return .bounded(tables.byPropertyKey[canonical] ?? [])
         default:
             return .unindexed
         }
@@ -1233,6 +1235,15 @@ extension WorkspaceSearchIndex {
             }
         case .relativeDays(let offset):
             guard let threshold = utcDay(offsetDays: offset) else { return .unindexed }
+            return planDateComparison(op: op, thresholdDay: threshold, index: index)
+        case .relative(let amount, let unit, let direction):
+            let clamped = max(amount, 0)
+            let signedAmount = direction == .ago ? -clamped : clamped
+            let base = unit.isSubDay ? context.now : today
+            guard let target = context.calendar.date(byAdding: unit.calendarComponent, value: signedAmount, to: base) else {
+                return .unindexed
+            }
+            let threshold = DayBucketIndex.utcDayKey(for: target)
             return planDateComparison(op: op, thresholdDay: threshold, index: index)
         case .absolute(let iso):
             guard let parsed = NoteDocument.parseCreatedAt(iso) else { return .bounded([]) }

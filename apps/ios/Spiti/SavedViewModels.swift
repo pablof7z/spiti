@@ -629,7 +629,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case .due, .date, .dateRange, .createdAt, .updatedAt:
             return [.lessThanOrEqual, .lessThan, .greaterThanOrEqual, .greaterThan, .equals, .exists, .isEmpty]
         case .property:
-            return [.equals, .notEquals, .inList, .notInList, .contains, .exists, .isEmpty]
+            return [.equals, .notEquals, .inList, .notInList, .contains, .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual, .exists, .isEmpty]
         }
     }
 
@@ -793,11 +793,88 @@ struct RelativeDateWindow: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+enum RelativeDateUnit: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case minutes
+    case hours
+    case days
+    case weeks
+    case months
+
+    var id: String { rawValue }
+
+    var singularLabel: String {
+        switch self {
+        case .minutes: return "minute"
+        case .hours: return "hour"
+        case .days: return "day"
+        case .weeks: return "week"
+        case .months: return "month"
+        }
+    }
+
+    var pluralLabel: String { rawValue }
+
+    func label(for amount: Int) -> String {
+        abs(amount) == 1 ? singularLabel : pluralLabel
+    }
+
+    var isSubDay: Bool {
+        self == .minutes || self == .hours
+    }
+
+    var calendarComponent: Calendar.Component {
+        switch self {
+        case .minutes: return .minute
+        case .hours: return .hour
+        case .days: return .day
+        case .weeks: return .weekOfYear
+        case .months: return .month
+        }
+    }
+}
+
+enum RelativeDateDirection: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case ago = "ago"
+    case fromNow = "in the future"
+
+    var id: String { rawValue }
+
+    var label: String {
+        self == .ago ? "ago" : "from now"
+    }
+
+    init?(wireValue: String) {
+        switch wireValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "ago":
+            self = .ago
+        case "in the future", "from now":
+            self = .fromNow
+        default:
+            return nil
+        }
+    }
+}
+
 enum FilterDateValue: Codable, Equatable, Hashable, Sendable {
     case absolute(String)
     case relativeDays(Int)
+    case relative(amount: Int, unit: RelativeDateUnit, direction: RelativeDateDirection)
     case window(RelativeDateWindow)
     case preset(DateFilterPreset)
+
+    var relativeComponents: (amount: Int, unit: RelativeDateUnit, direction: RelativeDateDirection)? {
+        switch self {
+        case .relative(let amount, let unit, let direction):
+            return (max(amount, 0), unit, direction)
+        case .relativeDays(let days):
+            if days < 0 {
+                return (abs(days), .days, .ago)
+            }
+            return (days, .days, .fromNow)
+        default:
+            return nil
+        }
+    }
 
     var displayLabel: String {
         switch self {
@@ -809,6 +886,12 @@ enum FilterDateValue: Codable, Equatable, Hashable, Sendable {
             if days == -1 { return "Yesterday" }
             if days > 0 { return "\(days) days from now" }
             return "\(abs(days)) days ago"
+        case .relative(let amount, let unit, let direction):
+            let clamped = max(amount, 0)
+            if clamped == 0 {
+                return unit.isSubDay ? "now" : "today"
+            }
+            return "\(clamped) \(unit.label(for: clamped)) \(direction.label)"
         case .window(let window):
             return window.label
         case .preset(let preset):
@@ -984,6 +1067,11 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
                 try relative.encode(days.magnitude)
                 try relative.encode("days")
                 try relative.encode(days < 0 ? "ago" : "in the future")
+            case .date(.relative(let amount, let unit, let direction)):
+                var relative = values.nestedUnkeyedContainer()
+                try relative.encode(max(amount, 0))
+                try relative.encode(unit.rawValue)
+                try relative.encode(direction.rawValue)
             }
         }
     }
@@ -1097,17 +1185,40 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             throw SavedQueryError.invalid("Operator \(symbol) does not apply to \(fieldName).")
         }
 
+        let isPropertyDateComparison: Bool
+        if case .property = field {
+            isPropertyDateComparison = (op == .lessThan || op == .lessThanOrEqual || op == .greaterThan || op == .greaterThanOrEqual)
+        } else {
+            isPropertyDateComparison = false
+        }
+
         let value: FilterValue
         if values.isAtEnd {
             if strict, op.requiresValue {
                 throw SavedQueryError.invalid("Expected a value for \(fieldName).")
             }
             value = .none
-        } else if field.isDateField {
+        } else if field.isDateField || isPropertyDateComparison {
             if strict, !op.requiresValue {
                 throw SavedQueryError.invalid("Unexpected date for \(fieldName) \(symbol).")
             }
             value = try .date(dateValue(from: values.superDecoder(), op: op))
+        } else if case .property = field {
+            let valueDecoder = try values.superDecoder()
+            if !membership, let relativeDate = try? Self.decodeRelativeDateTuple(from: valueDecoder) {
+                value = .date(relativeDate)
+            } else if let list = try? [String](from: valueDecoder) {
+                if strict, !membership || list.isEmpty || list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                    throw SavedQueryError.invalid("Expected a non-empty list with in or not in for \(fieldName).")
+                }
+                value = .stringList(list)
+            } else {
+                let text = try String(from: valueDecoder)
+                if strict, membership || !op.requiresValue || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw SavedQueryError.invalid("Invalid value for \(fieldName) \(symbol).")
+                }
+                value = .string(text)
+            }
         } else if let list = try? values.decode([String].self) {
             if strict, !membership || list.isEmpty || list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                 throw SavedQueryError.invalid("Expected a non-empty list with in or not in for \(fieldName).")
@@ -1126,24 +1237,37 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         return FilterRule(id: decoder.queryNodeID, field: field, op: op, value: value)
     }
 
-    private static func dateValue(from decoder: Decoder, op: FilterOperator) throws -> FilterDateValue {
-        if var tuple = try? decoder.unkeyedContainer() {
-            let count = try tuple.decode(UInt.self)
-            let unit = try tuple.decode(String.self)
-            let direction = try tuple.decode(String.self)
-            guard unit == "days", tuple.isAtEnd else {
-                throw SavedQueryError.invalid("Expected [number, \"days\", \"ago\" or \"in the future\"] for a relative date.")
-            }
+    private static func decodeRelativeDateTuple(from decoder: Decoder) throws -> FilterDateValue {
+        var tuple = try decoder.unkeyedContainer()
+        let count = try tuple.decode(UInt.self)
+        let rawUnit = try tuple.decode(String.self)
+        let rawDirection = try tuple.decode(String.self)
+        guard let unit = RelativeDateUnit(rawValue: rawUnit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()),
+              let direction = RelativeDateDirection(wireValue: rawDirection),
+              tuple.isAtEnd else {
+            throw SavedQueryError.invalid("Expected [number, unit, \"ago\" or \"in the future\"] for a relative date.")
+        }
+        if unit == .days {
             switch direction {
-            case "ago" where count == Int.min.magnitude:
+            case .ago where count == Int.min.magnitude:
                 return .relativeDays(Int.min)
-            case "ago" where count <= UInt(Int.max):
+            case .ago where count <= UInt(Int.max):
                 return .relativeDays(-Int(count))
-            case "in the future" where count <= UInt(Int.max):
+            case .fromNow where count <= UInt(Int.max):
                 return .relativeDays(Int(count))
             default:
-                throw SavedQueryError.invalid("Expected a relative date direction of ago or in the future, with a valid day count.")
+                throw SavedQueryError.invalid("Relative date count is out of range.")
             }
+        }
+        guard count <= UInt(Int.max) else {
+            throw SavedQueryError.invalid("Relative date count is out of range.")
+        }
+        return .relative(amount: Int(count), unit: unit, direction: direction)
+    }
+
+    private static func dateValue(from decoder: Decoder, op: FilterOperator) throws -> FilterDateValue {
+        if (try? decoder.unkeyedContainer()) != nil {
+            return try decodeRelativeDateTuple(from: decoder)
         }
 
         let text = try decoder.singleValueContainer().decode(String.self)
@@ -2451,7 +2575,7 @@ enum SavedViewRuleFormatter {
                     return datePresetPhrase(field: rule.field, fieldName: fieldName, preset: preset, isNegated: isNegated)
                 case .window(let window):
                     return dateWindowPhrase(fieldName: fieldName, window: window, isNegated: isNegated)
-                case .relativeDays:
+                case .relativeDays, .relative:
                     let when = d.displayLabel.lowercased()
                     return "\(fieldName) \(humanDateOperator(rule.op)) \(when)"
                 case .absolute(let iso):
@@ -2463,6 +2587,18 @@ enum SavedViewRuleFormatter {
         case .property(let key):
             if rule.op == .exists { return "\(key) is set" }
             if rule.op == .isEmpty { return "\(key) is empty" }
+            if case .date(let d) = rule.value {
+                switch d {
+                case .preset(let preset):
+                    return datePresetPhrase(field: rule.field, fieldName: key, preset: preset, isNegated: isNegated)
+                case .window(let window):
+                    return dateWindowPhrase(fieldName: key, window: window, isNegated: isNegated)
+                case .relativeDays, .relative:
+                    return "\(key) \(humanDateOperator(rule.op)) \(d.displayLabel.lowercased())"
+                case .absolute(let iso):
+                    return "\(key) \(humanDateOperator(rule.op)) \(iso)"
+                }
+            }
             let values = rule.value.listValue
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }

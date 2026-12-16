@@ -75,26 +75,42 @@ object SavedViewQueryWire {
         return FilterNode.Rule(FilterRule(id, field, op, value))
     }
 
+    private fun decodeRelativeDateTuple(wire: JsonArray): FilterDateValue {
+        val magnitude = (wire.getOrNull(0) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+        val unit = wire.getOrNull(1)?.let { runCatching { RelativeDateUnit.fromRaw(it.requiredString("unit")) }.getOrNull() }
+        val direction = wire.getOrNull(2)?.let { runCatching { RelativeDateDirection.fromWire(it.requiredString("direction")) }.getOrNull() }
+        if (wire.size != 3 || magnitude == null || magnitude < 0 || unit == null || direction == null) {
+            throw SerializationException("Expected [number, unit, direction]")
+        }
+        if (unit == RelativeDateUnit.DAYS) {
+            val days = if (direction == RelativeDateDirection.AGO) -magnitude else magnitude
+            if (days !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+                throw SerializationException("Relative date is out of range")
+            }
+            return FilterDateValue.RelativeDays(days.toInt())
+        }
+        if (magnitude > Int.MAX_VALUE.toLong()) {
+            throw SerializationException("Relative date is out of range")
+        }
+        return FilterDateValue.Relative(magnitude.toInt(), unit, direction)
+    }
+
     private fun decodeValue(field: FilterField, op: FilterOperator, wire: JsonElement): FilterValue {
-        if (!field.isDateField) {
+        val isPropertyDateComparison = field is FilterField.Property && (
+            op == FilterOperator.LESS_THAN || op == FilterOperator.LESS_THAN_OR_EQUAL ||
+                op == FilterOperator.GREATER_THAN || op == FilterOperator.GREATER_THAN_OR_EQUAL
+        )
+        if (!field.isDateField && !isPropertyDateComparison) {
+            if (field is FilterField.Property && wire is JsonArray && wire.size == 3) {
+                val rel = runCatching { decodeRelativeDateTuple(wire) }.getOrNull()
+                if (rel != null) return FilterValue.DateVal(rel)
+            }
             return if (wire is JsonArray) FilterValue.StringList(wire.map { it.requiredString("value") })
             else FilterValue.Str(wire.requiredString("value"))
         }
 
         val date = if (wire is JsonArray) {
-            val magnitude = (wire.getOrNull(0) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
-            if (wire.size != 3 || magnitude == null || magnitude < 0 || wire[1].requiredString("unit") != "days") {
-                throw SerializationException("Expected [number, days, direction]")
-            }
-            val days = when (wire[2].requiredString("direction")) {
-                "ago" -> -magnitude
-                "in the future" -> magnitude
-                else -> throw SerializationException("Unknown relative date direction")
-            }
-            if (days !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
-                throw SerializationException("Relative date is out of range")
-            }
-            FilterDateValue.RelativeDays(days.toInt())
+            decodeRelativeDateTuple(wire)
         } else {
             val raw = wire.requiredString("date")
             val days = raw.removePrefix("today").toIntOrNull()?.takeIf {
@@ -132,6 +148,11 @@ object SavedViewQueryWire {
                     JsonPrimitive(abs(date.days.toLong())),
                     JsonPrimitive("days"),
                     JsonPrimitive(if (date.days < 0) "ago" else "in the future"),
+                ))
+                is FilterDateValue.Relative -> JsonArray(listOf(
+                    JsonPrimitive(date.amount.coerceAtLeast(0)),
+                    JsonPrimitive(date.unit.rawValue),
+                    JsonPrimitive(date.direction.wireValue),
                 ))
                 else -> throw SerializationException("Date windows and presets require a date field")
             }

@@ -396,10 +396,47 @@ enum class DateFilterPreset(val rawValue: String, val label: String) {
     }
 }
 
+@Serializable
+enum class RelativeDateUnit(val rawValue: String, val singularLabel: String) {
+    @SerialName("minutes") MINUTES("minutes", "minute"),
+    @SerialName("hours") HOURS("hours", "hour"),
+    @SerialName("days") DAYS("days", "day"),
+    @SerialName("weeks") WEEKS("weeks", "week"),
+    @SerialName("months") MONTHS("months", "month");
+
+    val isSubDay: Boolean get() = this == MINUTES || this == HOURS
+
+    fun label(amount: Int): String = if (kotlin.math.abs(amount) == 1) singularLabel else rawValue
+
+    companion object {
+        fun fromRaw(raw: String): RelativeDateUnit? =
+            entries.firstOrNull { it.rawValue.equals(raw.trim(), ignoreCase = true) }
+    }
+}
+
+@Serializable
+enum class RelativeDateDirection(val wireValue: String, val label: String) {
+    @SerialName("ago") AGO("ago", "ago"),
+    @SerialName("in the future") FROM_NOW("in the future", "from now");
+
+    companion object {
+        fun fromWire(raw: String): RelativeDateDirection? = when (raw.trim().lowercase(Locale.ROOT)) {
+            "ago" -> AGO
+            "in the future", "from now" -> FROM_NOW
+            else -> null
+        }
+    }
+}
+
 @Serializable(with = FilterDateValueSerializer::class)
 sealed class FilterDateValue {
     data class Absolute(val iso: String) : FilterDateValue()
     data class RelativeDays(val days: Int) : FilterDateValue()
+    data class Relative(
+        val amount: Int,
+        val unit: RelativeDateUnit,
+        val direction: RelativeDateDirection,
+    ) : FilterDateValue()
     data class Preset(val preset: DateFilterPreset) : FilterDateValue()
     data class Window(val direction: DateWindowDirection, val days: Int) : FilterDateValue() {
         init { require(days > 0) }
@@ -416,6 +453,14 @@ sealed class FilterDateValue {
                 days == -1 -> "Yesterday"
                 days > 0 -> "$days days from now"
                 else -> "${kotlin.math.abs(days.toLong())} days ago"
+            }
+            is Relative -> {
+                val clamped = amount.coerceAtLeast(0)
+                if (clamped == 0) {
+                    if (unit.isSubDay) "now" else "today"
+                } else {
+                    "$clamped ${unit.label(clamped)} ${direction.label}"
+                }
             }
             is Preset -> preset.label
             is Window -> "${direction.label} $days ${if (days == 1) "day" else "days"}"
@@ -445,6 +490,14 @@ object FilterDateValueSerializer : KSerializer<FilterDateValue> {
                 val days = json.decodeFromJsonElement<Int>(obj["relativeDays"]!!.jsonObject["_0"]!!)
                 FilterDateValue.RelativeDays(days)
             }
+            "relative" in obj -> {
+                val rel = obj.getValue("relative").jsonObject
+                FilterDateValue.Relative(
+                    amount = json.decodeFromJsonElement<Int>(rel.getValue("amount")),
+                    unit = json.decodeFromJsonElement<RelativeDateUnit>(rel.getValue("unit")),
+                    direction = json.decodeFromJsonElement<RelativeDateDirection>(rel.getValue("direction")),
+                )
+            }
             "window" in obj -> {
                 val window = obj.getValue("window").jsonObject.getValue("_0").jsonObject
                 FilterDateValue.Window(
@@ -470,6 +523,13 @@ object FilterDateValueSerializer : KSerializer<FilterDateValue> {
             }
             is FilterDateValue.RelativeDays -> buildJsonObject {
                 put("relativeDays", buildJsonObject { put("_0", JsonPrimitive(value.days)) })
+            }
+            is FilterDateValue.Relative -> buildJsonObject {
+                put("relative", buildJsonObject {
+                    put("amount", JsonPrimitive(value.amount))
+                    put("unit", json.encodeToJsonElement(value.unit))
+                    put("direction", json.encodeToJsonElement(value.direction))
+                })
             }
             is FilterDateValue.Window -> buildJsonObject {
                 put("window", buildJsonObject {
@@ -904,7 +964,7 @@ object SavedViewRuleFormatter {
                         when (dateVal) {
                             is FilterDateValue.Preset -> datePresetPhrase(rule.field, fieldName, dateVal.preset, isNegated)
                             is FilterDateValue.Window -> "$fieldName ${if (isNegated) "outside" else "in"} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
-                            is FilterDateValue.RelativeDays ->
+                            is FilterDateValue.RelativeDays, is FilterDateValue.Relative ->
                                 "$fieldName ${humanDateOperator(rule.op)} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
                             is FilterDateValue.Absolute ->
                                 "$fieldName ${humanDateOperator(rule.op)} ${dateVal.iso}"
@@ -919,7 +979,21 @@ object SavedViewRuleFormatter {
                 when (rule.op) {
                     FilterOperator.EXISTS -> "$key is set"
                     FilterOperator.IS_EMPTY -> "$key is empty"
-                    else -> "$key ${rule.op.label} ${rule.value.stringValue}"
+                    else -> {
+                        val dateVal = (rule.value as? FilterValue.DateVal)?.value
+                        if (dateVal != null) {
+                            when (dateVal) {
+                                is FilterDateValue.Preset -> datePresetPhrase(rule.field, key, dateVal.preset, isNegated)
+                                is FilterDateValue.Window -> "$key ${if (isNegated) "outside" else "in"} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
+                                is FilterDateValue.RelativeDays, is FilterDateValue.Relative ->
+                                    "$key ${humanDateOperator(rule.op)} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
+                                is FilterDateValue.Absolute ->
+                                    "$key ${humanDateOperator(rule.op)} ${dateVal.iso}"
+                            }
+                        } else {
+                            "$key ${rule.op.label} ${rule.value.stringValue}"
+                        }
+                    }
                 }
             }
         }

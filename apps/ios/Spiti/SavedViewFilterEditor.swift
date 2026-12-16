@@ -43,25 +43,58 @@ extension FilterGroup {
     }
 }
 
+enum PropertyFilterMode: String, CaseIterable, Identifiable, Hashable {
+    case values
+    case date
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .values: return "Values"
+        case .date: return "Date"
+        }
+    }
+}
+
+enum DateTargetKind: String, CaseIterable, Identifiable, Hashable {
+    case relative
+    case specificDate
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .relative: return "Relative"
+        case .specificDate: return "Specific date"
+        }
+    }
+}
+
 /// Pure form state for `FilterCriterionEditorView`, extracted so date/presence round-tripping
 /// can be verified directly in unit tests.
 struct FilterCriterionEditorState: Equatable {
     let ruleID: String
     let field: FilterField
+    var propertyMode: PropertyFilterMode
     var isNegated: Bool
     var selectedValues: Set<String>
     var singleText: String
-    var selectedDatePreset: DateFilterPreset?
-    var dateWindowDirection: RelativeDateWindow.Direction?
-    var dateWindowDays: String
-    var useRelativeDays: Bool
-    var relativeDays: Int
-    var useAbsoluteDate: Bool
+    var isDateExpressionActive: Bool
+    var dateTargetKind: DateTargetKind
+    var relativeAmountText: String
+    var relativeUnit: RelativeDateUnit
+    var relativeDirection: RelativeDateDirection
     var absoluteDate: Date
     var dateComparisonOp: FilterOperator
     var presenceOp: FilterOperator?
 
-    init(existingRuleID: String?, field: FilterField, initialRule: FilterRule?) {
+    init(
+        existingRuleID: String?,
+        field: FilterField,
+        initialRule: FilterRule?,
+        defaultPropertyMode: PropertyFilterMode = .values
+    ) {
         self.field = field
         let resolvedRule = initialRule ?? Self.defaultRule(for: field)
         self.ruleID = existingRuleID ?? resolvedRule.id
@@ -69,33 +102,108 @@ struct FilterCriterionEditorState: Equatable {
         self.selectedValues = Set(resolvedRule.value.listValue)
         self.singleText = resolvedRule.value.stringValue
         self.presenceOp = (resolvedRule.op == .exists || resolvedRule.op == .isEmpty) ? resolvedRule.op : nil
-        self.dateWindowDirection = nil
-        self.dateWindowDays = "1"
-        self.selectedDatePreset = nil
-        self.useRelativeDays = false
-        self.relativeDays = 0
-        self.useAbsoluteDate = false
+
+        let inferredMode: PropertyFilterMode
+        if case .property = field {
+            if let initialRule {
+                if case .date = initialRule.value {
+                    inferredMode = .date
+                } else if initialRule.op == .lessThan || initialRule.op == .lessThanOrEqual
+                    || initialRule.op == .greaterThan || initialRule.op == .greaterThanOrEqual {
+                    inferredMode = .date
+                } else if !initialRule.value.listValue.isEmpty {
+                    inferredMode = .values
+                } else {
+                    inferredMode = defaultPropertyMode
+                }
+            } else {
+                inferredMode = defaultPropertyMode
+            }
+        } else {
+            inferredMode = .values
+        }
+        self.propertyMode = inferredMode
+
+        // Smart per-field defaults for new date expressions.
+        switch field {
+        case .due:
+            self.dateComparisonOp = .lessThan
+            self.relativeAmountText = "0"
+            self.relativeUnit = .days
+            self.relativeDirection = .fromNow
+        case .createdAt, .updatedAt:
+            self.dateComparisonOp = .greaterThan
+            self.relativeAmountText = "7"
+            self.relativeUnit = .days
+            self.relativeDirection = .ago
+        default:
+            self.dateComparisonOp = .greaterThanOrEqual
+            self.relativeAmountText = "7"
+            self.relativeUnit = .days
+            self.relativeDirection = .ago
+        }
+        self.dateTargetKind = .relative
         self.absoluteDate = Date()
-        self.dateComparisonOp = .lessThanOrEqual
+        self.isDateExpressionActive = false
 
         if case .date(let d) = resolvedRule.value {
+            self.isDateExpressionActive = true
             switch d {
             case .preset(let preset):
-                self.selectedDatePreset = preset.legacyWindow == nil ? preset : nil
-                if let window = preset.legacyWindow {
-                    self.dateWindowDirection = window.direction
-                    self.dateWindowDays = window.days.formatted(.number.grouping(.never))
+                switch preset {
+                case .overdue:
+                    self.dateComparisonOp = resolvedRule.op == .notEquals ? .greaterThanOrEqual : .lessThan
+                    self.dateTargetKind = .relative
+                    self.relativeAmountText = "0"
+                    self.relativeUnit = .days
+                    self.relativeDirection = .fromNow
+                case .today:
+                    self.dateComparisonOp = .equals
+                    self.dateTargetKind = .relative
+                    self.relativeAmountText = "0"
+                    self.relativeUnit = .days
+                    self.relativeDirection = .ago
+                case .hasDate:
+                    self.presenceOp = resolvedRule.op == .notEquals ? .isEmpty : .exists
+                case .past7Days:
+                    self.dateComparisonOp = .greaterThanOrEqual
+                    self.dateTargetKind = .relative
+                    self.relativeAmountText = "7"
+                    self.relativeUnit = .days
+                    self.relativeDirection = .ago
+                case .next7Days:
+                    self.dateComparisonOp = .lessThanOrEqual
+                    self.dateTargetKind = .relative
+                    self.relativeAmountText = "7"
+                    self.relativeUnit = .days
+                    self.relativeDirection = .fromNow
                 }
             case .window(let window):
-                self.dateWindowDirection = window.direction
-                self.dateWindowDays = window.days.formatted(.number.grouping(.never))
+                self.dateTargetKind = .relative
+                self.relativeAmountText = max(window.days, 0).formatted(.number.grouping(.never))
+                self.relativeUnit = .days
+                if window.direction == .past {
+                    self.dateComparisonOp = .greaterThanOrEqual
+                    self.relativeDirection = .ago
+                } else {
+                    self.dateComparisonOp = .lessThanOrEqual
+                    self.relativeDirection = .fromNow
+                }
             case .relativeDays(let days):
-                self.useRelativeDays = true
-                self.relativeDays = days
+                self.dateTargetKind = .relative
+                self.relativeAmountText = abs(days).formatted(.number.grouping(.never))
+                self.relativeUnit = .days
+                self.relativeDirection = days < 0 ? .ago : .fromNow
                 self.dateComparisonOp = resolvedRule.op.requiresValue ? resolvedRule.op : .lessThanOrEqual
+            case .relative(let amount, let unit, let direction):
+                self.dateTargetKind = .relative
+                self.relativeAmountText = max(amount, 0).formatted(.number.grouping(.never))
+                self.relativeUnit = unit
+                self.relativeDirection = direction
+                self.dateComparisonOp = resolvedRule.op.requiresValue ? resolvedRule.op : .greaterThan
             case .absolute(let iso):
-                self.useAbsoluteDate = true
-                self.absoluteDate = NoteDocument.parseISODate(iso) ?? Date()
+                self.dateTargetKind = .specificDate
+                self.absoluteDate = NoteDocument.parseCreatedAt(iso) ?? Date()
                 self.dateComparisonOp = resolvedRule.op.requiresValue ? resolvedRule.op : .equals
             }
         }
@@ -132,31 +240,80 @@ struct FilterCriterionEditorState: Equatable {
         }
     }
 
-    var dateWindowIsActive: Bool {
-        dateWindowDirection != nil && !useRelativeDays && !useAbsoluteDate && presenceOp == nil
+    var isPropertyField: Bool {
+        if case .property = field { return true }
+        return false
     }
 
-    var enteredWindowDays: Int? {
-        let text = dateWindowDays.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.allSatisfy(\.isWholeNumber),
-              let days = try? Int(text, format: .number.grouping(.never)),
-              days > 0 else { return nil }
-        return days
+    var usesDateEditor: Bool {
+        field.isDateField || (isPropertyField && propertyMode == .date)
+    }
+
+    var useAbsoluteDate: Bool {
+        usesDateEditor && isDateExpressionActive && presenceOp == nil && dateTargetKind == .specificDate
+    }
+
+    var enteredRelativeAmount: Int? {
+        let text = relativeAmountText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              text.allSatisfy(\.isWholeNumber),
+              let value = try? Int(text, format: .number.grouping(.never)),
+              value >= 0 else { return nil }
+        return value
+    }
+
+    var isWaitingForRelativeAmount: Bool {
+        usesDateEditor && isDateExpressionActive && presenceOp == nil && dateTargetKind == .relative && enteredRelativeAmount == nil
     }
 
     var showsExcludeSwitch: Bool {
         if presenceOp != nil {
             return false
         }
-        if field.isDateField && (useRelativeDays || useAbsoluteDate) {
+        if usesDateEditor {
             return false
         }
         return true
     }
 
+    /// Preview of the current date expression even before it is applied.
+    var candidateDateRule: FilterRule? {
+        guard usesDateEditor else { return nil }
+        if let presenceOp {
+            return FilterRule(id: ruleID, field: field, op: presenceOp, value: .none)
+        }
+        switch dateTargetKind {
+        case .specificDate:
+            return FilterRule(
+                id: ruleID,
+                field: field,
+                op: dateComparisonOp,
+                value: .date(.absolute(NoteDocument.formatISODate(absoluteDate)))
+            )
+        case .relative:
+            guard let amount = enteredRelativeAmount else { return nil }
+            let dateValue: FilterDateValue
+            if relativeUnit == .days {
+                dateValue = .relativeDays(relativeDirection == .ago ? -amount : amount)
+            } else {
+                dateValue = .relative(amount: amount, unit: relativeUnit, direction: relativeDirection)
+            }
+            return FilterRule(
+                id: ruleID,
+                field: field,
+                op: dateComparisonOp,
+                value: .date(dateValue)
+            )
+        }
+    }
+
     var builtRule: FilterRule? {
         if let presenceOp {
             return FilterRule(id: ruleID, field: field, op: presenceOp, value: .none)
+        }
+        if usesDateEditor {
+            guard isDateExpressionActive else { return nil }
+            return candidateDateRule
         }
         switch field {
         case .tags, .assigned, .mentions, .type, .status, .path:
@@ -177,36 +334,6 @@ struct FilterCriterionEditorState: Equatable {
                 value: .string(trimmed)
             )
         case .due, .date, .dateRange, .createdAt, .updatedAt:
-            if useAbsoluteDate {
-                return FilterRule(
-                    id: ruleID,
-                    field: field,
-                    op: dateComparisonOp,
-                    value: .date(.absolute(NoteDocument.formatISODate(absoluteDate)))
-                )
-            } else if useRelativeDays {
-                return FilterRule(
-                    id: ruleID,
-                    field: field,
-                    op: dateComparisonOp,
-                    value: .date(.relativeDays(relativeDays))
-                )
-            } else if let direction = dateWindowDirection {
-                guard let days = enteredWindowDays else { return nil }
-                return FilterRule(
-                    id: ruleID,
-                    field: field,
-                    op: isNegated ? .notEquals : .equals,
-                    value: .date(.window(RelativeDateWindow(direction: direction, days: days)))
-                )
-            } else if let preset = selectedDatePreset {
-                return FilterRule(
-                    id: ruleID,
-                    field: field,
-                    op: isNegated ? .notEquals : .equals,
-                    value: .date(.preset(preset))
-                )
-            }
             return nil
         case .property:
             let trimmedValues = selectedValues
@@ -1363,11 +1490,25 @@ struct FilterCriterionEditorView: View {
         self.field = field
         self.isStandalone = isStandalone
         self.onFilterChanged = onFilterChanged
+        let defaultPropertyMode: PropertyFilterMode
+        if case .property(let key) = field {
+            defaultPropertyMode = Self.inferredPropertyMode(forKey: key, in: store.index)
+        } else {
+            defaultPropertyMode = .values
+        }
         _state = State(initialValue: FilterCriterionEditorState(
             existingRuleID: existingRuleID,
             field: field,
-            initialRule: initialRule
+            initialRule: initialRule,
+            defaultPropertyMode: defaultPropertyMode
         ))
+    }
+
+    static func inferredPropertyMode(forKey key: String, in index: WorkspaceIndex) -> PropertyFilterMode {
+        let summaries = index.propertyValueSummaries(forKey: key)
+        guard !summaries.isEmpty else { return .values }
+        let allDates = summaries.allSatisfy { NoteDocument.parseCreatedAt($0.value) != nil }
+        return allDates ? .date : .values
     }
 
     private var hasRuleInFilter: Bool {
@@ -1411,7 +1552,7 @@ struct FilterCriterionEditorView: View {
     }
 
     private func syncToFilter() {
-        if state.dateWindowIsActive, state.enteredWindowDays == nil { return }
+        if state.isWaitingForRelativeAmount { return }
         if let updated = state.builtRule {
             if let idx = filter.children.firstIndex(where: {
                 if case .rule(let r) = $0 { return r.id == state.ruleID }
@@ -1559,7 +1700,20 @@ struct FilterCriterionEditorView: View {
 
     private var standardListBody: some View {
         List {
-            if field == .tags || field == .assigned || isPropertyField {
+            if isPropertyField {
+                Section {
+                    Picker("Filter as", selection: $state.propertyMode) {
+                        ForEach(PropertyFilterMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityLabel("Property filter type")
+                    .accessibilityIdentifier("criterion-property-mode-picker")
+                }
+            }
+
+            if field == .tags || field == .assigned || (isPropertyField && state.propertyMode == .values) {
                 Section {
                     inlineSearchBar(
                         prompt: inlineSearchPrompt,
@@ -1570,44 +1724,46 @@ struct FilterCriterionEditorView: View {
                 }
             }
 
-            if let currentPresence = state.presenceOp {
-                Section {
-                    Picker(
-                        "Match",
-                        selection: Binding(
-                            get: { currentPresence },
-                            set: { state.presenceOp = $0 }
-                        )
-                    ) {
-                        Text("Is set").tag(FilterOperator.exists)
-                        Text("Is empty").tag(FilterOperator.isEmpty)
+            if !state.usesDateEditor {
+                if let currentPresence = state.presenceOp {
+                    Section {
+                        Picker(
+                            "Match",
+                            selection: Binding(
+                                get: { currentPresence },
+                                set: { state.presenceOp = $0 }
+                            )
+                        ) {
+                            Text("Is set").tag(FilterOperator.exists)
+                            Text("Is empty").tag(FilterOperator.isEmpty)
+                        }
+                        .accessibilityIdentifier("criterion-presence-picker")
+                    } footer: {
+                        if let preview = englishPreview {
+                            Text(preview)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("criterion-english-preview")
+                        }
                     }
-                    .accessibilityIdentifier("criterion-presence-picker")
-                } footer: {
-                    if let preview = englishPreview {
+                } else if state.showsExcludeSwitch {
+                    Section {
+                        Toggle("Exclude", isOn: $state.isNegated)
+                            .toggleStyle(.switch)
+                            .accessibilityIdentifier("criterion-negate-toggle")
+                    } footer: {
+                        if let preview = englishPreview {
+                            Text(preview)
+                                .foregroundStyle(state.isNegated ? Color.red : Color.secondary)
+                                .accessibilityIdentifier("criterion-english-preview")
+                        }
+                    }
+                } else if let preview = englishPreview {
+                    Section {
                         Text(preview)
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("criterion-english-preview")
                     }
-                }
-            } else if state.showsExcludeSwitch {
-                Section {
-                    Toggle("Exclude", isOn: $state.isNegated)
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("criterion-negate-toggle")
-                } footer: {
-                    if let preview = englishPreview {
-                        Text(preview)
-                            .foregroundStyle(state.isNegated ? Color.red : Color.secondary)
-                            .accessibilityIdentifier("criterion-english-preview")
-                    }
-                }
-            } else if let preview = englishPreview {
-                Section {
-                    Text(preview)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("criterion-english-preview")
                 }
             }
 
@@ -1673,7 +1829,11 @@ struct FilterCriterionEditorView: View {
         case .text:
             textPickerSection
         case .property(let key):
-            propertyPickerSection(forKey: key)
+            if state.propertyMode == .date {
+                datePickerSection
+            } else {
+                propertyPickerSection(forKey: key)
+            }
         case .due, .date, .dateRange, .createdAt, .updatedAt:
             datePickerSection
         }
@@ -1987,111 +2147,206 @@ struct FilterCriterionEditorView: View {
 
     // MARK: - Dates
 
+    private struct DateQuickPreset: Identifiable {
+        let id: String
+        let title: String
+        let op: FilterOperator
+        let amount: Int
+        let unit: RelativeDateUnit
+        let direction: RelativeDateDirection
+    }
+
+    private var contextualDatePresets: [DateQuickPreset] {
+        switch field {
+        case .due:
+            return [
+                DateQuickPreset(id: "overdue", title: "Overdue", op: .lessThan, amount: 0, unit: .days, direction: .fromNow),
+                DateQuickPreset(id: "today", title: "Today", op: .equals, amount: 0, unit: .days, direction: .ago),
+                DateQuickPreset(id: "next7days", title: "Next 7 days", op: .lessThanOrEqual, amount: 7, unit: .days, direction: .fromNow),
+            ]
+        case .createdAt, .updatedAt:
+            return [
+                DateQuickPreset(id: "last24h", title: "Last 24 hours", op: .greaterThanOrEqual, amount: 24, unit: .hours, direction: .ago),
+                DateQuickPreset(id: "last7d", title: "Last 7 days", op: .greaterThanOrEqual, amount: 7, unit: .days, direction: .ago),
+                DateQuickPreset(id: "last30d", title: "Last 30 days", op: .greaterThanOrEqual, amount: 30, unit: .days, direction: .ago),
+            ]
+        default:
+            return [
+                DateQuickPreset(id: "today", title: "Today", op: .equals, amount: 0, unit: .days, direction: .ago),
+                DateQuickPreset(id: "last7d", title: "Last 7 days", op: .greaterThanOrEqual, amount: 7, unit: .days, direction: .ago),
+                DateQuickPreset(id: "next7d", title: "Next 7 days", op: .lessThanOrEqual, amount: 7, unit: .days, direction: .fromNow),
+            ]
+        }
+    }
+
+    private var dateConditionSelection: Binding<FilterOperator> {
+        Binding(
+            get: { state.presenceOp ?? state.dateComparisonOp },
+            set: { newOp in
+                if newOp == .exists || newOp == .isEmpty {
+                    state.presenceOp = newOp
+                } else {
+                    state.presenceOp = nil
+                    state.dateComparisonOp = newOp
+                }
+                state.isDateExpressionActive = true
+            }
+        )
+    }
+
     private var datePickerSection: some View {
         Group {
             Section {
-                ForEach(DateFilterPreset.allCases.filter { $0.legacyWindow == nil }) { preset in
-                    dateChoice(
-                        preset.label,
-                        selected: state.presenceOp == nil && !state.useRelativeDays && !state.useAbsoluteDate && state.selectedDatePreset == preset
+                Picker("Condition", selection: dateConditionSelection) {
+                    Text("After").tag(FilterOperator.greaterThan)
+                    Text("On or after").tag(FilterOperator.greaterThanOrEqual)
+                    Text("Before").tag(FilterOperator.lessThan)
+                    Text("On or before").tag(FilterOperator.lessThanOrEqual)
+                    Text("On").tag(FilterOperator.equals)
+                    Text("Is set").tag(FilterOperator.exists)
+                    Text("Is empty").tag(FilterOperator.isEmpty)
+                }
+                .accessibilityIdentifier("criterion-date-operator-picker")
+
+                if state.presenceOp == nil {
+                    Picker(
+                        "Compare to",
+                        selection: Binding(
+                            get: { state.dateTargetKind },
+                            set: { newKind in
+                                state.dateTargetKind = newKind
+                                state.isDateExpressionActive = true
+                            }
+                        )
                     ) {
-                        state.presenceOp = nil
-                        state.useRelativeDays = false
-                        state.useAbsoluteDate = false
-                        state.dateWindowDirection = nil
-                        state.selectedDatePreset = state.selectedDatePreset == preset ? nil : preset
+                        ForEach(DateTargetKind.allCases) { kind in
+                            Text(kind.label).tag(kind)
+                        }
                     }
-                }
-                ForEach(RelativeDateWindow.Direction.allCases) { direction in
-                    dateChoice(direction.label, selected: state.dateWindowIsActive && state.dateWindowDirection == direction) {
-                        let deselect = state.dateWindowIsActive && state.dateWindowDirection == direction
-                        state.presenceOp = nil
-                        state.useRelativeDays = false
-                        state.useAbsoluteDate = false
-                        state.selectedDatePreset = nil
-                        state.dateWindowDirection = deselect ? nil : direction
-                    }
-                    .accessibilityIdentifier("criterion-date-window-\(direction.rawValue)")
-                }
-                if state.dateWindowIsActive {
-                    HStack {
-                        Text("Days")
-                            .accessibilityHidden(true)
-                        TextField("Days", text: $state.dateWindowDays)
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("criterion-date-target-picker")
+
+                    if state.dateTargetKind == .relative {
+                        HStack {
+                            Text("Amount")
+                                .accessibilityHidden(true)
+                            TextField(
+                                "0",
+                                text: Binding(
+                                    get: { state.relativeAmountText },
+                                    set: { newValue in
+                                        state.relativeAmountText = newValue
+                                        state.isDateExpressionActive = true
+                                    }
+                                )
+                            )
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
                             .focused($dateWindowDaysFocused)
-                            .accessibilityIdentifier("criterion-date-window-days")
+                            .accessibilityLabel("Amount")
+                            .accessibilityIdentifier("criterion-date-amount-field")
+
+                            Stepper(
+                                "",
+                                value: Binding(
+                                    get: { state.enteredRelativeAmount ?? 0 },
+                                    set: { newValue in
+                                        state.relativeAmountText = max(0, newValue).formatted(.number.grouping(.never))
+                                        state.isDateExpressionActive = true
+                                    }
+                                ),
+                                in: 0...9999
+                            )
+                            .labelsHidden()
+                            .accessibilityIdentifier("criterion-date-amount-stepper")
+                        }
+
+                        Picker(
+                            "Unit",
+                            selection: Binding(
+                                get: { state.relativeUnit },
+                                set: { newUnit in
+                                    state.relativeUnit = newUnit
+                                    state.isDateExpressionActive = true
+                                }
+                            )
+                        ) {
+                            ForEach(RelativeDateUnit.allCases) { unit in
+                                Text(unit.label(for: state.enteredRelativeAmount ?? 2)).tag(unit)
+                            }
+                        }
+                        .accessibilityIdentifier("criterion-date-unit-picker")
+
+                        Picker(
+                            "Direction",
+                            selection: Binding(
+                                get: { state.relativeDirection },
+                                set: { newDir in
+                                    state.relativeDirection = newDir
+                                    state.isDateExpressionActive = true
+                                }
+                            )
+                        ) {
+                            ForEach(RelativeDateDirection.allCases) { dir in
+                                Text(dir.label).tag(dir)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("criterion-date-direction-picker")
+                    } else {
+                        DatePicker(
+                            "Date",
+                            selection: Binding(
+                                get: { state.absoluteDate },
+                                set: { newDate in
+                                    state.absoluteDate = newDate
+                                    state.isDateExpressionActive = true
+                                }
+                            ),
+                            displayedComponents: .date
+                        )
+                        .accessibilityIdentifier("criterion-absolute-date-picker")
                     }
                 }
             } footer: {
-                if state.dateWindowIsActive, state.enteredWindowDays == nil {
-                    Text("Enter 1 or more days.")
+                if state.isWaitingForRelativeAmount {
+                    Text("Enter 0 or a positive whole number.")
+                } else if let preview = englishPreview {
+                    Text(preview)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("criterion-english-preview")
+                } else if let candidate = state.candidateDateRule {
+                    let preview = SavedViewRuleFormatter.englishPhrase(for: candidate, roster: store.roster)
+                    Button("Apply: \(preview)") {
+                        state.isDateExpressionActive = true
+                    }
+                    .font(.footnote.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("criterion-date-apply-default")
                 }
             }
 
-            Section("Custom") {
-                Toggle(
-                    "Days from today",
-                    isOn: Binding(
-                        get: { state.useRelativeDays },
-                        set: { enabled in
-                            if enabled {
-                                state.presenceOp = nil
-                                state.useAbsoluteDate = false
-                                state.selectedDatePreset = nil
-                                state.dateWindowDirection = nil
-                            }
-                            state.useRelativeDays = enabled
-                        }
-                    )
-                )
-                .toggleStyle(.switch)
-                if state.useRelativeDays {
-                    Picker("When", selection: $state.dateComparisonOp) {
-                        Text("On or before").tag(FilterOperator.lessThanOrEqual)
-                        Text("Before").tag(FilterOperator.lessThan)
-                        Text("On or after").tag(FilterOperator.greaterThanOrEqual)
-                        Text("After").tag(FilterOperator.greaterThan)
-                        Text("On").tag(FilterOperator.equals)
+            Section("Quick Fill") {
+                ForEach(contextualDatePresets) { preset in
+                    let isSelected = state.isDateExpressionActive
+                        && state.presenceOp == nil
+                        && state.dateTargetKind == .relative
+                        && state.dateComparisonOp == preset.op
+                        && state.enteredRelativeAmount == preset.amount
+                        && state.relativeUnit == preset.unit
+                        && state.relativeDirection == preset.direction
+                    dateChoice(preset.title, selected: isSelected) {
+                        state.presenceOp = nil
+                        state.dateTargetKind = .relative
+                        state.dateComparisonOp = preset.op
+                        state.relativeAmountText = preset.amount.formatted(.number.grouping(.never))
+                        state.relativeUnit = preset.unit
+                        state.relativeDirection = preset.direction
+                        state.isDateExpressionActive = true
                     }
-                    Stepper(value: $state.relativeDays, in: -365...365) {
-                        Text(FilterDateValue.relativeDays(state.relativeDays).displayLabel)
-                            .monospacedDigit()
-                    }
-                }
-
-                Toggle(
-                    "Specific date",
-                    isOn: Binding(
-                        get: { state.useAbsoluteDate },
-                        set: { enabled in
-                            if enabled {
-                                state.presenceOp = nil
-                                state.useRelativeDays = false
-                                state.selectedDatePreset = nil
-                                state.dateWindowDirection = nil
-                            }
-                            state.useAbsoluteDate = enabled
-                        }
-                    )
-                )
-                .toggleStyle(.switch)
-                .accessibilityIdentifier("criterion-absolute-date-toggle")
-                if state.useAbsoluteDate {
-                    Picker("When", selection: $state.dateComparisonOp) {
-                        Text("On or before").tag(FilterOperator.lessThanOrEqual)
-                        Text("Before").tag(FilterOperator.lessThan)
-                        Text("On or after").tag(FilterOperator.greaterThanOrEqual)
-                        Text("After").tag(FilterOperator.greaterThan)
-                        Text("On").tag(FilterOperator.equals)
-                    }
-                    DatePicker(
-                        "Date",
-                        selection: $state.absoluteDate,
-                        displayedComponents: .date
-                    )
-                    .accessibilityIdentifier("criterion-absolute-date-picker")
+                    .accessibilityIdentifier("criterion-date-preset-\(preset.id)")
                 }
             }
         }
