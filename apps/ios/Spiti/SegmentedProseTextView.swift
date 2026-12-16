@@ -251,6 +251,7 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
 
 final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
+    var onForwardDeleteWhenEmpty: (() -> Bool)?
     var onArrowUpAtStart: (() -> Bool)?
     var onArrowDownAtEnd: (() -> Bool)?
     var onCodeBackspace: (() -> Bool)?
@@ -345,6 +346,7 @@ final class MarkdownInputTextView: UITextView {
     }
 
     override var keyCommands: [UIKeyCommand]? {
+        var commands: [UIKeyCommand] = []
         if isAutocompleteVisible?() == true {
             let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleAutoUp))
             up.wantsPriorityOverSystemBehavior = true
@@ -354,22 +356,32 @@ final class MarkdownInputTextView: UITextView {
             esc.wantsPriorityOverSystemBehavior = true
             let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleAutoAccept))
             tab.wantsPriorityOverSystemBehavior = true
-            return [up, down, tab, esc] + (super.keyCommands ?? [])
-        }
-        if isInsideCodeBlock?() == true {
+            commands.append(contentsOf: [up, down, tab, esc])
+        } else if isInsideCodeBlock?() == true {
             let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleCodeTab))
             tab.wantsPriorityOverSystemBehavior = true
             let shiftTab = UIKeyCommand(input: "\t", modifierFlags: [.shift], action: #selector(handleCodeShiftTab))
             shiftTab.wantsPriorityOverSystemBehavior = true
-            var commands = [tab, shiftTab]
+            commands.append(contentsOf: [tab, shiftTab])
             if canExitCodeBlockDown?() == true {
                 let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleCodeExitDown))
                 down.wantsPriorityOverSystemBehavior = true
                 commands.append(down)
             }
-            return commands + (super.keyCommands ?? [])
         }
-        return super.keyCommands
+        if isEditable, !isComposing, selectedRange.length == 0 {
+            if selectedRange.location == 0 {
+                let backspace = UIKeyCommand(input: UIKeyCommand.inputDelete, modifierFlags: [], action: #selector(handleBackspaceAtStartCommand))
+                backspace.wantsPriorityOverSystemBehavior = true
+                commands.append(backspace)
+            }
+            if textStorage.length == 0 {
+                let forwardDelete = UIKeyCommand(input: "\u{7f}", modifierFlags: [], action: #selector(handleForwardDeleteWhenEmptyCommand))
+                forwardDelete.wantsPriorityOverSystemBehavior = true
+                commands.append(forwardDelete)
+            }
+        }
+        return commands.isEmpty ? super.keyCommands : commands + (super.keyCommands ?? [])
     }
 
     @objc private func handleAutoUp() { onAutocompleteMove?(-1) }
@@ -379,6 +391,19 @@ final class MarkdownInputTextView: UITextView {
     @objc private func handleCodeTab() { onCodeTab?() }
     @objc private func handleCodeShiftTab() { onCodeShiftTab?() }
     @objc private func handleCodeExitDown() { onCodeExitDown?() }
+    @objc private func handleBackspaceAtStartCommand() {
+        if isEditable, !isComposing, selectedRange.length == 0, selectedRange.location == 0,
+           onDeleteAtStart?() == true {
+            return
+        }
+        deleteBackward()
+    }
+    @objc private func handleForwardDeleteWhenEmptyCommand() {
+        if isEditable, !isComposing, selectedRange.length == 0, textStorage.length == 0,
+           onForwardDeleteWhenEmpty?() == true {
+            return
+        }
+    }
 
     private func isCaretOnFirstVisualLine() -> Bool {
         guard textStorage.length > 0 else { return true }
@@ -413,6 +438,11 @@ final class MarkdownInputTextView: UITextView {
             if selectedRange.location == 0,
                key.keyCode == .keyboardDeleteOrBackspace,
                onDeleteAtStart?() == true {
+                return
+            }
+            if textStorage.length == 0,
+               key.keyCode == .keyboardDeleteForward,
+               onForwardDeleteWhenEmpty?() == true {
                 return
             }
             if key.keyCode == .keyboardUpArrow,
@@ -473,6 +503,12 @@ final class MarkdownInputTextView: UITextView {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(handleBackspaceAtStartCommand) {
+            return isEditable && !isComposing && selectedRange.length == 0 && selectedRange.location == 0
+        }
+        if action == #selector(handleForwardDeleteWhenEmptyCommand) {
+            return isEditable && !isComposing && selectedRange.length == 0 && textStorage.length == 0
+        }
         if action == #selector(UIResponderStandardEditActions.paste(_:)),
            isEditable,
            UIPasteboard.general.hasImages {
@@ -511,6 +547,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onInsertPhoto: () -> Void
     let onPasteImage: (UIImage) -> Void
     let onBackspaceAtStart: () -> Bool
+    var onForwardDeleteWhenEmpty: () -> Bool = { false }
     var onArrowUpAtStart: () -> Bool = { false }
     var onArrowDownAtEnd: () -> Bool = { false }
     var liveMarkers: [LiveCollaboratorMarker] = []
@@ -566,6 +603,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
         #endif
         tv.onDeleteAtStart = { [weak coord = context.coordinator] in
             coord?.handleDeleteAtStart() ?? false
+        }
+        tv.onForwardDeleteWhenEmpty = { [weak coord = context.coordinator] in
+            coord?.parent.onForwardDeleteWhenEmpty() ?? false
         }
         tv.onArrowUpAtStart = { [weak coord = context.coordinator] in
             coord?.parent.onArrowUpAtStart() ?? false

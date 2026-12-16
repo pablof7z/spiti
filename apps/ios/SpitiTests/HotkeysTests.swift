@@ -169,4 +169,12 @@ final class HotkeysTests: XCTestCase {
             XCTAssertNil(store.conflictingAction(for: expected, excluding: .saveNote))
         }
     }
+
+    func testHotkeysUISupportByPlatform() {
+        XCTAssertTrue(DevicePlatform.supportsHotkeysUI(isMac: true, idiom: .mac))
+        XCTAssertTrue(DevicePlatform.supportsHotkeysUI(isMac: true, idiom: .pad))
+        XCTAssertTrue(DevicePlatform.supportsHotkeysUI(isMac: true, idiom: .phone))
+        XCTAssertTrue(DevicePlatform.supportsHotkeysUI(isMac: false, idiom: .pad))
+        XCTAssertFalse(DevicePlatform.supportsHotkeysUI(isMac: false, idiom: .phone))
+    }
 }

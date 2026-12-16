@@ -1559,7 +1559,9 @@ struct WorkspaceRootView: View {
             title: "Open Settings",
             category: .settings,
             systemImage: "gearshape",
-            keywords: ["settings", "preferences", "hotkeys", "sync", "account"],
+            keywords: DevicePlatform.supportsHotkeysUI
+                ? ["settings", "preferences", "hotkeys", "sync", "account"]
+                : ["settings", "preferences", "sync", "account"],
             hotkeyAction: .settings,
             perform: openSettings
         ))

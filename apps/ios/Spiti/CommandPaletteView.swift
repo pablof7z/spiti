@@ -13,6 +13,10 @@ struct CommandPaletteView: View {
     @State private var selectedID: String? = nil
     @State private var recentIDsSnapshot: [String] = []
 
+    private var showsKeyboardHints: Bool {
+        DevicePlatform.supportsHotkeysUI
+    }
+
     private var selectedMatch: CommandPaletteMatch? {
         if let selectedID, let found = matches.first(where: { $0.id == selectedID }) {
             return found
@@ -27,8 +31,10 @@ struct CommandPaletteView: View {
             searchHeader
             Divider()
             resultsList(activeID: activeMatch?.id)
-            Divider()
-            footer(activeMatch: activeMatch)
+            if showsKeyboardHints {
+                Divider()
+                footer(activeMatch: activeMatch)
+            }
         }
         .background(Color(uiColor: .systemBackground))
         #if targetEnvironment(macCatalyst)
@@ -115,9 +121,9 @@ struct CommandPaletteView: View {
                             CommandPaletteRowView(
                                 match: match,
                                 showRecentBadge: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && match.isRecent,
-                                shortcutText: match.item.hotkeyAction.flatMap { hotkeys.displayString(for: $0) },
-                                shortcutAccessibilityLabel: match.item.hotkeyAction.flatMap { hotkeys.binding(for: $0)?.accessibilityLabel },
-                                isSelected: match.id == activeID,
+                                shortcutText: showsKeyboardHints ? match.item.hotkeyAction.flatMap { hotkeys.displayString(for: $0) } : nil,
+                                shortcutAccessibilityLabel: showsKeyboardHints ? match.item.hotkeyAction.flatMap { hotkeys.binding(for: $0)?.accessibilityLabel } : nil,
+                                isSelected: showsKeyboardHints && match.id == activeID,
                                 onSelect: {
                                     selectedID = match.id
                                     execute(match.item)
