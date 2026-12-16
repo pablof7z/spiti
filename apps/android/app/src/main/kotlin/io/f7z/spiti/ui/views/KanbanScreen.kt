@@ -23,14 +23,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
@@ -45,6 +45,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
@@ -463,42 +464,38 @@ internal fun KanbanColumnsDialog(
         error = null
     }
 
+    fun moveColumn(fromId: String, toId: String) {
+        val from = draft.columns.indexOfFirst { it.id == fromId }
+        val to = draft.columns.indexOfFirst { it.id == toId }
+        if (from < 0 || to < 0 || from == to) return
+        draft = draft.copy(columns = draft.columns.moved(from, to))
+        error = null
+    }
+
+    val editorScroll = rememberScrollState()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (selected == null) "Kanban columns" else "Column rules") },
         text = {
             Column(
-                Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()).testTag("kanban-columns-editor"),
+                Modifier.heightIn(max = 440.dp)
+                    .then(if (selected == null) Modifier else Modifier.verticalScroll(editorScroll))
+                    .testTag("kanban-columns-editor"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (selected == null) {
-                    for ((index, column) in draft.columns.withIndex()) {
-                        ListItem(
-                            headlineContent = { Text(column.title.ifBlank { "Untitled column" }) },
-                            modifier = Modifier.clickable { selectedId = column.id; error = null },
-                            leadingContent = { Surface(color = column.color.indicator(), shape = CircleShape, modifier = Modifier.size(10.dp)) {} },
-                            supportingContent = if (column.isFallback) ({ Text("Fallback") }) else null,
-                            trailingContent = {
-                                Row {
-                                    IconButton(enabled = index > 0, onClick = {
-                                        draft = draft.copy(columns = draft.columns.moved(index, index - 1))
-                                    }) { Icon(Icons.Default.ArrowUpward, contentDescription = "Move column up") }
-                                    IconButton(enabled = index < draft.columns.lastIndex, onClick = {
-                                        draft = draft.copy(columns = draft.columns.moved(index, index + 1))
-                                    }) { Icon(Icons.Default.ArrowDownward, contentDescription = "Move column down") }
-                                }
-                            },
-                        )
-                    }
-                    TextButton(onClick = {
-                        val column = KanbanColumn(UUID.randomUUID().toString(), "", KanbanColumnColor.BLUE)
-                        draft = draft.copy(columns = draft.columns + column)
-                        selectedId = column.id
-                        error = null
-                    }, modifier = Modifier.testTag("kanban-add-column")) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Text("Add column")
-                    }
+                    KanbanColumnOrderList(
+                        columns = draft.columns,
+                        onSelect = { selectedId = it; error = null },
+                        onMove = ::moveColumn,
+                        onAdd = {
+                            val column = KanbanColumn(UUID.randomUUID().toString(), "", KanbanColumnColor.BLUE)
+                            draft = draft.copy(columns = draft.columns + column)
+                            selectedId = column.id
+                            error = null
+                        },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                 } else {
                     OutlinedTextField(
                         value = selected.title, onValueChange = { replace(selected.copy(title = it)) },
@@ -561,6 +558,105 @@ internal fun KanbanColumnsDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+private data class ColumnDrag(val list: Any, val columnId: String)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun KanbanColumnOrderList(
+    columns: List<KanbanColumn>,
+    onSelect: (String) -> Unit,
+    onMove: (fromId: String, toId: String) -> Unit,
+    onAdd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val list = remember { Any() }
+    val latestMove by rememberUpdatedState(onMove)
+    LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        itemsIndexed(columns, key = { _, column -> "column:${column.id}" }) { index, column ->
+            val columnId = column.id
+            var dropHovered by remember { mutableStateOf(false) }
+            var menuOpen by remember { mutableStateOf(false) }
+            fun DragAndDropEvent.otherColumn(): ColumnDrag? = (toAndroidDragEvent().localState as? ColumnDrag)
+                ?.takeIf { it.list === list && it.columnId != columnId }
+            val target = remember(list, columnId) {
+                object : DragAndDropTarget {
+                    override fun onEntered(event: DragAndDropEvent) { dropHovered = true }
+                    override fun onExited(event: DragAndDropEvent) { dropHovered = false }
+                    override fun onEnded(event: DragAndDropEvent) { dropHovered = false }
+                    override fun onDrop(event: DragAndDropEvent): Boolean {
+                        val drag = event.otherColumn() ?: return false
+                        latestMove(drag.columnId, columnId)
+                        return true
+                    }
+                }
+            }
+            ListItem(
+                headlineContent = { Text(column.title.ifBlank { "Untitled column" }) },
+                modifier = Modifier.animateItem()
+                    .dragAndDropTarget(
+                        shouldStartDragAndDrop = { it.otherColumn() != null },
+                        target = target,
+                    )
+                    .clickable { onSelect(columnId) }
+                    .testTag("kanban-order-column-$columnId"),
+                colors = if (dropHovered) {
+                    ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                } else ListItemDefaults.colors(),
+                leadingContent = { Surface(color = column.color.indicator(), shape = CircleShape, modifier = Modifier.size(10.dp)) {} },
+                supportingContent = if (column.isFallback) ({ Text("Fallback") }) else null,
+                trailingContent = if (columns.size > 1) {
+                    {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier.size(48.dp).dragAndDropSource {
+                                    detectDragGesturesAfterLongPress(onDragStart = {
+                                        startTransfer(DragAndDropTransferData(
+                                            clipData = ClipData.newPlainText("Spiti column", ""),
+                                            localState = ColumnDrag(list, columnId),
+                                        ))
+                                    }) { change, _ -> change.consume() }
+                                }.testTag("kanban-drag-column-$columnId"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.DragHandle, contentDescription = null)
+                            }
+                            Box {
+                                IconButton(onClick = { menuOpen = true }, modifier = Modifier.testTag("kanban-order-actions-$columnId")) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Reorder ${column.title}")
+                                }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Move column up") },
+                                        enabled = index > 0,
+                                        onClick = {
+                                            menuOpen = false
+                                            onMove(columnId, columns[index - 1].id)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Move column down") },
+                                        enabled = index < columns.lastIndex,
+                                        onClick = {
+                                            menuOpen = false
+                                            onMove(columnId, columns[index + 1].id)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else null,
+            )
+        }
+        item("add-column") {
+            TextButton(onClick = onAdd, modifier = Modifier.testTag("kanban-add-column")) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Text("Add column")
+            }
+        }
+    }
 }
 
 @Composable

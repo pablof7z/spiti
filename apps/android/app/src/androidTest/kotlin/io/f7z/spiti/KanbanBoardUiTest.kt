@@ -29,6 +29,7 @@ import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewDocument
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.ui.theme.SpitiTheme
+import io.f7z.spiti.ui.views.KanbanColumnsDialog
 import io.f7z.spiti.ui.views.SavedViewScreen
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
@@ -164,4 +165,26 @@ class KanbanBoardUiTest {
         composeRule.onNodeWithTag("kanban-board").assertIsDisplayed()
         composeRule.runOnIdle { assertEquals(replacement.id, storedBase) }
     }
+
+    @Test
+    fun fallbackColumnCanMoveAndKeepsItsSettings() {
+        val initial = KanbanBoardConfig.defaults.withColumnFolded(KanbanBoardConfig.FALLBACK_ID, true)
+        var saved: KanbanBoardConfig? = null
+        composeRule.setContent {
+            SpitiTheme {
+                KanbanColumnsDialog(initial = initial, onSave = { saved = it }, onDismiss = {})
+            }
+        }
+
+        val fallbackId = KanbanBoardConfig.FALLBACK_ID
+        composeRule.onNodeWithTag("kanban-drag-column-$fallbackId", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kanban-order-actions-$fallbackId").performClick()
+        composeRule.onNodeWithText("Move column up").performClick()
+        composeRule.onNodeWithTag("kanban-save-columns").performClick()
+        composeRule.runOnIdle {
+            assertEquals(initial.columns[1], saved?.columns?.first())
+            assertEquals(listOf(fallbackId, "not-now", "done"), saved?.columns?.map { it.id })
+        }
+    }
+
 }
