@@ -104,3 +104,8 @@ At `0e712c2`, the iPhone 17 Pro simulator on iOS 26.5 created a synthetic group 
 ## Web handoff after backend release changes
 
 The Kind2 release `ed2f23d` contained only the service binary. Caddy previously looked under the active release for the handoff files and returned 404 for both app association files, `/invite`, `/pair` and `/invite.js`. The committed handoff files are now served from `/opt/spiti/invite`. Caddy validation and all five local and public HTTP checks passed. The sync daemon kept its existing process.
+
+## Logical paths after iPhone and peer changes
+
+- Android resolves the logical addresses used by iPhone and the backend after `6667e1d` and `af6d06e`. A lone `projects/README.md` opens at `/projects`. When `today.md` and `today/README.md` coexist, `/today` and `/today/README` open distinct notes. Existing `.md` links still resolve. Quick Open, saved view paths, link rows and linked checklist details use these rules. The indexed search introduced by `ae68d2d` uses the same logical paths when selecting Android results.
+- Android production revision `1432aed` updated in place on the Daylight DC-1, Android 13/API 33. The Android package UID and first-install time matched before and after the update. A cold launch, the Join a Group QR and manual link controls, and system Back to onboarding passed. M1 evidence is in `/private/tmp/spiti-parity-1432aed-daylight`.

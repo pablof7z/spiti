@@ -14,6 +14,12 @@ import io.f7z.spiti.domain.views.CalendarEventDragMath
 import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.ContactImportInput
 import io.f7z.spiti.domain.views.ContactRecordMapper
+import io.f7z.spiti.domain.views.FilterField
+import io.f7z.spiti.domain.views.FilterGroup
+import io.f7z.spiti.domain.views.FilterNode
+import io.f7z.spiti.domain.views.FilterOperator
+import io.f7z.spiti.domain.views.FilterRule
+import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.FontSetting
 import io.f7z.spiti.domain.views.FontSettingSource
 import io.f7z.spiti.domain.views.FontSizeSetting
@@ -98,6 +104,30 @@ import java.util.Locale
 class WorkspaceViewsAgentParityTests {
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun `indexed path filters distinguish literal suffixes and shadowed readmes`() {
+        val notes = mapOf(
+            "workout.md" to "# Workout",
+            "workout.md.md" to "# Literal workout.md",
+            "projects.md" to "# Projects",
+            "projects/README.md" to "# Projects README",
+        )
+        val index = WorkspaceIndex.build(notes.keys.toList(), textForPath = notes::getValue)
+        val context = SavedViewEvaluator.Context(index, notes::getValue, currentMemberId = null)
+        fun matches(prefix: String, op: FilterOperator): Set<String> {
+            val filter = FilterGroup(children = listOf(FilterNode.Rule(
+                FilterRule(field = FilterField.Path, op = op, value = FilterValue.Str(prefix)),
+            )))
+            return SavedViewEvaluator.evaluate(SavedView(title = "Path filter", filter = filter), context = context)
+                .matchingNotePaths
+        }
+
+        assertEquals(setOf("workout.md.md"), matches("/workout.md", FilterOperator.EQUALS))
+        assertEquals(setOf("projects/README.md".lowercase(Locale.ROOT)), matches("/projects/README", FilterOperator.EQUALS))
+        assertEquals(notes.keys.minus("workout.md.md").map { it.lowercase(Locale.ROOT) }.toSet(),
+            matches("/workout.md", FilterOperator.NOT_EQUALS))
+    }
 
     private fun fixturesRoot(): File {
         var cursor: File? = File(".").canonicalFile
