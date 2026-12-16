@@ -1551,22 +1551,18 @@ struct WorkspaceSplitView: View {
                     )
                 }
             }
+            .environment(\.isActiveWorkspacePane, isActive)
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
-        .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
+            .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .id(pane.id)
         } else {
-            let isDocumentPane: Bool = {
-                switch pane.selection {
-                case .home, .note, .newDraft, .web: return true
-                case .search, .agent: return false
-                }
-            }()
+            let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
             NavigationStack(path: navPathBinding) {
                 macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
                     .navigationTitle(paneTitle)
                     .navigationBarTitleDisplayMode(.inline)
                     .safeAreaBar(edge: .top, spacing: 0) {
-                        if isMultiPane && !isDocumentPane {
+                        if showsGenericPaneHeader {
                             macGenericPaneHeaderBar(pane: pane, isActive: isActive, controller: controller)
                         }
                     }
@@ -1605,8 +1601,9 @@ struct WorkspaceSplitView: View {
                         )
                     }
             }
+            .environment(\.isActiveWorkspacePane, isActive)
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
-        .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
+            .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .id(pane.id)
         }
     }
@@ -1694,14 +1691,6 @@ struct WorkspaceSplitView: View {
                 },
                 onDraftCommitted: route.onDraftCommitted,
                 isActivePane: isActive,
-                embedsToolbarInPaneHeader: controller.hasMultiplePanesInActiveTab,
-                paneDragID: controller.hasMultiplePanesInActiveTab ? pane.id.uuidString : nil,
-                paneHeaderLeading: controller.hasMultiplePanesInActiveTab
-                    ? AnyView(macPaneHeaderLeading(pane: pane, controller: controller))
-                    : nil,
-                onClosePane: controller.hasMultiplePanesInActiveTab
-                    ? { controller.closePane(id: pane.id) }
-                    : nil,
                 onRegisterFlush: { token, handler in
                     controller.registerFlushHandler(for: pane.id, token: token, handler: handler)
                 },
@@ -1902,6 +1891,14 @@ extension EnvironmentValues {
     @Entry var workspaceBreadcrumbTitle: EquatableToolbarContent? = nil
 }
 #endif
+
+extension EnvironmentValues {
+    /// Whether this view belongs to the currently active workspace pane.
+    /// Defaults to `true` for single-pane layouts and modal sheets; inactive
+    /// split panes set this to `false` so only the active pane populates the
+    /// shared window toolbar.
+    @Entry var isActiveWorkspacePane: Bool = true
+}
 
 private struct DetailHistoryToolbarModifier: ViewModifier {
     let canGoBack: Bool

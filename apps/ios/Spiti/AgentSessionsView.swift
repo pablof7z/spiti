@@ -8,6 +8,7 @@ struct AgentSessionsView: View {
     var onOpenSession: ((AgentSessionRoute) -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
 
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @State private var activeSessionRoute: AgentSessionRoute?
     @State private var renamingSession: AgentSessionSummary?
     @State private var renameDraft: String = ""
@@ -138,6 +139,7 @@ struct AgentSessionsView: View {
         .navigationTitle("Agent")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
+            if isActiveWorkspacePane {
             if let onDismiss {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: onDismiss)
@@ -161,6 +163,7 @@ struct AgentSessionsView: View {
                 .disabled(!agentStore.canStartSession)
                 .accessibilityLabel("New Agent Session")
                 .accessibilityIdentifier("agent-new-session-button")
+            }
             }
         }
         .modifier(AgentLocalSessionDestinationModifier(
