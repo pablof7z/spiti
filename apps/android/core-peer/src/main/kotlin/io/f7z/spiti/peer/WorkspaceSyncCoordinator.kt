@@ -63,13 +63,19 @@ class WorkspaceSyncCoordinator(
         scope.launch { setActive(false) }
     }
 
-    suspend fun setActive(isActiveNow: Boolean) {
+    suspend fun setActive(isActiveNow: Boolean) = withContext(Dispatchers.IO) {
         lifecycleMutex.withLock {
-            if (active == isActiveNow) return
-            active = isActiveNow
+            if (active == isActiveNow) return@withLock
             if (isActiveNow) {
-                startLoopsLocked()
+                try {
+                    startLoopsLocked()
+                    active = true
+                } catch (failure: Exception) {
+                    runCatching { notes.pause() }
+                    throw failure
+                }
             } else {
+                active = false
                 stopAndPauseLocked()
             }
         }
@@ -94,9 +100,12 @@ class WorkspaceSyncCoordinator(
     }
 
     suspend fun close() {
-        detachFromProcessLifecycle()
-        setActive(false)
-        scope.cancel()
+        withContext(Dispatchers.Main.immediate) { detachFromProcessLifecycle() }
+        try {
+            setActive(false)
+        } finally {
+            scope.cancel()
+        }
     }
 
     private suspend fun startLoopsLocked() {
