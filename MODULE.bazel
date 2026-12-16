@@ -13,12 +13,6 @@ rust.toolchain(
 use_repo(rust, "rust_toolchains")
 
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
-crate.spec(
-    package = "uniffi",
-    default_features = False,
-    features = ["cli"],
-    version = "=0.32.2",
-)
 [
     crate.annotation_select(
         crate = crate_name,
