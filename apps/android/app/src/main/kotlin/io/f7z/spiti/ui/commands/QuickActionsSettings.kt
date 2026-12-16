@@ -14,7 +14,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,7 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.views.PathQuickAction
 import io.f7z.spiti.domain.views.PathQuickActions
@@ -140,9 +139,9 @@ private fun QuickActionEditor(
                     draft = draft.copy(bodyTemplate = it)
                 }
                 Row {
-                    TriStateCheckbox(
-                        state = if (draft.openInEditMode) ToggleableState.On else ToggleableState.Off,
-                        onClick = { draft = draft.copy(openInEditMode = !draft.openInEditMode) },
+                    Checkbox(
+                        checked = draft.openInEditMode,
+                        onCheckedChange = { draft = draft.copy(openInEditMode = it) },
                     )
                     TextButton(onClick = { draft = draft.copy(openInEditMode = !draft.openInEditMode) }) { Text("Open for editing") }
                 }
