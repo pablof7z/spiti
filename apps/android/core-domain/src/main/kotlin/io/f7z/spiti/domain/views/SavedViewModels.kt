@@ -54,7 +54,10 @@ enum class SavedViewPresentation(val rawValue: String, val label: String, val de
     CALENDAR("calendar", "Calendar", "calendar"),
 
     @SerialName("contacts")
-    CONTACTS("contacts", "Contacts", "person.crop.circle")
+    CONTACTS("contacts", "Contacts", "person.crop.circle"),
+
+    @SerialName("kanban")
+    KANBAN("kanban", "Kanban", "rectangle.split.3x1")
 }
 
 @Serializable
@@ -157,6 +160,7 @@ sealed class FilterField {
     data object Type : FilterField()
     data object Status : FilterField()
     data object Assigned : FilterField()
+    data object Mentions : FilterField()
     data object Path : FilterField()
     data object Tags : FilterField()
     data object Due : FilterField()
@@ -172,6 +176,7 @@ sealed class FilterField {
             Type -> "Type"
             Status -> "Status"
             Assigned -> "Assigned"
+            Mentions -> "Mentions"
             Path -> "Path"
             Tags -> "Tags"
             Due -> "Due Date"
@@ -192,7 +197,7 @@ sealed class FilterField {
     val defaultOperator: FilterOperator
         get() = when (this) {
             Type, Status -> FilterOperator.EQUALS
-            Assigned, Tags, Path -> FilterOperator.IN_LIST
+            Assigned, Mentions, Tags, Path -> FilterOperator.IN_LIST
             Text -> FilterOperator.CONTAINS
             Due, Date, DateRange, CreatedAt, UpdatedAt -> FilterOperator.LESS_THAN_OR_EQUAL
             is Property -> FilterOperator.EQUALS
@@ -204,6 +209,14 @@ sealed class FilterField {
             Assigned, Tags -> listOf(
                 FilterOperator.IN_LIST,
                 FilterOperator.NOT_IN_LIST,
+                FilterOperator.IS_EMPTY,
+                FilterOperator.EXISTS
+            )
+            Mentions -> listOf(
+                FilterOperator.IN_LIST,
+                FilterOperator.NOT_IN_LIST,
+                FilterOperator.EQUALS,
+                FilterOperator.NOT_EQUALS,
                 FilterOperator.IS_EMPTY,
                 FilterOperator.EXISTS
             )
@@ -235,13 +248,14 @@ sealed class FilterField {
     companion object {
         val standardFields: List<FilterField>
             get() = listOf(
-            Type, Status, Assigned, Path, Tags, Due, Date, CreatedAt, UpdatedAt, Text
+            Type, Status, Assigned, Mentions, Path, Tags, Due, Date, CreatedAt, UpdatedAt, Text
         )
 
         fun fromRawString(raw: String): FilterField = when (raw.lowercase(Locale.ROOT)) {
             "type" -> Type
             "status" -> Status
             "assigned" -> Assigned
+            "mentions" -> Mentions
             "path" -> Path
             "tags" -> Tags
             "due" -> Due
@@ -300,6 +314,7 @@ object FilterFieldSerializer : KSerializer<FilterField> {
             FilterField.Type -> "type"
             FilterField.Status -> "status"
             FilterField.Assigned -> "assigned"
+            FilterField.Mentions -> "mentions"
             FilterField.Path -> "path"
             FilterField.Tags -> "tags"
             FilterField.Due -> "due"
@@ -384,6 +399,11 @@ sealed class FilterDateValue {
     data class Absolute(val iso: String) : FilterDateValue()
     data class RelativeDays(val days: Int) : FilterDateValue()
     data class Preset(val preset: DateFilterPreset) : FilterDateValue()
+    data class Window(val direction: DateWindowDirection, val days: Int) : FilterDateValue() {
+        init { require(days > 0) }
+
+        val bounds: IntRange get() = if (direction == DateWindowDirection.PAST) -days..0 else 0..days
+    }
 
     val displayLabel: String
         get() = when (this) {
@@ -393,10 +413,17 @@ sealed class FilterDateValue {
                 days == 1 -> "Tomorrow"
                 days == -1 -> "Yesterday"
                 days > 0 -> "$days days from now"
-                else -> "${kotlin.math.abs(days)} days ago"
+                else -> "${kotlin.math.abs(days.toLong())} days ago"
             }
             is Preset -> preset.label
+            is Window -> "${direction.label} $days ${if (days == 1) "day" else "days"}"
         }
+}
+
+@Serializable
+enum class DateWindowDirection(val label: String) {
+    @SerialName("past") PAST("Past"),
+    @SerialName("next") NEXT("Next"),
 }
 
 object FilterDateValueSerializer : KSerializer<FilterDateValue> {
@@ -416,6 +443,13 @@ object FilterDateValueSerializer : KSerializer<FilterDateValue> {
                 val days = json.decodeFromJsonElement<Int>(obj["relativeDays"]!!.jsonObject["_0"]!!)
                 FilterDateValue.RelativeDays(days)
             }
+            "window" in obj -> {
+                val window = obj.getValue("window").jsonObject.getValue("_0").jsonObject
+                FilterDateValue.Window(
+                    json.decodeFromJsonElement<DateWindowDirection>(window.getValue("direction")),
+                    json.decodeFromJsonElement<Int>(window.getValue("days")),
+                )
+            }
             "preset" in obj -> {
                 val preset = json.decodeFromJsonElement<DateFilterPreset>(obj["preset"]!!.jsonObject["_0"]!!)
                 FilterDateValue.Preset(preset)
@@ -434,6 +468,14 @@ object FilterDateValueSerializer : KSerializer<FilterDateValue> {
             }
             is FilterDateValue.RelativeDays -> buildJsonObject {
                 put("relativeDays", buildJsonObject { put("_0", JsonPrimitive(value.days)) })
+            }
+            is FilterDateValue.Window -> buildJsonObject {
+                put("window", buildJsonObject {
+                    put("_0", buildJsonObject {
+                        put("direction", json.encodeToJsonElement(value.direction))
+                        put("days", JsonPrimitive(value.days))
+                    })
+                })
             }
             is FilterDateValue.Preset -> buildJsonObject {
                 put("preset", buildJsonObject { put("_0", json.encodeToJsonElement(value.preset)) })
@@ -611,8 +653,13 @@ data class SavedView(
     val calendarLayout: CalendarViewLayout = CalendarViewLayout.MONTH,
     val showMatchingCount: Boolean = true,
     val showUnreadIndicator: Boolean = false,
-    val order: Int = 0
+    val order: Int = 0,
+    val extendsPath: String? = null,
+    val archived: ArchiveFilterMode = ArchiveFilterMode.EXCLUDE,
+    val kanbanConfig: KanbanBoardConfig? = null
 ) {
+    val effectiveKanbanConfig: KanbanBoardConfig get() = kanbanConfig ?: KanbanBoardConfig.defaults
+
     val emojiIcon: String?
         get() = icon?.takeIf { NoteDocument.isEmoji(it) }
 
@@ -786,6 +833,16 @@ object SavedViewRuleFormatter {
                 }
             }
 
+            FilterField.Mentions -> when (rule.op) {
+                FilterOperator.IS_EMPTY -> "No mentions"
+                FilterOperator.EXISTS -> "Has mentions"
+                else -> {
+                    val people = joinWithOr(rule.value.listValue.map { displayAssigneeName(it, roster) })
+                    if (people.isEmpty()) "Any mention"
+                    else if (isNegated) "Doesn't mention $people" else "Mentions $people"
+                }
+            }
+
             FilterField.Type -> {
                 val labels = rule.value.listValue.map(::displayTypeName)
                 if (labels.isEmpty()) {
@@ -844,6 +901,7 @@ object SavedViewRuleFormatter {
                         val dateVal = (rule.value as? FilterValue.DateVal)?.value
                         when (dateVal) {
                             is FilterDateValue.Preset -> datePresetPhrase(rule.field, fieldName, dateVal.preset, isNegated)
+                            is FilterDateValue.Window -> "$fieldName ${if (isNegated) "outside" else "in"} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
                             is FilterDateValue.RelativeDays ->
                                 "$fieldName ${humanDateOperator(rule.op)} ${dateVal.displayLabel.lowercase(Locale.ROOT)}"
                             is FilterDateValue.Absolute ->

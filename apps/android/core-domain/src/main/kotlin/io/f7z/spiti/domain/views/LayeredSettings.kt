@@ -193,6 +193,24 @@ data class SettingsNode(
     val hasAppearanceOverrides: Boolean
         get() = appearanceFont != null || appearanceHeadingFont != null || appearanceFontSize != null
 
+    val defaultViewsSeeded: Boolean
+        get() = (raw["default_views_seeded"] as? JsonPrimitive)?.booleanOrNull == true
+
+    fun withDefaultViewsSeeded(seeded: Boolean): SettingsNode =
+        SettingsNode(raw + ("default_views_seeded" to JsonPrimitive(seeded)))
+
+    fun pinnedPathsForPerson(personKey: String): List<String>? {
+        val people = raw["pinned_by_person"] as? JsonObject ?: return null
+        val paths = people[personKey] as? JsonArray ?: return null
+        return paths.mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content }
+    }
+
+    fun withPinnedPathsForPerson(personKey: String, paths: List<String>): SettingsNode {
+        val existing = (raw["pinned_by_person"] as? JsonObject).orEmpty()
+        val updated = JsonObject(existing + (personKey to JsonArray(paths.map(::JsonPrimitive))))
+        return SettingsNode(raw + ("pinned_by_person" to updated))
+    }
+
     val savedViewsSeeded: Boolean
         get() = (raw["saved_views_seeded"] as? JsonPrimitive)?.booleanOrNull == true
 

@@ -57,9 +57,15 @@ data class WorkspaceEntrySummary(
     val dateRangeHasTime: Boolean = false,
     val dateRangeRaw: String? = null,
     val effectiveMemberIds: Set<String> = emptySet(),
-    val frontmatterProperties: Map<String, String> = emptyMap()
+    val frontmatterProperties: Map<String, String> = emptyMap(),
+    val assignedMemberIds: Set<String> = emptySet(),
+    val mentionedMemberIds: Set<String> = emptySet(),
+    val isView: Boolean = false,
+    val isDirectlyArchived: Boolean = false,
+    val archivedAncestorPath: String? = null,
 ) {
     val id: String get() = path
+    val isArchived: Boolean get() = isDirectlyArchived || archivedAncestorPath != null
 
     fun dueLabel(today: LocalDate = LocalDate.now()): DueLabel? {
         val due = dueDate ?: return null
@@ -424,6 +430,10 @@ class WorkspaceIndex(
             summary = summary.copy(
                 effectiveMemberIds = pageMetadata.effectiveMemberIds,
                 frontmatterProperties = pageMetadata.frontmatterProperties,
+                assignedMemberIds = setOfNotNull(pageMetadata.assignedToMemberId),
+                mentionedMemberIds = pageMetadata.bodyMentionedMemberIds,
+                isView = document.isView,
+                isDirectlyArchived = document.isArchived,
                 checklistPreview = twoLinePreview(previewBody, omittingTitle = explicitTitle)
             )
 
@@ -448,6 +458,25 @@ class WorkspaceIndex(
             val calendarFallbackNames = mutableMapOf<String, String>()
             val propertyKeysById = linkedMapOf<String, String>()
             val builtInKeysById = linkedMapOf<String, String>()
+
+            val archivedFolders = linkedMapOf<String, String>()
+            for (page in pages) {
+                val summary = page.summary
+                if (!summary.isDirectlyArchived) continue
+                val directory = WorkspacePath.companionDirectory(summary.path)
+                if (directory.isNotEmpty()) archivedFolders.putIfAbsent(directory.lowercase(Locale.ROOT), summary.path)
+            }
+            val entries = pages.map { page ->
+                val summary = page.summary
+                var directory = WorkspacePath.parentDirectory(summary.path)
+                var ancestor: String? = null
+                while (directory.isNotEmpty() && archivedFolders.isNotEmpty()) {
+                    val candidate = archivedFolders[directory.lowercase(Locale.ROOT)]
+                    if (candidate != null && !candidate.equals(summary.path, ignoreCase = true)) ancestor = candidate
+                    directory = WorkspacePath.parentDirectory(directory)
+                }
+                if (ancestor == null) summary else summary.copy(archivedAncestorPath = ancestor)
+            }
 
             for (page in pages) {
                 for ((id, key) in page.customPropertyKeys) {
@@ -486,7 +515,7 @@ class WorkspaceIndex(
                 .sortedWith(DomainCollator::compareCaseInsensitive)
 
             return WorkspaceIndex(
-                entries = pages.map { it.summary },
+                entries = entries,
                 allTags = allTags,
                 contactTags = contactTags,
                 todos = todos,

@@ -220,7 +220,7 @@ fun SidebarTreeContent(
                                         SavedViewPresentation.TODOS -> Icons.Default.CheckCircle
                                         SavedViewPresentation.CALENDAR -> Icons.Default.CalendarMonth
                                         SavedViewPresentation.CONTACTS -> Icons.Default.Contacts
-                                        SavedViewPresentation.NOTES -> Icons.Default.Description
+                                        SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> Icons.Default.Description
                                     },
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),

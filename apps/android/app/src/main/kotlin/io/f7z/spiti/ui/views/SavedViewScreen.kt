@@ -110,6 +110,7 @@ import io.f7z.spiti.domain.markdown.WorkspaceHashtags
 import io.f7z.spiti.domain.views.CalendarDestinationPickerModel
 import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.DateFilterPreset
+import io.f7z.spiti.domain.views.DateWindowDirection
 import io.f7z.spiti.domain.views.FilterDateValue
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
@@ -707,7 +708,7 @@ fun SavedViewScreen(
                     )
                 }
 
-                SavedViewPresentation.NOTES -> {
+                SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> {
                     NotesSavedViewContent(
                         entries = resolved.entries,
                         nonMatchingPaths = resolved.nonMatchingEntryPaths,
@@ -1031,7 +1032,7 @@ fun ViewDisplayOptionsMenu(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
-            SavedViewPresentation.entries.forEach { mode ->
+            SavedViewPresentation.entries.filter { it != SavedViewPresentation.KANBAN || it == viewAs }.forEach { mode ->
                 DropdownMenuItem(
                     text = { Text(mode.label) },
                     leadingIcon = { PresentationIcon(mode, modifier = Modifier.size(18.dp)) },
@@ -1095,7 +1096,7 @@ fun ViewDisplayOptionsMenu(
                         },
                     )
                 }
-                SavedViewPresentation.CONTACTS -> {}
+                SavedViewPresentation.CONTACTS, SavedViewPresentation.KANBAN -> {}
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -1317,6 +1318,7 @@ private enum class FilterEditorCategory(
 ) {
     TAGS("Tags", FilterField.Tags),
     ASSIGNED("Assigned to", FilterField.Assigned),
+    MENTIONS("Mentions", FilterField.Mentions),
     STATUS("Todo status", FilterField.Status),
     TYPE("Type", FilterField.Type),
     PATH("Folder / Path", FilterField.Path),
@@ -1711,7 +1713,7 @@ private fun FilterRuleCriterionEditor(
                     }
                 }
 
-                FilterField.Assigned -> {
+                FilterField.Assigned, FilterField.Mentions -> {
                     val selectedTokens = draft.value.listValue.map { it.lowercase(Locale.ROOT) }.toSet()
                     val toggleToken: (String) -> Unit = { token ->
                         val lower = token.lowercase(Locale.ROOT)
@@ -1733,12 +1735,14 @@ private fun FilterRuleCriterionEditor(
                             label = { Text("Current user") },
                             modifier = Modifier.testTag("filter-assigned-current-user"),
                         )
-                        FilterChip(
-                            selected = SavedViewAssigneeToken.UNASSIGNED in selectedTokens,
-                            onClick = { toggleToken(SavedViewAssigneeToken.UNASSIGNED) },
-                            label = { Text("Unassigned") },
-                            modifier = Modifier.testTag("filter-assigned-unassigned"),
-                        )
+                        if (draft.field == FilterField.Assigned) {
+                            FilterChip(
+                                selected = SavedViewAssigneeToken.UNASSIGNED in selectedTokens,
+                                onClick = { toggleToken(SavedViewAssigneeToken.UNASSIGNED) },
+                                label = { Text("Unassigned") },
+                                modifier = Modifier.testTag("filter-assigned-unassigned"),
+                            )
+                        }
                         roster?.choices.orEmpty().forEach { member ->
                             val active = member.id.lowercase(Locale.ROOT) in selectedTokens
                             val isMe = member.id.equals(roster?.currentMemberId, ignoreCase = true)
@@ -1863,21 +1867,60 @@ private fun FilterRuleCriterionEditor(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        DateFilterPreset.entries.forEach { preset ->
-                            val isSelected = (currentDateVal as? FilterDateValue.Preset)?.preset == preset
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    applyChange(
-                                        draft.copy(
-                                            op = FilterOperator.EQUALS,
-                                            value = FilterValue.DateVal(FilterDateValue.Preset(preset)),
+                        DateFilterPreset.entries
+                            .filterNot { it == DateFilterPreset.PAST_7_DAYS || it == DateFilterPreset.NEXT_7_DAYS }
+                            .forEach { preset ->
+                                val isSelected = (currentDateVal as? FilterDateValue.Preset)?.preset == preset
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        applyChange(
+                                            draft.copy(
+                                                op = FilterOperator.EQUALS,
+                                                value = FilterValue.DateVal(FilterDateValue.Preset(preset)),
+                                            )
                                         )
-                                    )
+                                    },
+                                    label = { Text(preset.label) },
+                                    modifier = Modifier.testTag("filter-date-preset-${preset.rawValue}"),
+                                )
+                            }
+                    }
+
+                    val currentWindow = currentDateVal as? FilterDateValue.Window
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DateWindowDirection.entries.forEach { direction ->
+                            FilterChip(
+                                selected = currentWindow?.direction == direction,
+                                onClick = {
+                                    val window = FilterDateValue.Window(direction, currentWindow?.days ?: 7)
+                                    applyChange(draft.copy(
+                                        op = if (draft.op == FilterOperator.NOT_EQUALS) draft.op else FilterOperator.EQUALS,
+                                        value = FilterValue.DateVal(window),
+                                    ))
                                 },
-                                label = { Text(preset.label) },
-                                modifier = Modifier.testTag("filter-date-preset-${preset.rawValue}"),
+                                label = { Text(direction.label) },
                             )
+                        }
+                    }
+                    if (currentWindow != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                enabled = currentWindow.days > 1,
+                                onClick = {
+                                    applyChange(draft.copy(value = FilterValue.DateVal(currentWindow.copy(days = currentWindow.days - 1))))
+                                },
+                            ) { Text("−1d") }
+                            Text(currentWindow.displayLabel, modifier = Modifier.weight(1f))
+                            OutlinedButton(
+                                enabled = currentWindow.days < Int.MAX_VALUE,
+                                onClick = {
+                                    applyChange(draft.copy(value = FilterValue.DateVal(currentWindow.copy(days = currentWindow.days + 1))))
+                                },
+                            ) { Text("+1d") }
                         }
                     }
 
@@ -2189,7 +2232,7 @@ private fun PresentationIcon(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     val vector = when (presentation) {
-        SavedViewPresentation.NOTES -> Icons.Default.Description
+        SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> Icons.Default.Description
         SavedViewPresentation.TODOS -> Icons.Default.CheckCircle
         SavedViewPresentation.CALENDAR -> Icons.Default.CalendarMonth
         SavedViewPresentation.CONTACTS -> Icons.Default.Contacts
@@ -2199,7 +2242,7 @@ private fun PresentationIcon(
 
 private fun newDefaultRuleForField(field: FilterField): FilterRule = when (field) {
     FilterField.Tags -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
-    FilterField.Assigned -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
+    FilterField.Assigned, FilterField.Mentions -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
     FilterField.Status -> FilterRule(field = field, op = FilterOperator.EQUALS, value = FilterValue.Str("open"))
     FilterField.Type -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
     FilterField.Path -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))

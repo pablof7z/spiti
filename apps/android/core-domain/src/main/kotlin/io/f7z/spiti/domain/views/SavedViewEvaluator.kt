@@ -73,10 +73,11 @@ object SavedViewEvaluator {
         }
 
         return when (view.viewAs) {
-            SavedViewPresentation.TODOS -> evaluateTodos(effectiveGroup, view.sort, context)
-            SavedViewPresentation.CALENDAR -> evaluateCalendar(effectiveGroup, view.sort, context)
-            SavedViewPresentation.CONTACTS, SavedViewPresentation.NOTES -> evaluateEntries(
+            SavedViewPresentation.TODOS -> evaluateTodos(effectiveGroup, view.archived, view.sort, context)
+            SavedViewPresentation.CALENDAR -> evaluateCalendar(effectiveGroup, view.archived, view.sort, context)
+            SavedViewPresentation.CONTACTS, SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> evaluateEntries(
                 group = effectiveGroup,
+                archived = view.archived,
                 sort = view.sort,
                 contactsOnlyDefault = view.viewAs == SavedViewPresentation.CONTACTS,
                 context = context
@@ -108,6 +109,7 @@ object SavedViewEvaluator {
 
     private fun evaluateTodos(
         group: FilterGroup,
+        archived: ArchiveFilterMode,
         sort: SavedViewSort,
         context: Context
     ): SavedViewEvaluationResult {
@@ -117,6 +119,7 @@ object SavedViewEvaluator {
 
         for (pageGroup in context.index.todos.sourceGroups) {
             val entry = context.index.entry(pageGroup.pagePath)
+            if (!archived.matches(entry?.isArchived == true)) continue
             val createdAtDay = entry?.createdAt?.atZone(context.zoneId)?.toLocalDate()
             val updatedAtDay = Instant.ofEpochMilli(pageGroup.updatedAtMs).atZone(context.zoneId).toLocalDate()
             val calendarDate = entry?.calendarDate
@@ -129,6 +132,8 @@ object SavedViewEvaluator {
             val matchedCompleted = mutableListOf<WorkspaceTodoItem>()
 
             for (item in pageGroup.allItems) {
+                val child = item.linkTarget?.let { WorkspacePath.resolveLink(it, pageGroup.pagePath) }
+                    ?.let(context.index::entry)
                 val target = EvalTarget(
                     itemKind = "todo",
                     isContact = pageGroup.isContact,
@@ -139,7 +144,8 @@ object SavedViewEvaluator {
                     title = pageGroup.title,
                     searchableText = "${pageGroup.title}\n${item.displayText}\n${pageGroup.pagePath}",
                     tags = item.effectiveTags,
-                    memberIds = item.effectiveMemberIds,
+                    assignedMemberIds = setOfNotNull(pageGroup.assignedToMemberId) + child?.assignedMemberIds.orEmpty(),
+                    mentionedMemberIds = item.effectiveMentionedMemberIds + child?.mentionedMemberIds.orEmpty(),
                     dueDate = pageGroup.dueDate,
                     calendarDate = calendarDate,
                     dateRangeStartDay = dateRangeStartDay,
@@ -187,6 +193,7 @@ object SavedViewEvaluator {
 
     private fun evaluateCalendar(
         group: FilterGroup,
+        archived: ArchiveFilterMode,
         sort: SavedViewSort,
         context: Context
     ): SavedViewEvaluationResult {
@@ -195,6 +202,7 @@ object SavedViewEvaluator {
 
         for (item in context.index.calendar.items) {
             val entry = context.index.entry(item.pagePath)
+            if (!archived.matches(entry?.isArchived == true)) continue
             val createdAtDay = entry?.createdAt?.atZone(context.zoneId)?.toLocalDate()
             val updatedAtDay = Instant.ofEpochMilli(item.updatedAtMs).atZone(context.zoneId).toLocalDate()
             val itemStartDay = Instant.ofEpochMilli(item.startEpochMs).atZone(context.zoneId).toLocalDate()
@@ -212,7 +220,8 @@ object SavedViewEvaluator {
                 title = item.title,
                 searchableText = "${item.title}\n${item.pagePath}",
                 tags = item.effectiveTags,
-                memberIds = item.effectiveMemberIds,
+                assignedMemberIds = entry?.assignedMemberIds.orEmpty(),
+                mentionedMemberIds = entry?.mentionedMemberIds.orEmpty(),
                 dueDate = item.dueDate,
                 calendarDate = if (item.kind == WorkspaceCalendarItemKind.DATE) itemStartDay else entryCalDate,
                 dateRangeStartDay = if (item.kind == WorkspaceCalendarItemKind.DATE_RANGE) itemStartDay else entryRangeStartDay,
@@ -241,6 +250,7 @@ object SavedViewEvaluator {
 
     private fun evaluateEntries(
         group: FilterGroup,
+        archived: ArchiveFilterMode,
         sort: SavedViewSort,
         contactsOnlyDefault: Boolean,
         context: Context
@@ -252,13 +262,15 @@ object SavedViewEvaluator {
         val todoMatchedPaths = if (contactsOnlyDefault) {
             emptySet()
         } else {
-            evaluateTodos(group, sort, context).matchingNotePaths
+            evaluateTodos(group, archived, sort, context).matchingNotePaths
         }
 
         val matched = mutableListOf<WorkspaceEntrySummary>()
         val matchingPaths = mutableSetOf<String>()
 
+        val includeViews = explicitlyQueriesViews(group)
         for (entry in context.index.entries) {
+            if (!archived.matches(entry.isArchived) || (entry.isView && !includeViews)) continue
             if (contactsOnlyDefault && !entry.isContact) continue
             val lowerPath = entry.path.lowercase(Locale.ROOT)
             val todoGroup = todoGroupsByPath[lowerPath]
@@ -266,7 +278,11 @@ object SavedViewEvaluator {
             val hasOpenTodo = todoGroup?.allItems?.any { !it.isChecked } == true
             val derivedStatus = if (hasTodo) (if (hasOpenTodo) "open" else "done") else null
             val hasCalendar = lowerPath in calendarPathsLower
-            val kind = if (entry.isContact) "contact" else "note"
+            val kind = when {
+                entry.isView -> "view"
+                entry.isContact -> "contact"
+                else -> "note"
+            }
             val searchable = listOfNotNull(entry.title, entry.path, entry.preview, entry.phone, entry.email, entry.role)
                 .joinToString("\n")
             val createdAtDay = entry.createdAt?.atZone(context.zoneId)?.toLocalDate()
@@ -285,7 +301,8 @@ object SavedViewEvaluator {
                 title = entry.title,
                 searchableText = searchable,
                 tags = entry.tags.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) },
-                memberIds = entry.effectiveMemberIds,
+                assignedMemberIds = entry.assignedMemberIds,
+                mentionedMemberIds = entry.mentionedMemberIds,
                 dueDate = entry.dueDate,
                 calendarDate = entry.calendarDate,
                 dateRangeStartDay = rangeStartDay,
@@ -322,7 +339,8 @@ object SavedViewEvaluator {
         val title: String,
         val searchableText: String,
         val tags: Set<String>,
-        val memberIds: Set<String>,
+        val assignedMemberIds: Set<String>,
+        val mentionedMemberIds: Set<String>,
         val dueDate: LocalDate?,
         val calendarDate: LocalDate?,
         val dateRangeStartDay: LocalDate?,
@@ -354,7 +372,8 @@ object SavedViewEvaluator {
     private fun evaluateRule(rule: FilterRule, target: EvalTarget, context: Context): Boolean = when (rule.field) {
         FilterField.Type -> evaluateTypeRule(rule.op, rule.value, target)
         FilterField.Status -> evaluateStatusRule(rule.op, rule.value, target)
-        FilterField.Assigned -> evaluateAssignedRule(rule.op, rule.value, target, context.currentMemberId)
+        FilterField.Assigned -> evaluateMemberRule(rule.op, rule.value, target.assignedMemberIds, context.currentMemberId, true)
+        FilterField.Mentions -> evaluateMemberRule(rule.op, rule.value, target.mentionedMemberIds, context.currentMemberId, false)
         FilterField.Path -> evaluatePathRule(rule.op, rule.value, target.path)
         FilterField.Tags -> evaluateTagsRule(rule.op, rule.value, target.tags)
         FilterField.Due -> evaluateDateRule(rule.op, rule.value, target.dueDate, context)
@@ -374,7 +393,8 @@ object SavedViewEvaluator {
             "todo", "todos" -> target.itemKind == "todo" || target.hasTodo
             "contact", "contacts" -> target.isContact
             "calendar", "event", "events" -> target.itemKind == "calendar" || target.hasCalendarDate
-            "note", "notes" -> !target.isContact
+            "note", "notes" -> !target.isContact && target.itemKind != "view"
+            "view", "views" -> target.itemKind == "view"
             else -> target.properties["type"]?.lowercase(Locale.ROOT) == raw || target.itemKind == raw
         }
 
@@ -396,15 +416,25 @@ object SavedViewEvaluator {
         }
     }
 
-    private fun evaluateAssignedRule(
+    private fun explicitlyQueriesViews(group: FilterGroup): Boolean = group.children.any { node ->
+        when (node) {
+            is FilterNode.Group -> explicitlyQueriesViews(node.group)
+            is FilterNode.Rule -> node.rule.field == FilterField.Type &&
+                node.rule.op in setOf(FilterOperator.EQUALS, FilterOperator.IN_LIST) &&
+                node.rule.value.listValue.any { it.trim().lowercase(Locale.ROOT) in setOf("view", "views") }
+        }
+    }
+
+    private fun evaluateMemberRule(
         op: FilterOperator,
         value: FilterValue,
-        target: EvalTarget,
-        currentMemberId: String?
+        memberIds: Set<String>,
+        currentMemberId: String?,
+        allowsUnassigned: Boolean
     ): Boolean {
         when (op) {
-            FilterOperator.IS_EMPTY -> return target.memberIds.isEmpty()
-            FilterOperator.EXISTS -> return target.memberIds.isNotEmpty()
+            FilterOperator.IS_EMPTY -> return memberIds.isEmpty()
+            FilterOperator.EXISTS -> return memberIds.isNotEmpty()
             else -> {}
         }
         val tokens = value.listValue.map { it.trim() }.filter { it.isNotEmpty() }
@@ -412,15 +442,15 @@ object SavedViewEvaluator {
 
         fun matchesToken(token: String): Boolean {
             val lower = token.lowercase(Locale.ROOT)
-            if (lower == SavedViewAssigneeToken.UNASSIGNED) {
-                return target.memberIds.isEmpty()
+            if (allowsUnassigned && lower == SavedViewAssigneeToken.UNASSIGNED) {
+                return memberIds.isEmpty()
             }
             if (lower == SavedViewAssigneeToken.CURRENT_USER || lower == "me") {
                 val me = currentMemberId ?: return false
-                return target.memberIds.any { it.equals(me, ignoreCase = true) }
+                return memberIds.any { it.equals(me, ignoreCase = true) }
             }
             val uuid = MemberReference.parseUuid(token) ?: return false
-            return target.memberIds.any { it.equals(uuid, ignoreCase = true) }
+            return memberIds.any { it.equals(uuid, ignoreCase = true) }
         }
 
         return when (op) {
@@ -498,6 +528,11 @@ object SavedViewEvaluator {
                     }
                 }
                 if (op == FilterOperator.NOT_EQUALS) !matched else matched
+            }
+            is FilterDateValue.Window -> {
+                val matches = !candidateDay.isBefore(today.plusDays(dateValue.bounds.first.toLong())) &&
+                    !candidateDay.isAfter(today.plusDays(dateValue.bounds.last.toLong()))
+                if (op == FilterOperator.NOT_EQUALS) !matches else matches
             }
             is FilterDateValue.RelativeDays -> {
                 val threshold = today.plusDays(dateValue.days.toLong())
@@ -724,7 +759,7 @@ class SavedViewStickyRetention {
         fun isEmpty(forPresentation: SavedViewPresentation): Boolean = when (forPresentation) {
             SavedViewPresentation.TODOS -> allowedTodoItemIds.isEmpty()
             SavedViewPresentation.CALENDAR -> calendarItems.isEmpty()
-            SavedViewPresentation.NOTES, SavedViewPresentation.CONTACTS -> entries.isEmpty()
+            SavedViewPresentation.NOTES, SavedViewPresentation.CONTACTS, SavedViewPresentation.KANBAN -> entries.isEmpty()
         }
     }
 

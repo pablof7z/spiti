@@ -530,9 +530,16 @@ class NoteDocument(val source: String) {
                         break
                     }
 
-                    val row = parseRow(line) ?: break
+                    var row = parseRow(line) ?: break
                     val rowId = row.id
                     if (rowId != null && !keys.add(rowId)) break
+                    if (rowId == "views") {
+                        val (continuation, end) = takeViewsContinuation(source, cursor)
+                        if (continuation.isNotEmpty()) {
+                            row = row.copy(line = Line(line.source + continuation, ""))
+                            cursor = end
+                        }
+                    }
                     rows.add(row)
                 }
 
@@ -654,6 +661,21 @@ class NoteDocument(val source: String) {
             val raw = row.value ?: extractRawValue(row.line.text)
             return raw?.lowercase(Locale.ROOT) == "true"
         }
+
+    val isArchived: Boolean
+        get() {
+            val row = rows.firstOrNull { it.id == "archived" } ?: return false
+            return (row.value ?: extractRawValue(row.line.text)).equals("true", ignoreCase = true)
+        }
+
+    fun settingArchived(archived: Boolean): String {
+        val previous = rows.firstOrNull { it.id == "archived" }?.key
+        return changingRawScalarProperty(
+            key = previous ?: "archived",
+            rawValue = if (archived) "true" else null,
+            replacingKey = previous,
+        )
+    }
 
     val isLocked: Boolean
         get() {
@@ -830,10 +852,32 @@ class NoteDocument(val source: String) {
         return changingProperty(key = previous ?: "type", value = rawValue, replacingKey = previous)
     }
 
+    val isView: Boolean get() = propertyValue("type").equals("view", ignoreCase = true)
+
     fun settingIcon(icon: String?): String {
         if (icon != null && !isEmoji(icon)) throw EditException(EditError.INVALID_ICON)
+        return settingRawIconProperty(icon)
+    }
+
+    internal fun settingRawIconProperty(icon: String?): String {
         val previous = rows.firstOrNull { it.id == "icon" }?.key
         return changingProperty(key = previous ?: "icon", value = icon, replacingKey = previous)
+    }
+
+    internal fun attachedViewsYaml(): String? = rows.firstOrNull { it.id == "views" }?.line?.source
+
+    internal fun settingAttachedViewsYamlInline(json: String?): String {
+        val frontmatter = editableFrontmatterOrCreate()
+        val index = frontmatter.rows.indexOfFirst { it.id == "views" }
+        if (json == null) {
+            if (index < 0) return source
+            frontmatter.rows.removeAt(index)
+            if (frontmatter.rows.isEmpty() && !startsWithFence(body)) return body
+        } else {
+            val row = Row(Line("views: $json", frontmatter.opening.ending), "views", null)
+            if (index < 0) frontmatter.rows.add(row) else frontmatter.rows[index] = row
+        }
+        return frontmatter.document(body)
     }
 
     fun settingPinned(pinned: Boolean): String {
@@ -1196,6 +1240,28 @@ class NoteDocument(val source: String) {
                     ch == '\u000B' || ch == '\u000C' || ch == '\u0085' ||
                     ch == '\u2028' || ch == '\u2029'
             }
+        }
+
+        private fun takeViewsContinuation(source: String, start: Int): Pair<String, Int> {
+            var offset = start
+            var end = start
+            while (true) {
+                val (line, next) = Line.take(source, offset) ?: break
+                val raw = line.text
+                val trimmed = trimHorizontalWhitespace(raw)
+                if (trimmed == "---") break
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    offset = next
+                    continue
+                }
+                if (raw.startsWith(" ") || raw.startsWith("\t") || raw.startsWith("- ") || raw == "-") {
+                    end = next
+                    offset = next
+                } else {
+                    break
+                }
+            }
+            return source.substring(start, end) to end
         }
 
         private fun parseRow(line: Line): Row? {

@@ -193,6 +193,7 @@ internal data class WorkspacePageFilterMetadata(
     val assignedToMemberId: String?,
     val assignedToFallbackName: String?,
     val bodyMentionedMemberIds: Set<String>,
+    val nonChecklistMentionedMemberIds: Set<String>,
     val bodyMentionedFallbackNames: List<String>,
     val effectiveMemberIds: Set<String>,
     val fallbackNames: Map<String, String>,
@@ -220,6 +221,7 @@ internal data class WorkspacePageFilterMetadata(
             }
 
             val bodyMentionedIds = mutableSetOf<String>()
+            val nonChecklistMentionedIds = mutableSetOf<String>()
             val bodyMentionedNames = mutableListOf<String>()
 
             for (block in blocks) {
@@ -234,6 +236,7 @@ internal data class WorkspacePageFilterMetadata(
                 }
                 for ((id, name) in MemberReference.extractMentions(block.rawText)) {
                     bodyMentionedIds.add(id)
+                    if (!block.isChecklist) nonChecklistMentionedIds.add(id)
                     bodyMentionedNames.add(name)
                     fallbackNames.putIfAbsent(id, name)
                 }
@@ -265,6 +268,7 @@ internal data class WorkspacePageFilterMetadata(
                 assignedToMemberId = assignedId,
                 assignedToFallbackName = assignedFallback,
                 bodyMentionedMemberIds = bodyMentionedIds,
+                nonChecklistMentionedMemberIds = nonChecklistMentionedIds,
                 bodyMentionedFallbackNames = bodyMentionedNames,
                 effectiveMemberIds = effectiveIds,
                 fallbackNames = fallbackNames,

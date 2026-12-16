@@ -35,7 +35,8 @@ data class WorkspaceTodoItem(
     val isChecked: Boolean = false,
     val parentId: String? = null,
     val siblingGroup: String = "",
-    val linkTarget: String? = null
+    val linkTarget: String? = null,
+    val effectiveMentionedMemberIds: Set<String> = mentionedMemberIds.toSet(),
 )
 
 data class WorkspaceTodoPageGroup(
@@ -294,6 +295,7 @@ internal object WorkspaceTodoExtractor {
                 itemTags = itemTags,
                 effectiveTags = effectiveTags,
                 mentionedMemberIds = mentionedIds,
+                effectiveMentionedMemberIds = metadata.nonChecklistMentionedMemberIds + mentionedIds,
                 effectiveMemberIds = effectiveMemberIds,
                 mentionedFallbackNames = mentionedNames,
                 isChecked = kind.checked,

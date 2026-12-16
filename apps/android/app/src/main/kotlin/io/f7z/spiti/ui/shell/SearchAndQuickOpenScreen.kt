@@ -558,7 +558,7 @@ fun SearchAndQuickOpenScreen(
                             )
                         }
 
-                        SavedViewPresentation.NOTES -> {
+                        SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> {
                             NotesSavedViewContent(
                                 entries = resolved.entries,
                                 nonMatchingPaths = resolved.nonMatchingEntryPaths,
