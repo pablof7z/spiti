@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SidebarGroupSwitcherView: View {
     enum Style {
@@ -18,7 +19,7 @@ struct SidebarGroupSwitcherView: View {
     var onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     var onWillSwitchGroup: (() -> Void)? = nil
 
-    @State private var isPopoverPresented = false
+    @State private var isDropdownPresented = false
     @State private var isTriggerHovered = false
     @State private var isSwitching = false
     @State private var switchErrorMessage: String?
@@ -26,7 +27,7 @@ struct SidebarGroupSwitcherView: View {
     var body: some View {
         HStack(spacing: 0) {
             Button {
-                isPopoverPresented.toggle()
+                isDropdownPresented.toggle()
             } label: {
                 switcherLabel
             }
@@ -35,39 +36,39 @@ struct SidebarGroupSwitcherView: View {
             .onHover { hovering in
                 isTriggerHovered = hovering
             }
+            .background(
+                WindowDropdownAnchor(
+                    isPresented: $isDropdownPresented,
+                    content: {
+                        SidebarGroupSwitcherDropdownCard(
+                            groupTitle: groupTitle,
+                            joinedGroups: joinedGroups,
+                            activeGroupLocation: activeGroupLocation,
+                            isCompactTouch: style == .compactDrawer,
+                            isSwitching: isSwitching,
+                            onSelectGroup: { entry in
+                                isDropdownPresented = false
+                                guard entry.location != activeGroupLocation, !isSwitching else { return }
+                                Task { await performSwitch(to: entry) }
+                            },
+                            onOpenGroupInNewWindow: onOpenGroupInNewWindow.map { handler in
+                                { entry in
+                                    isDropdownPresented = false
+                                    handler(entry)
+                                }
+                            },
+                            onOpenSettings: {
+                                isDropdownPresented = false
+                                onOpenSettings()
+                            }
+                        )
+                    }
+                )
+            )
             .accessibilityLabel(groupTitle)
             .accessibilityValue(hasUnreadRoot ? "Unread changes" : "")
             .accessibilityHint("Shows your groups to switch workspaces")
             .accessibilityIdentifier(accessibilityID)
-            .popover(
-                isPresented: $isPopoverPresented,
-                attachmentAnchor: .rect(.bounds),
-                arrowEdge: .top
-            ) {
-                SidebarGroupSwitcherPopover(
-                    groupTitle: groupTitle,
-                    joinedGroups: joinedGroups,
-                    activeGroupLocation: activeGroupLocation,
-                    isCompactTouch: style == .compactDrawer,
-                    isSwitching: isSwitching,
-                    onSelectGroup: { entry in
-                        isPopoverPresented = false
-                        guard entry.location != activeGroupLocation, !isSwitching else { return }
-                        Task { await performSwitch(to: entry) }
-                    },
-                    onOpenGroupInNewWindow: onOpenGroupInNewWindow.map { handler in
-                        { entry in
-                            isPopoverPresented = false
-                            handler(entry)
-                        }
-                    },
-                    onOpenSettings: {
-                        isPopoverPresented = false
-                        onOpenSettings()
-                    }
-                )
-                .presentationCompactAdaptation(.popover)
-            }
 
             Spacer(minLength: 0)
         }
@@ -84,7 +85,7 @@ struct SidebarGroupSwitcherView: View {
 
     @ViewBuilder
     private var switcherLabel: some View {
-        let isHighlighted = isPopoverPresented || isTriggerHovered
+        let isHighlighted = isDropdownPresented || isTriggerHovered
         switch style {
         case .compactDrawer:
             HStack(spacing: 6) {
@@ -164,7 +165,7 @@ struct SidebarGroupSwitcherView: View {
     }
 }
 
-private struct SidebarGroupSwitcherPopover: View {
+private struct SidebarGroupSwitcherDropdownCard: View {
     let groupTitle: String
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
@@ -174,20 +175,25 @@ private struct SidebarGroupSwitcherPopover: View {
     let onOpenGroupInNewWindow: ((JoinedGroupEntry) -> Void)?
     let onOpenSettings: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var hoveredRowID: String?
     @State private var isManageHovered = false
+
+    private static let cardFillColor = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 0.145, alpha: 1)
+            : .systemBackground
+    })
 
     private func memberCountLabel(_ count: Int) -> String {
         count == 1 ? "1 member" : "\(count) members"
     }
 
     var body: some View {
-        let minWidth: CGFloat = typeSize.isAccessibilitySize ? 280 : 248
-        let idealWidth: CGFloat = typeSize.isAccessibilitySize ? 310 : 268
-        let maxWidth: CGFloat = typeSize.isAccessibilitySize ? 360 : 320
+        let width: CGFloat = typeSize.isAccessibilitySize ? 300 : 256
 
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             if joinedGroups.count > 6 {
                 ScrollView {
                     groupRows
@@ -199,7 +205,7 @@ private struct SidebarGroupSwitcherPopover: View {
 
             Divider()
                 .padding(.horizontal, 8)
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
 
             Button(action: onOpenSettings) {
                 HStack(spacing: 8) {
@@ -215,7 +221,7 @@ private struct SidebarGroupSwitcherPopover: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, isCompactTouch ? 10 : 8)
-                .frame(maxWidth: .infinity, minHeight: isCompactTouch ? 44 : 36, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: isCompactTouch ? 44 : 34, alignment: .leading)
                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(GroupSwitcherRowButtonStyle(isHovered: isManageHovered, cornerRadius: 10))
@@ -224,9 +230,27 @@ private struct SidebarGroupSwitcherPopover: View {
             }
             .accessibilityIdentifier("group-switcher-manage-groups")
         }
-        .padding(8)
-        .frame(minWidth: minWidth, idealWidth: idealWidth, maxWidth: maxWidth)
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(6)
+        .frame(width: width)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Self.cardFillColor)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    colorScheme == .dark
+                        ? Color.white.opacity(0.10)
+                        : Color.black.opacity(0.08),
+                    lineWidth: 1
+                )
+        )
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.12),
+            radius: 16,
+            x: 0,
+            y: 6
+        )
     }
 
     @ViewBuilder
@@ -301,9 +325,9 @@ private struct SidebarGroupSwitcherPopover: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
-            .buttonStyle(GroupSwitcherRowButtonStyle(isHovered: isHovered, cornerRadius: 12))
+            .buttonStyle(GroupSwitcherRowButtonStyle(isHovered: isHovered, cornerRadius: 11))
             .disabled(isSwitching)
             .accessibilityLabel(entry.name)
             .accessibilityValue(accessibilityValue)
@@ -361,6 +385,197 @@ private struct GroupSwitcherRowButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(isHighlighted ? Color(.secondarySystemFill) : Color.clear)
             )
-            .animation(.easeOut(duration: 0.12), value: isHighlighted)
+            .animation(.easeOut(duration: 0.08), value: isHighlighted)
+    }
+}
+
+// MARK: - Window-level floating dropdown presenter
+
+private struct WindowDropdownAnchor<Content: View>: UIViewRepresentable {
+    @Binding var isPresented: Bool
+    @ViewBuilder let content: () -> Content
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isPresented: $isPresented)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.isPresented = $isPresented
+        context.coordinator.anchorView = uiView
+        if isPresented {
+            context.coordinator.show(content: content())
+        } else {
+            context.coordinator.dismiss()
+        }
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.dismissImmediate()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var isPresented: Binding<Bool>
+        weak var anchorView: UIView?
+
+        private var overlayView: DropdownOverlayContainerView?
+        private var hostingController: UIHostingController<Content>?
+
+        init(isPresented: Binding<Bool>) {
+            self.isPresented = isPresented
+        }
+
+        func show(content: Content) {
+            guard let anchorView, let window = anchorView.window else { return }
+
+            if let hostingController, let overlayView {
+                hostingController.rootView = content
+                position(hostingController: hostingController, relativeTo: anchorView, in: window)
+                overlayView.frame = window.bounds
+                return
+            }
+
+            let overlay = DropdownOverlayContainerView(frame: window.bounds)
+            overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            overlay.onDismiss = { [weak self] in
+                guard let self else { return }
+                if self.isPresented.wrappedValue {
+                    self.isPresented.wrappedValue = false
+                }
+            }
+
+            let hosting = UIHostingController(rootView: content)
+            hosting.view.backgroundColor = .clear
+            hosting.safeAreaRegions = []
+
+            overlay.addSubview(hosting.view)
+            overlay.cardView = hosting.view
+            window.addSubview(overlay)
+
+            position(hostingController: hosting, relativeTo: anchorView, in: window)
+
+            self.overlayView = overlay
+            self.hostingController = hosting
+
+            if UIAccessibility.isReduceMotionEnabled {
+                hosting.view.alpha = 1
+                hosting.view.transform = .identity
+            } else {
+                hosting.view.alpha = 0
+                hosting.view.transform = CGAffineTransform(translationX: 0, y: -4).scaledBy(x: 0.98, y: 0.98)
+                UIView.animate(withDuration: 0.10, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    hosting.view.alpha = 1
+                    hosting.view.transform = .identity
+                }
+            }
+
+            overlay.becomeFirstResponder()
+            UIAccessibility.post(notification: .layoutChanged, argument: hosting.view)
+        }
+
+        func dismiss() {
+            guard let overlay = overlayView, let card = hostingController?.view else { return }
+            self.overlayView = nil
+            self.hostingController = nil
+
+            if UIAccessibility.isReduceMotionEnabled {
+                overlay.removeFromSuperview()
+            } else {
+                UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseIn]) {
+                    card.alpha = 0
+                    card.transform = CGAffineTransform(translationX: 0, y: -3).scaledBy(x: 0.98, y: 0.98)
+                } completion: { _ in
+                    overlay.removeFromSuperview()
+                }
+            }
+        }
+
+        func dismissImmediate() {
+            overlayView?.removeFromSuperview()
+            overlayView = nil
+            hostingController = nil
+        }
+
+        private func position(
+            hostingController: UIHostingController<Content>,
+            relativeTo anchorView: UIView,
+            in window: UIWindow
+        ) {
+            let anchorFrame = anchorView.convert(anchorView.bounds, to: window)
+            let fitting = hostingController.sizeThatFits(
+                in: CGSize(width: window.bounds.width - 16, height: window.bounds.height - 32)
+            )
+            let margin: CGFloat = 8
+            let gap: CGFloat = 6
+            let x = max(margin, min(anchorFrame.minX, window.bounds.width - fitting.width - margin))
+            let belowY = anchorFrame.maxY + gap
+            let maxY = window.bounds.height - fitting.height - margin
+            let y = belowY <= maxY ? belowY : max(margin, anchorFrame.minY - fitting.height - gap)
+            hostingController.view.frame = CGRect(x: x, y: y, width: fitting.width, height: fitting.height)
+        }
+    }
+}
+
+private final class DropdownOverlayContainerView: UIView, UIGestureRecognizerDelegate {
+    weak var cardView: UIView?
+    var onDismiss: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        addGestureRecognizer(tap)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        [
+            UIKeyCommand(
+                input: UIKeyCommand.inputEscape,
+                modifierFlags: [],
+                action: #selector(handleEscapeKey)
+            )
+        ]
+    }
+
+    @objc private func handleEscapeKey() {
+        onDismiss?()
+    }
+
+    @objc private func handleBackdropTap(_ recognizer: UITapGestureRecognizer) {
+        let point = recognizer.location(in: self)
+        if let cardView, cardView.frame.contains(point) {
+            return
+        }
+        onDismiss?()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let cardView, cardView.frame.contains(touch.location(in: self)) {
+            return false
+        }
+        return true
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let cardView, cardView.frame.contains(point) {
+            return super.hitTest(point, with: event)
+        }
+        return self
     }
 }
