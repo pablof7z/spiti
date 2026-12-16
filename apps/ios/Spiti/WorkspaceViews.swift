@@ -2164,6 +2164,31 @@ struct WorkspaceDocumentScreen: View {
         let pendingSubNoteTitle: String?
     }
 
+    struct SavedDocumentPresence: Equatable {
+        let activePath: String?
+        let hasSavedDocument: Bool
+
+        enum Transition: Equatable {
+            case none
+            case created(path: String)
+            case deleted(path: String)
+        }
+
+        static func transition(from previous: Self, to current: Self) -> Transition {
+            if !previous.hasSavedDocument, current.hasSavedDocument, let path = current.activePath {
+                return .created(path: path)
+            }
+            if previous.hasSavedDocument,
+               !current.hasSavedDocument,
+               let previousPath = previous.activePath,
+               let currentPath = current.activePath,
+               previousPath.caseInsensitiveCompare(currentPath) == .orderedSame {
+                return .deleted(path: currentPath)
+            }
+            return .none
+        }
+    }
+
     private var documentRouteKey: DocumentRouteKey {
         DocumentRouteKey(
             initialPath: initialPath,
@@ -2855,13 +2880,17 @@ struct WorkspaceDocumentScreen: View {
             if newValue && !oldValue { saveErrorTrigger += 1 }
             else if !newValue && oldValue { saveRecoveredTrigger += 1 }
         }
-        .onChange(of: hasSavedDocument) { hadDocument, hasDocument in
-            if !hadDocument && hasDocument, let activePath, pendingSubNote != nil, !isLocked {
-                sync.showNote(activePath, editing: isEditorFocused)
-            }
-            if hadDocument && !hasDocument {
-                if let activePath { sync.hideNote(activePath) }
+        .onChange(of: SavedDocumentPresence(activePath: activePath, hasSavedDocument: hasSavedDocument)) { previous, current in
+            switch SavedDocumentPresence.transition(from: previous, to: current) {
+            case .created(let path):
+                if pendingSubNote != nil, !isLocked {
+                    sync.showNote(path, editing: isEditorFocused)
+                }
+            case .deleted(let path):
+                sync.hideNote(path)
                 if !isRoot { onNavigateBack() }
+            case .none:
+                break
             }
         }
         .sensoryFeedback(.selection, trigger: lockToggleTrigger)
