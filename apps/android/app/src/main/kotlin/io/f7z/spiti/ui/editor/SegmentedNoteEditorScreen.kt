@@ -1465,7 +1465,7 @@ private fun LinkedCards(
             val linkedPath = remember(item.target, sourcePath, notesMap) {
                 resolveNoteLinkPath(item.target, sourcePath, notesMap.keys)
             }
-            val linkedSource = notesMap[linkedPath]
+            val linkedSource = linkedPath?.let(notesMap::get)
             val note = remember(linkedSource) { linkedSource?.let(::NoteDocument) }
             val external = WorkspacePath.isExternalURL(item.target)
             val title = item.label ?: note?.title ?: WorkspacePath.displayName(item.target)

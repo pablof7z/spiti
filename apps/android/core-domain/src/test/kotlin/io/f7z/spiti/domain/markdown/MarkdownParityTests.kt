@@ -89,6 +89,26 @@ class MarkdownParityTests {
         assertNull(CodeFenceInput.tab(source, Utf16Range.ofLength(source.length, 0), outdent = false))
     }
 
+    @Test
+    fun cardsResolveWikiNamesAndCycleTheSharedPalette() {
+        val code = """
+            colors: [hsl(0 100% 50%), rgba(0, 0, 255, 0.5)]
+            - [[projects/spiti/README|Spiti+]]
+            - [[projects/pod0/README]] — Podcast player
+            - [Plan [Q4]](plans/plan.md)
+        """.trimIndent()
+        val cards = requireNotNull(MarkdownCards.parse(code))
+        assertEquals(3, cards.items.size)
+        assertEquals("Spiti+", cards.items[0].label)
+        assertEquals("projects/pod0/README", cards.items[1].target)
+        assertEquals("Podcast player", cards.items[1].subtitle)
+        assertEquals("Plan [Q4]", cards.items[2].label)
+        assertEquals(MarkdownCardColor(1f, 0f, 0f), cards.colorAt(0))
+        assertEquals(MarkdownCardColor(0f, 0f, 1f, 0.5f), cards.colorAt(1))
+        assertEquals(cards.colorAt(0), cards.colorAt(2))
+        assertNull(MarkdownCardColor.parse("rgb(300 0 0)"))
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun fixturesRoot(): File {

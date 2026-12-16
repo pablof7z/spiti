@@ -104,6 +104,10 @@ class EditorAndHistoryUiTest {
             |
             |![Kitchen](assets/20261214-abcdef12.jpg)
             |
+            |```cards
+            |- [[groceries.md|My groceries]]
+            |colors: [hsl(240, 100%, 50%)]
+            |```
         """.trimMargin()
 
         val initialNotes = mapOf(
@@ -116,6 +120,7 @@ class EditorAndHistoryUiTest {
         )
         val photoBytes = tinyPngBytes()
         var latestSaved = initialMarkdown
+        var openedNote: String? = null
 
         composeRule.setContent {
             SpitiTheme {
@@ -142,7 +147,7 @@ class EditorAndHistoryUiTest {
                     onSaveAsset = { _, _ -> true },
                     readAssetBytes = { path -> if (path == "assets/20261214-abcdef12.jpg") photoBytes else null },
                     onEditingModeChange = { isEditing = it },
-                    onOpenNote = {},
+                    onOpenNote = { openedNote = it },
                     onOpenTag = {},
                 )
             }
@@ -158,6 +163,11 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("markdown-table").assertIsDisplayed()
         composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasTestTag("inline-photo-card"))
         composeRule.onNodeWithTag("inline-photo-card").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasTestTag("markdown-card-0"))
+        composeRule.onNodeWithTag("markdown-card-0").performClick()
+        assertEquals("groceries.md", openedNote)
+        composeRule.onNodeWithTag("note-editor-field").assertDoesNotExist()
 
         // Edit one table cell in place and preserve the other document blocks.
         composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasTestTag("table-cell-0-1"))
