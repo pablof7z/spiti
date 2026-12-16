@@ -3,6 +3,7 @@ package io.f7z.spiti.domain
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
 import io.f7z.spiti.domain.views.QuickOpenHistoryStore
 import io.f7z.spiti.domain.views.QuickOpenItem
+import io.f7z.spiti.domain.views.QuickOpenPathFormatting
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -68,6 +69,7 @@ class QuickOpenParityTests {
         assertEquals("today/README.md", existing.existingLink("/today/README.md", "README.md"))
         assertEquals("workout.md.md", existing.existingLink("/workout.md", "README.md"))
         assertEquals("today/README", existing.companionDirectory("today/README.md"))
+        assertEquals("projects/workout.md.md", QuickOpenPathFormatting.normalizedCreatePath("projects/workout.md"))
     }
 
     @Test

@@ -145,7 +145,7 @@ class OnboardingAndShellUiTest {
 
         fun openCreateFromQuickOpen() {
             composeRule.onNodeWithTag("shell-search-button").performClick()
-            composeRule.onNodeWithTag("search-query-field").performTextInput("projects/notes.md")
+            composeRule.onNodeWithTag("search-query-field").performTextInput("projects/notes")
             composeRule.onNodeWithTag("quick-open-create-row").performClick()
             composeRule.onNodeWithTag("note-reading-title").assertIsDisplayed()
         }
