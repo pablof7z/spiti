@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsEnabled
@@ -232,6 +233,7 @@ class EditorAndHistoryUiTest {
         assertTrue(NoteDocument(latestSaved).body.endsWith(NoteDocument(initialMarkdown).body.substringAfter("- [ ] Bring the map").replace("| Apples | 4 |", "| Apples | 7 |")))
     }
 
+    @OptIn(ExperimentalTestApi::class)
     @Test
     fun hardwareArrowsAndDeleteLeaveNoEmptyProseFields() {
         val initial = "# Plan\n\nDisposable\n\n- [ ] Keep this\n"
@@ -279,6 +281,7 @@ class EditorAndHistoryUiTest {
         }
     }
 
+    @OptIn(ExperimentalTestApi::class)
     @Test
     fun hardwareArrowsTraverseProseTableAndLinks() {
         val markdown = """
