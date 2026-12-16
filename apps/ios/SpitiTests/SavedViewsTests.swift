@@ -277,12 +277,19 @@ final class SavedViewsTests: XCTestCase {
         try store.notes.setPathSettings(path: "/", settingsJson: rootNode.jsonString())
         try store.reload()
 
+        let otherPerson = UUID().uuidString
+        rootNode.pinnedPathsByPerson = [otherPerson: ["notes/packing.md"]]
+        rootNode.appearanceFontSize = .extraLarge
+        try store.notes.setPathSettings(path: "/", settingsJson: rootNode.jsonString())
+
         try store.setPinned(true, path: "notes/groceries.md")
         XCTAssertTrue(store.isPinned(path: "notes/groceries.md"))
         XCTAssertFalse(NoteDocument(store.text(for: "notes/groceries.md")).isPinned)
 
         let rootAfter = LayeredSettingsResolver.rootSharedNode(in: store.sharedPathSettings).node
         XCTAssertEqual(rootAfter.appearanceFont, .serif)
+        XCTAssertEqual(rootAfter.appearanceFontSize, .extraLarge)
+        XCTAssertEqual(rootAfter.pinnedPathsByPerson[otherPerson], ["notes/packing.md"])
         XCTAssertTrue(rootAfter.pinnedPathsByPerson[store.currentPinPersonKey]?.contains("notes/groceries.md") == true)
 
         try store.setPinned(false, path: "notes/groceries.md")

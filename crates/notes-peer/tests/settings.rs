@@ -84,16 +84,23 @@ fn duplicate_uuid_dedup_merges_disjoint_keys_before_tombstone() {
     let doc_b = store.load(&room_b).unwrap();
     apply_settings_json(
         &doc_a.document,
-        json!({ "appearance": { "font": "mono" } })
-            .as_object()
-            .unwrap(),
+        json!({
+            "appearance": { "font": "mono" },
+            "pinned_by_person": { "alice": ["notes/alice.md"] },
+        })
+        .as_object()
+        .unwrap(),
     )
     .unwrap();
     apply_settings_json(
         &doc_b.document,
-        json!({ "members": ["pablo"], "auto_hide_properties": [] })
-            .as_object()
-            .unwrap(),
+        json!({
+            "members": ["pablo"],
+            "auto_hide_properties": [],
+            "pinned_by_person": { "bob": ["notes/bob.md"] },
+        })
+        .as_object()
+        .unwrap(),
     )
     .unwrap();
     store
@@ -103,6 +110,18 @@ fn duplicate_uuid_dedup_merges_disjoint_keys_before_tombstone() {
             (room_b.as_str(), &doc_b),
         ])
         .unwrap();
+
+    let expected_pins = json!({"alice": ["notes/alice.md"], "bob": ["notes/bob.md"]});
+    let peer = LocalNotes::open(
+        dir.path()
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .unwrap();
+    let before: Value =
+        serde_json::from_str(&peer.path_settings().unwrap()["/engineering"]).unwrap();
+    assert_eq!(before["pinned_by_person"], expected_pins);
 
     let mut projection = FolderProjection::new(&mut store, &folder);
     projection.reconcile_settings().unwrap();
@@ -116,6 +135,7 @@ fn duplicate_uuid_dedup_merges_disjoint_keys_before_tombstone() {
     assert_eq!(merged["appearance"]["font"], json!("mono"));
     assert_eq!(merged["members"], json!(["pablo"]));
     assert_eq!(merged["auto_hide_properties"], json!([]));
+    assert_eq!(merged["pinned_by_person"], expected_pins);
     assert!(dir.path().join("engineering/.settings.json").exists());
 }
 
@@ -174,6 +194,107 @@ fn ffi_path_settings_project_prune_and_stay_invisible_to_notes_and_assets() {
     let after_prune = local.path_settings().unwrap();
     assert!(!after_prune.contains_key("/Trips"));
     assert!(after_prune.contains_key("/"));
+}
+
+#[test]
+fn pin_uses_live_settings_and_preserves_other_members_after_a_stale_read() {
+    let dir = tempdir().unwrap();
+    let peer = LocalNotes::open(
+        dir.path()
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .unwrap();
+    peer.create_group("Home".into(), "Alex".into(), true)
+        .unwrap();
+    let person = peer
+        .current_person_id()
+        .unwrap()
+        .unwrap()
+        .to_ascii_uppercase();
+    let other = Uuid::new_v4().to_string().to_ascii_uppercase();
+    let original = json!({
+        "appearance": {"font": "mono"},
+        "pinned_by_person": {(&person): ["views/todos.md"]},
+    });
+    peer.set_path_settings("/".into(), Some(original.to_string()))
+        .unwrap();
+    let cached = peer.path_settings().unwrap();
+
+    // The open app still has the old snapshot while newly synced settings arrive.
+    let received = json!({
+        "appearance": {"font": "serif", "font_size": "xl"},
+        "unknown": {"preserve": [1, 2]},
+        "pinned_by_person": {
+            (&person): ["views/todos.md", "shopping.md"],
+            (&other): ["trips/README.md"],
+        },
+    });
+    peer.set_path_settings("/".into(), Some(received.to_string()))
+        .unwrap();
+    let snapshot: Value = serde_json::from_str(&cached["/"]).unwrap();
+    let cached_pins = snapshot["pinned_by_person"][&person]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect();
+    peer.set_note_pinned("Project.md".into(), true, cached_pins)
+        .unwrap();
+    peer.set_note_pinned("project.md".into(), true, Vec::new())
+        .unwrap();
+
+    let settings: Value = serde_json::from_str(&peer.path_settings().unwrap()["/"]).unwrap();
+    assert_eq!(settings["appearance"], received["appearance"]);
+    assert_eq!(settings["unknown"], received["unknown"]);
+    assert_eq!(
+        settings["pinned_by_person"][&other],
+        json!(["trips/README.md"])
+    );
+    assert_eq!(
+        settings["pinned_by_person"][&person],
+        json!(["views/todos.md", "shopping.md", "Project.md"])
+    );
+
+    peer.set_note_pinned("PROJECT.md".into(), false, Vec::new())
+        .unwrap();
+    let settings: Value = serde_json::from_str(&peer.path_settings().unwrap()["/"]).unwrap();
+    assert_eq!(settings, received);
+}
+
+#[test]
+fn folder_pins_use_local_identity_and_keep_an_explicit_empty_list() {
+    let storage = tempdir().unwrap();
+    let folder = tempdir().unwrap();
+    let peer = LocalNotes::open_with_folder(
+        storage
+            .path()
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+        folder.path().to_string_lossy().into_owned(),
+    )
+    .unwrap();
+
+    peer.set_note_pinned("README.md".into(), true, vec!["views/todos.md".into()])
+        .unwrap();
+    let settings_path = folder.path().join(".settings.json");
+    let read = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap()
+    };
+    assert_eq!(
+        read()["pinned_by_person"]["local"],
+        json!(["views/todos.md", "README.md"])
+    );
+
+    peer.set_note_pinned("README.md".into(), false, Vec::new())
+        .unwrap();
+    peer.set_note_pinned("views/todos.md".into(), false, Vec::new())
+        .unwrap();
+    peer.set_note_pinned("missing.md".into(), false, vec!["views/todos.md".into()])
+        .unwrap();
+    assert_eq!(read()["pinned_by_person"]["local"], json!([]));
 }
 
 #[test]

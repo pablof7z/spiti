@@ -19,7 +19,8 @@ use crate::{
     presence::PeerPresence,
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
-        SettingsCatalog, apply_settings_json, read_settings_json, remote_version_token,
+        SettingsCatalog, SettingsEntry, apply_settings_json, merge_settings_json,
+        read_settings_json, remote_version_token,
     },
     workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
@@ -301,40 +302,18 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Read)?;
         let catalog =
             SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
-        let mut by_key: std::collections::BTreeMap<String, Vec<(Uuid, SettingsPath)>> =
-            std::collections::BTreeMap::new();
-        for entry in catalog.entries() {
-            by_key
-                .entry(entry.path.comparison_key())
-                .or_default()
-                .push((entry.document, entry.path));
-        }
         let mut out = std::collections::HashMap::new();
-        for (_, mut group) in by_key {
-            group.sort_by_key(|(id, _)| *id);
-            let Some((_, settings_path)) = group.first().cloned() else {
+        for group in catalog.claims().into_values() {
+            let Some(winner) = group.iter().min_by_key(|entry| entry.document) else {
                 continue;
             };
-            let mut merged = serde_json::Map::new();
-            // Merge in descending UUID order so the lowest UUID wins on conflicting keys,
-            // while disjoint keys from concurrent offline creations are preserved.
-            for (id, _) in group.iter().rev() {
-                let room = format!("settings/{id}");
-                if !store.contains(&room).map_err(|_| WorkspaceError::Read)? {
-                    continue;
-                }
-                let doc = store.load(&room).map_err(|_| WorkspaceError::Read)?;
-                let map = read_settings_json(&doc.document).map_err(|_| WorkspaceError::Read)?;
-                for (k, v) in map {
-                    merged.insert(k, v);
-                }
-            }
+            let merged = Self::read_settings_claims(&store, &group, false)?;
             if merged.is_empty() {
                 continue;
             }
             let json = serde_json::to_string(&serde_json::Value::Object(merged))
                 .map_err(|_| WorkspaceError::Read)?;
-            out.insert(settings_path.scope_path(), json);
+            out.insert(winner.path.scope_path(), json);
         }
         Ok(out)
     }
@@ -358,83 +337,67 @@ impl LocalNotes {
             }
         };
 
-        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-        if let Some(people) = GroupMobile::people(&store).map_err(|_| WorkspaceError::Save)?
-            && !people.is_active_peer(&self.peer.endpoint_id())
-        {
-            return Err(WorkspaceError::ApprovalRequired);
-        }
+        self.update_path_settings(requested_path, |_, _, _| Ok(parsed_map))
+    }
 
-        let key = requested_path.comparison_key();
-        let catalog_doc = store
-            .load(SETTINGS_ROOM)
-            .map_err(|_| WorkspaceError::Save)?;
-        let catalog =
-            SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Save)?;
-        let matching: Vec<_> = catalog
-            .entries()
-            .filter(|entry| entry.path.comparison_key() == key)
-            .collect();
+    /// Update one path in the current member's pin list using the live root settings.
+    /// The caller's initial pins are used only when this member has no stored list yet.
+    pub fn set_note_pinned(
+        &self,
+        path: String,
+        pinned: bool,
+        initial_paths: Vec<String>,
+    ) -> Result<(), WorkspaceError> {
+        let path = WorkspacePath::parse_normalized(&path).map_err(|_| WorkspaceError::Save)?;
+        let root_path = SettingsPath::from_scope_path("/").map_err(|_| WorkspaceError::Save)?;
+        self.update_path_settings(root_path, |store, entries, people| {
+            let person_key = match people {
+                Some(people) => people
+                    .active_peer(&self.peer.endpoint_id())
+                    .and_then(|peer| peer.person)
+                    .ok_or(WorkspaceError::ApprovalRequired)?
+                    .to_string()
+                    .to_ascii_uppercase(),
+                None => "local".to_owned(),
+            };
+            let mut root = Self::read_settings_claims(store, entries, true)?;
+            let pins = root
+                .entry("pinned_by_person")
+                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+                .as_object_mut()
+                .ok_or(WorkspaceError::Save)?;
 
-        let Some(map) = parsed_map else {
-            if matching.is_empty() {
-                return Ok(());
-            }
-            for entry in &matching {
-                catalog
-                    .tombstone(&catalog_doc.document, entry.document)
-                    .map_err(|_| WorkspaceError::Save)?;
-            }
-            store
-                .save(SETTINGS_ROOM, &catalog_doc)
-                .map_err(|_| WorkspaceError::Save)?;
-            if let Some(folder) = &self.folder {
-                let mut projection = FolderProjection::new(&mut store, folder);
-                for entry in &matching {
-                    let room = format!("settings/{}", entry.document);
-                    let _ = projection.remove_projected_settings_room(&room, &entry.path);
+            let existing_key = pins
+                .keys()
+                .find(|key| key.eq_ignore_ascii_case(&person_key))
+                .cloned();
+            let mut paths = match existing_key.and_then(|key| pins.remove(&key)) {
+                Some(serde_json::Value::Array(paths)) => paths,
+                Some(_) => return Err(WorkspaceError::Save),
+                None => initial_paths
+                    .into_iter()
+                    .filter_map(|path| WorkspacePath::parse_normalized(&path).ok())
+                    .map(|path| serde_json::Value::String(path.as_str().to_owned()))
+                    .collect(),
+            };
+            let target = path.comparison_key();
+            let is_target = |value: &serde_json::Value| {
+                value
+                    .as_str()
+                    .and_then(|path| WorkspacePath::parse_normalized(path).ok())
+                    .is_some_and(|path| path.comparison_key() == target)
+            };
+            if pinned {
+                if !paths.iter().any(is_target) {
+                    paths.push(serde_json::Value::String(path.as_str().to_owned()));
                 }
+            } else {
+                paths.retain(|value| !is_target(value));
             }
-            return Ok(());
-        };
-
-        let (id, effective_path, is_new) = match matching.iter().min_by_key(|e| e.document) {
-            Some(existing) => (existing.document, existing.path.clone(), false),
-            None => (Uuid::new_v4(), requested_path, true),
-        };
-        let room = format!("settings/{id}");
-        let mut catalog_changed = is_new;
-        if is_new {
-            catalog
-                .insert(&catalog_doc.document, id, &effective_path)
-                .map_err(|_| WorkspaceError::Save)?;
-        } else {
-            for duplicate in &matching {
-                if duplicate.document != id {
-                    catalog
-                        .tombstone(&catalog_doc.document, duplicate.document)
-                        .map_err(|_| WorkspaceError::Save)?;
-                    catalog_changed = true;
-                }
-            }
-        }
-        let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Save)?;
-        apply_settings_json(&checkpoint.document, &map).map_err(|_| WorkspaceError::Save)?;
-        if catalog_changed {
-            store
-                .save_all(&[(SETTINGS_ROOM, &catalog_doc), (room.as_str(), &checkpoint)])
-                .map_err(|_| WorkspaceError::Save)?;
-        } else {
-            store
-                .save(room.as_str(), &checkpoint)
-                .map_err(|_| WorkspaceError::Save)?;
-        }
-        if let Some(folder) = &self.folder {
-            let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))
-                .map_err(|_| WorkspaceError::Save)?;
-            let mut projection = FolderProjection::new(&mut store, folder);
-            let _ = projection.project_settings_room(&room, &effective_path, &formatted);
-        }
+            pins.insert(person_key, serde_json::Value::Array(paths));
+            Ok(Some(root))
+        })?;
+        self.peer.nudge_sync();
         Ok(())
     }
 
@@ -794,6 +757,129 @@ impl LocalNotes {
 }
 
 impl LocalNotes {
+    fn update_path_settings(
+        &self,
+        requested_path: SettingsPath,
+        update: impl FnOnce(
+            &CheckpointStore,
+            &[SettingsEntry],
+            Option<&People>,
+        ) -> Result<
+            Option<serde_json::Map<String, serde_json::Value>>,
+            WorkspaceError,
+        >,
+    ) -> Result<(), WorkspaceError> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let people = GroupMobile::people(&store).map_err(|_| WorkspaceError::Save)?;
+        if let Some(people) = &people
+            && !people.is_active_peer(&self.peer.endpoint_id())
+        {
+            return Err(WorkspaceError::ApprovalRequired);
+        }
+
+        let key = requested_path.comparison_key();
+        let catalog_doc = store
+            .load(SETTINGS_ROOM)
+            .map_err(|_| WorkspaceError::Save)?;
+        let catalog =
+            SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Save)?;
+        let matching: Vec<_> = catalog
+            .entries()
+            .filter(|entry| entry.path.comparison_key() == key)
+            .collect();
+
+        let Some(map) = update(&store, &matching, people.as_ref())? else {
+            if matching.is_empty() {
+                return Ok(());
+            }
+            for entry in &matching {
+                catalog
+                    .tombstone(&catalog_doc.document, entry.document)
+                    .map_err(|_| WorkspaceError::Save)?;
+            }
+            store
+                .save(SETTINGS_ROOM, &catalog_doc)
+                .map_err(|_| WorkspaceError::Save)?;
+            if let Some(folder) = &self.folder {
+                let mut projection = FolderProjection::new(&mut store, folder);
+                for entry in &matching {
+                    let room = format!("settings/{}", entry.document);
+                    let _ = projection.remove_projected_settings_room(&room, &entry.path);
+                }
+            }
+            return Ok(());
+        };
+
+        let (id, effective_path, is_new) = match matching.iter().min_by_key(|e| e.document) {
+            Some(existing) => (existing.document, existing.path.clone(), false),
+            None => (Uuid::new_v4(), requested_path, true),
+        };
+        let room = format!("settings/{id}");
+        let mut catalog_changed = is_new;
+        if is_new {
+            catalog
+                .insert(&catalog_doc.document, id, &effective_path)
+                .map_err(|_| WorkspaceError::Save)?;
+        } else {
+            for duplicate in &matching {
+                if duplicate.document != id {
+                    catalog
+                        .tombstone(&catalog_doc.document, duplicate.document)
+                        .map_err(|_| WorkspaceError::Save)?;
+                    catalog_changed = true;
+                }
+            }
+        }
+        let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Save)?;
+        apply_settings_json(&checkpoint.document, &map).map_err(|_| WorkspaceError::Save)?;
+        if catalog_changed {
+            store
+                .save_all(&[(SETTINGS_ROOM, &catalog_doc), (room.as_str(), &checkpoint)])
+                .map_err(|_| WorkspaceError::Save)?;
+        } else {
+            store
+                .save(room.as_str(), &checkpoint)
+                .map_err(|_| WorkspaceError::Save)?;
+        }
+        if let Some(folder) = &self.folder {
+            let formatted = serde_json::to_string_pretty(&serde_json::Value::Object(map))
+                .map_err(|_| WorkspaceError::Save)?;
+            let mut projection = FolderProjection::new(&mut store, folder);
+            let _ = projection.project_settings_room(&room, &effective_path, &formatted);
+        }
+        Ok(())
+    }
+
+    fn read_settings_claims(
+        store: &CheckpointStore,
+        entries: &[SettingsEntry],
+        require_all: bool,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, WorkspaceError> {
+        let mut entries = entries.iter().collect::<Vec<_>>();
+        entries.sort_by_key(|entry| entry.document);
+        let mut primary: Option<crate::checkpoint::RoomCheckpoint> = None;
+        for entry in entries {
+            let room = format!("settings/{}", entry.document);
+            if !store.contains(&room).map_err(|_| WorkspaceError::Read)? {
+                if require_all {
+                    return Err(WorkspaceError::Read);
+                }
+                continue;
+            }
+            let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Read)?;
+            if let Some(primary) = &primary {
+                merge_settings_json(&primary.document, &checkpoint.document)
+                    .map_err(|_| WorkspaceError::Read)?;
+            } else {
+                primary = Some(checkpoint);
+            }
+        }
+        primary.map_or_else(
+            || Ok(serde_json::Map::new()),
+            |checkpoint| read_settings_json(&checkpoint.document).map_err(|_| WorkspaceError::Read),
+        )
+    }
+
     fn read_note_download(&self) -> Result<Option<PeerNoteDownload>> {
         let store = self
             .store

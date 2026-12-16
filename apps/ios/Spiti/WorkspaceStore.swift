@@ -1996,21 +1996,7 @@ final class WorkspaceStore: ObservableObject {
 
     func setPinned(_ pinned: Bool, path rawPath: String) throws {
         guard let canonical = notePath(rawPath) ?? (exists(rawPath) ? rawPath : nil) else { return }
-        var current = pinnedPaths
-        let lower = canonical.lowercased()
-        current.removeAll { $0.lowercased() == lower }
-        if pinned {
-            current.append(canonical)
-        }
-        let update = LayeredSettingsResolver.updatedRootNodeForPinnedPaths(
-            current,
-            personKey: currentPinPersonKey,
-            shared: sharedPathSettings
-        )
-        try notes.setPathSettings(
-            path: update.directoryPath,
-            settingsJson: update.node.jsonString()
-        )
+        try notes.setNotePinned(path: canonical, pinned: pinned, initialPaths: pinnedPaths)
         try reload()
     }
 
