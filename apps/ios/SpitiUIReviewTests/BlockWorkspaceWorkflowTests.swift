@@ -66,8 +66,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let received = app.descendants(matching: .any)["sidebar-note-android-live-note.md"].firstMatch
         XCTAssertTrue(received.waitForExistence(timeout: 150), "The Android note did not appear on iPhone")
         received.tap()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Android live exchange marker"))
-            .firstMatch.waitForExistence(timeout: 15), "The Android note body did not appear on iPhone")
+        let text = "Android live exchange marker"
+        let visibleBody = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        let textView = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
+        if !visibleBody.waitForExistence(timeout: 3) {
+            XCTAssertTrue(textView.waitForExistence(timeout: 12), app.debugDescription)
+        }
         try Data().write(to: exchange.appendingPathComponent("iphone-received"))
     }
     #endif
