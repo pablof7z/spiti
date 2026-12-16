@@ -88,4 +88,6 @@ The `d9d8c8e` run on M1 is recorded under `/private/tmp/spiti-parity-d9d8c8e`, i
 
 No distribution signer was configured in the Android Gradle project, release history, or M1. The dedicated direct-distribution signer is backed up as an encrypted PKCS#12. The public association lists its certificate in the backend deployment tree, and Google's Digital Asset Links service fetched that exact statement from `notes.f7z.io`.
 
-On M1, the signed `10b4a1b` APK installed on the Android 15/API 35 Pixel 8 emulator. Android reported the domain `verified`. Package-independent HTTPS intents for `/invite` and `/pair` both opened the app and reached the expected screens for deliberately invalid synthetic tokens. A neighboring URL resolved to the browser. Direct custom-scheme intents also reached both screens. Physical Daylight and browser-button checks require separate observations.
+On M1, the signed `10b4a1b` APK installed on the Android 15/API 35 Pixel 8 emulator. Android reported the domain `verified`. Package-independent HTTPS intents for `/invite` and `/pair` both opened the app and reached the expected screens for deliberately invalid synthetic tokens. A neighboring URL resolved to the browser. Direct custom-scheme intents also reached both screens.
+
+The final signed `59199d5` APK passed the same Android checks. The browser’s **Open Spiti+** button also reached the expected Spiti screen on both public pages. M1 evidence is in `/private/tmp/spiti-parity-59199d5-release`. The physical Daylight install and launch remain open.
