@@ -2844,20 +2844,28 @@ class WorkspaceStore(
         }
     }
 
-    fun updateSharedPathSettings(scopePath: String, node: SettingsNode?) {
+    fun updateSharedPathSettings(
+        scopePath: String,
+        node: SettingsNode?,
+        expectedGroupId: String? = _uiState.value.activeGroupId,
+    ) {
+        val groupId = expectedGroupId ?: return
         scope.launch {
             try {
                 storeMutex.withLock {
+                    val state = _uiState.value
+                    if (state.activeGroupId != groupId || !state.canMutateGroupSettings) return@withLock
                     val notes = activeNotes ?: return@withLock
-                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    val json = node?.takeUnless { it.isEmpty }?.toJsonString()
                     withContext(Dispatchers.IO) {
-                        val json = node?.takeUnless { it.isEmpty }?.toJsonString()
                         notes.setPathSettings(scopePath, json)
                         notes.nudgeSync()
                     }
-                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                    reloadActiveStateLocked(notes, groupId, state.activeGroupName)
                 }
-            } catch (_: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 setError("Couldn't update shared folder settings.")
             }
         }

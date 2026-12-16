@@ -259,7 +259,7 @@ fun WorkspaceShellScreen(
                 val current = store.uiState.value
                 if (groupId == current.activeGroupId && current.canMutateGroupSettings) {
                     PathQuickActions.updatedShared(actions, target, current.sharedPathSettings).forEach { (path, node) ->
-                        store.updateSharedPathSettings(path, node)
+                        store.updateSharedPathSettings(path, node, expectedGroupId = groupId)
                     }
                 }
             },
