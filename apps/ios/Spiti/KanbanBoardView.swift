@@ -143,6 +143,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
 
     @State private var expandedByBucketID: [String: Bool] = [:]
     @State private var lastDefaultStartsFolded: [String: Bool] = [:]
+    @State private var expandedCardChildrenIDs: Set<String> = []
     @State private var composingColumnID: String? = nil
     @State private var activeIssueAlert: (title: String, message: String)? = nil
 
@@ -188,7 +189,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                 Spacer(minLength: 4)
-                                Text("\(bucket.entries.count)")
+                                Text("\(bucket.cards.count)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
@@ -197,7 +198,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(bucket.title), \(bucket.entries.count) cards, \(isExpanded ? "expanded" : "collapsed")")
+                        .accessibilityLabel("\(bucket.title), \(bucket.cards.count) cards, \(isExpanded ? "expanded" : "collapsed")")
                         .accessibilityHint(isExpanded ? "Collapse column" : "Expand column")
                         .accessibilityIdentifier("kanban-compact-toggle-\(bucket.id)")
 
@@ -251,21 +252,57 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                                 }
                             )
                         }
-                        if bucket.entries.isEmpty && composingColumnID != bucket.id {
+                        if bucket.cards.isEmpty && composingColumnID != bucket.id {
                             Text("No cards")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(bucket.entries) { entry in
+                            ForEach(bucket.cards) { card in
                                 KanbanCardView(
-                                    entry: entry,
+                                    entry: card.entry,
                                     currentColumnID: bucket.id,
                                     moveTargets: explicitColumns,
-                                    isLocked: isNoteLocked(entry.path),
-                                    assigneeLabel: assigneeLabel(entry),
-                                    onOpen: { onOpenPage(entry.path) },
-                                    onMove: { target in onMoveCard(entry.path, target) }
+                                    isLocked: isNoteLocked(card.entry.path),
+                                    assigneeLabel: assigneeLabel(card.entry),
+                                    onOpen: { onOpenPage(card.entry.path) },
+                                    onMove: { target in onMoveCard(card.entry.path, target) }
                                 )
+
+                                let isShowingAll = expandedCardChildrenIDs.contains(card.id)
+                                let visibleChildren = isShowingAll
+                                    ? card.children[...]
+                                    : card.children.prefix(KanbanCardView.maxCollapsedChildCount)
+                                let hiddenCount = max(0, card.children.count - KanbanCardView.maxCollapsedChildCount)
+
+                                ForEach(visibleChildren) { child in
+                                    KanbanChildRowView(
+                                        child: child,
+                                        parentPath: card.entry.path,
+                                        isCompactIndented: true,
+                                        onOpen: { onOpenPage(child.entry.path) }
+                                    )
+                                }
+
+                                if hiddenCount > 0 {
+                                    Button {
+                                        withAnimation(.snappy(duration: 0.18)) {
+                                            if isShowingAll {
+                                                expandedCardChildrenIDs.remove(card.id)
+                                            } else {
+                                                expandedCardChildrenIDs.insert(card.id)
+                                            }
+                                        }
+                                    } label: {
+                                        Text(isShowingAll ? "Show less" : "Show \(hiddenCount) more")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.leading, 12)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("kanban-card-children-toggle-\(card.entry.path)")
+                                }
                             }
                         }
                     }
@@ -332,6 +369,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
 
     @State private var foldedByBucketID: [String: Bool] = [:]
     @State private var lastDefaultStartsFolded: [String: Bool] = [:]
+    @State private var expandedCardChildrenIDs: Set<String> = []
     @State private var targetedDropColumnID: String?
     @State private var composingColumnID: String? = nil
     @State private var activeIssueAlert: (title: String, message: String)? = nil
@@ -420,7 +458,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                     .frame(width: 10, height: 10)
                     .accessibilityHidden(true)
 
-                Text("\(bucket.entries.count)")
+                Text("\(bucket.cards.count)")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(bucket.color.swiftUIColor)
                     .monospacedDigit()
@@ -456,7 +494,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(bucket.title), \(bucket.entries.count) cards, folded")
+        .accessibilityLabel("\(bucket.title), \(bucket.cards.count) cards, folded")
         .accessibilityHint("Expand column")
         .accessibilityIdentifier("kanban-folded-strip-\(bucket.id)")
         .modifier(KanbanDropModifier(
@@ -490,7 +528,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                Text("\(bucket.entries.count)")
+                Text("\(bucket.cards.count)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(bucket.color.swiftUIColor)
                     .monospacedDigit()
@@ -556,21 +594,23 @@ struct KanbanWideBoardView<FilterBar: View>: View {
 
             List {
                 if let column = bucket.column, composingColumnID == bucket.id, let onCreateCard {
-                    KanbanInlineCardComposer(
-                        columnTitle: bucket.title,
-                        accentColor: bucket.color.swiftUIColor,
-                        supportsSplitOpen: supportsSplitOpen,
-                        onSubmit: { title, description, openInSplit in
-                            composingColumnID = nil
-                            onCreateCard(column, title, description, openInSplit)
-                        },
-                        onCancel: {
-                            composingColumnID = nil
-                        }
-                    )
+                    Section {
+                        KanbanInlineCardComposer(
+                            columnTitle: bucket.title,
+                            accentColor: bucket.color.swiftUIColor,
+                            supportsSplitOpen: supportsSplitOpen,
+                            onSubmit: { title, description, openInSplit in
+                                composingColumnID = nil
+                                onCreateCard(column, title, description, openInSplit)
+                            },
+                            onCancel: {
+                                composingColumnID = nil
+                            }
+                        )
+                    }
                     .listRowBackground(Color(.secondarySystemGroupedBackground))
                 }
-                if bucket.entries.isEmpty && composingColumnID != bucket.id {
+                if bucket.cards.isEmpty && composingColumnID != bucket.id {
                     Text(bucket.isCatchAll ? "No untriaged cards" : "Drop a card here")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -579,21 +619,61 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 } else {
-                    ForEach(bucket.entries) { entry in
-                        KanbanCardView(
-                            entry: entry,
-                            currentColumnID: bucket.id,
-                            moveTargets: explicitColumns,
-                            isLocked: isNoteLocked(entry.path),
-                            assigneeLabel: assigneeLabel(entry),
-                            onOpen: { onOpenPage(entry.path) },
-                            onMove: { target in onMoveCard(entry.path, target) }
-                        )
+                    ForEach(bucket.cards) { card in
+                        Section {
+                            KanbanCardView(
+                                entry: card.entry,
+                                currentColumnID: bucket.id,
+                                moveTargets: explicitColumns,
+                                isLocked: isNoteLocked(card.entry.path),
+                                assigneeLabel: assigneeLabel(card.entry),
+                                onOpen: { onOpenPage(card.entry.path) },
+                                onMove: { target in onMoveCard(card.entry.path, target) }
+                            )
+
+                            let isShowingAll = expandedCardChildrenIDs.contains(card.id)
+                            let visibleChildren = isShowingAll
+                                ? card.children[...]
+                                : card.children.prefix(KanbanCardView.maxCollapsedChildCount)
+                            let hiddenCount = max(0, card.children.count - KanbanCardView.maxCollapsedChildCount)
+
+                            ForEach(visibleChildren) { child in
+                                KanbanChildRowView(
+                                    child: child,
+                                    parentPath: card.entry.path,
+                                    isCompactIndented: false,
+                                    onOpen: { onOpenPage(child.entry.path) }
+                                )
+                            }
+
+                            if hiddenCount > 0 {
+                                Button {
+                                    withAnimation(.snappy(duration: 0.18)) {
+                                        if isShowingAll {
+                                            expandedCardChildrenIDs.remove(card.id)
+                                        } else {
+                                            expandedCardChildrenIDs.insert(card.id)
+                                        }
+                                    }
+                                } label: {
+                                    Text(isShowingAll ? "Show less" : "Show \(hiddenCount) more")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("kanban-card-children-toggle-\(card.entry.path)")
+                            }
+                        }
                         .listRowBackground(Color(.secondarySystemGroupedBackground))
                     }
                 }
             }
-            .listStyle(.plain)
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(8)
+            .contentMargins(.horizontal, 8, for: .scrollContent)
+            .contentMargins(.vertical, 8, for: .scrollContent)
             .scrollContentBackground(.hidden)
         }
         .frame(width: 300)

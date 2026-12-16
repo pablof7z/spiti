@@ -264,6 +264,7 @@ struct SavedViewDetailView: View {
         let kanbanConfig: KanbanBoardConfig?
         let currentMemberID: UUID?
         let currentMemberNames: Set<String>
+        let rosterSignature: WorkspaceMentions.RosterSignature
         let revisionTick: Int
         let searchQuery: String
     }
@@ -373,6 +374,7 @@ struct SavedViewDetailView: View {
             kanbanConfig: view.viewAs == .kanban ? view.effectiveKanbanConfig : nil,
             currentMemberID: store.roster?.currentMember?.id,
             currentMemberNames: store.currentMemberMatchNames,
+            rosterSignature: WorkspaceMentions.RosterSignature(roster: store.roster),
             revisionTick: store.revisionTick,
             searchQuery: inlineSearchQuery
         )
