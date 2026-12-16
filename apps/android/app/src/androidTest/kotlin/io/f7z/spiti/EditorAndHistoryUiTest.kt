@@ -159,6 +159,13 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasTestTag("inline-photo-card"))
         composeRule.onNodeWithTag("inline-photo-card").assertIsDisplayed()
 
+        // Edit one table cell in place and preserve the other document blocks.
+        composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasTestTag("table-cell-0-1"))
+        composeRule.onNodeWithTag("table-cell-0-1").performClick()
+        composeRule.onNodeWithTag("table-cell-editor").performTextReplacement("7")
+        composeRule.onNodeWithTag("toolbar-done").performClick()
+        assertTrue(NoteDocument(latestSaved).body.contains("| Apples | 7 |"))
+
         // Tap ordinary prose once. The note stays mounted and the checklist remains interactive.
         composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasText("Bring snacks", substring = true))
         composeRule.onAllNodesWithTag("markdown-read-content").onFirst().performClick()
@@ -189,7 +196,7 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("note-editor-field").assertDoesNotExist()
         assertTrue(NoteDocument(latestSaved).body.contains("[@Alice](household-member:$aliceId)"))
         assertTrue(NoteDocument(latestSaved).body.contains("- [ ] Bring the map"))
-        assertTrue(NoteDocument(latestSaved).body.endsWith(NoteDocument(initialMarkdown).body.substringAfter("- [ ] Bring the map")))
+        assertTrue(NoteDocument(latestSaved).body.endsWith(NoteDocument(initialMarkdown).body.substringAfter("- [ ] Bring the map").replace("| Apples | 4 |", "| Apples | 7 |")))
     }
 
     @Test

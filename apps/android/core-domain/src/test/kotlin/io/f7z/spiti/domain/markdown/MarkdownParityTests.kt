@@ -54,6 +54,24 @@ class MarkdownParityTests {
         assertEquals(ProseSegment("empty", "# Text being typed"), edited.segments.single())
     }
 
+    @Test
+    fun tableCellUpdatesRetainEscapesAlignmentAndOtherLines() {
+        val raw = "| Name | Meaning |\r\n| :--- | ---: |\r\n| A \\| B | one |"
+        val table = requireNotNull(MarkdownTable.parse(raw))
+        assertEquals("A | B", table.cell(0, 0))
+        assertEquals(MarkdownTableAlignment.END, table.alignment(1))
+
+        val changed = table.replacingCell(0, 1, "two | three")
+        assertEquals(raw.replace("one", "two \\| three"), changed)
+        assertEquals("two | three", requireNotNull(MarkdownTable.parse(changed)).cell(0, 1))
+
+        val expanded = requireNotNull(MarkdownTable.parse(table.insertingColumn(0)))
+        assertEquals(3, expanded.columnCount)
+        assertEquals("one", expanded.cell(0, 2))
+        assertEquals(MarkdownTableAlignment.END, expanded.alignment(2))
+        assertEquals(2, requireNotNull(MarkdownTable.parse(table.insertingRow(0))).rowCount)
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun fixturesRoot(): File {

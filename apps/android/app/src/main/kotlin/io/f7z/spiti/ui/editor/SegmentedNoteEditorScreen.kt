@@ -95,6 +95,8 @@ import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.AutocompleteTrigger
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.EditableProse
+import io.f7z.spiti.domain.markdown.MarkdownTable
+import io.f7z.spiti.domain.markdown.MarkdownTableAlignment
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.ProseSegment
@@ -452,6 +454,7 @@ private fun LiveDocumentContent(
     var fieldValue by remember(notePath) { mutableStateOf(TextFieldValue()) }
     var focusedItemId by remember(notePath) { mutableStateOf<String?>(null) }
     var titleFocused by remember(notePath) { mutableStateOf(false) }
+    var widgetFocused by remember(notePath) { mutableStateOf(false) }
     var titleDraft by remember(notePath) { mutableStateOf("") }
     val activeProse = editingProse?.takeIf { !isLocked && it.range.endExclusive <= doc.body.length }
     val segmentCache = remember(notePath) { arrayOfNulls<SegmentedDocument>(1) }
@@ -484,6 +487,7 @@ private fun LiveDocumentContent(
         focusManager.clearFocus()
         keyboard?.hide()
         focusedItemId = null
+        widgetFocused = false
         editingProse = null
         onEditingModeChange(false)
     }
@@ -812,6 +816,22 @@ private fun LiveDocumentContent(
                                 onSaveLinkedNote = onSaveLinkedNote,
                                 onOpenNote = onOpenNote,
                                 onOpenPendingSubNote = onOpenPendingSubNote,
+                                onReplaceTable = if (!isLocked && segmentRange != null) {
+                                    { tableRange, replacement ->
+                                        val start = segmentRange.start + tableRange.start
+                                        val end = segmentRange.start + tableRange.endExclusive
+                                        editBody(doc.body.replaceRange(start, end, replacement))
+                                    }
+                                } else {
+                                    null
+                                },
+                                onWidgetFocus = { focused ->
+                                    widgetFocused = focused
+                                    if (focused) {
+                                        focusedItemId = null
+                                        onEditingModeChange(true)
+                                    }
+                                },
                             )
                         }
                         is StandaloneImageSegment -> {
@@ -887,7 +907,7 @@ private fun LiveDocumentContent(
                 onInsertPhoto = { photoPicker.openPicker() },
                 onDone = ::finish,
             )
-        } else if (!isLocked && (titleFocused || focusedItemId != null)) {
+        } else if (!isLocked && (titleFocused || widgetFocused || focusedItemId != null)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = ::finish, modifier = Modifier.testTag("toolbar-done")) {
                     Text("Done")
@@ -1086,6 +1106,8 @@ fun MarkdownReadContent(
     onOpenTag: (tag: String) -> Unit,
     collaborators: List<PresenceInput> = emptyList(),
     onEdit: (() -> Unit)? = null,
+    onReplaceTable: ((Utf16Range, String) -> Unit)? = null,
+    onWidgetFocus: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val blocks = remember(markdown) { GfmReadParser.parse(markdown) }
@@ -1114,6 +1136,8 @@ fun MarkdownReadContent(
                     onOpenTag = onOpenTag,
                     onOpenExternalUrl = { url -> runCatching { uriHandler.openUri(url) } },
                     collaborators = collaborators,
+                    onReplaceTable = onReplaceTable,
+                    onWidgetFocus = onWidgetFocus,
                 )
             }
         }
@@ -1134,6 +1158,8 @@ private fun RenderGfmBlock(
     onOpenTag: (tag: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     collaborators: List<PresenceInput>,
+    onReplaceTable: ((Utf16Range, String) -> Unit)? = null,
+    onWidgetFocus: (Boolean) -> Unit = {},
 ) {
     when (block) {
         is GfmBlock.Heading -> {
@@ -1256,73 +1282,19 @@ private fun RenderGfmBlock(
                 )
             }
         }
-        is GfmBlock.Table -> {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("markdown-table"),
-            ) {
-                Column(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                ) {
-                    Row(
-                        modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    ) {
-                        block.headers.forEachIndexed { colIdx, cell ->
-                            val align = block.alignments.getOrElse(colIdx) { GfmTableAlignment.LEFT }
-                            InlineMarkdownText(
-                                text = cell,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = align.toTextAlign(),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                ),
-                                sourcePath = sourcePath,
-                                notesMap = notesMap,
-                                roster = roster,
-                                onOpenNote = onOpenNote,
-                                onOpenTag = onOpenTag,
-                                onOpenExternalUrl = onOpenExternalUrl,
-                                modifier = Modifier
-                                    .widthIn(min = 96.dp, max = 220.dp)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    block.rows.forEachIndexed { rowIdx, row ->
-                        Row {
-                            for (colIdx in block.headers.indices) {
-                                val cell = row.getOrElse(colIdx) { "" }
-                                val align = block.alignments.getOrElse(colIdx) { GfmTableAlignment.LEFT }
-                                InlineMarkdownText(
-                                    text = cell,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        textAlign = align.toTextAlign(),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                    sourcePath = sourcePath,
-                                    notesMap = notesMap,
-                                    roster = roster,
-                                    onOpenNote = onOpenNote,
-                                    onOpenTag = onOpenTag,
-                                    onOpenExternalUrl = onOpenExternalUrl,
-                                    modifier = Modifier
-                                        .widthIn(min = 96.dp, max = 220.dp)
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                )
-                            }
-                        }
-                        if (rowIdx < block.rows.lastIndex) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        }
-                    }
-                }
-            }
-        }
+        is GfmBlock.Table -> LiveTable(
+            table = block.table,
+            sourcePath = sourcePath,
+            notesMap = notesMap,
+            roster = roster,
+            onOpenNote = onOpenNote,
+            onOpenTag = onOpenTag,
+            onOpenExternalUrl = onOpenExternalUrl,
+            onReplace = onReplaceTable?.let { replace ->
+                { source -> replace(block.range, source) }
+            },
+            onFocusChange = onWidgetFocus,
+        )
         GfmBlock.HorizontalRule -> {
             HorizontalDivider(
                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -1338,6 +1310,119 @@ private fun RenderGfmBlock(
                 readAssetBytes = readAssetBytes,
                 onOpenLightbox = onOpenLightbox,
             )
+        }
+    }
+}
+
+private data class TableCell(val row: Int, val column: Int)
+
+@Composable
+private fun LiveTable(
+    table: MarkdownTable,
+    sourcePath: String,
+    notesMap: Map<String, String>,
+    roster: HouseholdRoster?,
+    onOpenNote: (String) -> Unit,
+    onOpenTag: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onReplace: ((String) -> Unit)?,
+    onFocusChange: (Boolean) -> Unit,
+) {
+    var activeCell by remember { mutableStateOf<TableCell?>(null) }
+    val latestFocusChanged by rememberUpdatedState(onFocusChange)
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(activeCell) { latestFocusChanged(activeCell != null) }
+    DisposableEffect(Unit) { onDispose { if (activeCell != null) latestFocusChanged(false) } }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth().testTag("markdown-table"),
+        ) {
+            Column(Modifier.horizontalScroll(rememberScrollState())) {
+                for (row in -1 until table.rowCount) {
+                    Row(
+                        modifier = if (row < 0) {
+                            Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        } else {
+                            Modifier
+                        },
+                    ) {
+                        repeat(table.columnCount) { column ->
+                            val cell = TableCell(row, column)
+                            val text = table.cell(row, column)
+                            val style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (row < 0) FontWeight.Bold else FontWeight.Normal,
+                                textAlign = when (table.alignment(column)) {
+                                    MarkdownTableAlignment.START -> TextAlign.Start
+                                    MarkdownTableAlignment.CENTER -> TextAlign.Center
+                                    MarkdownTableAlignment.END -> TextAlign.End
+                                },
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Box(
+                                modifier = Modifier.width(144.dp)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                if (activeCell == cell && onReplace != null) {
+                                    val focus = remember(cell) { FocusRequester() }
+                                    var hasFocused by remember(cell) { mutableStateOf(false) }
+                                    var draft by remember(cell) { mutableStateOf(text) }
+                                    LaunchedEffect(cell) {
+                                        focus.requestFocus()
+                                        keyboard?.show()
+                                    }
+                                    BasicTextField(
+                                        value = draft,
+                                        onValueChange = {
+                                            draft = it
+                                            onReplace(table.replacingCell(row, column, it))
+                                        },
+                                        singleLine = true,
+                                        textStyle = style,
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                                            .onFocusChanged {
+                                                if (hasFocused && !it.isFocused && activeCell == cell) {
+                                                    activeCell = null
+                                                }
+                                                hasFocused = it.isFocused
+                                            }
+                                            .testTag("table-cell-editor"),
+                                    )
+                                } else {
+                                    val begin = { activeCell = cell }
+                                    InlineMarkdownText(
+                                        text = text.ifBlank { " " },
+                                        style = style,
+                                        sourcePath = sourcePath,
+                                        notesMap = notesMap,
+                                        roster = roster,
+                                        onOpenNote = onOpenNote,
+                                        onOpenTag = onOpenTag,
+                                        onOpenExternalUrl = onOpenExternalUrl,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .testTag("table-cell-$row-$column")
+                                            .then(if (onReplace == null) Modifier else Modifier
+                                                .editOnUnclaimedTap(begin)
+                                                .semantics { onClick(label = "Edit cell") { begin(); true } }),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (row < table.rowCount - 1) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        }
+        val cell = activeCell
+        if (cell != null && onReplace != null) {
+            Row {
+                TextButton(onClick = { onReplace(table.insertingRow(cell.row)) }) { Text("Add row") }
+                TextButton(onClick = { onReplace(table.insertingColumn(cell.column)) }) { Text("Add column") }
+            }
         }
     }
 }
@@ -1463,29 +1548,13 @@ private fun Modifier.editOnUnclaimedTap(onEdit: () -> Unit): Modifier = pointerI
 
 // --- GFM Block & Inline Parsing ---
 
-private enum class GfmTableAlignment {
-    LEFT,
-    CENTER,
-    RIGHT;
-
-    fun toTextAlign(): TextAlign = when (this) {
-        LEFT -> TextAlign.Start
-        CENTER -> TextAlign.Center
-        RIGHT -> TextAlign.End
-    }
-}
-
 private sealed interface GfmBlock {
     data class Heading(val level: Int, val text: String) : GfmBlock
     data class Paragraph(val text: String) : GfmBlock
     data class Blockquote(val children: List<GfmBlock>) : GfmBlock
     data class CodeBlock(val language: String?, val code: String) : GfmBlock
     data class ListItem(val marker: String, val indentLevel: Int, val text: String) : GfmBlock
-    data class Table(
-        val alignments: List<GfmTableAlignment>,
-        val headers: List<String>,
-        val rows: List<List<String>>,
-    ) : GfmBlock
+    data class Table(val table: MarkdownTable, val range: Utf16Range) : GfmBlock
     data object HorizontalRule : GfmBlock
     data class InlineImage(val alt: String, val target: String) : GfmBlock
 }
@@ -1496,12 +1565,18 @@ private object GfmReadParser {
     private val HR_REGEX = Regex("""^[ \t]{0,3}(?:[-*_][ \t]*){3,}$""")
     private val UNORDERED_LIST_REGEX = Regex("""^([ \t]*)([-+*])[ \t]+(.*)$""")
     private val ORDERED_LIST_REGEX = Regex("""^([ \t]*)(\d+)[.)][ \t]+(.*)$""")
-    private val TABLE_DELIMITER_REGEX = Regex("""^\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)*\s*\|?$""")
     private val IMAGE_LINE_REGEX = Regex("""^!\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)$""")
 
     fun parse(markdown: String): List<GfmBlock> {
         if (markdown.isBlank()) return emptyList()
-        val lines = markdown.replace("\r\n", "\n").split('\n')
+        val rawLines = markdown.split('\n')
+        val lines = rawLines.map { it.removeSuffix("\r") }
+        var offset = 0
+        val offsets = rawLines.map { line ->
+            val start = offset
+            offset += line.length + 1
+            start
+        }
         val out = mutableListOf<GfmBlock>()
         val paragraphBuf = mutableListOf<String>()
 
@@ -1549,19 +1624,13 @@ private object GfmReadParser {
                 continue
             }
 
-            if (i + 1 < lines.size && line.contains('|') && TABLE_DELIMITER_REGEX.matches(lines[i + 1].trim())) {
+            if (i + 1 < lines.size && MarkdownTable.startsAt(line, lines[i + 1])) {
                 flushParagraph()
-                val headers = splitTableRow(line)
-                val alignments = parseAlignments(lines[i + 1])
-                val rows = mutableListOf<List<String>>()
+                val tableStart = i
                 i += 2
-                while (i < lines.size) {
-                    val rowLine = lines[i]
-                    if (rowLine.isBlank() || !rowLine.contains('|')) break
-                    rows.add(splitTableRow(rowLine))
-                    i++
-                }
-                out.add(GfmBlock.Table(alignments = alignments, headers = headers, rows = rows))
+                while (i < lines.size && lines[i].isNotBlank() && '|' in lines[i]) i++
+                val range = Utf16Range(offsets[tableStart], offsets[i - 1] + lines[i - 1].length)
+                MarkdownTable.parse(range.substring(markdown))?.let { out.add(GfmBlock.Table(it, range)) }
                 continue
             }
 
@@ -1656,24 +1725,7 @@ private object GfmReadParser {
         return cols
     }
 
-    private fun splitTableRow(raw: String): List<String> {
-        var trimmed = raw.trim()
-        if (trimmed.startsWith("|")) trimmed = trimmed.drop(1)
-        if (trimmed.endsWith("|")) trimmed = trimmed.dropLast(1)
-        return trimmed.split('|').map { it.trim() }
-    }
 
-    private fun parseAlignments(delimiterLine: String): List<GfmTableAlignment> {
-        return splitTableRow(delimiterLine).map { cell ->
-            val left = cell.startsWith(":")
-            val right = cell.endsWith(":")
-            when {
-                left && right -> GfmTableAlignment.CENTER
-                right -> GfmTableAlignment.RIGHT
-                else -> GfmTableAlignment.LEFT
-            }
-        }
-    }
 }
 
 private val INLINE_MARKDOWN_TOKEN_REGEX = Regex(
