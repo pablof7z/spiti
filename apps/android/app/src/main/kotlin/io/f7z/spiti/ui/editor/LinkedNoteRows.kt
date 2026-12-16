@@ -154,6 +154,7 @@ internal fun LinkedNoteRows(
     val archiveLink = LocalLinkRowArchive.current
     var editor by remember { mutableStateOf<InlineLinkEdit?>(null) }
     var targetFocused by remember { mutableStateOf(false) }
+    var pendingFieldFocus by remember { mutableStateOf<Int?>(null) }
     var removing by remember { mutableStateOf<Pair<Int, LinkedRow>?>(null) }
     val dragOwner = remember { Any() }
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
@@ -214,6 +215,7 @@ internal fun LinkedNoteRows(
         val path = row?.item?.target?.let(resolveNote)
         val linked = path?.let(notesMap::get)?.let(::NoteDocument)
         val title = row?.displayTitle(linked).orEmpty()
+        if (editor?.index != index) pendingFieldFocus = index
         editor = InlineLinkEdit(
             index,
             TextFieldValue(title, TextRange(offset?.coerceIn(0, title.length) ?: title.length)),
@@ -331,8 +333,10 @@ internal fun LinkedNoteRows(
     }
 
     LaunchedEffect(focusDirection, canEdit) {
-        if (!canEdit) editor = null
-        else if (focusDirection != null) {
+        if (!canEdit) {
+            editor = null
+            pendingFieldFocus = null
+        } else if (focusDirection != null) {
             onFocusConsumed()
             val index = if (focusDirection > 0) visibleIndices.firstOrNull() else visibleIndices.lastOrNull()
             begin(index ?: ADD_LINK)
@@ -347,11 +351,11 @@ internal fun LinkedNoteRows(
     Column(
         Modifier.fillMaxWidth().testTag("markdown-link-list")
             .onFocusChanged {
-                if (hadFocus && !it.hasFocus) {
+                if (hadFocus && !it.hasFocus && pendingFieldFocus == null) {
                     val blurred = editor
                     scope.launch {
                         withFrameNanos { }
-                        if (!hadFocus && editor == blurred) latestBlur()
+                        if (!hadFocus && editor == blurred && pendingFieldFocus == null) latestBlur()
                     }
                 }
                 hadFocus = it.hasFocus
@@ -453,7 +457,11 @@ internal fun LinkedNoteRows(
                 val titleFocus = remember { FocusRequester() }
                 val targetFocus = remember { FocusRequester() }
                 val keyboard = LocalSoftwareKeyboardController.current
-                LaunchedEffect(Unit) { titleFocus.requestFocus(); keyboard?.show() }
+                LaunchedEffect(Unit) {
+                    titleFocus.requestFocus()
+                    if (pendingFieldFocus == index) pendingFieldFocus = null
+                    keyboard?.show()
+                }
                 ListItem(
                     headlineContent = {
                         LinkInput(
@@ -510,7 +518,11 @@ internal fun LinkedNoteRows(
         } else if (canEdit && add != null) {
             val addFocus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
-            LaunchedEffect(Unit) { addFocus.requestFocus(); keyboard?.show() }
+            LaunchedEffect(Unit) {
+                addFocus.requestFocus()
+                if (pendingFieldFocus == ADD_LINK) pendingFieldFocus = null
+                keyboard?.show()
+            }
             ListItem(
                 headlineContent = {
                     LinkInput(
