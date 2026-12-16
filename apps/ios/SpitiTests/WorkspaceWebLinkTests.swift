@@ -118,16 +118,22 @@ final class WorkspaceWebLinkTests: XCTestCase {
             .openWeb(httpsURL, .backgroundTab)
         )
 
-        // Shift+Click opens vertical split pane
+        // Shift+Click opens vertical split pane (right)
         XCTAssertEqual(
             WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.shift]),
-            .openWeb(httpsURL, .splitVertical)
+            .openWeb(httpsURL, .split(.right))
+        )
+
+        // Cmd+Shift+Click opens new foreground tab
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.command, .shift]),
+            .openWeb(httpsURL, .newTab)
         )
 
         // Option+Click opens in external default browser
         XCTAssertEqual(
             WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.alternate]),
-            .openWeb(httpsURL, .externalBrowser)
+            .openWeb(httpsURL, .externalApp)
         )
 
         // Non-web schemes and file: security boundary
@@ -272,10 +278,10 @@ final class WorkspaceWebLinkTests: XCTestCase {
         let webViews = descendants(of: host.view, matching: WKWebView.self)
         XCTAssertEqual(webViews.count, 1, "WorkspaceWebPaneView must host a live native WKWebView")
 
-        // 2. Positive runtime proof: native UIToolbar with UIBarButtonItems and editable location UITextField
+        // 2. Positive runtime proof: native UIToolbar with navigation, location field, and close button
         let toolbars = descendants(of: host.view, matching: UIToolbar.self)
         XCTAssertEqual(toolbars.count, 1, "WorkspaceWebPaneView must host a live native UIToolbar")
-        XCTAssertGreaterThanOrEqual(toolbars.first?.items?.count ?? 0, 8)
+        XCTAssertEqual(toolbars.first?.items?.count, 5, "Multi-pane web header should only contain back, forward, location, spacer, and close")
         let locationFields = descendants(of: host.view, matching: WebLocationTextField.self)
         XCTAssertEqual(locationFields.count, 1, "Multi-pane web toolbar must host a live editable WebLocationTextField")
         XCTAssertEqual(locationFields.first?.text, session.effectiveURL.absoluteString)
@@ -331,7 +337,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
     }
 
     func testRuntimeHierarchyMarkdownReadViewContextMenuIncludesWebActions() {
-        var invoked: [(String, WorkspaceLinkOpenMode)] = []
+        var invoked: [(String, OpenDisposition)] = []
         let view = MarkdownReadView(
             markdown: "Visit [Example](https://example.com) today.",
             accentColor: .blue,

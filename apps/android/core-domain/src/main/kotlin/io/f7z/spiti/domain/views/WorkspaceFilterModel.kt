@@ -258,6 +258,7 @@ internal data class WorkspacePageFilterMetadata(
             document.calendarDateString?.let { frontmatterProperties["date"] = it }
             document.dateRangeString?.let { frontmatterProperties["date-range"] = it }
             if (document.isPinned) frontmatterProperties["pinned"] = "true"
+        if (document.isArchived) frontmatterProperties["archived"] = "true"
             document.icon?.let { frontmatterProperties["icon"] = it }
 
             return WorkspacePageFilterMetadata(

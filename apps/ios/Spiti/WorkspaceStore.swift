@@ -427,8 +427,7 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
-    @discardableResult
-    func executeQuickAction(_ resolved: ResolvedPathQuickAction) throws -> String {
+    func prepareQuickActionDraft(_ resolved: ResolvedPathQuickAction) -> NewNoteDraft {
         let templateMarkdown: String? = {
             guard let rawTemplate = resolved.action.templatePath else { return nil }
             let candidates = PathQuickActionResolver.candidateTemplatePaths(
@@ -473,15 +472,78 @@ final class WorkspaceStore: ObservableObject {
             templateMarkdown: templateMarkdown,
             context: context
         )
-        let candidate = availablePath(
-            inDirectory: resolved.targetDirectory,
-            slug: rendered.suggestedSlug
+        let trimmedActionName = resolved.action.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = !rendered.title.isEmpty
+            ? rendered.title
+            : (trimmedActionName.isEmpty ? "New Note" : trimmedActionName)
+        return NewNoteDraft(
+            directory: resolved.targetDirectory,
+            explicitPath: nil,
+            fallbackSlug: rendered.suggestedSlug,
+            initialMarkdown: rendered.markdown,
+            displayTitle: displayTitle
         )
-        try beforeSave?(rendered.markdown)
-        try notes.saveNote(path: candidate, markdown: rendered.markdown)
-        let savedText = resolvedSavedText(for: candidate, fallback: rendered.markdown)
+    }
+
+    func prepareNewNoteDraft(atPath rawPath: String) -> NewNoteDraft? {
+        guard let normalized = WorkspacePath.normalize(rawPath) else { return nil }
+        let directory = WorkspacePath.parentDirectory(of: normalized)
+        let title = QuickOpenPathFormatting.initialTitle(forNotePath: normalized)
+        let initialBody = title.isEmpty ? "" : "# \(title)\n"
+        let baseSlug = WorkspacePath.slugify(title.isEmpty ? WorkspacePath.displayName(for: normalized) : title)
+        return NewNoteDraft(
+            directory: directory,
+            explicitPath: normalized,
+            fallbackSlug: baseSlug.isEmpty ? "note" : baseSlug,
+            initialMarkdown: initialBody,
+            displayTitle: title.isEmpty ? "New Note" : title
+        )
+    }
+
+    @discardableResult
+    func commitNewNoteDraft(_ draft: NewNoteDraft, markdown rawMarkdown: String) throws -> String {
+        var working = rawMarkdown
+        if NoteDocument(working).createdAt == nil,
+           let withCreated = try? NoteDocument(working).settingCreatedAt(Date()) {
+            working = withCreated
+        }
+        if let creator = roster?.currentMember,
+           NoteDocument(working).createdBy == nil,
+           let withCreator = try? NoteDocument(working).settingPerson(.createdBy, reference: creator.reference) {
+            working = withCreator
+        }
+
+        let candidate: String = {
+            if let explicit = draft.explicitPath {
+                if !paths.contains(where: { $0.caseInsensitiveCompare(explicit) == .orderedSame }) {
+                    return explicit
+                }
+                let dir = WorkspacePath.parentDirectory(of: explicit)
+                let fallback = draft.fallbackSlug.isEmpty ? "note" : draft.fallbackSlug
+                return availablePath(inDirectory: dir, slug: fallback)
+            }
+            let initialTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(draft.initialMarkdown).body)
+            let currentTitle = NewNoteDraft.extractedTitle(fromBody: NoteDocument(working).body)
+            let useCurrentTitle = !currentTitle.isEmpty && currentTitle != initialTitle
+            let rawSlug = useCurrentTitle
+                ? WorkspacePath.slugify(currentTitle)
+                : draft.fallbackSlug
+            let slug = rawSlug.isEmpty ? (draft.fallbackSlug.isEmpty ? "note" : draft.fallbackSlug) : rawSlug
+            return availablePath(inDirectory: draft.directory, slug: slug)
+        }()
+
+        try beforeSave?(working)
+        try notes.saveNote(path: candidate, markdown: working)
+        folderWatcher?.recordLocalWrite(relativePath: candidate, expectedByteCount: working.utf8.count)
+        let savedText = resolvedSavedText(for: candidate, fallback: working)
         didWrite([candidate: savedText])
         return candidate
+    }
+
+    @discardableResult
+    func executeQuickAction(_ resolved: ResolvedPathQuickAction) throws -> String {
+        let draft = prepareQuickActionDraft(resolved)
+        return try commitNewNoteDraft(draft, markdown: draft.initialMarkdown)
     }
 
     // MARK: - Per-Group Agent Preferences

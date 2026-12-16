@@ -251,6 +251,7 @@ struct SavedViewDetailView: View {
     @State private var isRenamingCalendar = false
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
 
     private struct EvaluationCacheKey: Equatable {
         let viewID: String
@@ -264,6 +265,7 @@ struct SavedViewDetailView: View {
         let kanbanConfig: KanbanBoardConfig?
         let currentMemberID: UUID?
         let currentMemberNames: Set<String>
+        let rosterSignature: WorkspaceMentions.RosterSignature
         let revisionTick: Int
         let searchQuery: String
     }
@@ -373,6 +375,7 @@ struct SavedViewDetailView: View {
             kanbanConfig: view.viewAs == .kanban ? view.effectiveKanbanConfig : nil,
             currentMemberID: store.roster?.currentMember?.id,
             currentMemberNames: store.currentMemberMatchNames,
+            rosterSignature: WorkspaceMentions.RosterSignature(roster: store.roster),
             revisionTick: store.revisionTick,
             searchQuery: inlineSearchQuery
         )
@@ -666,7 +669,7 @@ struct SavedViewDetailView: View {
         }
         .navigationTitle("View")
         .toolbar {
-            if let hostViewSwitcher {
+            if isActiveWorkspacePane, let hostViewSwitcher {
                 ToolbarItem(placement: .topBarTrailing) {
                     HostNoteViewSwitcherMenu(switcher: hostViewSwitcher)
                 }
@@ -720,6 +723,7 @@ struct SavedViewDetailView: View {
         .searchToolbarBehavior(.minimize)
         #endif
         .toolbar {
+            if isActiveWorkspacePane {
             if let onOpenTreeSheet {
                 ToolbarItem(placement: .topBarLeading) {
                     WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
@@ -798,6 +802,7 @@ struct SavedViewDetailView: View {
                     .fontWeight(.semibold)
                     .accessibilityIdentifier("saved-view-save-button")
                 }
+            }
             }
         }
     }

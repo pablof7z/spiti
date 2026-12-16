@@ -12,7 +12,7 @@ struct WebPaneLoadError: Equatable {
 enum WebPaneNavigationDecision: Equatable {
     case allow
     case cancel
-    case openWeb(URL, WorkspaceLinkOpenMode)
+    case openWeb(URL, OpenDisposition)
     case openExternalScheme(URL)
 }
 
@@ -42,14 +42,16 @@ enum WebPaneNavigationPolicy {
                 return .cancel
             }
             if navigationType == .linkActivated {
-                if modifierFlags.contains(.alternate) {
-                    return .openWeb(url, .externalBrowser)
-                }
-                if modifierFlags.contains(.command) || fallbackCommandPressed {
-                    return .openWeb(url, .backgroundTab)
-                }
-                if modifierFlags.contains(.shift) || fallbackShiftPressed {
-                    return .openWeb(url, .splitVertical)
+                var effectiveModifiers = NavigationModifiers(uiKeyModifierFlags: modifierFlags)
+                if fallbackCommandPressed { effectiveModifiers.insert(.command) }
+                if fallbackShiftPressed { effectiveModifiers.insert(.shift) }
+                let disposition = WorkspaceNavigationPolicy.resolve(
+                    target: .webURL(url),
+                    surface: .webPane,
+                    modifiers: effectiveModifiers
+                )
+                if disposition != .currentPane {
+                    return .openWeb(url, disposition)
                 }
             }
             return .allow
@@ -92,7 +94,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     var onMetadataChange: ((URL, String?) -> Void)?
     var onNavigationStateChange: (() -> Void)?
-    var onOpenWebLink: ((URL, WorkspaceLinkOpenMode) -> Void)?
+    var onOpenWebLink: ((URL, OpenDisposition) -> Void)?
     var onOpenExternalURL: ((URL) -> Void)?
     var onFocusPane: (() -> Void)?
 
@@ -385,19 +387,16 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         guard let valid = WorkspacePath.webURL(from: url.absoluteString) else {
             return nil
         }
-        let flags = navigationAction.modifierFlags
-        let mode: WorkspaceLinkOpenMode
-        if flags.contains(.alternate) {
-            mode = .externalBrowser
-        } else if flags.contains(.command) || MacKeyModifiers.isCommandPressed {
-            mode = .backgroundTab
-        } else if flags.contains(.shift) || MacKeyModifiers.isShiftPressed {
-            mode = .splitVertical
-        } else {
-            mode = .newTab
-        }
-        MacKeyModifiers.clear()
-        onOpenWebLink?(valid, mode)
+        var effectiveModifiers = NavigationModifiers(uiKeyModifierFlags: navigationAction.modifierFlags)
+        effectiveModifiers.formUnion(MacKeyModifiers.consumeCurrent())
+        let disposition: OpenDisposition = effectiveModifiers.isEmpty
+            ? .newTab
+            : WorkspaceNavigationPolicy.resolve(
+                target: .webURL(valid),
+                surface: .webPane,
+                modifiers: effectiveModifiers
+            )
+        onOpenWebLink?(valid, disposition)
         return nil
     }
 
@@ -414,16 +413,16 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggestedActions in
             let webActions = [
                 UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                    self?.onOpenWebLink?(valid, .splitVertical)
+                    self?.onOpenWebLink?(valid, .split(.right))
                 },
                 UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                    self?.onOpenWebLink?(valid, .splitHorizontal)
+                    self?.onOpenWebLink?(valid, .split(.down))
                 },
                 UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                     self?.onOpenWebLink?(valid, .newTab)
                 },
                 UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
-                    self?.onOpenWebLink?(valid, .externalBrowser)
+                    self?.onOpenWebLink?(valid, .externalApp)
                 },
             ]
             return UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + suggestedActions)
@@ -824,7 +823,7 @@ final class WebPaneToolbarContainerView: UIView {
     var onFocusPane: (() -> Void)?
     var onCopyLink: (() -> Void)?
     var onOpenExternalBrowser: (() -> Void)?
-    var onOpenWebLink: ((WorkspaceLinkOpenMode) -> Void)?
+    var onOpenWebLink: ((OpenDisposition) -> Void)?
     var onClosePane: (() -> Void)?
 
     struct Config: Equatable {
@@ -960,7 +959,7 @@ final class WebPaneToolbarContainerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let reservedWidth: CGFloat = (lastIsMultiPane == true) ? 276 : 242
+        let reservedWidth: CGFloat = (lastIsMultiPane == true) ? 200 : 160
         let targetWidth = max(110, bounds.width - reservedWidth)
         if abs(locationFieldWidthConstraint.constant - targetWidth) > 1 {
             locationFieldWidthConstraint.constant = targetWidth
@@ -1031,12 +1030,8 @@ final class WebPaneToolbarContainerView: UIView {
             var items: [UIBarButtonItem] = [
                 backItem,
                 forwardItem,
-                reloadItem,
                 locationItem,
                 UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
-                copyItem,
-                openBrowserItem,
-                moreItem,
             ]
             if isMultiPane {
                 items.append(closeItem)
@@ -1056,10 +1051,10 @@ final class WebPaneToolbarContainerView: UIView {
     private func makeActionsMenu() -> UIMenu {
         let layoutActions = [
             UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { [weak self] _ in
-                self?.onOpenWebLink?(.splitVertical)
+                self?.onOpenWebLink?(.split(.right))
             },
             UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { [weak self] _ in
-                self?.onOpenWebLink?(.splitHorizontal)
+                self?.onOpenWebLink?(.split(.down))
             },
             UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { [weak self] _ in
                 self?.onOpenWebLink?(.newTab)
@@ -1106,7 +1101,7 @@ struct WorkspaceWebPaneToolbarRepresentable: UIViewRepresentable {
     let onFocusPane: () -> Void
     let onCopyLink: () -> Void
     let onOpenExternalBrowser: () -> Void
-    let onOpenWebLink: (WorkspaceLinkOpenMode) -> Void
+    let onOpenWebLink: (OpenDisposition) -> Void
     let onClosePane: (() -> Void)?
 
     func makeUIView(context: Context) -> WebPaneToolbarContainerView {
@@ -1157,7 +1152,7 @@ struct WorkspaceWebPaneView: View {
     let onGoBackPaneHistory: () -> Void
     let onGoForwardPaneHistory: () -> Void
     let onOpenExternalBrowser: (URL) -> Void
-    let onOpenWebLink: (URL, WorkspaceLinkOpenMode) -> Void
+    let onOpenWebLink: (URL, OpenDisposition) -> Void
     let onClosePane: (() -> Void)?
     let onFocusPane: () -> Void
     let onMetadataChange: (URL, String?) -> Void
@@ -1273,7 +1268,7 @@ struct WorkspaceWebPaneView: View {
             }
         }
         .toolbar {
-            if !isMultiPane {
+            if isActive {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         onFocusPane()
@@ -1309,12 +1304,12 @@ struct WorkspaceWebPaneView: View {
                     Menu {
                         Section {
                             Button {
-                                onOpenWebLink(session.effectiveURL, .splitVertical)
+                                onOpenWebLink(session.effectiveURL, .split(.right))
                             } label: {
                                 Label("Open in Split Right", systemImage: "rectangle.split.2x1")
                             }
                             Button {
-                                onOpenWebLink(session.effectiveURL, .splitHorizontal)
+                                onOpenWebLink(session.effectiveURL, .split(.down))
                             } label: {
                                 Label("Open in Split Below", systemImage: "rectangle.split.1x2")
                             }

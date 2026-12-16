@@ -295,3 +295,149 @@ fn tombstoned_notes_are_removed_from_disk_when_unmodified() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn folder_workspace_reconcile_files_yields_store_mutex_across_chunks() -> Result<()> {
+    use spiti::workspace_peer::FolderWorkspace;
+    use std::{
+        sync::{Arc, Barrier},
+        time::{Duration, Instant},
+    };
+
+    let fixture = tempdir()?;
+    let folder_path = fixture.path().join("notes");
+    fs::create_dir(&folder_path)?;
+
+    for i in 0..200 {
+        fs::write(
+            folder_path.join(format!("note-{i:04}.md")),
+            format!("# Note {i}\nBody {i}\n"),
+        )?;
+    }
+    for i in 0..128 {
+        fs::write(folder_path.join(format!("asset-{i:04}.bin")), [i as u8; 16])?;
+    }
+
+    let workspace = Arc::new(FolderWorkspace::open(
+        &fixture.path().join("peer.sqlite"),
+        &folder_path,
+    )?);
+    workspace.reconcile_files()?;
+
+    let target = WorkspacePath::parse("note-0000.md")?;
+    let barrier = Arc::new(Barrier::new(2));
+    let bg_workspace = Arc::clone(&workspace);
+    let bg_barrier = Arc::clone(&barrier);
+    let bg = std::thread::spawn(move || {
+        bg_barrier.wait();
+        bg_workspace.reconcile_files().expect("reconcile_files");
+    });
+
+    barrier.wait();
+    std::thread::sleep(Duration::from_millis(2));
+    let probe_start = Instant::now();
+    let read = workspace.read_live_note(&target)?;
+    let probe_wait = probe_start.elapsed();
+
+    bg.join().expect("bg reconcile thread");
+    assert!(
+        read.is_some_and(|(_, text)| text.contains("# Note 0")),
+        "expected live note content"
+    );
+    assert!(
+        probe_wait < Duration::from_millis(500),
+        "concurrent read_live_note() waited {probe_wait:?} during FolderWorkspace::reconcile_files()"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn control_socket_reads_stay_responsive_during_reconcile_files() -> Result<()> {
+    use spiti::{
+        control_socket::{ControlRequest, ControlSocketServer},
+        daemon::GroupManager,
+        workspace_peer::FolderWorkspace,
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::UnixStream,
+        time::timeout,
+    };
+
+    let fixture = tempdir()?;
+    let folder_path = fixture.path().join("notes");
+    fs::create_dir(&folder_path)?;
+
+    for i in 0..200 {
+        fs::write(
+            folder_path.join(format!("note-{i:04}.md")),
+            format!("# Note {i}\nBody {i}\n"),
+        )?;
+    }
+
+    let workspace = Arc::new(FolderWorkspace::open(
+        &fixture.path().join("peer.sqlite"),
+        &folder_path,
+    )?);
+    let peer = Arc::new(workspace.peer()?);
+    peer.create_group("Personal".into(), "Alex".into(), false)?;
+    workspace.reconcile_files()?;
+
+    let manager = Arc::new(GroupManager::from_single(
+        Arc::clone(&workspace),
+        Arc::clone(&peer),
+        folder_path.clone(),
+    )?);
+    let sock_path = fixture.path().join("spiti.sock");
+    let server = ControlSocketServer::bind(&sock_path, Arc::clone(&manager))?;
+    let server_task = tokio::spawn(async move {
+        let _ = server.run().await;
+    });
+
+    // Run a blocking reconcile pass in the background while issuing a socket read.
+    let reconcile_ws = Arc::clone(&workspace);
+    let reconcile_task = tokio::task::spawn_blocking(move || reconcile_ws.reconcile_files());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+
+    let read_start = Instant::now();
+    let mut stream = timeout(Duration::from_secs(2), UnixStream::connect(&sock_path)).await??;
+    let req = serde_json::to_string(&ControlRequest::Read {
+        group: None,
+        path: "note-0000.md".into(),
+        depth: None,
+        session_id: None,
+    })?;
+    stream.write_all(req.as_bytes()).await?;
+    stream.write_all(b"\n").await?;
+    stream.flush().await?;
+
+    let mut line = String::new();
+    let mut reader = BufReader::new(stream);
+    timeout(Duration::from_secs(2), reader.read_line(&mut line)).await??;
+    let read_elapsed = read_start.elapsed();
+
+    reconcile_task.await??;
+    server_task.abort();
+
+    let resp: serde_json::Value = serde_json::from_str(&line)?;
+    assert_eq!(
+        resp["ok"],
+        serde_json::Value::Bool(true),
+        "response: {resp}"
+    );
+    assert!(
+        resp["text"]
+            .as_str()
+            .is_some_and(|c| c.contains("# Note 0")),
+        "unexpected read response: {resp}"
+    );
+    assert!(
+        read_elapsed < Duration::from_secs(1),
+        "socket read waited {read_elapsed:?} during background reconcile_files()"
+    );
+    Ok(())
+}

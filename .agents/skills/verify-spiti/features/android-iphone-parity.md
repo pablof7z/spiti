@@ -4,7 +4,7 @@ The mobile apps share Markdown, settings, assets and household membership. The p
 
 ## Sub-features
 
-- `android-app` exercises navigation, editor and widget input, views, household settings, Quick Actions and the Calendar Provider on a disposable Android emulator.
+- `android-app` exercises navigation, editor and widget input, views, household settings, Quick Actions and the Calendar Provider on a disposable Android emulator. It covers card context moves on compact and wide layouts, native Kanban drag on wide layouts, grouped child rows and independent child navigation, editor focus after a Quick Action, and exact HTTPS invite and pairing intent resolution.
 - `view-wire` reads the same saved view definitions and attachments in Swift and Kotlin.
 - `mobile-peer-exchange` compares exact notes, settings and assets after updates in both directions. Each client pairs a fresh companion and checks memberships, synchronized edits and revocation.
 

@@ -278,8 +278,8 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return "Agent"
         case .search:
             return "Search"
-        case .newDraft:
-            return "New Note"
+        case .newDraft(let draft):
+            return draft.displayTitle
         case .note(let path):
             return store.index.entry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
         case .web(let urlString):
@@ -419,6 +419,7 @@ indirect enum SplitNode: Equatable, Identifiable {
     func splittingPane(
         id targetID: UUID,
         axis: SplitAxis,
+        placement: SplitPlacement = .after,
         newPane: WorkspacePaneState,
         splitID: UUID = UUID(),
         ratio: Double = 0.5
@@ -426,20 +427,22 @@ indirect enum SplitNode: Equatable, Identifiable {
         switch self {
         case .leaf(let pane):
             guard pane.id == targetID else { return self }
+            let firstLeaf: SplitNode = placement == .before ? .leaf(newPane) : .leaf(pane)
+            let secondLeaf: SplitNode = placement == .before ? .leaf(pane) : .leaf(newPane)
             return .split(
                 id: splitID,
                 axis: axis,
                 ratio: Self.clampedRatio(ratio),
-                first: .leaf(pane),
-                second: .leaf(newPane)
+                first: firstLeaf,
+                second: secondLeaf
             )
         case .split(let id, let existingAxis, let existingRatio, let first, let second):
             return .split(
                 id: id,
                 axis: existingAxis,
                 ratio: existingRatio,
-                first: first.splittingPane(id: targetID, axis: axis, newPane: newPane, splitID: splitID, ratio: ratio),
-                second: second.splittingPane(id: targetID, axis: axis, newPane: newPane, splitID: splitID, ratio: ratio)
+                first: first.splittingPane(id: targetID, axis: axis, placement: placement, newPane: newPane, splitID: splitID, ratio: ratio),
+                second: second.splittingPane(id: targetID, axis: axis, placement: placement, newPane: newPane, splitID: splitID, ratio: ratio)
             )
         }
     }

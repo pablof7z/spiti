@@ -180,11 +180,16 @@ fun SegmentedNoteEditorScreen(
     onPresenceSelectionChange: (start: Int?, end: Int?) -> Unit = { _, _ -> },
     onDraftChange: (path: String, base: String, markdown: String) -> Unit,
     modifier: Modifier = Modifier,
+    editorIdentity: String = notePath,
+    initialMarkdown: String? = null,
+    acknowledgedSource: String? = null,
 ) {
-    key(state.activeGroupId, notePath, state.editorGeneration) {
+    key(state.activeGroupId, editorIdentity, state.editorGeneration) {
         SegmentedNoteEditorScreen(
             notePath = notePath,
-            markdown = state.notesMap[notePath].orEmpty(),
+            markdown = initialMarkdown ?: state.notesMap[notePath].orEmpty(),
+            editorIdentity = editorIdentity,
+            acknowledgedSource = acknowledgedSource,
             isEditing = state.isEditingNote,
             isReadOnly = !state.canMutateGroupSettings,
             isPendingSync = notePath in state.pendingPaths,
@@ -240,10 +245,12 @@ fun SegmentedNoteEditorScreen(
         onSaveNote(path, source)
     },
     modifier: Modifier = Modifier,
+    editorIdentity: String = notePath,
+    acknowledgedSource: String? = null,
 ) {
-    var pending by remember(notePath) { mutableStateOf<String?>(null) }
-    LaunchedEffect(markdown) {
-        if (pending == markdown) pending = null
+    var pending by remember(editorIdentity) { mutableStateOf<String?>(null) }
+    LaunchedEffect(markdown, acknowledgedSource) {
+        if (pending == markdown || pending == acknowledgedSource) pending = null
     }
     val displayedSource = pending ?: markdown
     val doc = remember(displayedSource) { NoteDocument(displayedSource) }
@@ -259,11 +266,11 @@ fun SegmentedNoteEditorScreen(
 
     val typography = remember(appearance) { buildSpitiTypography(appearance) }
 
-    var propertiesExpanded by remember(notePath, doc.isContact) {
+    var propertiesExpanded by remember(editorIdentity, doc.isContact) {
         mutableStateOf(doc.isContact)
     }
-    var showIconPicker by remember(notePath) { mutableStateOf(false) }
-    var showPropertiesSheet by remember(notePath) { mutableStateOf(false) }
+    var showIconPicker by remember(editorIdentity) { mutableStateOf(false) }
+    var showPropertiesSheet by remember(editorIdentity) { mutableStateOf(false) }
     var lightboxPayload by remember { mutableStateOf<PhotoLightboxPayload?>(null) }
     var mediaError by remember { mutableStateOf<String?>(null) }
 
@@ -290,6 +297,7 @@ fun SegmentedNoteEditorScreen(
 
             LiveDocumentContent(
                 notePath = notePath,
+                editorIdentity = editorIdentity,
                 doc = doc,
                 readCurrentDocument = {
                     val source = pending ?: markdown
@@ -451,6 +459,7 @@ fun LivePresenceBanner(
 @Composable
 private fun LiveDocumentContent(
     notePath: String,
+    editorIdentity: String,
     doc: NoteDocument,
     readCurrentDocument: () -> NoteDocument,
     requestInitialFocus: Boolean,
@@ -487,15 +496,15 @@ private fun LiveDocumentContent(
     val scope = rememberCoroutineScope()
     val rosterLookup = remember(roster) { roster?.asRosterLookup() }
 
-    var editingProse by remember(notePath) { mutableStateOf<EditableProse?>(null) }
-    var fieldValue by remember(notePath) { mutableStateOf(TextFieldValue()) }
-    var focusedItemId by remember(notePath) { mutableStateOf<String?>(null) }
-    var titleFocused by remember(notePath) { mutableStateOf(false) }
-    var widgetFocused by remember(notePath) { mutableStateOf(false) }
-    var requestedWidget by remember(notePath) { mutableStateOf<Pair<Int, Int>?>(null) }
-    var titleDraft by remember(notePath) { mutableStateOf("") }
+    var editingProse by remember(editorIdentity) { mutableStateOf<EditableProse?>(null) }
+    var fieldValue by remember(editorIdentity) { mutableStateOf(TextFieldValue()) }
+    var focusedItemId by remember(editorIdentity) { mutableStateOf<String?>(null) }
+    var titleFocused by remember(editorIdentity) { mutableStateOf(false) }
+    var widgetFocused by remember(editorIdentity) { mutableStateOf(false) }
+    var requestedWidget by remember(editorIdentity) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var titleDraft by remember(editorIdentity) { mutableStateOf("") }
     val activeProse = editingProse?.takeIf { !isLocked && it.range.endExclusive <= doc.body.length }
-    val segmentCache = remember(notePath) { arrayOfNulls<SegmentedDocument>(1) }
+    val segmentCache = remember(editorIdentity) { arrayOfNulls<SegmentedDocument>(1) }
     val segmented = remember(doc.body, activeProse) {
         val parsed = SegmentedDocumentCodec.parse(
             markdown = doc.body,
@@ -509,10 +518,10 @@ private fun LiveDocumentContent(
         segmented.editorSegments(activeProse?.id, gaps = !isLocked)
     }
     val displayTitle = segmented.title.ifBlank { WorkspacePath.displayName(notePath) }
-    val titleFocus = remember(notePath) { FocusRequester() }
+    val titleFocus = remember(editorIdentity) { FocusRequester() }
     val listState = rememberLazyListState()
 
-    var needsInitialTitleFocus by remember(notePath) { mutableStateOf(requestInitialFocus) }
+    var needsInitialTitleFocus by remember(editorIdentity) { mutableStateOf(requestInitialFocus) }
 
     val latestDocumentReader by rememberUpdatedState(readCurrentDocument)
     val latestLock by rememberUpdatedState(isLocked)
@@ -701,7 +710,7 @@ private fun LiveDocumentContent(
             activeProse.range.start + fieldValue.selection.max,
         )
     }
-    DisposableEffect(notePath) { onDispose { latestPresence(null, null) } }
+    DisposableEffect(editorIdentity) { onDispose { latestPresence(null, null) } }
 
     val childCards = remember(notePath, doc.body, workspaceIndex) {
         workspaceIndex.directoryCards(notePath, doc.body)

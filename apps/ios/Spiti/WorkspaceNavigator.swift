@@ -1,0 +1,227 @@
+import CoreGraphics
+import Foundation
+import SwiftUI
+import UIKit
+
+enum SplitPlacement: String, Codable, Equatable, Hashable, Sendable {
+    case before
+    case after
+}
+
+extension SplitDirection {
+    var splitAxis: SplitAxis {
+        switch self {
+        case .left, .right:
+            return .vertical
+        case .up, .down:
+            return .horizontal
+        }
+    }
+
+    var splitPlacement: SplitPlacement {
+        switch self {
+        case .left, .up:
+            return .before
+        case .right, .down:
+            return .after
+        }
+    }
+}
+
+/// Canonical disposition for opening any navigation target across Spiti+.
+/// On iOS/iPadOS, callers degrade to native navigation (no splits, tabs, or modifiers).
+enum OpenDisposition: Equatable, Hashable, Sendable {
+    case currentPane
+    case split(SplitDirection)
+    case newTab
+    case backgroundTab
+    case externalApp
+}
+
+extension QuickActionOpenMode {
+    var openDisposition: OpenDisposition {
+        switch self {
+        case .splitRight:
+            return .split(.right)
+        case .splitBelow:
+            return .split(.down)
+        case .currentPane:
+            return .currentPane
+        case .newTab:
+            return .newTab
+        }
+    }
+}
+
+#if targetEnvironment(macCatalyst)
+struct NavigationModifiers: OptionSet, Equatable, Hashable, Sendable {
+    let rawValue: UInt8
+
+    static let shift = NavigationModifiers(rawValue: 1 << 0)
+    static let command = NavigationModifiers(rawValue: 1 << 1)
+    static let option = NavigationModifiers(rawValue: 1 << 2)
+    static let control = NavigationModifiers(rawValue: 1 << 3)
+
+    init(rawValue: UInt8) {
+        self.rawValue = rawValue
+    }
+
+    init(uiKeyModifierFlags flags: UIKeyModifierFlags) {
+        var result: NavigationModifiers = []
+        if flags.contains(.shift) { result.insert(.shift) }
+        if flags.contains(.command) { result.insert(.command) }
+        if flags.contains(.alternate) { result.insert(.option) }
+        if flags.contains(.control) { result.insert(.control) }
+        self = result
+    }
+}
+
+enum NavigationSurface: Equatable, Hashable, Sendable {
+    case sidebar
+    case pinned
+    case note
+    case webPane
+    case kanban
+    case savedView
+    case search
+    case agent
+    case quickOpen
+    case commandPalette
+    case breadcrumb
+    case quickAction
+}
+
+enum NavigationTarget: Equatable, Hashable {
+    case selection(WorkspaceSidebarSelection, autoFocus: Bool = false)
+    case webURL(URL)
+
+    var sidebarSelection: WorkspaceSidebarSelection {
+        switch self {
+        case .selection(let selection, _):
+            return selection
+        case .webURL(let url):
+            return .web(url: url.absoluteString)
+        }
+    }
+
+    var autoFocus: Bool {
+        switch self {
+        case .selection(_, let autoFocus):
+            return autoFocus
+        case .webURL:
+            return false
+        }
+    }
+}
+
+/// Pure, deterministic navigation policy for Mac Catalyst.
+/// Precedence: explicit disposition > global modifier grammar > plain-click surface/target default.
+enum WorkspaceNavigationPolicy {
+    static func resolve(
+        target: NavigationTarget,
+        surface: NavigationSurface,
+        modifiers: NavigationModifiers = [],
+        explicitDisposition: OpenDisposition? = nil
+    ) -> OpenDisposition {
+        if let explicitDisposition {
+            return explicitDisposition
+        }
+        if modifiers.contains([.command, .shift]) {
+            return .newTab
+        }
+        if modifiers.contains(.command) {
+            return .backgroundTab
+        }
+        if modifiers.contains(.shift) {
+            return .split(.right)
+        }
+        if modifiers.contains(.option), case .webURL = target {
+            return surface == .webPane ? .externalApp : .currentPane
+        }
+        if case .webURL = target {
+            return surface == .webPane ? .currentPane : .externalApp
+        }
+        return .currentPane
+    }
+}
+
+/// Single execution entry point for Mac Catalyst pane/tab/external navigation.
+/// Enforces one canonical fallback when a split cannot fit: open in a new tab.
+@MainActor
+enum WorkspaceNavigator {
+    @discardableResult
+    static func execute(
+        target: NavigationTarget,
+        disposition: OpenDisposition,
+        sourcePaneID: UUID?,
+        controller: WorkspaceLayoutController,
+        availableSize: CGSize?,
+        openExternalURL: (URL) -> Void
+    ) -> Bool {
+        let selection = target.sidebarSelection
+        let autoFocus = target.autoFocus
+        let paneID = sourcePaneID ?? controller.activePaneID
+        let normalizedSize: CGSize? = {
+            guard let availableSize, availableSize.width > 0 else { return nil }
+            return availableSize
+        }()
+
+        switch disposition {
+        case .currentPane:
+            controller.navigatePane(id: paneID, to: selection)
+            if autoFocus, let notePath = selection.activeNotePath {
+                controller.updatePane(id: paneID) { $0.pendingAutoFocusPath = notePath }
+            }
+            return true
+        case .split(let direction):
+            if !controller.splitPane(
+                id: paneID,
+                direction: direction,
+                opening: selection,
+                autoFocus: autoFocus,
+                availableSize: normalizedSize
+            ) {
+                controller.createTab(opening: selection, autoFocus: autoFocus)
+            }
+            return true
+        case .newTab:
+            controller.createTab(opening: selection, autoFocus: autoFocus)
+            return true
+        case .backgroundTab:
+            controller.createBackgroundTab(opening: selection)
+            return true
+        case .externalApp:
+            if case .webURL(let url) = target {
+                openExternalURL(url)
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Resolves current Mac modifiers for a web link opened from a non-web surface (notes, contacts, agent, properties).
+    /// Returns true if handled in-app, false if the caller should fall through to the external default browser.
+    @discardableResult
+    static func handleModifiedWebURLClick(
+        _ url: URL,
+        surface: NavigationSurface,
+        openWebLink: ((URL, OpenDisposition) -> Void)?
+    ) -> Bool {
+        guard let openWebLink else { return false }
+        let modifiers = MacKeyModifiers.consumeCurrent()
+        let disposition = WorkspaceNavigationPolicy.resolve(
+            target: .webURL(url),
+            surface: surface,
+            modifiers: modifiers
+        )
+        guard disposition != .externalApp else { return false }
+        openWebLink(url, disposition)
+        return true
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var workspaceOpenLinkInSplit: ((_ target: String, _ disposition: OpenDisposition) -> Void)? = nil
+    @Entry var workspaceOpenWebLink: ((_ url: URL, _ disposition: OpenDisposition) -> Void)? = nil
+}
+#endif

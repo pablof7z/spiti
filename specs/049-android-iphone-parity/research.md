@@ -43,7 +43,11 @@ The original request was a completely compatible app with full feature parity an
 - `54672/transcript^0,^33` explores a unified navigation router and Mac modifier configuration. The requested interrogation is complete, and the configurable rule matrix remains a proposal. Android uses the current phone navigation outcomes.
 
 - `54689/transcript^0,^21,^33` and `c2091a8` confirm that Quick Actions are written to the modified path and that the personal-only configuration toggle is removed. Existing personal records remain readable. Preserve neutral selected-row labels in Settings and Page Settings.
-- `54691/transcript^10` proposes hiding or grouping matching descendant cards under a Kanban card while updating only the parent's status when moving it. This is brainstorming and has no current iPhone behavior to port.
+- `54698/transcript^0` and `b355ba8` remove the inline Kanban move button. Tap to open a card, long-press for move options, or drag to a valid column.
+- `54689/transcript^133` and `2aea70b` remove the Quick Action edit-mode toggle. A newly created note opens with editor focus even if an older action stored `open_in_edit_mode: false`.
+- `1f8ab8b` fixes re-entrant layout in the iPhone link list. Android uses its own Compose row measurement. `766e443` scopes the Catalyst toolbar to the active split pane. Android has a single active workspace detail surface.
+- `54678/transcript^0,^47,^96` and `ec5057c` separate typing from expensive refreshes. The shared peer now reports remote content and synchronization coverage independently. Android refreshes only pending paths on coverage-only changes. Its Compose editor and drawer already have separate rendering and lifecycle owners from UIKit, AppKit, and RTI.
+- `54691/transcript^10,^40,^43` records a decision to add Kanban descendant visibility and a request to ship it in separate work. `8d9848f` and `c6c06c5` ship and verify it on iPhone. Android uses the same wire format and visible hierarchy. The shipped implementation and contract give `foo.md` precedence over `foo/README.md` for the same companion directory.
 
 ## Runtime checkpoints
 
@@ -72,3 +76,18 @@ The `d9d8c8e` run on M1 is recorded under `/private/tmp/spiti-parity-d9d8c8e`, i
 - `d9d8c8e` landed on `master`. The signed build installed and ran on Pablo’s iPhone 17 Pro Max on iOS 27.3.
 - Kind2 restarted Spiti with `/opt/spiti/releases/d9d8c8e/bin/spiti` and logged live peer activity. The release includes the web handoff files and the scoped Caddy routes. Public `/invite`, `/pair`, `/invite.js` and the Apple association returned HTTP 200 after activation.
 - The signed Mac Catalyst app is staged for replacement when the Mac is idle. M1 did not enumerate a physical Daylight. Production Android HTTPS App Links still need an association for the release signer. The verified Android APK is a Debug artifact.
+
+## Follow-up verification
+
+- M1 ran `c9e0e20` from a clean checkout. The Pixel 8 Android 15/API 35 run passed all 40 app tests, including wide-screen native drag and nested Kanban settings. The iPhone 17 Pro simulator on iOS 26.5 passed 35 shared fixture and Kanban tests. Both clients exchanged notes, settings and assets, paired companions, and verified revocation. The run is stored on M1 at `/private/tmp/spiti-parity-c9e0e20`.
+- Host Bazel formatting, build and all 17 test binaries passed at `c9e0e20`.
+- At `59199d5`, M1 reran the JVM suite and 13 Android tests covering the final Kanban row layout, archive badges, views, search, and App Link intent declarations.
+- `35b4e4a` removes the inline Quick Action buttons from iPhone sidebar rows and retains context-menu actions. Android already exposes those actions in the row menu.
+
+## Android release identity
+
+No distribution signer was configured in the Android Gradle project, release history, or M1. The dedicated direct-distribution signer is backed up as an encrypted PKCS#12. The public association lists its certificate in the backend deployment tree, and Google's Digital Asset Links service fetched that exact statement from `notes.f7z.io`.
+
+On M1, the signed `10b4a1b` APK installed on the Android 15/API 35 Pixel 8 emulator. Android reported the domain `verified`. Package-independent HTTPS intents for `/invite` and `/pair` both opened the app and reached the expected screens for deliberately invalid synthetic tokens. A neighboring URL resolved to the browser. Direct custom-scheme intents also reached both screens.
+
+The final signed `59199d5` APK passed the same Android checks. The browser’s **Open Spiti+** button also reached the expected Spiti screen on both public pages. M1 evidence is in `/private/tmp/spiti-parity-59199d5-release`. The physical Daylight install and launch remain open.

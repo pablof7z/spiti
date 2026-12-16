@@ -561,17 +561,9 @@ private struct AgentMarkdownView: View {
                 return .handled
             }
             #if targetEnvironment(macCatalyst)
-            if let webURL = WorkspacePath.webURL(from: url.absoluteString), let openWebLink {
-                if MacKeyModifiers.isCommandPressed {
-                    MacKeyModifiers.clear()
-                    openWebLink(webURL, .backgroundTab)
-                    return .handled
-                }
-                if MacKeyModifiers.isShiftPressed {
-                    MacKeyModifiers.clear()
-                    openWebLink(webURL, .splitVertical)
-                    return .handled
-                }
+            if let webURL = WorkspacePath.webURL(from: url.absoluteString),
+               WorkspaceNavigator.handleModifiedWebURLClick(webURL, surface: .agent, openWebLink: openWebLink) {
+                return .handled
             }
             #endif
             return .systemAction

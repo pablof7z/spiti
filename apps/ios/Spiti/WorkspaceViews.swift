@@ -2,9 +2,80 @@ import NotesPeer
 import PhotosUI
 import SwiftUI
 
+struct NewNoteDraft: Hashable, Sendable {
+    let id: UUID
+    let directory: String
+    /// Optional explicit target path (e.g., from Quick Open "Create `projects/foo.md`").
+    /// When nil, the path is derived on commit from the typed title or `fallbackSlug`.
+    let explicitPath: String?
+    /// Fallback filename slug when no explicit title is present (e.g., `"item"` or `"note"`).
+    let fallbackSlug: String
+    /// Initial full markdown (frontmatter + optional template body).
+    let initialMarkdown: String
+    /// Display title for pane/tab/breadcrumb chrome before the draft is committed.
+    let displayTitle: String
+
+    init(
+        id: UUID = UUID(),
+        directory: String,
+        explicitPath: String? = nil,
+        fallbackSlug: String = "note",
+        initialMarkdown: String = "",
+        displayTitle: String = "New Note"
+    ) {
+        self.id = id
+        self.directory = directory
+        self.explicitPath = explicitPath
+        self.fallbackSlug = fallbackSlug
+        self.initialMarkdown = initialMarkdown
+        self.displayTitle = displayTitle
+    }
+
+    static func blank(inDirectory directory: String) -> NewNoteDraft {
+        NewNoteDraft(directory: directory)
+    }
+
+    static func normalizedComparableBody(_ body: String) -> String {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "#" {
+            return ""
+        }
+        return trimmed
+    }
+
+    static func extractedTitle(fromBody body: String) -> String {
+        let summary = NoteSummary(text: body, pending: false, blocked: false, showsApproval: false)
+        if !summary.isUntitled { return summary.title }
+        return body
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty && $0 != "#" }) ?? ""
+    }
+
+    static func shouldCommit(initialMarkdown: String, currentMarkdown: String) -> Bool {
+        if currentMarkdown == initialMarkdown {
+            return false
+        }
+        let initialDoc = NoteDocument(initialMarkdown)
+        let currentDoc = NoteDocument(currentMarkdown)
+        if currentDoc.propertiesSource != initialDoc.propertiesSource {
+            return true
+        }
+        let normalizedInitialBody = normalizedComparableBody(initialDoc.body)
+        let normalizedCurrentBody = normalizedComparableBody(currentDoc.body)
+        guard normalizedCurrentBody != normalizedInitialBody else {
+            return false
+        }
+        if normalizedInitialBody.isEmpty {
+            return !normalizedCurrentBody.isEmpty
+        }
+        return true
+    }
+}
+
 enum WorkspaceDestination: Hashable {
     case file(path: String, autoFocus: Bool, pendingSubNote: PendingSubNote? = nil)
-    case newDraft(directory: String)
+    case newDraft(NewNoteDraft)
     case search
 }
 
@@ -27,6 +98,7 @@ extension Notification.Name {
 }
 
 struct WorkspaceRootView: View {
+    @Environment(\.openURL) private var openURL
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @ObservedObject var agentStore: AgentStore
@@ -165,8 +237,8 @@ struct WorkspaceRootView: View {
             switch last {
             case .file(let path, _, _):
                 return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
-            case .newDraft(let directory):
-                return directory
+            case .newDraft(let draft):
+                return draft.directory
             case .search:
                 return ""
             }
@@ -174,8 +246,8 @@ struct WorkspaceRootView: View {
         switch sidebarSelection ?? .home {
         case .note(let path):
             return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
-        case .newDraft(let directory):
-            return directory
+        case .newDraft(let draft):
+            return draft.directory
         case .home, .agent, .search, .web:
             return ""
         }
@@ -447,8 +519,11 @@ struct WorkspaceRootView: View {
                 },
                 onCreateNote: { path in
                     showingQuickOpen = false
-                    if let created = store.createNote(atPath: path) {
-                        openCreatedEntry(created)
+                    if let normalized = WorkspacePath.normalize(path),
+                       let existing = store.paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+                        openEntry(existing)
+                    } else if let draft = store.prepareNewNoteDraft(atPath: path) {
+                        openNewDraft(draft)
                     }
                 },
                 onTogglePin: { path, isPinned in
@@ -685,10 +760,10 @@ struct WorkspaceRootView: View {
             )
             .id("compact-note-\(path)")
 
-        case .newDraft(let directory):
+        case .newDraft(let draft):
             WorkspaceDocumentScreen(
                 path: nil,
-                draftDirectory: directory,
+                draft: draft,
                 isRoot: false,
                 autoFocus: true,
                 showsBackButton: false,
@@ -707,7 +782,7 @@ struct WorkspaceRootView: View {
                 onOpenTreeSheet: { showingTreeSheet = true },
                 onOpenSearch: { openSearch(tag: nil, focusField: true) }
             )
-            .id("compact-draft-\(directory)")
+            .id("compact-draft-\(draft.id.uuidString)")
         case .web:
             EmptyView()
         }
@@ -757,25 +832,34 @@ struct WorkspaceRootView: View {
     }
 
     private func openEntry(_ selectedPath: String) {
+        let target: WorkspaceSidebarSelection = selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+            ? .home
+            : .note(path: selectedPath)
+        #if targetEnvironment(macCatalyst)
+        if usesSidebarNavigation {
+            let modifiers = MacKeyModifiers.consumeCurrent()
+            let disposition = WorkspaceNavigationPolicy.resolve(
+                target: .selection(target),
+                surface: .quickOpen,
+                modifiers: modifiers
+            )
+            if disposition != .currentPane {
+                WorkspaceNavigator.execute(
+                    target: .selection(target),
+                    disposition: disposition,
+                    sourcePaneID: nil,
+                    controller: layoutController,
+                    availableSize: macSplitContainerSize,
+                    openExternalURL: { openURL($0) }
+                )
+                return
+            }
+        }
+        #endif
         pendingAutoFocusPath = nil
         splitDetailNavPath = []
         compactNavPath = []
-        if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
-            navigateSidebar(to: .home)
-        } else {
-            navigateSidebar(to: .note(path: selectedPath))
-        }
-    }
-
-    private func openCreatedEntry(_ createdPath: String) {
-        pendingAutoFocusPath = createdPath
-        splitDetailNavPath = []
-        compactNavPath = []
-        if createdPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
-            navigateSidebar(to: .home)
-        } else {
-            navigateSidebar(to: .note(path: createdPath))
-        }
+        navigateSidebar(to: target)
     }
 
     private func handleJumpToHierarchy(_ target: WorkspaceHierarchyTarget) {
@@ -790,10 +874,16 @@ struct WorkspaceRootView: View {
     }
 
     private func createNewNote(inDirectory directory: String) {
+        openNewDraft(.blank(inDirectory: directory))
+    }
+
+    private func openNewDraft(_ draft: NewNoteDraft) {
         if usesSidebarNavigation {
-            navigateSidebar(to: .newDraft(directory: directory))
+            splitDetailNavPath = []
+            compactNavPath = []
+            navigateSidebar(to: .newDraft(draft))
         } else {
-            compactNavPath.append(.newDraft(directory: directory))
+            compactNavPath.append(.newDraft(draft))
         }
     }
 
@@ -1186,65 +1276,26 @@ struct WorkspaceRootView: View {
         _ resolved: ResolvedPathQuickAction,
         sourcePaneID: UUID? = nil
     ) {
-        do {
-            let createdPath = try store.executeQuickAction(resolved)
-            #if targetEnvironment(macCatalyst)
-            if usesSidebarNavigation {
-                let target: WorkspaceSidebarSelection = createdPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
-                    ? .home
-                    : .note(path: createdPath)
-                let paneID = sourcePaneID ?? layoutController.activePaneID
-                let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-                switch resolved.action.openMode {
-                case .splitRight:
-                    if !layoutController.splitPane(
-                        id: paneID,
-                        axis: .vertical,
-                        opening: target,
-                        autoFocus: true,
-                        availableSize: size
-                    ) {
-                        pendingAutoFocusPath = createdPath
-                        layoutController.updatePane(id: paneID) {
-                            $0.pendingAutoFocusPath = createdPath
-                        }
-                        layoutController.navigatePane(id: paneID, to: target)
-                    }
-                case .splitBelow:
-                    if !layoutController.splitPane(
-                        id: paneID,
-                        axis: .horizontal,
-                        opening: target,
-                        autoFocus: true,
-                        availableSize: size
-                    ) {
-                        pendingAutoFocusPath = createdPath
-                        layoutController.updatePane(id: paneID) {
-                            $0.pendingAutoFocusPath = createdPath
-                        }
-                        layoutController.navigatePane(id: paneID, to: target)
-                    }
-                case .newTab:
-                    layoutController.createTab(opening: target, autoFocus: true)
-                case .currentPane:
-                    pendingAutoFocusPath = createdPath
-                    layoutController.updatePane(id: paneID) {
-                        $0.pendingAutoFocusPath = createdPath
-                    }
-                    layoutController.navigatePane(id: paneID, to: target)
-                }
-                return
-            }
-            #endif
-            if usesSidebarNavigation {
-                pendingAutoFocusPath = createdPath
-                splitDetailNavPath = []
-                navigateSidebar(to: .note(path: createdPath))
-            } else {
-                compactNavPath.append(.file(path: createdPath, autoFocus: true))
-            }
-        } catch {
-            commandPaletteAlertMessage = error.localizedDescription
+        let draft = store.prepareQuickActionDraft(resolved)
+        let target: WorkspaceSidebarSelection = .newDraft(draft)
+        #if targetEnvironment(macCatalyst)
+        if usesSidebarNavigation {
+            WorkspaceNavigator.execute(
+                target: .selection(target, autoFocus: true),
+                disposition: resolved.action.openMode.openDisposition,
+                sourcePaneID: sourcePaneID,
+                controller: layoutController,
+                availableSize: macSplitContainerSize,
+                openExternalURL: { openURL($0) }
+            )
+            return
+        }
+        #endif
+        if usesSidebarNavigation {
+            splitDetailNavPath = []
+            navigateSidebar(to: target)
+        } else {
+            compactNavPath.append(.newDraft(draft))
         }
     }
 
@@ -1743,10 +1794,10 @@ struct WorkspaceDestinationRouter: View {
                 onOpenSearch: onOpenSearch
             )
             .id(destination)
-        case .newDraft(let directory):
+        case .newDraft(let draft):
             WorkspaceDocumentScreen(
                 path: nil,
-                draftDirectory: directory,
+                draft: draft,
                 isRoot: false,
                 autoFocus: true,
                 store: store,
@@ -1893,7 +1944,7 @@ struct ArchivedNoteStatusBar: View {
 
 struct WorkspaceDocumentScreen: View {
     let initialPath: String?
-    let draftDirectory: String?
+    let draft: NewNoteDraft?
     let pendingSubNote: PendingSubNote?
     let isRoot: Bool
     let autoFocus: Bool
@@ -1908,10 +1959,6 @@ struct WorkspaceDocumentScreen: View {
     let onOpenTreeSheet: (() -> Void)?
     let onOpenSearch: (() -> Void)?
     let isActivePane: Bool
-    let embedsToolbarInPaneHeader: Bool
-    let paneDragID: String?
-    let paneHeaderLeading: AnyView?
-    let onClosePane: (() -> Void)?
     let onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)?
     let onUnregisterFlush: ((UUID) -> Void)?
     let shouldKeepPresenceOpen: ((String) -> Bool)?
@@ -1921,7 +1968,7 @@ struct WorkspaceDocumentScreen: View {
     let onOpenInSplit: ((String, Bool) -> Void)?
 
     @State private var activePath: String?
-    @State private var draftBody: String
+    @State private var draftSource: String
     @State private var pendingDraftSaveTask: Task<Void, Never>?
     @State private var pendingBeginViewingTask: Task<Void, Never>?
     @State private var focusTitleTrigger = 0
@@ -1968,7 +2015,7 @@ struct WorkspaceDocumentScreen: View {
 
     init(
         path: String?,
-        draftDirectory: String? = nil,
+        draft: NewNoteDraft? = nil,
         pendingSubNote: PendingSubNote? = nil,
         isRoot: Bool,
         autoFocus: Bool,
@@ -1983,10 +2030,6 @@ struct WorkspaceDocumentScreen: View {
         onOpenTreeSheet: (() -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
         isActivePane: Bool = true,
-        embedsToolbarInPaneHeader: Bool = false,
-        paneDragID: String? = nil,
-        paneHeaderLeading: AnyView? = nil,
-        onClosePane: (() -> Void)? = nil,
         onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)? = nil,
         onUnregisterFlush: ((UUID) -> Void)? = nil,
         shouldKeepPresenceOpen: ((String) -> Bool)? = nil,
@@ -1996,7 +2039,7 @@ struct WorkspaceDocumentScreen: View {
         onOpenInSplit: ((String, Bool) -> Void)? = nil
     ) {
         self.initialPath = path
-        self.draftDirectory = draftDirectory
+        self.draft = draft
         self.pendingSubNote = pendingSubNote
         self.isRoot = isRoot
         self.autoFocus = autoFocus
@@ -2011,10 +2054,6 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenTreeSheet = onOpenTreeSheet
         self.onOpenSearch = onOpenSearch
         self.isActivePane = isActivePane
-        self.embedsToolbarInPaneHeader = embedsToolbarInPaneHeader
-        self.paneDragID = paneDragID
-        self.paneHeaderLeading = paneHeaderLeading
-        self.onClosePane = onClosePane
         self.onRegisterFlush = onRegisterFlush
         self.onUnregisterFlush = onUnregisterFlush
         self.shouldKeepPresenceOpen = shouldKeepPresenceOpen
@@ -2025,20 +2064,35 @@ struct WorkspaceDocumentScreen: View {
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
         let resolvedInitialPath = isUnwrittenSubNote ? nil : path
+        let initialDraftSource = pendingSubNote?.initialBody ?? draft?.initialMarkdown ?? ""
         let initialAutoExpandProperties: Bool = {
-            guard autoFocus, let resolvedInitialPath, store.exists(resolvedInitialPath) else { return false }
-            let doc = NoteDocument(store.text(for: resolvedInitialPath))
+            guard autoFocus else { return false }
+            let probePath: String
+            let doc: NoteDocument
+            if let resolvedInitialPath, store.exists(resolvedInitialPath) {
+                probePath = resolvedInitialPath
+                doc = NoteDocument(store.text(for: resolvedInitialPath))
+            } else if let draft {
+                probePath = draft.explicitPath ?? (draft.directory.isEmpty ? "__draft__.md" : "\(draft.directory)/__draft__.md")
+                doc = NoteDocument(draft.initialMarkdown)
+            } else {
+                return false
+            }
             guard !doc.isLocked, !doc.isView else { return false }
-            let allowed = store.allowedPropertyValues(forNotePath: resolvedInitialPath, noteType: doc.noteType)
+            let allowed = store.allowedPropertyValues(forNotePath: probePath, noteType: doc.noteType)
             guard !allowed.isEmpty else { return false }
             return doc.customProperties.contains { prop in
                 allowed[prop.id] != nil && prop.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
         }()
         _activePath = State(initialValue: resolvedInitialPath)
-        _draftBody = State(initialValue: pendingSubNote?.initialBody ?? "")
+        _draftSource = State(initialValue: initialDraftSource)
         _isEditing = State(initialValue: autoFocus || path == nil || isUnwrittenSubNote)
         _showsProperties = State(initialValue: initialAutoExpandProperties)
+    }
+
+    private var draftDirectory: String? {
+        draft?.directory
     }
 
     private var canCapturePhotoWithCamera: Bool {
@@ -2056,6 +2110,7 @@ struct WorkspaceDocumentScreen: View {
     private var effectivePath: String {
         if let activePath { return activePath }
         if let initialPath { return initialPath }
+        if let explicit = draft?.explicitPath { return explicit }
         let dir = draftDirectory ?? ""
         return dir.isEmpty ? "__draft__.md" : "\(dir)/__draft__.md"
     }
@@ -2065,7 +2120,7 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private var currentSource: String {
-        guard let activePath else { return draftBody }
+        guard let activePath else { return draftSource }
         return store.text(for: activePath)
     }
 
@@ -2083,7 +2138,7 @@ struct WorkspaceDocumentScreen: View {
 
     private struct DocumentRouteKey: Equatable {
         let initialPath: String?
-        let draftDirectory: String?
+        let draftID: UUID?
         let pendingSubNoteParentPath: String?
         let pendingSubNoteTitle: String?
     }
@@ -2091,7 +2146,7 @@ struct WorkspaceDocumentScreen: View {
     private var documentRouteKey: DocumentRouteKey {
         DocumentRouteKey(
             initialPath: initialPath,
-            draftDirectory: draftDirectory,
+            draftID: draft?.id,
             pendingSubNoteParentPath: pendingSubNote?.parentPath,
             pendingSubNoteTitle: pendingSubNote?.title
         )
@@ -2114,11 +2169,12 @@ struct WorkspaceDocumentScreen: View {
             let fallback = pendingSubNote.title.isEmpty ? "New Note" : pendingSubNote.title
             return (summary.isUntitled ? fallback : summary.title, false)
         }
-        return (summary.isUntitled ? "New Note" : summary.title, false)
+        let fallback = draft?.displayTitle ?? "New Note"
+        return (summary.isUntitled ? fallback : summary.title, false)
     }
 
     private func navTitle(for summary: NoteSummary, isContact: Bool) -> String {
-        guard let path = activePath ?? initialPath else { return "New Note" }
+        guard let path = activePath ?? initialPath else { return draft?.displayTitle ?? "New Note" }
         if isRoot || isContact {
             if !summary.isUntitled {
                 return summary.title.count > 24 ? String(summary.title.prefix(23)) + "…" : summary.title
@@ -2239,14 +2295,30 @@ struct WorkspaceDocumentScreen: View {
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(initialPath.map { store.exists($0) || store.didFailSave($0) } ?? false)
         let nextActivePath = isUnwrittenSubNote ? nil : initialPath
-        let nextDraftBody = pendingSubNote?.initialBody ?? ""
-        let nextDocument = nextActivePath.map { NoteDocument(store.text(for: $0)) }
+        let nextDraftSource = pendingSubNote?.initialBody ?? draft?.initialMarkdown ?? ""
+        let nextDocument: NoteDocument? = {
+            if let nextActivePath {
+                return NoteDocument(store.text(for: nextActivePath))
+            }
+            if let draft {
+                return NoteDocument(draft.initialMarkdown)
+            }
+            return nil
+        }()
         let nextIsLocked = nextDocument?.isLocked ?? false
         let nextIsView = nextDocument?.isView ?? false
         let nextIsEditing = !nextIsLocked && !nextIsView && (autoFocus || initialPath == nil || isUnwrittenSubNote)
         let shouldAutoExpandProperties: Bool = {
-            guard autoFocus, !nextIsLocked, !nextIsView, let nextActivePath, let nextDocument else { return false }
-            let allowed = store.allowedPropertyValues(forNotePath: nextActivePath, noteType: nextDocument.noteType)
+            guard autoFocus, !nextIsLocked, !nextIsView, let nextDocument else { return false }
+            let probePath: String
+            if let nextActivePath {
+                probePath = nextActivePath
+            } else if let draft {
+                probePath = draft.explicitPath ?? (draft.directory.isEmpty ? "__draft__.md" : "\(draft.directory)/__draft__.md")
+            } else {
+                return false
+            }
+            let allowed = store.allowedPropertyValues(forNotePath: probePath, noteType: nextDocument.noteType)
             guard !allowed.isEmpty else { return false }
             return nextDocument.customProperties.contains { prop in
                 allowed[prop.id] != nil && prop.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2254,7 +2326,7 @@ struct WorkspaceDocumentScreen: View {
         }()
 
         activePath = nextActivePath
-        draftBody = nextDraftBody
+        draftSource = nextDraftSource
         isEditing = nextIsEditing
         if shouldAutoExpandProperties {
             showsProperties = true
@@ -2341,7 +2413,7 @@ struct WorkspaceDocumentScreen: View {
             return icon
         }()
 
-        let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath).effective
+        let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective
         let hasCustomLargeTitleTypography = resolvedAppearance.effectiveHeadingFont != .default || resolvedAppearance.fontSize != .default
         let viewSwitcher: HostNoteViewSwitcher? = attachedViews.isEmpty ? nil : HostNoteViewSwitcher(
             views: attachedViews,
@@ -2375,7 +2447,7 @@ struct WorkspaceDocumentScreen: View {
                     },
                     onOpenTagSearch: onOpenTagSearch,
                     onOpenTreeSheet: onOpenTreeSheet,
-                    hostViewSwitcher: embedsToolbarInPaneHeader ? nil : viewSwitcher
+                    hostViewSwitcher: viewSwitcher
                 )
             } else if showsContactRenderer {
                 ContactDetailView(
@@ -2461,126 +2533,8 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         #endif
-        .safeAreaBar(edge: .top, spacing: 0) {
-            if embedsToolbarInPaneHeader {
-                VStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        if let paneHeaderLeading {
-                            paneHeaderLeading
-                        }
-                        Spacer(minLength: 8)
-                        if !pageQuickActions.isEmpty, let runQuickAction {
-                            QuickActionsToolbarControl(
-                                actions: pageQuickActions,
-                                compactStyle: true,
-                                onRun: runQuickAction
-                            )
-                            .buttonStyle(.plain)
-                        }
-                        if let viewSwitcher {
-                            HostNoteViewSwitcherMenu(switcher: viewSwitcher)
-                                .menuStyle(.button)
-                                .controlSize(.small)
-                        }
-                        if !isDraft && !isLocked && !sync.collaborators.isEmpty {
-                            peopleMenu
-                        }
-                        if !isLocked && !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
-                            Button("Done") {
-                                editorFlushHandle.flush?()
-                                if let activePath {
-                                    markExplicitSave(for: activePath, force: true)
-                                }
-                                editorFlushHandle.dismissEditing?()
-                                isEditing = false
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Color.spitiAccent)
-                            .controlSize(.small)
-                            .accessibilityIdentifier("note-edit-toggle")
-                        }
-                        if let path = activePath {
-                            Menu {
-                                if documentIsContact && !isLocked && !isDraft && !isEditing {
-                                    Button {
-                                        isEditing = true
-                                        focusEditorTrigger += 1
-                                    } label: {
-                                        Label("Edit", systemImage: "pencil")
-                                    }
-                                    .accessibilityIdentifier("note-edit-toggle")
-                                }
-                                if !pageQuickActions.isEmpty, let runQuickAction {
-                                    ForEach(pageQuickActions) { resolved in
-                                        Button {
-                                            runQuickAction(resolved)
-                                        } label: {
-                                            Label(resolved.action.name, systemImage: resolved.action.icon)
-                                        }
-                                    }
-                                    Divider()
-                                }
-                                let pinned = store.isPinned(path: path)
-                                Button {
-                                    performNoteAction {
-                                        try sync.setPinned(!pinned, path: path)
-                                    }
-                                } label: {
-                                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
-                                }
-                                archiveMenuItem(for: path, isLocked: isLocked, hasSavedDocument: hasSavedDocument)
-                                Button { showsPageSettings = true } label: {
-                                    Label("Settings", systemImage: "gearshape")
-                                }
-                                .accessibilityIdentifier("note-settings-action")
-                                Button {
-                                    NotificationCenter.default.post(name: .spitiOpenCommandPalette, object: nil)
-                                } label: {
-                                    Label("Command Palette…", systemImage: "command")
-                                }
-                                .accessibilityIdentifier("note-command-palette-action")
-                                if hasSavedDocument && !isLocked {
-                                    Divider()
-                                    Button(role: .destructive) { confirmsDelete = true } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 24, height: 24)
-                            }
-                            .menuStyle(.button)
-                            .menuIndicator(.hidden)
-                            .buttonStyle(.plain)
-                            .tint(.primary)
-                            .accessibilityLabel("Note Actions")
-                            .accessibilityValue(isLocked ? "Locked" : "")
-                            .accessibilityIdentifier("note-actions")
-                        }
-                        if let onClosePane {
-                            Button(action: onClosePane) {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 24, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Close Pane")
-                            .accessibilityLabel("Close Pane")
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(isActivePane ? Color(.secondarySystemBackground) : Color(.systemBackground))
-                    .draggable(paneDragID ?? "")
-                    Divider()
-                }
-            }
-        }
         .toolbar {
-            if !embedsToolbarInPaneHeader {
+            if isActivePane {
             if usesNativeLargeTitle, (pageIconImage != nil || inlinePageIconText != nil || hasCustomLargeTitleTypography) {
                 ToolbarItem(placement: .largeTitle) {
                     HStack(alignment: .center, spacing: 10) {
@@ -2734,8 +2688,12 @@ struct WorkspaceDocumentScreen: View {
         }
         .sheet(isPresented: $showsIconEditor) {
             NoteIconEditor(icon: document.icon) { icon in
-                guard let activePath else { return }
-                try saveMetadata(NotePropertiesView.Change.setIcon(icon).applying(to: currentSource), at: activePath)
+                if let activePath {
+                    try saveMetadata(NotePropertiesView.Change.setIcon(icon).applying(to: currentSource), at: activePath)
+                } else if draft != nil {
+                    draftSource = try NotePropertiesView.Change.setIcon(icon).applying(to: draftSource)
+                    hasEditedSinceLastExplicitSave = true
+                }
             }
         }
         .sheet(isPresented: $showsPageSettings) {
@@ -2945,7 +2903,8 @@ struct WorkspaceDocumentScreen: View {
     ) -> some View {
         let isLocked = document.isLocked
         let isArchivedNote = activePath.map { store.isArchived(path: $0) } ?? false
-        let showsInlineProperties = !isDraft && (document.isContact || (showsProperties && !isLocked))
+        let supportsProperties = activePath != nil || draft != nil
+        let showsInlineProperties = supportsProperties && (document.isContact || (showsProperties && !isLocked))
         return SegmentedNoteEditor(
             store: store,
             path: effectivePath,
@@ -2960,11 +2919,11 @@ struct WorkspaceDocumentScreen: View {
             pendingInsertText: pendingInsertText,
             flushHandle: editorFlushHandle,
             showsProperties: showsInlineProperties,
-            canShowProperties: !isDraft,
+            canShowProperties: supportsProperties,
             propertiesSource: document.propertiesSource,
             workspacePropertyKeys: showsInlineProperties ? store.index.allPropertyKeys : [],
             autoHiddenPropertyKeys: store.autoHidePropertyKeys,
-            appearance: store.resolvedAppearance(forNotePath: activePath).effective,
+            appearance: store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective,
             roster: store.roster,
             isContact: document.isContact,
             pageIcon: document.icon,
@@ -2981,8 +2940,12 @@ struct WorkspaceDocumentScreen: View {
                 showsProperties = false
             },
             onPropertyChange: { change in
-                guard let activePath else { return }
-                try saveMetadata(change.applying(to: currentSource), at: activePath)
+                if let activePath {
+                    try saveMetadata(change.applying(to: currentSource), at: activePath)
+                } else if draft != nil {
+                    draftSource = try change.applying(to: draftSource)
+                    hasEditedSinceLastExplicitSave = true
+                }
             },
             imageProvider: { store.image(for: $0) },
             onEdit: { original, body in
@@ -3138,7 +3101,15 @@ struct WorkspaceDocumentScreen: View {
         if isDraft && pendingSubNote == nil {
             commitDraftIfReady(force: true)
             if activePath == nil {
-                activePath = store.createNote(inDirectory: currentDirectory, title: "Photo", body: draftBody)
+                if let draft,
+                   let created = try? store.commitNewNoteDraft(draft, markdown: draftSource) {
+                    activePath = created
+                    isEditing = true
+                    sync.showNote(created, editing: isEditorFocused)
+                    onDraftCommitted?(created)
+                } else {
+                    activePath = store.createNote(inDirectory: currentDirectory, title: "Photo", body: NoteDocument(draftSource).body)
+                }
             }
         }
         guard let markdown = store.savePhoto(image, forNotePath: effectivePath) else { return }
@@ -3148,7 +3119,7 @@ struct WorkspaceDocumentScreen: View {
 
     private func handleBodyEdit(_ newBody: String) {
         if let pendingSubNote, isDraft {
-            draftBody = newBody
+            draftSource = newBody
             let content = newBody.trimmingCharacters(in: .whitespacesAndNewlines)
             let prefilledTitle = pendingSubNote.initialBody.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty, content != prefilledTitle else { return }
@@ -3183,17 +3154,21 @@ struct WorkspaceDocumentScreen: View {
             hasEditedSinceLastExplicitSave = true
             return
         }
-        // Deferred draft mode: save to `<currentDirectory>/<sluggified-title>.md` as soon as the title line is finished.
-        draftBody = newBody
+        // Deferred draft mode: preserve any template/quick-action frontmatter and only create the file
+        // once the user has written real content (or modified metadata).
+        let updatedSource = NoteDocument(draftSource).replacingBody(with: newBody)
+        draftSource = updatedSource
         hasEditedSinceLastExplicitSave = true
-        if newBody.contains("\n") {
-            pendingDraftSaveTask?.cancel()
+        pendingDraftSaveTask?.cancel()
+        guard let draft,
+              NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: updatedSource) else {
+            return
+        }
+        let initialBodyEmpty = NewNoteDraft.normalizedComparableBody(NoteDocument(draft.initialMarkdown).body).isEmpty
+        if initialBodyEmpty && newBody.contains("\n") {
             commitDraftIfReady(force: false)
             return
         }
-        pendingDraftSaveTask?.cancel()
-        let title = extractedDraftTitle(from: newBody)
-        guard !title.isEmpty else { return }
         pendingDraftSaveTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(750))
             guard !Task.isCancelled else { return }
@@ -3202,11 +3177,17 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func commitDraftIfReady(force: Bool) {
-        guard isDraft, pendingSubNote == nil else { return }
-        let title = extractedDraftTitle(from: draftBody)
-        guard !title.isEmpty else { return }
-        if !force && title.count < 2 && !draftBody.contains("\n") { return }
-        let created = store.createNote(inDirectory: currentDirectory, title: title, body: draftBody)
+        guard isDraft, pendingSubNote == nil, let draft else { return }
+        guard NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: draftSource) else {
+            return
+        }
+        let body = NoteDocument(draftSource).body
+        let initialBodyEmpty = NewNoteDraft.normalizedComparableBody(NoteDocument(draft.initialMarkdown).body).isEmpty
+        if !force && draft.explicitPath == nil && initialBodyEmpty {
+            let title = NewNoteDraft.extractedTitle(fromBody: body)
+            if title.count < 2 && !body.contains("\n") { return }
+        }
+        guard let created = try? store.commitNewNoteDraft(draft, markdown: draftSource) else { return }
         var current = store.text(for: created)
         let createdDoc = NoteDocument(current)
         if let promoted = createdDoc.promotingLeadingInlineProperty(
@@ -3224,15 +3205,6 @@ struct WorkspaceDocumentScreen: View {
         onDraftCommitted?(created)
     }
 
-    private func extractedDraftTitle(from text: String) -> String {
-        let summary = NoteSummary(text: text, pending: false, blocked: false, showsApproval: false)
-        if !summary.isUntitled { return summary.title }
-        return text
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty }) ?? ""
-    }
-
     private func handleCreateOrOpenSubNote(_ block: MarkdownBlock) {
         if isDraft { commitDraftIfReady(force: true) }
         guard let activePath, !NoteDocument(currentSource).isLocked else { return }
@@ -3244,17 +3216,9 @@ struct WorkspaceDocumentScreen: View {
     private func handleOpenLinkedTarget(_ target: String, _ isExternal: Bool) {
         if isExternal, let url = URL(string: target) {
             #if targetEnvironment(macCatalyst)
-            if let webURL = WorkspacePath.webURL(from: target), let openWebLink {
-                if MacKeyModifiers.isCommandPressed {
-                    MacKeyModifiers.clear()
-                    openWebLink(webURL, .backgroundTab)
-                    return
-                }
-                if MacKeyModifiers.isShiftPressed {
-                    MacKeyModifiers.clear()
-                    openWebLink(webURL, .splitVertical)
-                    return
-                }
+            if let webURL = WorkspacePath.webURL(from: target),
+               WorkspaceNavigator.handleModifiedWebURLClick(webURL, surface: .note, openWebLink: openWebLink) {
+                return
             }
             #endif
             openURL(url)

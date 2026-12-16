@@ -292,13 +292,17 @@ internal fun LinkedNoteRows(
     }
 
     fun addLink(markdown: String, keepAdding: Boolean, after: () -> Unit = {}) {
+        if (saving || editor?.index != ADD_LINK) return
+        // The button, keyboard and focus loss all use the same draft. Consume it before changing the note.
+        editor = null
         editRows { add("- $markdown") }
         finishAdd(keepAdding, after)
     }
 
     fun commitAdd(keepAdding: Boolean, after: () -> Unit = {}) {
         if (saving) return
-        val text = editor?.primary?.text?.singleLineValue().orEmpty()
+        val draft = editor?.takeIf { it.index == ADD_LINK } ?: return
+        val text = draft.primary.text.singleLineValue()
         when {
             text.isBlank() -> finishAdd(false, after)
             WorkspacePath.isExternalURL(text) -> addLink("[${Uri.parse(text).host ?: text}](<$text>)", keepAdding, after)
@@ -552,7 +556,13 @@ internal fun LinkedNoteRows(
             ListItem(
                 headlineContent = {
                     LinkInput(
-                        value = add.primary, onValueChange = { editor = add.copy(primary = it); error = null },
+                        value = add.primary,
+                        onValueChange = { value ->
+                            editor?.takeIf { it.index == ADD_LINK }?.let { active ->
+                                editor = active.copy(primary = value)
+                                error = null
+                            }
+                        },
                         label = "New page, existing page, or URL", tag = "markdown-link-draft",
                         style = MaterialTheme.typography.bodyLarge,
                         enabled = !saving,

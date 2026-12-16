@@ -709,16 +709,17 @@ struct SegmentedNoteEditor: View {
 private struct SegmentedEditorToolbarModifier: ViewModifier {
     let session: SegmentedEditorSession
     let onInsertPhoto: () -> Void
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
 
     func body(content: Content) -> some View {
         let state = session.toolbarState
         content
             #if targetEnvironment(macCatalyst)
-            .toolbarRole(.editor)
+            .toolbarRole(isActiveWorkspacePane ? .editor : .automatic)
             #endif
             .toolbar {
                 #if targetEnvironment(macCatalyst)
-                if state.allowsDocumentEditing {
+                if isActiveWorkspacePane && state.allowsDocumentEditing {
                     ToolbarItemGroup(placement: .secondaryAction) {
                         editingToolbarControls(state: state)
                     }

@@ -21,6 +21,7 @@ struct TodosView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
 
     @State private var sortOption: TodoSortOption
     private struct Undo {
@@ -606,7 +607,7 @@ struct TodosView: View {
             }
         }
         .toolbar {
-            if let onOpenTreeSheet {
+            if isActiveWorkspacePane, let onOpenTreeSheet {
                 ToolbarItem(placement: .topBarLeading) {
                     WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
                 }

@@ -3,6 +3,7 @@ package io.f7z.spiti
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.views.PathQuickAction
@@ -17,6 +19,7 @@ import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionProperty
 import io.f7z.spiti.domain.views.SettingsNode
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -64,6 +67,9 @@ class QuickActionsUiTest {
         compose.onNodeWithText(shared.name).assertIsDisplayed()
         compose.onNodeWithText(personal.name).assertDoesNotExist()
         compose.onNodeWithText("Only for me").assertDoesNotExist()
+        compose.onNodeWithText(shared.name).performClick()
+        compose.onNodeWithText("Open for editing").assertDoesNotExist()
+        compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Done").performClick()
 
         compose.onNodeWithContentDescription("Quick Actions").performClick()
@@ -82,7 +88,6 @@ class QuickActionsUiTest {
             defaultTitle = "Task for {{parent}}",
             bodyTemplate = "Recorded by {{user}}.",
             properties = listOf(QuickActionProperty("status", "Open", listOf("Open", "Closed"))),
-            openInEditMode = false,
         )
         compose.runOnIdle {
             val current = store.uiState.value.sharedPathSettings["/"] ?: SettingsNode()
@@ -91,15 +96,27 @@ class QuickActionsUiTest {
         compose.waitUntil(10_000) {
             store.uiState.value.sharedPathSettings["/"]?.let(PathQuickActions::fromNode)?.isNotEmpty() == true
         }
-        compose.onNodeWithContentDescription("Quick Actions").performClick()
-        compose.onNodeWithText("Log a task").performClick()
+        val original = store.uiState.value.notesMap
+        fun openAction() {
+            compose.onNodeWithContentDescription("Quick Actions").performClick()
+            compose.onNodeWithText("Log a task").performClick()
+            compose.onNodeWithTag("note-reading-title").assertIsFocused()
+            compose.onNodeWithText("Recorded by Ada.").assertIsDisplayed()
+        }
+        openAction()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitUntil(5_000) { store.uiState.value.destination.activeNotePath == "README.md" }
+        assertEquals(original, store.uiState.value.notesMap)
 
-        val path = "tasks/task-for-workshop.md"
+        openAction()
+        compose.onNodeWithTag("note-reading-title").performTextReplacement("Trip checklist")
+        val path = "tasks/trip-checklist.md"
         compose.waitUntil(10_000) {
             store.uiState.value.destination.activeNotePath == path &&
                 store.uiState.value.notesMap[path]?.contains("Recorded by Ada.") == true
         }
         assertTrue(store.uiState.value.notesMap[path].orEmpty().contains("Open"))
+        compose.onNodeWithTag("note-reading-title").assertIsFocused()
 
         compose.onNodeWithTag("note-more-menu").performClick()
         compose.onNodeWithTag("open-command-palette").performClick()

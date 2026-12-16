@@ -1,5 +1,19 @@
 import Foundation
 
+struct KanbanChildCardItem: Equatable, Identifiable {
+    let entry: WorkspaceEntrySummary
+    let propertyValue: String?
+
+    var id: String { entry.id }
+}
+
+struct KanbanCardItem: Equatable, Identifiable {
+    let entry: WorkspaceEntrySummary
+    let children: [KanbanChildCardItem]
+
+    var id: String { entry.id }
+}
+
 struct KanbanColumnBucket: Equatable, Identifiable {
     let id: String
     let column: KanbanColumn?
@@ -7,7 +21,49 @@ struct KanbanColumnBucket: Equatable, Identifiable {
     let color: KanbanColumnColor
     let isCatchAll: Bool
     let startsFolded: Bool
-    let entries: [WorkspaceEntrySummary]
+    let cards: [KanbanCardItem]
+
+    var entries: [WorkspaceEntrySummary] {
+        cards.map(\.entry)
+    }
+
+    init(
+        id: String,
+        column: KanbanColumn?,
+        title: String,
+        color: KanbanColumnColor,
+        isCatchAll: Bool,
+        startsFolded: Bool,
+        cards: [KanbanCardItem]
+    ) {
+        self.id = id
+        self.column = column
+        self.title = title
+        self.color = color
+        self.isCatchAll = isCatchAll
+        self.startsFolded = startsFolded
+        self.cards = cards
+    }
+
+    init(
+        id: String,
+        column: KanbanColumn?,
+        title: String,
+        color: KanbanColumnColor,
+        isCatchAll: Bool,
+        startsFolded: Bool,
+        entries: [WorkspaceEntrySummary]
+    ) {
+        self.init(
+            id: id,
+            column: column,
+            title: title,
+            color: color,
+            isCatchAll: isCatchAll,
+            startsFolded: startsFolded,
+            cards: entries.map { KanbanCardItem(entry: $0, children: []) }
+        )
+    }
 }
 
 struct KanbanBoardResult: Equatable {
@@ -189,10 +245,18 @@ enum SavedViewEvaluator {
             base.entries,
             config: config,
             currentMemberID: context.currentMemberID,
-            currentMemberNames: context.currentMemberNames
+            currentMemberNames: context.currentMemberNames,
+            roster: context.roster
         )
         let visibleEntries = board.buckets.flatMap(\.entries)
-        let visiblePaths = Set(visibleEntries.map { $0.path.lowercased() })
+        var visiblePaths = Set(visibleEntries.map { $0.path.lowercased() })
+        for bucket in board.buckets {
+            for card in bucket.cards {
+                for child in card.children {
+                    visiblePaths.insert(child.entry.path.lowercased())
+                }
+            }
+        }
         let hasUnread = visiblePaths.contains { context.unseenPaths.contains($0) }
         return SavedViewEvaluationResult(
             entries: visibleEntries,
@@ -209,36 +273,79 @@ enum SavedViewEvaluator {
         _ entries: [WorkspaceEntrySummary],
         config: KanbanBoardConfig,
         currentMemberID: UUID?,
-        currentMemberNames: Set<String> = []
+        currentMemberNames: Set<String> = [],
+        roster: HouseholdRoster? = nil
     ) -> KanbanBoardResult {
-        var entriesByColumnID: [String: [WorkspaceEntrySummary]] = [:]
-        var unmatched: [WorkspaceEntrySummary] = []
+        let fallbackColumn = config.columns.first(where: \.isFallback)
+
+        // Step 1: Determine column eligibility for each entry so invisible parents
+        // (matching no column when no fallback exists) never swallow visible children.
+        var assignedColumnIDByPath: [String: String] = [:]
+        var onBoardEntries: [WorkspaceEntrySummary] = []
+        onBoardEntries.reserveCapacity(entries.count)
 
         for entry in entries {
+            let key = normalizedKanbanPathKey(entry.path)
             if let matchedColumn = firstMatchingColumn(
                 for: entry,
                 in: config.columns,
                 currentMemberID: currentMemberID,
                 currentMemberNames: currentMemberNames
             ) {
-                entriesByColumnID[matchedColumn.id, default: []].append(entry)
-            } else {
-                unmatched.append(entry)
+                assignedColumnIDByPath[key] = matchedColumn.id
+                onBoardEntries.append(entry)
+            } else if let fallbackColumn {
+                assignedColumnIDByPath[key] = fallbackColumn.id
+                onBoardEntries.append(entry)
             }
         }
 
-        var assignedUnmatched = false
+        // Step 2: Fold hierarchy according to config.childNotes.
+        let foldedRoots: [(entry: WorkspaceEntrySummary, children: [WorkspaceEntrySummary])]
+        switch config.childNotes {
+        case .separate:
+            foldedRoots = onBoardEntries.map { ($0, []) }
+        case .hidden, .grouped:
+            foldedRoots = foldKanbanHierarchy(
+                onBoardEntries,
+                includeDirectChildren: config.childNotes == .grouped
+            )
+        }
+
+        // Step 3: Place root cards into their columns and resolve per-column childPropertyKey.
+        let columnByID: [String: KanbanColumn] = Dictionary(
+            config.columns.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var cardsByColumnID: [String: [KanbanCardItem]] = [:]
+
+        for item in foldedRoots {
+            let key = normalizedKanbanPathKey(item.entry.path)
+            guard let columnID = assignedColumnIDByPath[key] else { continue }
+            let propertyKey = columnByID[columnID]?.trimmedChildPropertyKey
+            let childItems: [KanbanChildCardItem] = item.children.map { child in
+                let formattedValue = propertyKey.flatMap {
+                    formattedChildPropertyValue(forKey: $0, in: child, roster: roster)
+                }
+                return KanbanChildCardItem(entry: child, propertyValue: formattedValue)
+            }
+            cardsByColumnID[columnID, default: []].append(
+                KanbanCardItem(entry: item.entry, children: childItems)
+            )
+        }
+
+        var assignedFallback = false
         let buckets: [KanbanColumnBucket] = config.columns.map { column in
-            let bucketEntries: [WorkspaceEntrySummary]
+            let bucketCards: [KanbanCardItem]
             if column.isFallback {
-                if !assignedUnmatched {
-                    bucketEntries = unmatched
-                    assignedUnmatched = true
+                if !assignedFallback {
+                    bucketCards = cardsByColumnID[column.id] ?? []
+                    assignedFallback = true
                 } else {
-                    bucketEntries = []
+                    bucketCards = []
                 }
             } else {
-                bucketEntries = entriesByColumnID[column.id] ?? []
+                bucketCards = cardsByColumnID[column.id] ?? []
             }
             return KanbanColumnBucket(
                 id: column.id,
@@ -247,12 +354,127 @@ enum SavedViewEvaluator {
                 color: column.color,
                 isCatchAll: column.isFallback,
                 startsFolded: column.startsFolded,
-                entries: bucketEntries
+                cards: bucketCards
             )
         }
 
-        let total = buckets.reduce(0) { $0 + $1.entries.count }
+        let total = buckets.reduce(0) { $0 + $1.cards.count }
         return KanbanBoardResult(buckets: buckets, totalVisibleCount: total)
+    }
+
+    private static func normalizedKanbanPathKey(_ rawPath: String) -> String {
+        (WorkspacePath.normalize(rawPath) ?? rawPath)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+    }
+
+    private static func normalizedKanbanCompanionDir(_ rawPath: String) -> String {
+        let normalized = (WorkspacePath.normalize(rawPath) ?? rawPath)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return WorkspacePath.companionDirectory(for: normalized)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+    }
+
+    /// Folds on-board entries into a forest by nearest matching ancestor.
+    /// - Root `README.md` (`ownerDir == ""`) never acts as a container.
+    /// - When both `foo.md` and `foo/README.md` exist, `foo.md` owns `"foo"` and `foo/README.md` nests under it
+    ///   (matching `WorkspaceSidebarTree`, `WorkspacePath.navigationTrail`, and `WorkspaceIndex.directoryCards`).
+    /// - Only depth-1 direct children are attached when `includeDirectChildren == true`; depth 2+ are omitted.
+    private static func foldKanbanHierarchy(
+        _ entries: [WorkspaceEntrySummary],
+        includeDirectChildren: Bool
+    ) -> [(entry: WorkspaceEntrySummary, children: [WorkspaceEntrySummary])] {
+        var ownerPathByDir: [String: String] = [:]
+        for entry in entries {
+            let dir = normalizedKanbanCompanionDir(entry.path)
+            guard !dir.isEmpty else { continue }
+            let pathKey = normalizedKanbanPathKey(entry.path)
+            if let existing = ownerPathByDir[dir] {
+                // Prefer non-README (`foo.md`) over `foo/README.md` to match WorkspaceSidebarTree.
+                if WorkspacePath.isReadme(existing) && !WorkspacePath.isReadme(pathKey) {
+                    ownerPathByDir[dir] = pathKey
+                }
+            } else {
+                ownerPathByDir[dir] = pathKey
+            }
+        }
+
+        var nearestParentByPath: [String: String] = [:]
+        for entry in entries {
+            let pathKey = normalizedKanbanPathKey(entry.path)
+            let ownerDir = normalizedKanbanCompanionDir(entry.path)
+            if !ownerDir.isEmpty,
+               let dirOwner = ownerPathByDir[ownerDir],
+               dirOwner != pathKey {
+                nearestParentByPath[pathKey] = dirOwner
+                continue
+            }
+            var probe = WorkspacePath.parentDirectory(of: ownerDir)
+            while !probe.isEmpty {
+                if let dirOwner = ownerPathByDir[probe], dirOwner != pathKey {
+                    nearestParentByPath[pathKey] = dirOwner
+                    break
+                }
+                probe = WorkspacePath.parentDirectory(of: probe)
+            }
+        }
+
+        var directChildrenByRootPath: [String: [WorkspaceEntrySummary]] = [:]
+        if includeDirectChildren {
+            for entry in entries {
+                let pathKey = normalizedKanbanPathKey(entry.path)
+                guard let parentPath = nearestParentByPath[pathKey] else { continue }
+                // Depth 1: parent itself has no matching ancestor.
+                if nearestParentByPath[parentPath] == nil {
+                    directChildrenByRootPath[parentPath, default: []].append(entry)
+                }
+            }
+        }
+
+        var roots: [(entry: WorkspaceEntrySummary, children: [WorkspaceEntrySummary])] = []
+        for entry in entries {
+            let pathKey = normalizedKanbanPathKey(entry.path)
+            guard nearestParentByPath[pathKey] == nil else { continue }
+            roots.append((entry, directChildrenByRootPath[pathKey] ?? []))
+        }
+        return roots
+    }
+
+    static func formattedChildPropertyValue(
+        forKey rawKey: String,
+        in entry: WorkspaceEntrySummary,
+        roster: HouseholdRoster?
+    ) -> String? {
+        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+
+        if KanbanPropertyRule.isAssigneeKey(key) {
+            // Prefer canonical "assigned to" deterministically before checking aliases.
+            let candidateValue: String? = entry.frontmatterProperties["assigned to"]
+                ?? entry.frontmatterProperties
+                    .sorted(by: { $0.key < $1.key })
+                    .first(where: { KanbanPropertyRule.isAssigneeKey($0.key) })?
+                    .value
+            guard let raw = candidateValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else {
+                return nil
+            }
+            if let memberID = HouseholdMember.id(for: raw),
+               let member = roster?.members.first(where: { $0.id == memberID }) {
+                return member.name
+            }
+            let fallback = HouseholdMember.fallbackName(for: raw)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return fallback.isEmpty ? raw : fallback
+        }
+
+        guard let raw = frontmatterPropertyValue(forKey: key, in: entry)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
     }
 
     static func firstMatchingColumn(

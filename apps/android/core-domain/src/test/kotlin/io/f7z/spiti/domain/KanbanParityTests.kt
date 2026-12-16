@@ -1,8 +1,10 @@
 package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.KanbanBoard
 import io.f7z.spiti.domain.views.KanbanBoardConfig
+import io.f7z.spiti.domain.views.KanbanChildNotesMode
 import io.f7z.spiti.domain.views.KanbanColumn
 import io.f7z.spiti.domain.views.KanbanColumnColor
 import io.f7z.spiti.domain.views.KanbanCreation
@@ -12,6 +14,7 @@ import io.f7z.spiti.domain.views.KanbanPropertyRule
 import io.f7z.spiti.domain.views.KanbanRuleKind
 import io.f7z.spiti.domain.views.KanbanRuleTarget
 import io.f7z.spiti.domain.views.SavedView
+import io.f7z.spiti.domain.views.SavedViewDocument
 import io.f7z.spiti.domain.views.SavedViewEvaluator
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewQueryWire
@@ -47,9 +50,9 @@ class KanbanParityTests {
         )
         val result = SavedViewEvaluator.evaluate(view, context = context)
         val buckets = checkNotNull(result.kanbanBoard).buckets
-        assertEquals(listOf("done.md", "priority.md"), buckets[0].entries.map { it.path }.sorted())
-        assertEquals(listOf("loose.md"), buckets[1].entries.map { it.path })
-        assertEquals(emptyList<String>(), buckets[2].entries.map { it.path })
+        assertEquals(listOf("done.md", "priority.md"), buckets[0].cards.map { it.entry.path }.sorted())
+        assertEquals(listOf("loose.md"), buckets[1].cards.map { it.entry.path })
+        assertEquals(emptyList<String>(), buckets[2].cards.map { it.entry.path })
         assertTrue(buckets[2].column.startsFolded)
         assertTrue(result.hasUnread)
         val inputWithoutFallback = view.copy(kanbanConfig = KanbanBoardConfig(listOf(priority, done)))
@@ -57,6 +60,56 @@ class KanbanParityTests {
             setOf("done.md", "priority.md"),
             SavedViewEvaluator.evaluate(inputWithoutFallback, context = context).matchingNotePaths,
         )
+    }
+
+    @Test
+    fun `nested Kanban uses matching on-board ancestors and the parent column badge`() {
+        val notes = mapOf(
+            "README.md" to "---\nstatus: todo\n---\n# Home",
+            "foo.md" to "---\nstatus: todo\n---\n# Foo owner",
+            "foo/README.md" to "---\nstatus: done\n---\n# Foo folder",
+            "foo/bar.md" to "---\nstatus: done\n---\n# Bar task",
+            "foo/bar/deep.md" to "---\nstatus: done\n---\n# Deep note",
+            "invisible.md" to "# Invisible",
+            "invisible/child.md" to "---\nstatus: done\n---\n# Orphan",
+        )
+        val todo = column("todo", rule("status", "todo")).copy(childPropertyKey = " Status ")
+        val done = column("done", rule("status", "done"))
+        val view = SavedView(id = "views/board.md", title = "Board", viewAs = SavedViewPresentation.KANBAN,
+            kanbanConfig = KanbanBoardConfig(listOf(todo, done), KanbanChildNotesMode.GROUPED))
+        val context = SavedViewEvaluator.Context(WorkspaceIndex.build(notes.keys.toList(), notes::getValue),
+            notes::getValue, memberId, unseenPaths = setOf("foo/bar.md"))
+        val result = SavedViewEvaluator.evaluate(view, context = context)
+        assertEquals(3, result.matchingCount)
+        assertTrue(result.hasUnread)
+        val roots = checkNotNull(result.kanbanBoard).buckets.flatMap { it.cards }
+        val owner = roots.single { it.entry.path == "foo.md" }
+        assertEquals(setOf("foo/README.md", "foo/bar.md"), owner.children.map { it.entry.path }.toSet())
+        assertEquals(listOf("done", "done"), owner.children.map { it.propertyValue })
+        assertEquals(setOf("readme.md", "foo.md", "invisible/child.md", "foo/readme.md", "foo/bar.md"), result.matchingNotePaths)
+        val hidden = view.copy(kanbanConfig = view.effectiveKanbanConfig.copy(childNotes = KanbanChildNotesMode.HIDDEN))
+        assertEquals(setOf("readme.md", "foo.md", "invisible/child.md"),
+            SavedViewEvaluator.evaluate(hidden, context = context).matchingNotePaths)
+        assertEquals(setOf("foo/bar.md"), SavedViewEvaluator.evaluate(view, "Bar task", context).matchingNotePaths)
+        val archivedNotes = notes + ("foo/bar.md" to NoteDocument(notes.getValue("foo/bar.md")).settingArchived(true))
+        val archiveIndex = WorkspaceIndex.build(archivedNotes.keys.toList(), archivedNotes::getValue)
+        val archiveView = view.copy(
+            archived = ArchiveFilterMode.INCLUDE,
+            kanbanConfig = view.effectiveKanbanConfig.copy(columns = listOf(todo.copy(childPropertyKey = "archived"), done)),
+        )
+        val archivedBoard = checkNotNull(SavedViewEvaluator.evaluate(archiveView,
+            context = SavedViewEvaluator.Context(archiveIndex, archivedNotes::getValue, memberId),
+        ).kanbanBoard)
+        assertEquals("true", archivedBoard.buckets.flatMap { it.cards }.single { it.entry.path == "foo.md" }
+            .children.single { it.entry.path == "foo/bar.md" }.propertyValue)
+        val saved = checkNotNull(SavedViewDocument.parse(view.id, SavedViewDocument.serialize(view)))
+        assertEquals(KanbanChildNotesMode.GROUPED, saved.effectiveKanbanConfig.childNotes)
+        assertEquals("Status", saved.effectiveKanbanConfig.columns.first().childPropertyKey)
+        val legacy = view.copy(kanbanConfig = KanbanBoardConfig(listOf(done)))
+        val legacyMarkdown = SavedViewDocument.serialize(legacy)
+        assertTrue(!legacyMarkdown.contains("childNotes") && !legacyMarkdown.contains("childPropertyKey"))
+        assertEquals(KanbanChildNotesMode.SEPARATE,
+            SavedViewDocument.parse(view.id, legacyMarkdown)?.effectiveKanbanConfig?.childNotes)
     }
 
     @Test
@@ -87,7 +140,7 @@ class KanbanParityTests {
         val maybe = KanbanBoardConfig.fallback()
         val config = KanbanBoardConfig(listOf(owner, maybe))
         val index = WorkspaceIndex.build(listOf("task.md"), { note })
-        assertEquals(0, KanbanBoard.bucket(index.entries, config, alice).buckets[0].entries.size)
+        assertEquals(0, KanbanBoard.bucket(index.entries, config, alice).buckets[0].cards.size)
         val moved = KanbanBoard.move(note, owner, config, alice) as KanbanMove.Edited
         val doc = NoteDocument(moved.markdown)
         assertEquals(reference, doc.assignedTo)

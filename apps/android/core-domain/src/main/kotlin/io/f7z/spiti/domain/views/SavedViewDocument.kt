@@ -315,23 +315,35 @@ object SavedViewDocument {
                 "isFallback" to JsonPrimitive(fallback),
                 "rules" to if (fallback) JsonArray(emptyList()) else (raw["rules"] ?: JsonArray(emptyList())),
             )
-            wireJson.decodeFromJsonElement<KanbanColumn>(JsonObject(fields))
+            val column = wireJson.decodeFromJsonElement<KanbanColumn>(JsonObject(fields))
+            column.copy(childPropertyKey = column.childPropertyKey?.trim()?.takeIf(String::isNotEmpty))
         }.toMutableList()
         if (data.flexibleBoolean("showMaybeColumn") && columns.none { it.isFallback }) {
             val first = columns.firstOrNull()
             val position = if (first?.id == "not-now" || first?.title?.trim().equals("Not Now", ignoreCase = true)) 1 else 0
             columns.add(position, KanbanBoardConfig.fallback(data.flexibleBoolean("maybeStartsFolded")))
         }
-        return KanbanBoardConfig(columns)
+        val childNotes = data["childNotes"]?.takeUnless { it == JsonNull }?.let {
+            runCatching { wireJson.decodeFromJsonElement<KanbanChildNotesMode>(it) }.getOrNull()
+        } ?: KanbanChildNotesMode.SEPARATE
+        return KanbanBoardConfig(columns, childNotes)
     }
 
     private fun encodeKanban(config: KanbanBoardConfig): JsonObject {
         val columns = config.columns.map { column ->
-            val normalized = if (column.isFallback) column.copy(rules = emptyList()) else column
+            val normalized = column.copy(
+                rules = if (column.isFallback) emptyList() else column.rules,
+                childPropertyKey = column.childPropertyKey?.trim()?.takeIf(String::isNotEmpty),
+            )
             val fields = wireJson.encodeToJsonElement(normalized) as JsonObject
             if (column.isFallback) fields else JsonObject(fields - "isFallback")
         }
-        return JsonObject(mapOf("columns" to JsonArray(columns)))
+        return JsonObject(buildMap {
+            put("columns", JsonArray(columns))
+            if (config.childNotes != KanbanChildNotesMode.SEPARATE) {
+                put("childNotes", wireJson.encodeToJsonElement(config.childNotes))
+            }
+        })
     }
 
     private fun JsonObject.flexibleBoolean(key: String): Boolean {

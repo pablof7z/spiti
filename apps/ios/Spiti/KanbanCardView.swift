@@ -21,6 +21,8 @@ extension KanbanColumnColor {
 /// Uses a real `SwiftUI.Button` for row activation, `.contextMenu` for moves,
 /// and `.draggable` for Mac/iPad drag-and-drop.
 struct KanbanCardView: View {
+    static let maxCollapsedChildCount = 5
+
     let entry: WorkspaceEntrySummary
     let currentColumnID: String
     let moveTargets: [KanbanColumn]
@@ -130,5 +132,81 @@ struct KanbanCardView: View {
                 }
             }
         }
+    }
+}
+
+/// Native `SwiftUI.List` cell for an attached direct child note under a grouped Kanban parent card.
+/// Provides native `UICollectionViewListCell` press highlight, native separators, child-scoped context menu,
+/// and parent-card drag payload so dragging anywhere on the grouped card moves the parent.
+struct KanbanChildRowView: View {
+    let child: KanbanChildCardItem
+    let parentPath: String
+    let isCompactIndented: Bool
+    let onOpen: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Button(action: onOpen) {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        titleContent
+                        if let value = child.propertyValue, !value.isEmpty {
+                            propertyBadge(value)
+                        }
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        titleContent
+                        Spacer(minLength: 6)
+                        if let value = child.propertyValue, !value.isEmpty {
+                            propertyBadge(value)
+                                .layoutPriority(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                }
+            }
+            .padding(.leading, isCompactIndented ? 12 : 0)
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(action: onOpen) {
+                Label("Open Note", systemImage: "doc.text")
+            }
+        }
+        .draggable(parentPath)
+        .accessibilityIdentifier("kanban-child-row-\(child.entry.path)")
+    }
+
+    private var titleContent: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let icon = child.entry.icon,
+               !icon.isEmpty,
+               !WorkspacePath.isSupportedImagePath(icon) {
+                Text(icon)
+                    .font(.caption)
+                    .accessibilityHidden(true)
+            }
+            Text(child.entry.displayTitle)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .multilineTextAlignment(.leading)
+        }
+    }
+
+    private func propertyBadge(_ value: String) -> some View {
+        Text(value)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color(.tertiarySystemFill), in: Capsule())
+            .lineLimit(1)
     }
 }

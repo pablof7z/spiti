@@ -22,7 +22,7 @@ class PathQuickActionsTest {
         val node = requireNotNull(SettingsNode.fromJson("""
             {"unknown":true,"children":{"Projects":{"quick_actions":{"new-bug":{
                 "name":"New Bug","scope":"children","target_path":"bugs","default_title":"Bug in {{parent}}",
-                "properties":[{"key":"status","allowed_values":["Open","Closed"]}],"future_field":true
+                "properties":[{"key":"status","allowed_values":["Open","Closed"]}],"open_in_edit_mode":false,"future_field":true
             }}}}}
         """.trimIndent()))
         val shared = mapOf("/" to node)
@@ -49,6 +49,7 @@ class PathQuickActionsTest {
         val updated = requireNotNull(edited["/"])
         assertTrue(updated.raw.containsKey("unknown"))
         assertTrue(updated.toJsonString().orEmpty().contains("future_field"))
+        assertFalse(updated.toJsonString().orEmpty().contains("open_in_edit_mode"))
         assertEquals("Issue", PathQuickActions.definedShared("/projects", mapOf("/" to updated)).single().name)
     }
 

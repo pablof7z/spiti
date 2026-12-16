@@ -564,13 +564,14 @@ internal fun SavedViewScreen(
         }
     }
 
-    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths) {
+    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths, roster) {
         SavedViewEvaluator.Context(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
             currentMemberId = kanbanIdentity.memberId,
             unseenPaths = unseenPaths,
             currentMemberNames = kanbanIdentity.names,
+            roster = roster,
         )
     }
 

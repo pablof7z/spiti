@@ -91,7 +91,7 @@ import io.f7z.spiti.ui.commands.QuickActionsSettings
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandPalette
 import io.f7z.spiti.ui.commands.WorkspaceHotkeys
-import io.f7z.spiti.ui.commands.createQuickActionNote
+import io.f7z.spiti.ui.commands.prepareQuickActionDraft
 import io.f7z.spiti.ui.editor.NoteChangesScreen
 import io.f7z.spiti.ui.editor.NotePropertiesSheet
 import io.f7z.spiti.ui.editor.PageSettingsSheet
@@ -122,25 +122,10 @@ fun WorkspaceShellScreen(
 
 
     var configuredActions by remember(state.activeGroupId) { mutableStateOf<SettingsPathTarget?>(null) }
-    var actionError by remember(state.activeGroupId) { mutableStateOf<String?>(null) }
-    var actionInProgress by remember(state.activeGroupId) { mutableStateOf(false) }
-    val runAction: (ResolvedQuickAction) -> Unit = run@{ action ->
-        val groupId = state.activeGroupId ?: return@run
-        if (actionInProgress || !state.canMutateGroupSettings) return@run
-        actionInProgress = true
-        scope.launch {
-            try {
-                val path = createQuickActionNote(store, groupId, action)
-                if (store.uiState.value.activeGroupId == groupId) {
-                    store.openNote(path, startInEditing = action.action.openInEditMode)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                actionError = "Couldn't create the note for ${action.action.name}."
-            } finally {
-                actionInProgress = false
-            }
+    val runAction: (ResolvedQuickAction) -> Unit = { action ->
+        val current = store.uiState.value
+        if (current.activeGroupId == state.activeGroupId && current.canMutateGroupSettings) {
+            store.openNoteDraft(prepareQuickActionDraft(current, action))
         }
     }
 
@@ -267,13 +252,7 @@ fun WorkspaceShellScreen(
         )
     }
 
-    actionError?.let { message ->
-        AlertDialog(
-            onDismissRequest = { actionError = null },
-            text = { Text(message) },
-            confirmButton = { TextButton(onClick = { actionError = null }) { Text("OK") } },
-        )
-    }
+
 
     if (showSearchDialog) {
         val activeFolder = state.destination.activeNotePath?.let { path ->
@@ -318,7 +297,7 @@ fun WorkspaceShellScreen(
                     },
                     onCreateNote = { path ->
                         showSearchDialog = false
-                        store.createNote(title = WorkspacePath.displayName(path), exactPath = path)
+                        store.createNote(exactPath = path)
                     },
                     onTogglePin = { path, _ -> store.togglePin(path) },
                     onRecordRecentSearch = { entry -> store.recordRecentSearch(entry) },
@@ -390,8 +369,11 @@ private fun ShellMainContent(
     val clipboard = LocalClipboardManager.current
     val isWide = LocalConfiguration.current.smallestScreenWidthDp >= 600
     val shortcutLabel = if (isWide) WorkspaceHotkeys.paletteLabel(LocalContext.current) else null
+    val draftDestination = state.destination as? WorkspaceDestination.Draft
     val activeNotePath = state.destination.activeNotePath
-    val persistedMarkdown = activeNotePath?.let { state.notesMap[it] }.orEmpty()
+    val propertyPath = activeNotePath ?: draftDestination?.draft?.previewPath
+    val persistedMarkdown = activeNotePath?.let { state.notesMap[it] }
+        ?: draftDestination?.draft?.initialMarkdown.orEmpty()
     val parsedDoc = remember(persistedMarkdown) { NoteDocument(persistedMarkdown) }
     val attachments = remember(persistedMarkdown) { SavedViewDocument.attachedViews(persistedMarkdown) }
     val selectedAttachmentId = (state.destination as? WorkspaceDestination.Note)?.attachedViewId
@@ -404,9 +386,9 @@ private fun ShellMainContent(
             scopePath, QuickActionSurface.PAGE, groupId, state.localSettings, state.sharedPathSettings,
         )
     }
-    val propertyChoices = remember(activeNotePath, parsedDoc.noteType, groupId, state.localSettings, state.sharedPathSettings) {
-        if (activeNotePath == null || groupId == null) emptyMap() else PathQuickActions.allowedPropertyValues(
-            activeNotePath, parsedDoc.noteType, groupId, state.localSettings, state.sharedPathSettings,
+    val propertyChoices = remember(propertyPath, parsedDoc.noteType, groupId, state.localSettings, state.sharedPathSettings) {
+        if (propertyPath == null || groupId == null) emptyMap() else PathQuickActions.allowedPropertyValues(
+            propertyPath, parsedDoc.noteType, groupId, state.localSettings, state.sharedPathSettings,
         )
     }
     var actionsExpanded by remember(groupId, activeNotePath) { mutableStateOf(false) }
@@ -484,6 +466,7 @@ private fun ShellMainContent(
     val topTitle = remember(state.destination, state.resolvedGroupTitle, parsedDoc, activeView) {
         when (val dest = state.destination) {
             WorkspaceDestination.Home -> state.resolvedGroupTitle
+            is WorkspaceDestination.Draft -> parsedDoc.title?.takeIf(String::isNotBlank) ?: dest.draft.displayTitle
             WorkspaceDestination.Agent -> "Agent"
             is WorkspaceDestination.SavedViewDest -> activeView?.title ?: "View"
             is WorkspaceDestination.Note -> {
@@ -776,8 +759,10 @@ private fun ShellMainContent(
             }
 
             when (val dest = state.destination) {
-                WorkspaceDestination.Home, is WorkspaceDestination.Note -> {
-                    val currentPath = dest.activeNotePath ?: WorkspacePath.ROOT_README
+                WorkspaceDestination.Home, is WorkspaceDestination.Note, is WorkspaceDestination.Draft -> {
+                    val currentPath = dest.activeNotePath ?: draftDestination?.draft?.previewPath ?: WorkspacePath.ROOT_README
+                    val isUnwritten = draftDestination != null && draftDestination.persistedPath == null
+                    val editorIdentity = draftDestination?.draft?.id ?: currentPath
                     val activePending = pendingSubNote
                     if (selectedAttachmentId != null) {
                         val resolution = selectedAttachment?.let {
@@ -878,7 +863,7 @@ private fun ShellMainContent(
                             },
                             onCancel = { pendingSubNote = null },
                         )
-                    } else if (parsedDoc.isContact && (!editingContact || parsedDoc.isLocked || !state.canMutateGroupSettings)) {
+                    } else if (!isUnwritten && draftDestination == null && parsedDoc.isContact && (!editingContact || parsedDoc.isLocked || !state.canMutateGroupSettings)) {
                         ContactDetailScreen(
                             notePath = currentPath,
                             state = state,
@@ -900,7 +885,7 @@ private fun ShellMainContent(
                                 state = state,
                                 onSaveNote = { path, markdown -> store.saveNote(path, markdown) },
                                 onSaveLinkedNote = { result -> store.saveLinkedNote(groupId, result) },
-                                onCreateCompanion = { expectedParent, title, updateParent ->
+                                onCreateCompanion = if (isUnwritten) null else { expectedParent, title, updateParent ->
                                     store.createLinkedCompanion(state.activeGroupId, currentPath, expectedParent, title, updateParent)
                                 },
                                 onSaveAsset = { assetPath, bytes -> store.saveAsset(assetPath, bytes) },
@@ -913,8 +898,11 @@ private fun ShellMainContent(
                                 onOpenNote = { path -> store.openNote(path) },
                                 onOpenTag = onOpenSearchTag,
                                 onOpenPendingSubNote = { pending -> pendingSubNote = pending },
-                                onDraftChange = { path, base, markdown ->
-                                    store.stageEditorDraft(state.activeGroupId, path, base, markdown)
+                                editorIdentity = editorIdentity,
+                                initialMarkdown = if (isUnwritten) draftDestination?.draft?.initialMarkdown else null,
+                                acknowledgedSource = draftDestination?.acknowledgedSource,
+                                onDraftChange = { _, base, markdown ->
+                                    store.stageEditorDraft(state.activeGroupId, editorIdentity, base, markdown)
                                 },
                                 onPresenceSelectionChange = { start, end ->
                                     store.updatePresenceSelection(start, end)

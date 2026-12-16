@@ -375,8 +375,8 @@ final class SegmentedLinkListController {
     @ObservationIgnored var onRequestScrollTo: (AnyHashable) -> Void = { _ in }
     @ObservationIgnored var onLayoutInvalidationNeeded: (() -> Void)?
     #if targetEnvironment(macCatalyst)
-    @ObservationIgnored var openLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?
-    @ObservationIgnored var openWebLink: ((URL, WorkspaceLinkOpenMode) -> Void)?
+    @ObservationIgnored var openLinkInSplit: ((String, OpenDisposition) -> Void)?
+    @ObservationIgnored var openWebLink: ((URL, OpenDisposition) -> Void)?
     #endif
 
     @ObservationIgnored private var focusTransitionGeneration: Int = 0
@@ -998,20 +998,20 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 #if targetEnvironment(macCatalyst)
                 if isExternal, let url = URL(string: item.target), let openWebLink = self.controller.openWebLink {
                     openActions.append(UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                        openWebLink(url, .splitVertical)
+                        openWebLink(url, .split(.right))
                     })
                     openActions.append(UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                         openWebLink(url, .newTab)
                     })
                     openActions.append(UIAction(title: "Open in Browser", image: UIImage(systemName: "safari")) { _ in
-                        openWebLink(url, .externalBrowser)
+                        openWebLink(url, .externalApp)
                     })
                 } else if !isExternal, let openLinkInSplit = self.controller.openLinkInSplit {
                     openActions.append(UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                        openLinkInSplit(item.target, .splitVertical)
+                        openLinkInSplit(item.target, .split(.right))
                     })
                     openActions.append(UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                        openLinkInSplit(item.target, .splitHorizontal)
+                        openLinkInSplit(item.target, .split(.down))
                     })
                     openActions.append(UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                         openLinkInSplit(item.target, .newTab)
