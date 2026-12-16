@@ -25,6 +25,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
     let onSelectDestination: (WorkspaceSidebarSelection) -> Void
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     let onCreateNote: (String) -> Void
+    var onCreateContact: ((String) -> Void)? = nil
+    var onCreateView: ((String) -> Void)? = nil
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
     let onOpenSettings: () -> Void
@@ -122,6 +124,18 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     onCreateNote: { directory in
                         dismissDrawer()
                         onCreateNote(directory)
+                    },
+                    onCreateContact: onCreateContact.map { handler in
+                        { directory in
+                            dismissDrawer()
+                            handler(directory)
+                        }
+                    },
+                    onCreateView: onCreateView.map { handler in
+                        { directory in
+                            dismissDrawer()
+                            handler(directory)
+                        }
                     },
                     onDeleteNotes: { paths in
                         let existing = paths.filter { store.exists($0) }

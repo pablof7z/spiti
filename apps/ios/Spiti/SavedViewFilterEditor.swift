@@ -2502,3 +2502,85 @@ struct SaveViewNameSheet: View {
         .presentationDragIndicator(.visible)
     }
 }
+
+struct NewViewSheet: View {
+    let directory: String
+    let onCreate: (_ view: SavedView, _ pinToSidebar: Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var isTitleFocused: Bool
+    @State private var title: String = ""
+    @State private var viewAs: SavedViewPresentation = .notes
+    @State private var scopeToDirectory: Bool = true
+    @State private var pinToSidebar: Bool = false
+
+    private var cleanDirectory: String {
+        directory.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+    }
+
+    private var trimmedTitle: String {
+        title.split(whereSeparator: \.isNewline)
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $title)
+                        .focused($isTitleFocused)
+                        .accessibilityIdentifier("new-view-title-field")
+
+                    Picker("Layout", selection: $viewAs) {
+                        ForEach(SavedViewPresentation.allCases) { presentation in
+                            Label(presentation.label, systemImage: presentation.defaultIcon)
+                                .tag(presentation)
+                        }
+                    }
+                    .accessibilityIdentifier("new-view-layout-picker")
+                }
+
+                Section {
+                    if !cleanDirectory.isEmpty {
+                        Toggle("Filter to \(cleanDirectory)", isOn: $scopeToDirectory)
+                            .toggleStyle(.switch)
+                            .accessibilityIdentifier("new-view-scope-toggle")
+                    }
+                    Toggle("Pin to sidebar", isOn: $pinToSidebar)
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("new-view-pin-to-sidebar")
+                }
+            }
+            .navigationTitle("New View")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create") {
+                        let view = SavedView.makeNew(
+                            title: trimmedTitle,
+                            viewAs: viewAs,
+                            directory: cleanDirectory,
+                            scopeToDirectory: scopeToDirectory
+                        )
+                        onCreate(view, pinToSidebar)
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
+                    .disabled(trimmedTitle.isEmpty)
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("new-view-confirm-button")
+                }
+            }
+            .onAppear {
+                isTitleFocused = true
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}

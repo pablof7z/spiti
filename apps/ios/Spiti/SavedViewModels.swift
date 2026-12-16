@@ -1540,6 +1540,50 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
             )
         ]
     }
+
+    static func makeNew(
+        title: String,
+        viewAs: SavedViewPresentation,
+        directory: String = "",
+        scopeToDirectory: Bool = true
+    ) -> SavedView {
+        let cleanDir = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        var rules: [FilterNode] = []
+        switch viewAs {
+        case .todos:
+            rules.append(.rule(FilterRule(id: "new-view-todos-type", field: .type, op: .equals, value: .string("todo"))))
+            rules.append(.rule(FilterRule(id: "new-view-todos-status", field: .status, op: .notEquals, value: .string("done"))))
+        case .calendar:
+            rules.append(.rule(FilterRule(id: "new-view-calendar-type", field: .type, op: .equals, value: .string("calendar"))))
+        case .contacts:
+            rules.append(.rule(FilterRule(id: "new-view-contacts-type", field: .type, op: .equals, value: .string("contact"))))
+        case .notes, .kanban:
+            break
+        }
+        if scopeToDirectory && !cleanDir.isEmpty {
+            rules.append(.rule(FilterRule(id: "new-view-path-scope", field: .path, op: .inList, value: .stringList([cleanDir]))))
+        }
+
+        let sort: SavedViewSort
+        switch viewAs {
+        case .calendar: sort = .defaultDueAscending
+        case .contacts: sort = .defaultTitle
+        case .notes, .todos, .kanban: sort = .defaultRecent
+        }
+
+        return SavedView(
+            title: title,
+            icon: viewAs.defaultIcon,
+            filter: FilterGroup(id: "where", match: .all, children: rules),
+            sort: sort,
+            viewAs: viewAs,
+            todoLayout: .nested,
+            calendarLayout: .month,
+            kanbanConfig: viewAs == .kanban ? .fizzyDefaults : nil,
+            showMatchingCount: viewAs == .todos,
+            showUnreadIndicator: false
+        )
+    }
 }
 
 /// Overlay fields that can specialize a base view (used by 1-level `extends` on view notes or host-note `views:` entries).

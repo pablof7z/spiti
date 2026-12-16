@@ -31,6 +31,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     let onOpenPinned: (WorkspaceEntrySummary) -> Void
     let onSetPinned: (String, Bool) -> Void
     let onCreateNote: (String) -> Void
+    var onCreateContact: ((String) -> Void)? = nil
+    var onCreateView: ((String) -> Void)? = nil
     let onDeleteNotes: ([String]) -> Void
     let onMoveNode: (WorkspaceSidebarNode, String, String?) -> Void
     var onMarkSeen: (([String]) -> Void)? = nil
@@ -49,6 +51,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onOpenPinned = onOpenPinned
         controller.onSetPinned = onSetPinned
         controller.onCreateNote = onCreateNote
+        controller.onCreateContact = onCreateContact
+        controller.onCreateView = onCreateView
         controller.onDeleteNotes = onDeleteNotes
         controller.onMoveNode = onMoveNode
         controller.onMarkSeen = onMarkSeen
@@ -92,6 +96,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onOpenPinned = onOpenPinned
         controller.onSetPinned = onSetPinned
         controller.onCreateNote = onCreateNote
+        controller.onCreateContact = onCreateContact
+        controller.onCreateView = onCreateView
         controller.onDeleteNotes = onDeleteNotes
         controller.onMoveNode = onMoveNode
         controller.onMarkSeen = onMarkSeen
@@ -847,6 +853,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onOpenPinned: ((WorkspaceEntrySummary) -> Void)?
     var onSetPinned: ((String, Bool) -> Void)?
     var onCreateNote: ((String) -> Void)?
+    var onCreateContact: ((String) -> Void)?
+    var onCreateView: ((String) -> Void)?
     var onDeleteNotes: (([String]) -> Void)?
     var onMoveNode: ((WorkspaceSidebarNode, String, String?) -> Void)?
     var onExpandedChange: ((Set<String>) -> Void)?
@@ -2222,6 +2230,22 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         )
                     }
                     if let node = self.nodeByID[nodeID] {
+                        if let onCreateContact = self.onCreateContact {
+                            customActions.append(
+                                UIAccessibilityCustomAction(name: "New Contact in \(node.title)") { _ in
+                                    onCreateContact(node.childDirectory)
+                                    return true
+                                }
+                            )
+                        }
+                        if let onCreateView = self.onCreateView {
+                            customActions.append(
+                                UIAccessibilityCustomAction(name: "New View in \(node.title)") { _ in
+                                    onCreateView(node.childDirectory)
+                                    return true
+                                }
+                            )
+                        }
                         let subtreeUnseen = WorkspaceSidebarTree.unseenSubtreePaths(for: node, in: self.unseenPathsLower)
                         if rowUnseenKind == .direct {
                             customActions.append(
@@ -2259,6 +2283,22 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 listCell.clearAccessories()
                 listCell.accessibilityValue = unseenAccessibilitySuffix
                 var customActions: [UIAccessibilityCustomAction] = []
+                if let onCreateContact = self.onCreateContact {
+                    customActions.append(
+                        UIAccessibilityCustomAction(name: "New Contact") { _ in
+                            onCreateContact("")
+                            return true
+                        }
+                    )
+                }
+                if let onCreateView = self.onCreateView {
+                    customActions.append(
+                        UIAccessibilityCustomAction(name: "New View") { _ in
+                            onCreateView("")
+                            return true
+                        }
+                    )
+                }
                 if let onRunQuickAction = self.onRunQuickAction {
                     for resolved in homeQuickActions {
                         customActions.append(
@@ -2867,13 +2907,36 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         case .home:
             let homeQuickActions = quickActionsForPath?(WorkspacePath.rootReadme) ?? []
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                var actions: [UIMenuElement] = [
+                var createActions: [UIMenuElement] = [
                     UIAction(
                         title: "New Note",
                         image: UIImage(systemName: "square.and.pencil")
                     ) { _ in
                         self?.onCreateNote?("")
                     },
+                ]
+                if self?.onCreateContact != nil {
+                    createActions.append(
+                        UIAction(
+                            title: "New Contact",
+                            image: UIImage(systemName: "person.badge.plus")
+                        ) { _ in
+                            self?.onCreateContact?("")
+                        }
+                    )
+                }
+                if self?.onCreateView != nil {
+                    createActions.append(
+                        UIAction(
+                            title: "New View",
+                            image: UIImage(systemName: "doc.text.magnifyingglass")
+                        ) { _ in
+                            self?.onCreateView?("")
+                        }
+                    )
+                }
+                var actions: [UIMenuElement] = [
+                    UIMenu(options: .displayInline, children: createActions)
                 ]
                 if !homeQuickActions.isEmpty, self?.onRunQuickAction != nil {
                     let quickMenuItems = homeQuickActions.map { resolved in
@@ -2956,17 +3019,34 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         )
                     }
                 }
-                actions.append(contentsOf: [
+                actions.append(
                     UIAction(
                         title: isPinned ? "Unpin" : "Pin",
                         image: UIImage(systemName: isPinned ? "pin.slash" : "pin")
                     ) { _ in
                         self?.onSetPinned?(node.notePath, !isPinned)
-                    },
-                    UIAction(title: "New note in \(node.title)", image: UIImage(systemName: "plus")) { _ in
+                    }
+                )
+                var createActions: [UIMenuElement] = [
+                    UIAction(title: "New note in \(node.title)", image: UIImage(systemName: "square.and.pencil")) { _ in
                         self?.onCreateNote?(node.childDirectory)
                     },
-                ])
+                ]
+                if self?.onCreateContact != nil {
+                    createActions.append(
+                        UIAction(title: "New Contact in \(node.title)", image: UIImage(systemName: "person.badge.plus")) { _ in
+                            self?.onCreateContact?(node.childDirectory)
+                        }
+                    )
+                }
+                if self?.onCreateView != nil {
+                    createActions.append(
+                        UIAction(title: "New View in \(node.title)", image: UIImage(systemName: "doc.text.magnifyingglass")) { _ in
+                            self?.onCreateView?(node.childDirectory)
+                        }
+                    )
+                }
+                actions.append(UIMenu(options: .displayInline, children: createActions))
                 if let rowQuickActions = self?.quickActionsForPath?(node.notePath),
                    !rowQuickActions.isEmpty,
                    self?.onRunQuickAction != nil {

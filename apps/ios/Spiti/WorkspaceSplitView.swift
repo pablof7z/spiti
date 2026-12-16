@@ -64,6 +64,8 @@ struct WorkspaceSplitView: View {
     let onShowSearch: (String?, Bool) -> Void
     let onOpenEntry: (String) -> Void
     let onCreateNote: (String) -> Void
+    var onCreateContact: ((String) -> Void)? = nil
+    var onCreateView: ((String) -> Void)? = nil
     var onRunQuickAction: ((ResolvedPathQuickAction, UUID?) -> Void)? = nil
     let onSelectHistoryTarget: (WorkspaceSidebarSelection) -> Void
     var selectedAttachedViewID: String? = nil
@@ -391,6 +393,8 @@ struct WorkspaceSplitView: View {
                 try? sync.setPinned(isPinned, path: path)
             },
             onCreateNote: onCreateNote,
+            onCreateContact: onCreateContact,
+            onCreateView: onCreateView,
             onDeleteNotes: { paths in
                 let existing = paths.filter { store.exists($0) }
                 if !existing.isEmpty {

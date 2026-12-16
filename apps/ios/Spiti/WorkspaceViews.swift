@@ -73,6 +73,106 @@ struct NewNoteDraft: Codable, Hashable, Sendable {
     }
 }
 
+enum WorkspaceCreateKind: Equatable, Hashable, Sendable {
+    case note
+    case contact
+    case view
+}
+
+private struct WorkspaceCreateItemKey: EnvironmentKey {
+    static let defaultValue: ((WorkspaceCreateKind, String) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var workspaceCreateItem: ((WorkspaceCreateKind, String) -> Void)? {
+        get { self[WorkspaceCreateItemKey.self] }
+        set { self[WorkspaceCreateItemKey.self] = newValue }
+    }
+}
+
+private struct CreationDirectoryTarget: Identifiable, Hashable {
+    let id = UUID()
+    let directory: String
+}
+
+private struct WorkspaceCreationSheetsModifier: ViewModifier {
+    let store: WorkspaceStore
+    let activeNewNoteDirectory: String
+    @Binding var newContactTarget: CreationDirectoryTarget?
+    @Binding var pendingContactPickerDirectory: String?
+    @Binding var showingWorkspaceContactPicker: Bool
+    @Binding var newViewTarget: CreationDirectoryTarget?
+    @Binding var newViewErrorMessage: String?
+    let onOpenEntry: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $newContactTarget, onDismiss: {
+                if pendingContactPickerDirectory != nil {
+                    showingWorkspaceContactPicker = true
+                }
+            }) { target in
+                NewContactSheet(
+                    onImportFromContacts: {
+                        pendingContactPickerDirectory = target.directory
+                    },
+                    onCreate: { name, phone, email, role, notes in
+                        let createdPath = store.createContact(
+                            name: name,
+                            phone: phone,
+                            email: email,
+                            role: role,
+                            notes: notes,
+                            inDirectory: target.directory
+                        )
+                        onOpenEntry(createdPath)
+                    }
+                )
+            }
+            .background(
+                ContactPickerPresenter(isPresented: $showingWorkspaceContactPicker) { imported in
+                    let directory = pendingContactPickerDirectory ?? activeNewNoteDirectory
+                    pendingContactPickerDirectory = nil
+                    let createdPath = store.createContact(
+                        name: imported.name,
+                        phone: imported.phone,
+                        email: imported.email,
+                        role: imported.role,
+                        address: imported.address,
+                        notes: imported.notes,
+                        inDirectory: directory
+                    )
+                    onOpenEntry(createdPath)
+                }
+            )
+            .sheet(item: $newViewTarget) { target in
+                NewViewSheet(directory: target.directory) { view, pinToSidebar in
+                    do {
+                        let createdPath = try store.createViewNote(
+                            view,
+                            folder: target.directory,
+                            pinForMe: pinToSidebar
+                        )
+                        onOpenEntry(createdPath)
+                    } catch {
+                        newViewErrorMessage = error.localizedDescription
+                    }
+                }
+            }
+            .alert(
+                "Couldn’t Create View",
+                isPresented: Binding(
+                    get: { newViewErrorMessage != nil },
+                    set: { if !$0 { newViewErrorMessage = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(newViewErrorMessage ?? "Please try again.")
+            }
+    }
+}
+
 enum WorkspaceDestination: Hashable {
     case file(path: String, autoFocus: Bool, pendingSubNote: PendingSubNote? = nil)
     case newDraft(NewNoteDraft)
@@ -204,6 +304,11 @@ struct WorkspaceRootView: View {
     @State private var drawerPathSettingsTarget: SettingsPathTarget? = nil
     @State private var commandPaletteDeletePath: String? = nil
     @State private var commandPaletteAlertMessage: String? = nil
+    @State private var newContactTarget: CreationDirectoryTarget? = nil
+    @State private var pendingContactPickerDirectory: String? = nil
+    @State private var showingWorkspaceContactPicker = false
+    @State private var newViewTarget: CreationDirectoryTarget? = nil
+    @State private var newViewErrorMessage: String? = nil
     @State private var searchQuery = ""
     @State private var searchSelectedTags: Set<String> = []
     @State private var pendingSearchFocus = false
@@ -309,6 +414,12 @@ struct WorkspaceRootView: View {
             newNote: {
                 createNewNote(inDirectory: activeNewNoteDirectory)
             },
+            newContact: {
+                presentNewContact(inDirectory: activeNewNoteDirectory)
+            },
+            newView: {
+                presentNewView(inDirectory: activeNewNoteDirectory)
+            },
             saveNote: {
                 saveActiveNote()
             },
@@ -371,6 +482,8 @@ struct WorkspaceRootView: View {
                     onShowSearch: openSearch(tag:focusField:),
                     onOpenEntry: openEntry,
                     onCreateNote: createNewNote(inDirectory:),
+                    onCreateContact: presentNewContact(inDirectory:),
+                    onCreateView: presentNewView(inDirectory:),
                     onRunQuickAction: { resolved, paneID in
                         executeAndOpenQuickAction(resolved, sourcePaneID: paneID)
                     },
@@ -435,6 +548,12 @@ struct WorkspaceRootView: View {
                         onCreateNote: { directory in
                             createNewNote(inDirectory: directory)
                         },
+                        onCreateContact: { directory in
+                            presentNewContact(inDirectory: directory)
+                        },
+                        onCreateView: { directory in
+                            presentNewView(inDirectory: directory)
+                        },
                         onRunQuickAction: { resolved in
                             executeAndOpenQuickAction(resolved)
                         },
@@ -449,6 +568,16 @@ struct WorkspaceRootView: View {
                 }
             }
         }
+        .environment(\.workspaceCreateItem, { kind, directory in
+            switch kind {
+            case .note:
+                createNewNote(inDirectory: directory)
+            case .contact:
+                presentNewContact(inDirectory: directory)
+            case .view:
+                presentNewView(inDirectory: directory)
+            }
+        })
         .onChange(of: sidebarSelection) { _, newValue in
             guard let newValue else { return }
             if let notePath = newValue.activeNotePath {
@@ -585,6 +714,18 @@ struct WorkspaceRootView: View {
         }) {
             commandPaletteContent()
         }
+        .modifier(
+            WorkspaceCreationSheetsModifier(
+                store: store,
+                activeNewNoteDirectory: activeNewNoteDirectory,
+                newContactTarget: $newContactTarget,
+                pendingContactPickerDirectory: $pendingContactPickerDirectory,
+                showingWorkspaceContactPicker: $showingWorkspaceContactPicker,
+                newViewTarget: $newViewTarget,
+                newViewErrorMessage: $newViewErrorMessage,
+                onOpenEntry: openEntry
+            )
+        )
         .sheet(isPresented: Binding(
             get: { drawerPathSettingsTarget != nil },
             set: { if !$0 { drawerPathSettingsTarget = nil } }
@@ -1055,6 +1196,14 @@ struct WorkspaceRootView: View {
 
     private func createNewNote(inDirectory directory: String) {
         openNewDraft(.blank(inDirectory: directory))
+    }
+
+    private func presentNewContact(inDirectory directory: String) {
+        newContactTarget = CreationDirectoryTarget(directory: directory)
+    }
+
+    private func presentNewView(inDirectory directory: String) {
+        newViewTarget = CreationDirectoryTarget(directory: directory)
     }
 
     private func openNewDraft(_ draft: NewNoteDraft) {
@@ -1695,6 +1844,30 @@ struct WorkspaceRootView: View {
         ))
 
         items.append(WorkspaceCommandItem(
+            id: "new-contact",
+            title: "New Contact",
+            subtitle: activeNewNoteDirectory.isEmpty ? "In workspace root" : "In \(activeNewNoteDirectory)",
+            category: .note,
+            systemImage: "person.badge.plus",
+            keywords: ["create", "person", "contact", "add"],
+            perform: {
+                presentNewContact(inDirectory: activeNewNoteDirectory)
+            }
+        ))
+
+        items.append(WorkspaceCommandItem(
+            id: "new-view",
+            title: "New View",
+            subtitle: activeNewNoteDirectory.isEmpty ? "In workspace root" : "In \(activeNewNoteDirectory)",
+            category: .views,
+            systemImage: "doc.text.magnifyingglass",
+            keywords: ["create", "saved view", "kanban", "calendar", "todos", "contacts", "add"],
+            perform: {
+                presentNewView(inDirectory: activeNewNoteDirectory)
+            }
+        ))
+
+        items.append(WorkspaceCommandItem(
             id: "quick-open",
             title: "Quick Open",
             subtitle: "Jump to or create a note",
@@ -2242,6 +2415,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var lightboxItem: PhotoLightboxItem?
 
     @Environment(\.workspaceRunQuickAction) private var runQuickAction
+    @Environment(\.workspaceCreateItem) private var createItem
     @Environment(\.workspaceConsumeAutoFocus) private var consumeAutoFocus
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
@@ -3021,6 +3195,29 @@ struct WorkspaceDocumentScreen: View {
                                         } label: {
                                             Label(resolved.action.name, systemImage: resolved.action.icon)
                                         }
+                                    }
+                                    Divider()
+                                }
+                                if !isDraft, let createItem {
+                                    let targetDirectory = WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
+                                    Menu {
+                                        Button {
+                                            createItem(.note, targetDirectory)
+                                        } label: {
+                                            Label("New Note", systemImage: "square.and.pencil")
+                                        }
+                                        Button {
+                                            createItem(.contact, targetDirectory)
+                                        } label: {
+                                            Label("New Contact", systemImage: "person.badge.plus")
+                                        }
+                                        Button {
+                                            createItem(.view, targetDirectory)
+                                        } label: {
+                                            Label("New View", systemImage: "doc.text.magnifyingglass")
+                                        }
+                                    } label: {
+                                        Label("New", systemImage: "plus")
                                     }
                                     Divider()
                                 }

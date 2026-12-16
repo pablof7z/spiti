@@ -1740,4 +1740,83 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertTrue(views.compactMap { $0 as? UISwitch }.isEmpty, "Date filter should not mount an Exclude UISwitch")
         window.isHidden = true
     }
+
+    private func rules(in group: FilterGroup) -> [FilterRule] {
+        group.children.compactMap {
+            if case .rule(let rule) = $0 { return rule }
+            return nil
+        }
+    }
+
+    @MainActor
+    func testMakeNewViewDefaultsToCurrentPathScopeAndEvaluatesOnlyThatSubtree() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/spiti/task-a.md", text: "---\nstatus: in-progress\n---\n# Task A\n")
+        store.edit("projects/other/task-b.md", text: "---\nstatus: in-progress\n---\n# Task B\n")
+
+        let view = SavedView.makeNew(
+            title: "Spiti Board",
+            viewAs: .kanban,
+            directory: "projects/spiti",
+            scopeToDirectory: true
+        )
+        XCTAssertEqual(view.viewAs, .kanban)
+        XCTAssertNotNil(view.kanbanConfig)
+        let viewRules = rules(in: view.filter)
+        XCTAssertEqual(viewRules.map(\.field), [.path])
+        XCTAssertEqual(viewRules.first?.value, .stringList(["projects/spiti"]))
+
+        let createdPath = try store.createViewNote(view, folder: "projects/spiti", pinForMe: false)
+        XCTAssertEqual(createdPath, "projects/spiti/spiti-board.md")
+        XCTAssertTrue(NoteDocument(store.text(for: createdPath)).isView)
+
+        let resolved = try XCTUnwrap(store.resolveSavedView(at: createdPath)?.resolvedView)
+        let result = store.evaluateSavedView(resolved)
+        XCTAssertEqual(result.entries.map(\.path), ["projects/spiti/task-a.md"])
+    }
+
+    func testMakeNewViewRootOrUnscopedOmitsPathFilterAndSetsPresentationDefaults() {
+        let rootTodos = SavedView.makeNew(title: "All Todos", viewAs: .todos, directory: "", scopeToDirectory: true)
+        XCTAssertEqual(rules(in: rootTodos.filter).map(\.field), [.type, .status])
+        XCTAssertTrue(rootTodos.showMatchingCount)
+
+        let unscopedContacts = SavedView.makeNew(
+            title: "Everyone",
+            viewAs: .contacts,
+            directory: "projects/spiti",
+            scopeToDirectory: false
+        )
+        XCTAssertEqual(rules(in: unscopedContacts.filter).map(\.field), [.type])
+        XCTAssertEqual(unscopedContacts.sort, .defaultTitle)
+
+        let scopedCalendar = SavedView.makeNew(
+            title: "Project Dates",
+            viewAs: .calendar,
+            directory: "/projects/spiti/",
+            scopeToDirectory: true
+        )
+        let calendarRules = rules(in: scopedCalendar.filter)
+        XCTAssertEqual(calendarRules.map(\.field), [.type, .path])
+        XCTAssertEqual(calendarRules.last?.value, .stringList(["projects/spiti"]))
+        XCTAssertEqual(scopedCalendar.sort, .defaultDueAscending)
+    }
+
+    @MainActor
+    func testCreateContactInCurrentDirectoryWritesFrontmatterTypeContact() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+
+        let createdPath = store.createContact(
+            name: "Eleni",
+            phone: "+30 6912345678",
+            inDirectory: "projects/spiti"
+        )
+        XCTAssertEqual(createdPath, "projects/spiti/eleni.md")
+        let doc = NoteDocument(store.text(for: createdPath))
+        XCTAssertTrue(doc.isContact)
+        XCTAssertTrue(store.index.isContact(path: createdPath))
+    }
 }

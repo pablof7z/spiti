@@ -9,6 +9,8 @@ struct WorkspaceCommandActions {
     let showHome: () -> Void
     let showAgent: (() -> Void)?
     let newNote: () -> Void
+    var newContact: (() -> Void)? = nil
+    var newView: (() -> Void)? = nil
     let saveNote: () -> Void
     let showSearch: () -> Void
     let showSettings: () -> Void
@@ -313,6 +315,16 @@ struct SpitiCommands: Commands {
             }
             .hotkeyShortcut(hotkeys.activeShortcut(for: .newNote))
             .disabled(actions == nil && createNewNote == nil)
+
+            Button("New Contact…") {
+                actions?.newContact?()
+            }
+            .disabled(actions?.newContact == nil)
+
+            Button("New View…") {
+                actions?.newView?()
+            }
+            .disabled(actions?.newView == nil)
 
             #if targetEnvironment(macCatalyst)
             Button("New Window") {
