@@ -278,11 +278,20 @@ struct WorkspaceRootView: View {
     var body: some View {
         let commandActions = WorkspaceCommandActions(
             openQuickSwitcher: {
-                showingQuickOpen = true
+                if showingQuickOpen {
+                    showingQuickOpen = false
+                } else {
+                    showingCommandPalette = false
+                    showingQuickOpen = true
+                }
             },
             openCommandPalette: {
-                guard !showingQuickOpen else { return }
-                showingCommandPalette = true
+                if showingCommandPalette {
+                    showingCommandPalette = false
+                } else {
+                    showingQuickOpen = false
+                    showingCommandPalette = true
+                }
             },
             showHome: {
                 splitDetailNavPath = []
@@ -566,45 +575,15 @@ struct WorkspaceRootView: View {
         .onChange(of: pendingDeepLink) { _, _ in
             consumePendingDeepLink()
         }
-        .sheet(isPresented: $showingQuickOpen) {
-            QuickOpenView(
-                store: store,
-                historyStore: store.quickOpenHistory,
-                activeFolder: activeQuickOpenFolder,
-                onOpenNote: { path in
-                    showingQuickOpen = false
-                    openEntry(path)
-                },
-                onCreateNote: { path in
-                    showingQuickOpen = false
-                    if let normalized = WorkspacePath.normalize(path),
-                       let existing = store.paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
-                        openEntry(existing)
-                    } else if let draft = store.prepareNewNoteDraft(atPath: path) {
-                        openNewDraft(draft)
-                    }
-                },
-                onTogglePin: { path, isPinned in
-                    try? sync.setPinned(isPinned, path: path)
-                },
-                onDismiss: { showingQuickOpen = false }
-            )
+        .sheet(isPresented: compactQuickOpenSheetBinding) {
+            quickOpenContent()
         }
-        .sheet(isPresented: $showingCommandPalette, onDismiss: {
+        .sheet(isPresented: compactCommandPaletteSheetBinding, onDismiss: {
             let action = pendingCommandPaletteAction
             pendingCommandPaletteAction = nil
             action?()
         }) {
-            CommandPaletteView(
-                items: buildCommandPaletteItems(),
-                historyStore: .shared,
-                onExecute: { item in
-                    CommandPaletteHistoryStore.shared.recordExecution(id: item.id)
-                    pendingCommandPaletteAction = item.perform
-                    showingCommandPalette = false
-                },
-                onDismiss: { showingCommandPalette = false }
-            )
+            commandPaletteContent()
         }
         .sheet(isPresented: Binding(
             get: { drawerPathSettingsTarget != nil },
@@ -704,8 +683,15 @@ struct WorkspaceRootView: View {
                 }
             }
             #endif
-            guard !showingQuickOpen else { return }
-            showingCommandPalette = true
+            if showingCommandPalette {
+                showingCommandPalette = false
+            } else {
+                showingQuickOpen = false
+                showingCommandPalette = true
+            }
+        }
+        .overlay {
+            floatingPaletteOverlay
         }
         .overlay(alignment: .bottom) {
             if let toast = commandPaletteToast {
@@ -735,6 +721,88 @@ struct WorkspaceRootView: View {
                 .accessibilityIdentifier("command-palette-toast")
             }
         }
+    }
+
+    private var compactQuickOpenSheetBinding: Binding<Bool> {
+        Binding(
+            get: { !usesSidebarNavigation && showingQuickOpen },
+            set: { showingQuickOpen = $0 }
+        )
+    }
+
+    private var compactCommandPaletteSheetBinding: Binding<Bool> {
+        Binding(
+            get: { !usesSidebarNavigation && showingCommandPalette },
+            set: { showingCommandPalette = $0 }
+        )
+    }
+
+    @ViewBuilder
+    private var floatingPaletteOverlay: some View {
+        if usesSidebarNavigation {
+            if showingQuickOpen {
+                FloatingPaletteOverlay(
+                    idealWidth: 600,
+                    idealHeight: 480,
+                    onDismiss: { showingQuickOpen = false }
+                ) {
+                    quickOpenContent()
+                }
+            } else if showingCommandPalette {
+                FloatingPaletteOverlay(
+                    idealWidth: 580,
+                    idealHeight: 460,
+                    onDismiss: { showingCommandPalette = false }
+                ) {
+                    commandPaletteContent()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func quickOpenContent() -> some View {
+        QuickOpenView(
+            store: store,
+            historyStore: store.quickOpenHistory,
+            activeFolder: activeQuickOpenFolder,
+            onOpenNote: { path in
+                showingQuickOpen = false
+                openEntry(path)
+            },
+            onCreateNote: { path in
+                showingQuickOpen = false
+                if let normalized = WorkspacePath.normalize(path),
+                   let existing = store.paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+                    openEntry(existing)
+                } else if let draft = store.prepareNewNoteDraft(atPath: path) {
+                    openNewDraft(draft)
+                }
+            },
+            onTogglePin: { path, isPinned in
+                try? sync.setPinned(isPinned, path: path)
+            },
+            onDismiss: { showingQuickOpen = false }
+        )
+    }
+
+    @ViewBuilder
+    private func commandPaletteContent() -> some View {
+        CommandPaletteView(
+            items: buildCommandPaletteItems(),
+            historyStore: .shared,
+            onExecute: { item in
+                CommandPaletteHistoryStore.shared.recordExecution(id: item.id)
+                if usesSidebarNavigation {
+                    showingCommandPalette = false
+                    item.perform()
+                } else {
+                    pendingCommandPaletteAction = item.perform
+                    showingCommandPalette = false
+                }
+            },
+            onDismiss: { showingCommandPalette = false }
+        )
     }
 
     @ViewBuilder

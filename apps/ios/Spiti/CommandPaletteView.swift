@@ -9,9 +9,31 @@ struct CommandPaletteView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var hotkeys = HotkeysStore.shared
     @State private var query = ""
-    @State private var matches: [CommandPaletteMatch] = []
-    @State private var selectedID: String? = nil
-    @State private var recentIDsSnapshot: [String] = []
+    @State private var matches: [CommandPaletteMatch]
+    @State private var selectedID: String?
+    @State private var recentIDsSnapshot: [String]
+
+    init(
+        items: [WorkspaceCommandItem],
+        historyStore: CommandPaletteHistoryStore,
+        onExecute: @escaping (WorkspaceCommandItem) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.items = items
+        self.historyStore = historyStore
+        self.onExecute = onExecute
+        self.onDismiss = onDismiss
+
+        let recentIDs = historyStore.recentIDs()
+        let initialMatches = CommandPaletteFilter.filter(
+            items: items,
+            query: "",
+            recentIDs: recentIDs
+        )
+        _recentIDsSnapshot = State(initialValue: recentIDs)
+        _matches = State(initialValue: initialMatches)
+        _selectedID = State(initialValue: initialMatches.first?.id)
+    }
 
     private var showsKeyboardHints: Bool {
         DevicePlatform.supportsHotkeysUI
@@ -37,13 +59,6 @@ struct CommandPaletteView: View {
             }
         }
         .background(Color(uiColor: .systemBackground))
-        #if targetEnvironment(macCatalyst)
-        .frame(minWidth: 520, idealWidth: 580, minHeight: 380, idealHeight: 460)
-        #endif
-        .onAppear {
-            recentIDsSnapshot = historyStore.recentIDs()
-            refreshMatches(resetSelection: true)
-        }
         .onChange(of: query) { _, _ in
             refreshMatches(resetSelection: true)
         }

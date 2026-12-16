@@ -13,10 +13,46 @@ struct QuickOpenView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var hotkeys = HotkeysStore.shared
     @State private var query = ""
-    @State private var rankedItems: [QuickOpenItem] = []
-    @State private var selectedItemID: String? = nil
-    @State private var historySnapshot: [String: QuickOpenHistoryEntry] = [:]
-    @State private var showHiddenPaths: Bool = false
+    @State private var rankedItems: [QuickOpenItem]
+    @State private var selectedItemID: String?
+    @State private var historySnapshot: [String: QuickOpenHistoryEntry]
+    @State private var showHiddenPaths: Bool
+
+    init(
+        store: WorkspaceStore,
+        historyStore: QuickOpenHistoryStore,
+        activeFolder: String?,
+        onOpenNote: @escaping (String) -> Void,
+        onCreateNote: @escaping (String) -> Void,
+        onTogglePin: @escaping (String, Bool) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.store = store
+        self.historyStore = historyStore
+        self.activeFolder = activeFolder
+        self.onOpenNote = onOpenNote
+        self.onCreateNote = onCreateNote
+        self.onTogglePin = onTogglePin
+        self.onDismiss = onDismiss
+
+        let initialShowHidden = store.showHiddenPaths
+        let initialHistory = historyStore.allEntries()
+        let initialItems = QuickOpenRanker.rank(
+            query: "",
+            entries: store.index.entries.filter { !$0.isArchived },
+            history: initialHistory,
+            activeFolder: activeFolder,
+            limit: 50,
+            includeHidden: initialShowHidden,
+            isHiddenFolder: { dir in
+                store.isHidden(scopePath: "/\(dir)")
+            }
+        )
+        _showHiddenPaths = State(initialValue: initialShowHidden)
+        _historySnapshot = State(initialValue: initialHistory)
+        _rankedItems = State(initialValue: initialItems)
+        _selectedItemID = State(initialValue: initialItems.first?.id)
+    }
 
     private var showsKeyboardHints: Bool {
         DevicePlatform.supportsHotkeysUI
@@ -43,14 +79,6 @@ struct QuickOpenView: View {
             }
         }
         .background(Color(uiColor: .systemBackground))
-        #if targetEnvironment(macCatalyst)
-        .frame(minWidth: 540, idealWidth: 600, minHeight: 400, idealHeight: 480)
-        #endif
-        .onAppear {
-            showHiddenPaths = store.showHiddenPaths
-            historySnapshot = historyStore.allEntries()
-            refreshRankedItems(resetSelection: true)
-        }
         .onChange(of: query) { _, _ in
             refreshRankedItems(resetSelection: true)
         }
@@ -631,7 +659,12 @@ struct QuickOpenTextField: UIViewRepresentable {
             super.didMoveToWindow()
             if window != nil && !didRequestInitialFocus {
                 didRequestInitialFocus = true
-                becomeFirstResponder()
+                if !becomeFirstResponder() {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.window != nil, !self.isFirstResponder else { return }
+                        self.becomeFirstResponder()
+                    }
+                }
             }
         }
 
