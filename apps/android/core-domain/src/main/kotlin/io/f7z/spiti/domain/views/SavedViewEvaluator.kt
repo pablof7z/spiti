@@ -18,7 +18,8 @@ data class SavedViewEvaluationResult(
     val calendarItems: List<WorkspaceCalendarItem>,
     val matchingNotePaths: Set<String>,
     val matchingCount: Int,
-    val hasUnread: Boolean
+    val hasUnread: Boolean,
+    val kanbanBoard: KanbanBoardResult? = null,
 ) {
     companion object {
         val EMPTY = SavedViewEvaluationResult(
@@ -39,7 +40,8 @@ object SavedViewEvaluator {
         val currentMemberId: String?,
         unseenPaths: Set<String> = emptySet(),
         val now: Instant = Instant.now(),
-        val zoneId: ZoneId = ZoneId.systemDefault()
+        val zoneId: ZoneId = ZoneId.systemDefault(),
+        val currentMemberNames: Set<String> = emptySet(),
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
         val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
@@ -75,7 +77,24 @@ object SavedViewEvaluator {
         return when (view.viewAs) {
             SavedViewPresentation.TODOS -> evaluateTodos(effectiveGroup, view.archived, view.sort, context)
             SavedViewPresentation.CALENDAR -> evaluateCalendar(effectiveGroup, view.archived, view.sort, context)
-            SavedViewPresentation.CONTACTS, SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> evaluateEntries(
+            SavedViewPresentation.KANBAN -> {
+                val base = evaluateEntries(effectiveGroup, view.archived, view.sort, false, context)
+                val board = KanbanBoard.bucket(
+                    base.entries,
+                    view.effectiveKanbanConfig,
+                    KanbanIdentity(context.currentMemberId, context.currentMemberNames),
+                )
+                val visible = board.buckets.flatMap { it.entries }
+                val paths = visible.mapTo(linkedSetOf()) { it.path.lowercase(Locale.ROOT) }
+                base.copy(
+                    entries = visible,
+                    matchingNotePaths = paths,
+                    matchingCount = board.totalVisibleCount,
+                    hasUnread = paths.any { it in context.unseenPaths },
+                    kanbanBoard = board,
+                )
+            }
+            SavedViewPresentation.CONTACTS, SavedViewPresentation.NOTES -> evaluateEntries(
                 group = effectiveGroup,
                 archived = view.archived,
                 sort = view.sort,
@@ -708,7 +727,8 @@ class SavedViewStickyRetention {
         val viewId: String,
         val filter: FilterGroup,
         val viewAs: SavedViewPresentation,
-        val searchQuery: String = ""
+        val searchQuery: String = "",
+        val kanbanConfig: KanbanBoardConfig? = null,
     ) {
         val normalizedSearchQuery: String = searchQuery.trim()
         override fun equals(other: Any?): Boolean {
@@ -717,6 +737,7 @@ class SavedViewStickyRetention {
             return viewId == other.viewId &&
                 filter == other.filter &&
                 viewAs == other.viewAs &&
+                kanbanConfig == other.kanbanConfig &&
                 normalizedSearchQuery == other.normalizedSearchQuery
         }
 
@@ -724,6 +745,7 @@ class SavedViewStickyRetention {
             var result = viewId.hashCode()
             result = 31 * result + filter.hashCode()
             result = 31 * result + viewAs.hashCode()
+            result = 31 * result + kanbanConfig.hashCode()
             result = 31 * result + normalizedSearchQuery.hashCode()
             return result
         }

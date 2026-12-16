@@ -1,0 +1,575 @@
+package io.f7z.spiti.ui.views
+
+import android.content.ClipData
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropSource
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropTransferData
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.KanbanBoard
+import io.f7z.spiti.domain.views.KanbanBoardConfig
+import io.f7z.spiti.domain.views.KanbanBoardResult
+import io.f7z.spiti.domain.views.KanbanBucket
+import io.f7z.spiti.domain.views.KanbanColumn
+import io.f7z.spiti.domain.views.KanbanColumnColor
+import io.f7z.spiti.domain.views.KanbanPropertyRule
+import io.f7z.spiti.domain.views.KanbanRuleKind
+import io.f7z.spiti.domain.views.KanbanRuleTarget
+import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
+import java.util.UUID
+
+private data class BoardDrag(val surface: Any, val path: String, val fromColumn: String)
+
+@Composable
+internal fun KanbanScreen(
+    viewKey: String,
+    board: KanbanBoardResult,
+    notesMap: Map<String, String>,
+    issues: Map<String, String>,
+    readOnly: Boolean,
+    onOpenPage: (String) -> Unit,
+    onMove: (path: String, target: KanbanColumn) -> Unit,
+    onSetFolded: (column: KanbanColumn, folded: Boolean) -> Unit,
+    onCreate: (column: KanbanColumn, title: String, description: String) -> String?,
+    onEditColumns: () -> Unit,
+    onEditFilters: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var composer by rememberSaveable(viewKey) { mutableStateOf<String?>(null) }
+    var explanation by remember(viewKey) { mutableStateOf<String?>(null) }
+    val dragSurface = remember(viewKey) { Any() }
+
+    if (board.buckets.isEmpty()) {
+        Column(
+            modifier.fillMaxWidth().padding(24.dp).testTag("kanban-empty-columns"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("No columns", style = MaterialTheme.typography.titleMedium)
+            if (!readOnly) TextButton(onClick = onEditColumns) { Text("Edit columns") }
+        }
+        return
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize().testTag("kanban-board")) {
+        val moveTargets = board.buckets.map { it.column }
+            .filter { !it.isFallback && it.id !in issues }
+        val wide = maxWidth >= 700.dp
+        if (wide) {
+            LazyRow(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (board.totalVisibleCount == 0) {
+                    item("kanban-empty-results") {
+                        TextButton(onClick = onEditFilters, modifier = Modifier.testTag("kanban-empty-filters")) {
+                            Text("No matching cards · Edit filters")
+                        }
+                    }
+                }
+                items(board.buckets, key = { it.column.id }) { bucket ->
+                    val column = bucket.column
+                    val canDrop = !readOnly && column in moveTargets
+                    val drop = if (canDrop) Modifier.boardDropTarget(dragSurface, column, onMove) else Modifier
+                    Surface(
+                        modifier = Modifier.width(280.dp).fillMaxHeight().then(drop),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            bucketContent(
+                                bucket, composer, notesMap, readOnly, moveTargets, issues[column.id], dragSurface,
+                                onOpenPage, onMove, onSetFolded, onCreate, { composer = it }, { explanation = it },
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().testTag("kanban-column-list"),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (bucket in board.buckets) {
+                    bucketContent(
+                        bucket, composer, notesMap, readOnly, moveTargets, issues[bucket.column.id], null,
+                        onOpenPage, onMove, onSetFolded, onCreate, { composer = it }, { explanation = it },
+                    )
+                }
+                if (board.totalVisibleCount == 0) {
+                    item("kanban-empty-results") {
+                        TextButton(onClick = onEditFilters, modifier = Modifier.testTag("kanban-empty-filters")) {
+                            Text("No matching cards · Edit filters")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    explanation?.let { issue ->
+        AlertDialog(
+            onDismissRequest = { explanation = null },
+            title = { Text("Column rules") },
+            text = { Text(issue) },
+            confirmButton = { TextButton(onClick = { explanation = null }) { Text("Done") } },
+        )
+    }
+}
+
+private fun LazyListScope.bucketContent(
+    bucket: KanbanBucket,
+    composer: String?,
+    notesMap: Map<String, String>,
+    readOnly: Boolean,
+    moveTargets: List<KanbanColumn>,
+    issue: String?,
+    dragSurface: Any?,
+    onOpenPage: (String) -> Unit,
+    onMove: (String, KanbanColumn) -> Unit,
+    onSetFolded: (KanbanColumn, Boolean) -> Unit,
+    onCreate: (KanbanColumn, String, String) -> String?,
+    setComposer: (String?) -> Unit,
+    onIssue: (String) -> Unit,
+) {
+    val column = bucket.column
+    item("header:${column.id}") {
+        KanbanColumnHeader(bucket, issue, !readOnly && !column.isFallback, onIssue, {
+            if (composer == column.id) setComposer(null)
+            onSetFolded(column, !column.startsFolded)
+        }) {
+            onSetFolded(column, false)
+            setComposer(column.id)
+        }
+    }
+    if (!column.startsFolded) {
+        items(bucket.entries, key = { "card:${column.id}:${it.path}" }) { entry ->
+            val locked = remember(notesMap[entry.path]) { NoteDocument(notesMap[entry.path].orEmpty()).isLocked }
+            KanbanCard(
+                entry, locked, if (locked || readOnly) emptyList() else moveTargets.filter { it.id != column.id },
+                dragSurface?.let { BoardDrag(it, entry.path, column.id) }, onOpenPage, onMove,
+            )
+        }
+        if (composer == column.id && !readOnly && !column.isFallback && issue == null) {
+            item("compose:${column.id}") {
+                KanbanComposer(onCancel = { setComposer(null) }) { title, description ->
+                    onCreate(column, title, description).also { error ->
+                        if (error == null) setComposer(null)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KanbanColumnHeader(
+    bucket: KanbanBucket,
+    issue: String?,
+    showAdd: Boolean,
+    onIssue: (String) -> Unit,
+    onToggle: () -> Unit,
+    onAdd: () -> Unit,
+) {
+    val column = bucket.column
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.small) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f)
+                    .semantics { stateDescription = if (column.startsFolded) "Collapsed" else "Expanded" }
+                    .clickable(onClick = onToggle)
+                    .padding(start = 12.dp, top = 14.dp, bottom = 14.dp)
+                    .testTag("kanban-column-${column.id}"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(color = column.color.indicator(), shape = CircleShape, modifier = Modifier.size(9.dp)) {}
+                Text(column.title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text(bucket.entries.size.toString(), style = MaterialTheme.typography.labelMedium)
+                Icon(if (column.startsFolded) Icons.Default.ExpandMore else Icons.Default.ExpandLess, contentDescription = null)
+            }
+            if (issue != null) {
+                IconButton(onClick = { onIssue(issue) }, modifier = Modifier.testTag("kanban-issue-${column.id}")) {
+                    Icon(Icons.Default.Info, contentDescription = "Show column issue")
+                }
+            } else if (showAdd) {
+                IconButton(onClick = onAdd, modifier = Modifier.testTag("kanban-add-${column.id}")) {
+                    Icon(Icons.Default.Add, contentDescription = "Add card")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun KanbanCard(
+    entry: WorkspaceEntrySummary,
+    locked: Boolean,
+    moveTargets: List<KanbanColumn>,
+    drag: BoardDrag?,
+    onOpenPage: (String) -> Unit,
+    onMove: (String, KanbanColumn) -> Unit,
+) {
+    var menu by remember(entry.path) { mutableStateOf(false) }
+    val dragModifier = if (drag != null && moveTargets.isNotEmpty()) Modifier.dragAndDropSource { _ ->
+        DragAndDropTransferData(clipData = ClipData.newPlainText("Spiti card", ""), localState = drag)
+    } else Modifier
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth().then(dragModifier).testTag("kanban-card-${entry.path}"),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(
+                modifier = Modifier.weight(1f).clickable(onClick = { onOpenPage(entry.path) }).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(entry.icon?.let { "$it ${entry.title}" } ?: entry.title, style = MaterialTheme.typography.titleSmall)
+                val description = entry.shortDescription ?: entry.description ?: entry.preview
+                description?.trim()?.takeUnless { it.equals(entry.title, ignoreCase = true) }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                KanbanBoard.assigneeLabel(entry)?.let {
+                    Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (locked) {
+                Icon(Icons.Default.Lock, contentDescription = "Locked", modifier = Modifier.padding(12.dp).size(18.dp))
+            } else if (moveTargets.isNotEmpty()) {
+                Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.testTag("kanban-move-${entry.path}")) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Move card")
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        for (target in moveTargets) {
+                            DropdownMenuItem(
+                                text = { Text("Move to ${target.title}") },
+                                onClick = {
+                                    menu = false
+                                    onMove(entry.path, target)
+                                },
+                                modifier = Modifier.testTag("kanban-move-to-${target.id}"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.boardDropTarget(
+    surface: Any,
+    column: KanbanColumn,
+    onMove: (String, KanbanColumn) -> Unit,
+): Modifier {
+    val currentMove by rememberUpdatedState(onMove)
+    val currentColumn by rememberUpdatedState(column)
+    val target = remember(surface, column.id) {
+        object : DragAndDropTarget {
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val drag = event.toAndroidDragEvent().localState as? BoardDrag ?: return false
+                if (drag.surface !== surface || drag.fromColumn == currentColumn.id) return false
+                currentMove(drag.path, currentColumn)
+                return true
+            }
+        }
+    }
+    return dragAndDropTarget(
+        shouldStartDragAndDrop = { event ->
+            val drag = event.toAndroidDragEvent().localState as? BoardDrag
+            drag != null && drag.surface === surface && drag.fromColumn != column.id
+        },
+        target = target,
+    )
+}
+
+@Composable
+private fun KanbanComposer(
+    onCancel: () -> Unit,
+    onCreate: (title: String, description: String) -> String?,
+) {
+    var title by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { requester.requestFocus() }
+    OutlinedCard(modifier = Modifier.fillMaxWidth().testTag("kanban-composer")) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it; error = null },
+                label = { Text("Title") },
+                modifier = Modifier.fillMaxWidth().focusRequester(requester).testTag("kanban-composer-title"),
+                singleLine = true,
+            )
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it; error = null },
+                label = { Text("Description") },
+                modifier = Modifier.fillMaxWidth().testTag("kanban-composer-description"),
+                minLines = 2,
+            )
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("kanban-create-error")) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onCancel) { Text("Cancel") }
+                Button(
+                    onClick = { error = onCreate(title, description) },
+                    enabled = title.isNotBlank(),
+                    modifier = Modifier.testTag("kanban-compose-submit"),
+                ) { Text("Add card") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun KanbanColumnsDialog(
+    initial: KanbanBoardConfig,
+    onSave: (KanbanBoardConfig) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember { mutableStateOf(initial) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val selected = draft.columns.firstOrNull { it.id == selectedId }
+
+    fun replace(column: KanbanColumn) {
+        draft = draft.copy(columns = draft.columns.map { if (it.id == column.id) column else it })
+        error = null
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (selected == null) "Kanban columns" else "Column rules") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()).testTag("kanban-columns-editor"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (selected == null) {
+                    for ((index, column) in draft.columns.withIndex()) {
+                        ListItem(
+                            headlineContent = { Text(column.title.ifBlank { "Untitled column" }) },
+                            modifier = Modifier.clickable { selectedId = column.id; error = null },
+                            leadingContent = { Surface(color = column.color.indicator(), shape = CircleShape, modifier = Modifier.size(10.dp)) {} },
+                            supportingContent = if (column.isFallback) ({ Text("Fallback") }) else null,
+                            trailingContent = {
+                                Row {
+                                    IconButton(enabled = index > 0, onClick = {
+                                        draft = draft.copy(columns = draft.columns.moved(index, index - 1))
+                                    }) { Icon(Icons.Default.ArrowUpward, contentDescription = "Move column up") }
+                                    IconButton(enabled = index < draft.columns.lastIndex, onClick = {
+                                        draft = draft.copy(columns = draft.columns.moved(index, index + 1))
+                                    }) { Icon(Icons.Default.ArrowDownward, contentDescription = "Move column down") }
+                                }
+                            },
+                        )
+                    }
+                    TextButton(onClick = {
+                        val column = KanbanColumn(UUID.randomUUID().toString(), "", KanbanColumnColor.BLUE)
+                        draft = draft.copy(columns = draft.columns + column)
+                        selectedId = column.id
+                        error = null
+                    }, modifier = Modifier.testTag("kanban-add-column")) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                        Text("Add column")
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = selected.title, onValueChange = { replace(selected.copy(title = it)) },
+                        label = { Text("Column name") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                    OptionMenu("Color", selected.color, KanbanColumnColor.entries, { it.name.optionLabel() }) {
+                        replace(selected.copy(color = it))
+                    }
+                    ListItem(
+                        headlineContent = { Text("Start collapsed") },
+                        trailingContent = {
+                            Switch(selected.startsFolded, onCheckedChange = { replace(selected.copy(startsFolded = it)) })
+                        },
+                    )
+                    ListItem(
+                        headlineContent = { Text("Fallback for unmatched notes") },
+                        trailingContent = {
+                            Switch(
+                                selected.isFallback,
+                                onCheckedChange = { fallback ->
+                                    replace(selected.copy(isFallback = fallback, rules = if (fallback) emptyList() else selected.rules))
+                                },
+                                enabled = selected.isFallback || draft.columns.none { it.isFallback },
+                            )
+                        },
+                    )
+                    if (!selected.isFallback) {
+                        for ((index, rule) in selected.rules.withIndex()) {
+                            HorizontalDivider()
+                            KanbanRuleEditor(rule, { next ->
+                                replace(selected.copy(rules = selected.rules.mapIndexed { i, previous -> if (i == index) next else previous }))
+                            }) {
+                                replace(selected.copy(rules = selected.rules.filterIndexed { i, _ -> i != index }))
+                            }
+                        }
+                        TextButton(onClick = {
+                            val rule = KanbanPropertyRule(UUID.randomUUID().toString(), "", KanbanRuleTarget(KanbanRuleKind.VALUE))
+                            replace(selected.copy(rules = selected.rules + rule))
+                        }) { Text("Add rule") }
+                    }
+                    TextButton(onClick = {
+                        draft = draft.copy(columns = draft.columns.filterNot { it.id == selected.id })
+                        selectedId = null
+                        error = null
+                    }) { Text("Delete column", color = MaterialTheme.colorScheme.error) }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    error = if (selected == null) KanbanBoard.configIssue(draft) else KanbanBoard.columnIssue(selected)
+                    if (error == null) {
+                        if (selected != null) selectedId = null else onSave(draft)
+                    }
+                },
+                modifier = Modifier.testTag("kanban-save-columns"),
+            ) { Text("Done") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun KanbanRuleEditor(
+    rule: KanbanPropertyRule,
+    onChange: (KanbanPropertyRule) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = rule.key, onValueChange = { onChange(rule.copy(key = it)) },
+            label = { Text("Property") }, singleLine = true, modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onRemove) { Icon(Icons.Default.DeleteOutline, contentDescription = "Remove rule") }
+    }
+    OptionMenu("Matches", rule.target.kind, KanbanRuleKind.entries, { it.name.optionLabel() }) { kind ->
+        onChange(rule.copy(target = KanbanRuleTarget(kind)))
+    }
+    if (rule.target.kind == KanbanRuleKind.VALUE) {
+        OutlinedTextField(
+            value = rule.target.value.orEmpty(), onValueChange = { onChange(rule.copy(target = rule.target.copy(value = it))) },
+            label = { Text("Value") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun <T> OptionMenu(label: String, value: T, options: List<T>, name: (T) -> String, onSelect: (T) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }) { Text("$label: ${name(value)}") }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(name(option)) },
+                    onClick = { expanded = false; onSelect(option) },
+                )
+            }
+        }
+    }
+}
+
+private fun String.optionLabel(): String = lowercase().replace('_', ' ').replaceFirstChar(Char::uppercase)
+
+private fun <T> List<T>.moved(from: Int, to: Int): List<T> = toMutableList().apply { add(to, removeAt(from)) }
+
+private fun KanbanColumnColor.indicator(): Color = when (this) {
+    KanbanColumnColor.BLUE -> Color(0xFF4272D9)
+    KanbanColumnColor.INDIGO -> Color(0xFF655DC5)
+    KanbanColumnColor.PURPLE -> Color(0xFF934AB1)
+    KanbanColumnColor.PINK -> Color(0xFFB5477B)
+    KanbanColumnColor.RED -> Color(0xFFC64F54)
+    KanbanColumnColor.ORANGE -> Color(0xFFB7672D)
+    KanbanColumnColor.YELLOW -> Color(0xFF9A7C28)
+    KanbanColumnColor.GREEN -> Color(0xFF477E45)
+    KanbanColumnColor.TEAL -> Color(0xFF2D8280)
+    KanbanColumnColor.SLATE -> Color(0xFF697486)
+}

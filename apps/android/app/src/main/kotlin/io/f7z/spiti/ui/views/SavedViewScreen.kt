@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -111,6 +112,12 @@ import io.f7z.spiti.domain.views.CalendarDestinationPickerModel
 import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.DateFilterPreset
 import io.f7z.spiti.domain.views.DateWindowDirection
+import io.f7z.spiti.domain.views.KanbanBoard
+import io.f7z.spiti.domain.views.KanbanBoardConfig
+import io.f7z.spiti.domain.views.KanbanBoardResult
+import io.f7z.spiti.domain.views.KanbanCreation
+import io.f7z.spiti.domain.views.KanbanIdentity
+import io.f7z.spiti.domain.views.KanbanMove
 import io.f7z.spiti.domain.views.FilterDateValue
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
@@ -318,6 +325,9 @@ fun SavedViewScreen(
     onCreateCalendarNote: (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
     onOpenTagSearch: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onSaveKanbanConfig: (KanbanBoardConfig) -> Unit = { config -> onSaveView(view.copy(kanbanConfig = config)) },
+    onMoveKanbanNote: (path: String, previousMarkdown: String, markdown: String) -> Unit =
+        { path, _, markdown -> onSaveNote(path, markdown) },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -328,6 +338,10 @@ fun SavedViewScreen(
     var draftFilter by remember(view.id) { mutableStateOf(view.filter) }
     var draftSort by remember(view.id) { mutableStateOf(view.sort) }
     var draftViewAs by remember(view.id) { mutableStateOf(view.viewAs) }
+    var draftKanbanConfig by remember(view.id) { mutableStateOf(view.kanbanConfig) }
+    var previousSource by remember(view.id) { mutableStateOf(view) }
+    var showKanbanColumns by remember(view.id) { mutableStateOf(false) }
+    var kanbanMessage by remember(view.id) { mutableStateOf<String?>(null) }
     var draftNotesLayout by remember(view.id) { mutableStateOf(view.notesLayout) }
     var draftTodoLayout by remember(view.id) { mutableStateOf(view.todoLayout) }
     var draftCalendarLayout by remember(view.id) { mutableStateOf(view.calendarLayout) }
@@ -354,6 +368,7 @@ fun SavedViewScreen(
         draftFilter,
         draftSort,
         draftViewAs,
+        draftKanbanConfig,
         draftNotesLayout,
         draftTodoLayout,
         draftCalendarLayout,
@@ -368,6 +383,7 @@ fun SavedViewScreen(
             filter = draftFilter,
             sort = draftSort,
             viewAs = draftViewAs,
+            kanbanConfig = draftKanbanConfig,
             notesLayout = draftNotesLayout,
             todoLayout = draftTodoLayout,
             calendarLayout = draftCalendarLayout,
@@ -382,6 +398,10 @@ fun SavedViewScreen(
 
     // Sync non-dirty fields when view updates externally
     LaunchedEffect(view) {
+        val configOnly = view == previousSource.copy(kanbanConfig = view.kanbanConfig)
+        previousSource = view
+        draftKanbanConfig = view.kanbanConfig
+        if (configOnly) return@LaunchedEffect
         draftTitle = view.title
         draftIcon = view.icon
         draftScope = view.scope
@@ -395,12 +415,37 @@ fun SavedViewScreen(
         draftShowUnread = view.showUnreadIndicator
     }
 
-    val evalContext = remember(index, notesMap, roster, unseenPaths) {
+    val kanbanIdentity = remember(roster) {
+        val member = roster?.currentMember
+        KanbanIdentity(
+            memberId = roster?.currentMemberId,
+            names = setOfNotNull(member?.name, member?.let { roster?.let(it::choiceLabel) }),
+            reference = member?.let { roster?.let(it::reference) },
+        )
+    }
+    val canPersistKanban = !isReadOnly && (view.scope == SavedViewScope.PERSONAL || canMutateHouseholdViews)
+    val boardConfig = liveDraftView.effectiveKanbanConfig
+    val kanbanIssues = remember(boardConfig, draftFilter, kanbanIdentity) {
+        boardConfig.columns.mapNotNull { column ->
+            KanbanBoard.unreachableReason(column, draftFilter, kanbanIdentity)?.let { column.id to it }
+        }.toMap()
+    }
+    val updateBoardConfig: (KanbanBoardConfig) -> Unit = { config ->
+        if (config != boardConfig) {
+            draftKanbanConfig = config
+            if (canPersistKanban && view.viewAs == SavedViewPresentation.KANBAN) {
+                onSaveKanbanConfig(config)
+            }
+        }
+    }
+
+    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths) {
         SavedViewEvaluator.Context(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
-            currentMemberId = roster?.currentMemberId,
+            currentMemberId = kanbanIdentity.memberId,
             unseenPaths = unseenPaths,
+            currentMemberNames = kanbanIdentity.names,
         )
     }
 
@@ -412,12 +457,13 @@ fun SavedViewScreen(
         )
     }
 
-    val retentionKey = remember(view.id, liveDraftView.filter, liveDraftView.viewAs, inlineSearchQuery) {
+    val retentionKey = remember(view.id, liveDraftView.filter, liveDraftView.viewAs, inlineSearchQuery, boardConfig) {
         SavedViewStickyRetention.ResetKey(
             viewId = view.id,
             filter = liveDraftView.filter,
             viewAs = liveDraftView.viewAs,
             searchQuery = inlineSearchQuery,
+            kanbanConfig = boardConfig.takeIf { liveDraftView.viewAs == SavedViewPresentation.KANBAN },
         )
     }
 
@@ -574,6 +620,10 @@ fun SavedViewScreen(
                         showUnreadIndicator = draftShowUnread,
                         onShowUnreadIndicatorChange = { draftShowUnread = it },
                         showViewSettings = !isReadOnly,
+                        kanbanAvailable = true,
+                        onEditKanbanColumns = if (draftViewAs == SavedViewPresentation.KANBAN && canPersistKanban) {
+                            { showKanbanColumns = true }
+                        } else null,
                         onOpenViewSettings = { showMetadataSheet = true },
                         onRename = {
                             renameInput = draftTitle
@@ -708,7 +758,45 @@ fun SavedViewScreen(
                     )
                 }
 
-                SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> {
+                SavedViewPresentation.KANBAN -> {
+                    KanbanScreen(
+                        viewKey = "$groupId:${view.id}",
+                        board = evaluation.kanbanBoard ?: KanbanBoardResult(emptyList()),
+                        notesMap = notesMap,
+                        issues = kanbanIssues,
+                        readOnly = isReadOnly,
+                        onOpenPage = onOpenPage,
+                        onMove = { path, target ->
+                            val markdown = notesMap[path]
+                            when (val move = KanbanBoard.move(markdown, target, boardConfig, kanbanIdentity)) {
+                                is KanbanMove.Edited -> {
+                                    if (markdown != null && markdown != move.markdown) {
+                                        onMoveKanbanNote(path, markdown, move.markdown)
+                                    }
+                                    move.earlierColumnTitle?.let { title ->
+                                        kanbanMessage = "The note’s properties were updated, but it matches “$title” first."
+                                    }
+                                }
+                                is KanbanMove.Rejected -> kanbanMessage = move.reason
+                            }
+                        },
+                        onSetFolded = { column, folded ->
+                            updateBoardConfig(boardConfig.withColumnFolded(column.id, folded))
+                        },
+                        onCreate = { column, title, description ->
+                            when (val card = KanbanBoard.create(
+                                liveDraftView, column, title, description, notesMap.keys, kanbanIdentity,
+                            )) {
+                                is KanbanCreation.Ready -> onCreateCalendarNote(card.path, card.markdown)
+                                is KanbanCreation.Rejected -> card.reason
+                            }
+                        },
+                        onEditColumns = { showKanbanColumns = true },
+                        onEditFilters = { showFilterSheet = true },
+                    )
+                }
+
+                SavedViewPresentation.NOTES -> {
                     NotesSavedViewContent(
                         entries = resolved.entries,
                         nonMatchingPaths = resolved.nonMatchingEntryPaths,
@@ -719,6 +807,24 @@ fun SavedViewScreen(
                 }
             }
         }
+    }
+
+    if (showKanbanColumns && canPersistKanban) {
+        KanbanColumnsDialog(
+            initial = boardConfig,
+            onSave = { config ->
+                updateBoardConfig(config)
+                showKanbanColumns = false
+            },
+            onDismiss = { showKanbanColumns = false },
+        )
+    }
+    kanbanMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { kanbanMessage = null },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { kanbanMessage = null }) { Text("Done") } },
+        )
     }
 
     if (showFilterSheet) {
@@ -1000,6 +1106,8 @@ fun ViewDisplayOptionsMenu(
     onExportIcs: (() -> Unit)? = null,
     onDeleteView: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onEditKanbanColumns: (() -> Unit)? = null,
+    kanbanAvailable: Boolean = false,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -1024,7 +1132,7 @@ fun ViewDisplayOptionsMenu(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
-            SavedViewPresentation.entries.filter { it != SavedViewPresentation.KANBAN || it == viewAs }.forEach { mode ->
+            SavedViewPresentation.entries.filter { kanbanAvailable || it != SavedViewPresentation.KANBAN }.forEach { mode ->
                 DropdownMenuItem(
                     text = { Text(mode.label) },
                     leadingIcon = { PresentationIcon(mode, modifier = Modifier.size(18.dp)) },
@@ -1038,6 +1146,16 @@ fun ViewDisplayOptionsMenu(
                 )
             }
 
+            if (onEditKanbanColumns != null) {
+                DropdownMenuItem(
+                    text = { Text("Edit columns") },
+                    onClick = {
+                        expanded = false
+                        onEditKanbanColumns()
+                    },
+                    modifier = Modifier.testTag("kanban-edit-columns"),
+                )
+            }
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
             Text(
                 text = "Layout",
@@ -2225,7 +2343,8 @@ private fun PresentationIcon(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     val vector = when (presentation) {
-        SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> Icons.Default.Description
+        SavedViewPresentation.NOTES -> Icons.Default.Description
+        SavedViewPresentation.KANBAN -> Icons.Default.ViewColumn
         SavedViewPresentation.TODOS -> Icons.Default.CheckCircle
         SavedViewPresentation.CALENDAR -> Icons.Default.CalendarMonth
         SavedViewPresentation.CONTACTS -> Icons.Default.Contacts

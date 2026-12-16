@@ -207,7 +207,7 @@ internal data class WorkspacePageFilterMetadata(
         ): WorkspacePageFilterMetadata {
             val blocks = MarkdownBlocks.parse(document.body)
             val assignedRef = document.assignedTo
-            val assignedId = assignedRef?.let(HouseholdMember::idForReference)
+            val assignedId = assignedRef?.let { HouseholdMember.idForReference(it) ?: MemberReference.parseUuid(it) }
             val assignedFallback = assignedRef?.let(HouseholdMember::fallbackName)
 
             val nonChecklistOrdered = mutableListOf<String>()
@@ -253,6 +253,7 @@ internal data class WorkspacePageFilterMetadata(
                     frontmatterProperties[key] = value
                 }
             }
+            document.assignedTo?.let { frontmatterProperties["assigned to"] = it }
             document.dueDateString?.let { frontmatterProperties["due"] = it }
             document.calendarDateString?.let { frontmatterProperties["date"] = it }
             document.dateRangeString?.let { frontmatterProperties["date-range"] = it }
