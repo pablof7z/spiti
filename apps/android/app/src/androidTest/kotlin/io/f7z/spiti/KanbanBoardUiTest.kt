@@ -207,7 +207,11 @@ class KanbanBoardUiTest {
         val parent = "projects/plan.md"
         val notes = mapOf(parent to "# Plan") + (1..6).associate { "projects/plan/task-$it.md" to "# Task $it" }
         val index = WorkspaceIndex.build(notes.keys.toList(), notes::getValue)
-        val children = (1..6).map { KanbanChildCard(requireNotNull(index.entry("projects/plan/task-$it.md")), "Blocked") }
+        val children = (1..6).map { indexInCard ->
+            val entry = requireNotNull(index.entry("projects/plan/task-$indexInCard.md"))
+            if (indexInCard == 2) KanbanChildCard(entry.copy(icon = "assets/icon.png"), "Long property value ".repeat(12))
+            else KanbanChildCard(entry, "Blocked")
+        }
         val card = KanbanCardItem(requireNotNull(index.entry(parent)), children)
         val opened = mutableListOf<String>()
         composeRule.setContent {
@@ -229,6 +233,8 @@ class KanbanBoardUiTest {
         }
         val firstChild = composeRule.onNodeWithTag("kanban-child-row-projects/plan/task-1.md")
         firstChild.assertTextContains("Blocked").performClick()
+        composeRule.onNodeWithText("Task 2").assertIsDisplayed()
+        composeRule.onNodeWithText("assets/icon.png", substring = true).assertDoesNotExist()
         composeRule.onNodeWithTag("kanban-child-row-projects/plan/task-6.md").assertDoesNotExist()
         composeRule.onNodeWithText("Show 1 more").performClick()
         composeRule.onNodeWithTag("kanban-child-row-projects/plan/task-6.md").performClick()

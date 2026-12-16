@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -83,6 +84,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -94,12 +96,14 @@ import io.f7z.spiti.domain.views.KanbanBoardConfig
 import io.f7z.spiti.domain.views.KanbanBoardResult
 import io.f7z.spiti.domain.views.KanbanBucket
 import io.f7z.spiti.domain.views.KanbanCardItem
+import io.f7z.spiti.domain.views.KanbanChildCard
 import io.f7z.spiti.domain.views.KanbanChildNotesMode
 import io.f7z.spiti.domain.views.KanbanColumn
 import io.f7z.spiti.domain.views.KanbanColumnColor
 import io.f7z.spiti.domain.views.KanbanPropertyRule
 import io.f7z.spiti.domain.views.KanbanRuleKind
 import io.f7z.spiti.domain.views.KanbanRuleTarget
+import io.f7z.spiti.domain.workspace.WorkspacePath
 import java.util.UUID
 import kotlinx.coroutines.launch
 
@@ -411,15 +415,16 @@ private fun KanbanCard(
                         .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    val typography = MaterialTheme.typography
-                    val title = child.entry.icon?.let { "$it ${child.entry.title}" } ?: child.entry.title
                     if (LocalDensity.current.fontScale >= 1.3f) {
-                        Text(title, style = typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        KanbanChildTitle(child)
                         child.propertyValue?.let { KanbanChildBadge(it) }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(title, Modifier.weight(1f), style = typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            child.propertyValue?.let { KanbanChildBadge(it) }
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val badgeWidth = maxWidth * 0.45f
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                KanbanChildTitle(child, Modifier.weight(1f))
+                                child.propertyValue?.let { KanbanChildBadge(it, Modifier.widthIn(max = badgeWidth)) }
+                            }
                         }
                     }
                 }
@@ -434,9 +439,23 @@ private fun KanbanCard(
 }
 
 @Composable
-private fun KanbanChildBadge(value: String) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = MaterialTheme.shapes.small) {
-        Text(value, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
+private fun KanbanChildTitle(child: KanbanChildCard, modifier: Modifier = Modifier) {
+    val style = MaterialTheme.typography.bodySmall
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        child.entry.icon?.takeUnless(WorkspacePath::isSupportedImagePath)?.let {
+            Text(it, Modifier.clearAndSetSemantics {}, style = style)
+        }
+        Text(child.entry.title, style = style, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun KanbanChildBadge(value: String, modifier: Modifier = Modifier) {
+    Surface(modifier, color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = MaterialTheme.shapes.small) {
+        Text(
+            value, Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
