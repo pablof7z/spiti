@@ -1,6 +1,9 @@
 package io.f7z.spiti
 
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.util.Log
+import java.io.File
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -184,8 +187,16 @@ class KanbanBoardUiTest {
         val target = composeRule.onNodeWithTag("kanban-column-done").fetchSemanticsNode()
         val from = source.positionOnScreen + (source.boundsInRoot.center - source.boundsInRoot.topLeft)
         val to = target.positionOnScreen + (target.boundsInRoot.center - target.boundsInRoot.topLeft)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        Log.i("WideBoardProbe", "source $from raw ${source.boundsInRoot} target $to raw ${target.boundsInRoot}")
+        instrumentation.uiAutomation.takeScreenshot().let { bitmap ->
+            File(instrumentation.targetContext.filesDir, "wide-kanban.png").outputStream().use {
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
         dragThroughAndroid(from, to)
-        composeRule.runOnIdle { assertEquals(listOf("done"), movedTo) }
+        SystemClock.sleep(300)
+        composeRule.runOnIdle { assertEquals("source $from target $to", listOf("done"), movedTo) }
 
         cardNode.performTouchInput { longClick() }
         composeRule.onNodeWithTag("kanban-move-to-done").assertIsDisplayed().performClick()
