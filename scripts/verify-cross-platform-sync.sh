@@ -24,9 +24,15 @@ while (( $# )); do
     esac
 done
 
-if [[ "$exchange_only" == true && -z "$ios_device" ]]; then
-    echo "--exchange-only requires --ios-device with a disposable iPhone simulator UUID." >&2
-    exit 2
+if [[ "$exchange_only" == true ]]; then
+    if [[ -z "$ios_device" ]]; then
+        echo "--exchange-only requires --ios-device with a disposable iPhone simulator UUID." >&2
+        exit 2
+    fi
+    if [[ -n "$daylight_serial" ]]; then
+        echo "Run without --exchange-only to build an APK for Daylight." >&2
+        exit 2
+    fi
 fi
 
 mkdir -p "$artifacts_dir"
@@ -51,7 +57,7 @@ fi
 if [[ -n "$ios_device" ]]; then
     apps/ios/scripts/build-notes-peer.sh
     ios_build_args=(-project apps/ios/Spiti.xcodeproj -scheme Spiti
-        -destination "id=$ios_device" -derivedDataPath "$artifacts_dir/ios-build"
+        -destination "id=$ios_device" -derivedDataPath "${SPITI_E2E_IOS_BUILD_DIR:-$artifacts_dir/ios-build}"
         -parallel-testing-enabled NO)
     xcodebuild "${ios_build_args[@]}" build-for-testing 2>&1 | tee "$artifacts_dir/ios-build.log"
     if [[ "$exchange_only" == false ]]; then
