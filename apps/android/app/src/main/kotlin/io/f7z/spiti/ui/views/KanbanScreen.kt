@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -288,8 +289,15 @@ private fun KanbanCard(
     onMove: (String, KanbanColumn) -> Unit,
 ) {
     var menu by remember(entry.path) { mutableStateOf(false) }
-    val dragModifier = if (drag != null && moveTargets.isNotEmpty()) Modifier.dragAndDropSource { _ ->
-        DragAndDropTransferData(clipData = ClipData.newPlainText("Spiti card", ""), localState = drag)
+    val dragModifier = if (drag != null && moveTargets.isNotEmpty()) Modifier.dragAndDropSource {
+        detectDragGesturesAfterLongPress(
+            onDragStart = {
+                startTransfer(DragAndDropTransferData(
+                    clipData = ClipData.newPlainText("Spiti card", ""),
+                    localState = drag,
+                ))
+            },
+        ) { change, _ -> change.consume() }
     } else Modifier
     OutlinedCard(
         modifier = Modifier.fillMaxWidth().then(dragModifier).testTag("kanban-card-${entry.path}"),

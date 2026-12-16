@@ -2164,6 +2164,7 @@ private fun buildInlineMarkdownAnnotatedString(
     onOpenExternalUrl: (String) -> Unit,
     trackOffsets: Boolean,
 ): InlinePresentation {
+    val sourceOffsets = if (trackOffsets) mutableListOf<Int>() else null
     val nonHashtagRanges = mutableListOf<Utf16Range>()
     val builder = AnnotatedString.Builder()
     var cursor = 0
