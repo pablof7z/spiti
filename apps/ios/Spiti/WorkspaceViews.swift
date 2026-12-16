@@ -2492,6 +2492,7 @@ struct WorkspaceDocumentScreen: View {
                                 isEditing = false
                             }
                             .buttonStyle(.borderedProminent)
+                            .tint(Color.spitiAccent)
                             .controlSize(.small)
                             .accessibilityIdentifier("note-edit-toggle")
                         }

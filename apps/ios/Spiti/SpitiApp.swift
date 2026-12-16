@@ -739,6 +739,7 @@ private struct WorkspaceWindowHost: View {
                     Task { await openInitialWorkspace() }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(Color.spitiAccent)
                 if DevicePlatform.isMac {
                     ChooseNotesFolderButton { result in
                         recoverFolder(result)

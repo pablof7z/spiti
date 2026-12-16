@@ -117,6 +117,7 @@ struct CalendarEventCreationView: View {
                     attemptSave()
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(Color.spitiAccent)
                 .disabled(!draft.canSave)
                 .accessibilityIdentifier("calendar-event-save-button")
             }
@@ -355,7 +356,7 @@ struct CalendarEventCreationView: View {
                 if option.isNewPath {
                     Image(systemName: "folder.badge.plus")
                         .font(.caption)
-                        .foregroundStyle(Color.spitiAccent)
+                        .foregroundStyle(.secondary)
                         .frame(width: 16)
                 } else {
                     destinationIcon(for: option)
@@ -364,7 +365,7 @@ struct CalendarEventCreationView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(option.isNewPath ? "Create in \(option.directory)/" : option.title)
                         .font(.subheadline)
-                        .foregroundStyle(option.isNewPath ? Color.spitiAccent : Color(.label))
+                        .foregroundStyle(Color(.label))
                         .lineLimit(1)
                     if isSearching, !option.isNewPath, let breadcrumb = option.breadcrumb {
                         Text(breadcrumb)
@@ -379,14 +380,14 @@ struct CalendarEventCreationView: View {
                 if isSelected {
                     Image(systemName: "checkmark")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.spitiAccent)
+                        .foregroundStyle(.primary)
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isSelected ? Color.spitiAccent.opacity(0.12) : Color.clear)
+                    .fill(isSelected ? Color(.secondarySystemFill) : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -403,12 +404,12 @@ struct CalendarEventCreationView: View {
         } else if option.directory.isEmpty {
             Image(systemName: "house")
                 .font(.caption)
-                .foregroundStyle(Color.spitiAccent)
+                .foregroundStyle(.secondary)
                 .frame(width: 16)
         } else if option.isDirectory {
             Image(systemName: "folder")
                 .font(.caption)
-                .foregroundStyle(Color.spitiAccent)
+                .foregroundStyle(.secondary)
                 .frame(width: 16)
         } else {
             Image(systemName: "doc.text")

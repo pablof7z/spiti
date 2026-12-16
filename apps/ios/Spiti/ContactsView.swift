@@ -199,6 +199,7 @@ struct ContactsTabView: View {
                 showingNewContact = true
             }
             .buttonStyle(.borderedProminent)
+            .tint(Color.spitiAccent)
             .accessibilityIdentifier("empty-add-contact")
 
             Button {

@@ -73,7 +73,7 @@ struct AgentChatView: View {
                             VStack(spacing: 10) {
                                 Image(systemName: "sparkles")
                                     .font(.largeTitle)
-                                    .foregroundStyle(HighContrastTint.linkText)
+                                    .foregroundStyle(HighContrastTint.secondaryText)
                                 Text("Start a Household Agent Session")
                                     .font(.headline)
                                 Text("Ask it to research options, summarize notes, or update unlocked Spiti+ documents live.")

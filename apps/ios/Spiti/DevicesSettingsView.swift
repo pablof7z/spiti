@@ -145,7 +145,7 @@ struct DevicesSettingsView: View {
         HStack(spacing: 12) {
             SettingsIconBadge(
                 systemImage: DeviceIdentity.systemImageName(for: device.deviceClass),
-                color: device.isCurrentDevice ? .blue : Color(.systemGray),
+                color: device.isCurrentDevice ? Color(.secondaryLabel) : Color(.systemGray),
                 size: 28
             )
             VStack(alignment: .leading, spacing: 2) {

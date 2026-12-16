@@ -675,7 +675,7 @@ struct SegmentedCircularCheckbox: View {
 
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(tint == Color.accentColor ? Color(.systemBackground) : .white)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }

@@ -48,7 +48,7 @@ struct OnboardingView: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 14)
                                     .background(
-                                        Color.accentColor,
+                                        Color.spitiAccent,
                                         in: Capsule()
                                     )
                             }

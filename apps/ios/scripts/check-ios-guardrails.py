@@ -354,6 +354,22 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def _parse_asset_component(raw: object) -> float | None:
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val / 255.0 if val > 1.0 else val
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    try:
+        if s.lower().startswith("0x"):
+            return int(s, 16) / 255.0
+        val = float(s)
+        return val / 255.0 if val > 1.0 else val
+    except ValueError:
+        return None
+
+
 def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
     errors: list[str] = []
     accent_json = root / "apps" / "ios" / "Spiti" / "Assets.xcassets" / "AccentColor.colorset" / "Contents.json"
@@ -365,42 +381,110 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
             errors.append(f"{rel}: [neutral-global-accent-color] invalid JSON: {exc}")
         else:
             for idx, entry in enumerate(payload.get("colors", [])):
-                comps = entry.get("color", {}).get("components", {})
-                try:
-                    rgb = [float(comps["red"]), float(comps["green"]), float(comps["blue"])]
-                except (KeyError, TypeError, ValueError):
+                color_obj = entry.get("color", {})
+                if "reference" in color_obj:
+                    errors.append(
+                        f"{rel}: [neutral-global-accent-color] color entry #{idx} uses system reference "
+                        f"'{color_obj['reference']}'; keep global AccentColor explicit neutral monochrome."
+                    )
                     continue
-                if max(rgb) - min(rgb) > 0.05:
+                comps = color_obj.get("components", {})
+                rgb = [_parse_asset_component(comps.get(ch)) for ch in ("red", "green", "blue")]
+                if any(v is None for v in rgb):
+                    errors.append(
+                        f"{rel}: [neutral-global-accent-color] color entry #{idx} has unparseable RGB components: {comps}"
+                    )
+                    continue
+                rgb_vals = [v for v in rgb if v is not None]
+                if max(rgb_vals) - min(rgb_vals) > 0.05:
                     errors.append(
                         f"{rel}: [neutral-global-accent-color] color entry #{idx} is saturated "
-                        f"(rgb={rgb}); keep global AccentColor neutral monochrome so native dropdowns, "
-                        "icons, labels, and carets never inherit blue/accent tint. Use Color.spitiAccent "
-                        "explicitly on primary action buttons (e.g. Save, Retry)."
+                        f"(rgb={[round(v, 3) for v in rgb_vals]}); keep global AccentColor neutral monochrome "
+                        "so native dropdowns, icons, labels, and carets never inherit blue/accent tint. "
+                        "Use Color.spitiAccent explicitly on primary action buttons (e.g. Save, Retry)."
                     )
 
     theme_file = root / "apps" / "ios" / "Spiti" / "SpitiTheme.swift"
     if theme_file.is_file():
         rel = theme_file.relative_to(root)
-        text = theme_file.read_text(encoding="utf-8", errors="replace")
-        if "0.980" in text or "0.922" in text:
+        theme_code = "\n".join(
+            strip_line_comment(l)
+            for l in theme_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        )
+        if re.search(r"\.(?:systemBlue|blue)\b|\bColor\.blue\b|\bUIColor\.systemBlue\b", theme_code):
             errors.append(
-                f"{rel}: [neutral-global-accent-color] cobalt blue fallback detected in SpitiTheme.swift; "
+                f"{rel}: [neutral-global-accent-color] blue color detected in SpitiTheme.swift; "
                 "use Hearth Terracotta for Color.spitiAccent."
             )
+        for m in re.finditer(
+            r"red:\s*([0-9.]+)\s*,\s*green:\s*([0-9.]+)\s*,\s*blue:\s*([0-9.]+)",
+            theme_code,
+        ):
+            r_val, _, b_val = float(m.group(1)), float(m.group(2)), float(m.group(3))
+            if b_val > r_val + 0.15:
+                errors.append(
+                    f"{rel}: [neutral-global-accent-color] blue RGB literal ({m.group(0)}) detected in "
+                    "SpitiTheme.swift; use Hearth Terracotta for Color.spitiAccent."
+                )
 
     spiti_dir = root / "apps" / "ios" / "Spiti"
     today = datetime.date.today()
+    accent_tint_re = re.compile(
+        r"\.tint\(\s*(?:Color\.spitiAccent|\.spitiAccent|HighContrastTint\.\w+)\s*\)"
+    )
+    blue_literal_re = re.compile(
+        r"(?:\.tint\(\s*(?:[^)]*\.)?blue\b|SettingsIconBadge\([^)]*color:\s*(?:[^,)]*\.)?blue\b|\bColor\.blue\b|\bUIColor\.systemBlue\b|\.systemBlue\b)"
+    )
     for swift_file in sorted(spiti_dir.rglob("*.swift")):
         rel = swift_file.relative_to(root)
-        lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
-        for idx in range(len(lines) - 1):
-            if ".toggleStyle(.switch)" in lines[idx] and ".tint(Color.spitiAccent)" in lines[idx + 1]:
+        raw_lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        code_lines = [strip_line_comment(l) for l in raw_lines]
+        toggle_indent: int | None = None
+        for idx, (raw, code) in enumerate(zip(raw_lines, code_lines)):
+            lineno = idx + 1
+            stripped = code.strip()
+            indent = len(code) - len(code.lstrip(" "))
+
+            # Track Toggle(...) modifier chains regardless of modifier ordering
+            if re.match(r"^(?:return\s+)?Toggle\b", stripped):
+                toggle_indent = indent
+            elif toggle_indent is not None:
+                if stripped and not stripped.startswith(".") and not stripped.startswith("}") and indent <= toggle_indent:
+                    toggle_indent = None
+            if toggle_indent is not None and accent_tint_re.search(code):
                 check_line_rule(
                     rel,
-                    idx + 2,
-                    lines[idx + 1],
+                    lineno,
+                    raw,
                     "neutral-global-accent-color",
-                    "Do not apply .tint(Color.spitiAccent) to Toggle switches; reserve Color.spitiAccent for primary action buttons.",
+                    "Do not apply accent .tint(...) to Toggle switches; reserve Color.spitiAccent for primary action buttons.",
+                    today,
+                    errors,
+                )
+
+            # Every .buttonStyle(.borderedProminent) must carry an explicit .tint(...)
+            # so Dark Mode neutral AccentColor (#E5E5EA/#FFFFFF) never produces white-on-white CTAs.
+            if ".buttonStyle(.borderedProminent)" in code:
+                window = "\n".join(code_lines[idx : min(len(code_lines), idx + 5)])
+                if ".tint(" not in window:
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        raw,
+                        "neutral-global-accent-color",
+                        ".buttonStyle(.borderedProminent) must specify an explicit .tint(Color.spitiAccent) because global AccentColor is neutral monochrome (#E5E5EA/#FFFFFF in Dark Mode).",
+                        today,
+                        errors,
+                    )
+
+            # Disallow hardcoded .blue / .systemBlue in UI chrome (code syntax highlighting excluded)
+            if swift_file.name != "CodeSyntaxHighlighter.swift" and blue_literal_re.search(code):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    raw,
+                    "neutral-global-accent-color",
+                    "Do not use hardcoded .blue/.systemBlue in UI chrome; use neutral semantic colors or Color.spitiAccent for primary CTAs.",
                     today,
                     errors,
                 )

@@ -48,6 +48,7 @@ struct AgentSessionsView: View {
                     if let onShowSettings {
                         Button("Open Settings") { onShowSettings() }
                             .buttonStyle(.borderedProminent)
+                            .tint(Color.spitiAccent)
                     }
                 }
                 .accessibilityIdentifier("agent-unavailable-state")
@@ -65,6 +66,7 @@ struct AgentSessionsView: View {
                         Label("New Session", systemImage: "square.and.pencil")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
                     .disabled(!agentStore.canStartSession)
                     .accessibilityIdentifier("agent-empty-new-session")
                 }
@@ -201,11 +203,11 @@ private struct AgentSessionRow: View {
         HStack(alignment: .top, spacing: 12) {
             ZStack {
                 Circle()
-                    .fill(HighContrastTint.linkText.opacity(0.14))
+                    .fill(Color(.tertiarySystemFill))
                     .frame(width: 36, height: 36)
                 Image(systemName: "sparkles")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(HighContrastTint.linkText)
+                    .foregroundStyle(HighContrastTint.secondaryText)
             }
             .accessibilityHidden(true)
 
@@ -229,7 +231,7 @@ private struct AgentSessionRow: View {
                                 .controlSize(.mini)
                             Text("Running")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(HighContrastTint.linkText)
+                                .foregroundStyle(HighContrastTint.secondaryText)
                         }
                     } else {
                         Text(relativeTime)

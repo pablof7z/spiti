@@ -166,11 +166,11 @@ private struct NoteChangeRow: View {
         if change.isAgentEdit {
             ZStack {
                 Circle()
-                    .fill(HighContrastTint.linkText.opacity(0.16))
+                    .fill(Color(.tertiarySystemFill))
                     .frame(width: 34, height: 34)
                 Image(systemName: "sparkles")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(HighContrastTint.linkText)
+                    .foregroundStyle(HighContrastTint.secondaryText)
             }
             .accessibilityHidden(true)
         } else if change.isFolderSync {
@@ -209,12 +209,12 @@ private struct NoteChangeRow: View {
         if change.isCurrent {
             Text("Current")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(HighContrastTint.linkText)
+                .foregroundStyle(HighContrastTint.secondaryText)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(
                     Capsule()
-                        .fill(HighContrastTint.linkText.opacity(0.14))
+                        .fill(Color(.tertiarySystemFill))
                 )
         }
         if change.isRestore {
@@ -616,6 +616,7 @@ struct NoteChangeDetailView: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
+            .tint(Color.spitiAccent)
             .accessibilityIdentifier("restore-version-button")
         }
     }
