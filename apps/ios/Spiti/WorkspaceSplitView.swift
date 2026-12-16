@@ -376,9 +376,19 @@ struct WorkspaceSplitView: View {
                             toolbarGroupSelectionBinding.wrappedValue = entry.location
                         } label: {
                             if entry.location == activeGroupLocation {
-                                Label(entry.name, systemImage: "checkmark")
+                                Label {
+                                    Text(entry.name)
+                                    if entry.memberCount > 0 {
+                                        Text(entry.memberCount == 1 ? "1 member" : "\(entry.memberCount) members")
+                                    }
+                                } icon: {
+                                    Image(systemName: "checkmark")
+                                }
                             } else {
                                 Text(entry.name)
+                                if entry.memberCount > 0 {
+                                    Text(entry.memberCount == 1 ? "1 member" : "\(entry.memberCount) members")
+                                }
                             }
                         }
                     }

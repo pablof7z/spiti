@@ -75,6 +75,8 @@ pub enum ControlRequest {
         force: bool,
         #[serde(default)]
         session: Option<EditSession>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        baseline_session_id: Option<String>,
     },
     Edit {
         #[serde(default)]
@@ -512,6 +514,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             dry_run,
             force,
             session,
+            baseline_session_id,
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
@@ -531,6 +534,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 dry_run,
                 force,
                 session.as_ref(),
+                baseline_session_id.as_deref(),
             )
             .await
             {

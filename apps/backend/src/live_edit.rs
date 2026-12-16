@@ -25,7 +25,7 @@ pub const MAX_NOTE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TOTAL_PACE_MS: u64 = 1_500;
 const DEFAULT_STEP_PACE_MS: u64 = 50;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct EditSession {
     pub id: String,
     #[serde(default)]
