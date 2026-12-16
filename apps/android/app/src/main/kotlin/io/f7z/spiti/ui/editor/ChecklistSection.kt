@@ -105,6 +105,7 @@ data class PendingSubNote(
 data class PromotedSubNoteResult(
     val parentPath: String,
     val parentMarkdown: String,
+    val expectedParentMarkdown: String,
     val childPath: String,
     val childMarkdown: String,
 )
@@ -176,6 +177,7 @@ object ChecklistSubNotePromoter {
         return PromotedSubNoteResult(
             parentPath = pending.parentPath,
             parentMarkdown = updatedParentSource,
+            expectedParentMarkdown = parentSource,
             childPath = childPath,
             childMarkdown = childContent,
         )
@@ -266,7 +268,7 @@ fun ChecklistSection(
             dueIsoDate = dueIsoDate,
             assignedReference = assignedReference,
         ) ?: return null
-        onSaveLinkedNote(promoted)
+        onSaveLinkedNote(promoted.copy(expectedParentMarkdown = parentDocument.source))
         return promoted.childPath
     }
 

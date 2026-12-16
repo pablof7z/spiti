@@ -2551,44 +2551,54 @@ class WorkspaceStore(
         created
     }
 
-    fun saveLinkedNote(result: PromotedSubNoteResult) {
-        val parentPath = normalizeNotePath(result.parentPath) ?: WorkspacePath.normalize(result.parentPath) ?: return
-        val childPath = normalizeNotePath(result.childPath) ?: WorkspacePath.normalize(result.childPath) ?: return
-        val existingParent = _uiState.value.notesMap[parentPath]
-        val existingChild = _uiState.value.notesMap[childPath]
-        if ((existingParent != null && NoteDocument(existingParent).isLocked) ||
-            (existingChild != null && NoteDocument(existingChild).isLocked)
-        ) {
-            setError("This note is locked. Unlock it before editing.")
+    fun saveLinkedNote(
+        groupId: String?,
+        result: PromotedSubNoteResult,
+        onFinished: (Boolean) -> Unit = {},
+    ) {
+        val parentPath = normalizeNotePath(result.parentPath)
+        val childPath = normalizeNotePath(result.childPath)
+        if (groupId == null || parentPath == null || childPath == null) {
+            onFinished(false)
             return
         }
         scope.launch {
-            try {
+            val saved = try {
                 storeMutex.withLock {
-                    val latestParent = _uiState.value.notesMap[parentPath]
-                    val latestChild = _uiState.value.notesMap[childPath]
-                    if ((latestParent != null && NoteDocument(latestParent).isLocked) ||
-                        (latestChild != null && NoteDocument(latestChild).isLocked)
-                    ) {
-                        setError("This note is locked. Unlock it before editing.")
-                        return@withLock
-                    }
-                    val notes = activeNotes ?: return@withLock
-                    val gid = _uiState.value.activeGroupId ?: return@withLock
-                    withContext(Dispatchers.IO) {
-                        notes.saveLinkedNote(
-                            parent = parentPath,
-                            parentMarkdown = result.parentMarkdown,
-                            child = childPath,
-                            childMarkdown = result.childMarkdown,
+                    val state = _uiState.value
+                    val notes = activeNotes ?: return@withLock false
+                    val expected = result.expectedParentMarkdown
+                    if (state.activeGroupId != groupId || !state.canMutateGroupSettings ||
+                        NoteDocument(expected).isLocked || !flushEditorLocked()
+                    ) return@withLock false
+                    val created = withContext(Dispatchers.IO) {
+                        notes.createLinkedNoteIfUnchanged(
+                            PeerNoteWrite(parentPath, result.parentMarkdown),
+                            expected,
+                            PeerNoteWrite(childPath, result.childMarkdown),
                         )
-                        notes.nudgeSync()
                     }
-                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                    if (created) {
+                        val editor = activeEditorNote()
+                        if (editor == EditorNote(groupId, parentPath)) editedSinceSave = editor
+                        withContext(Dispatchers.IO) { runCatching { notes.nudgeSync() } }
+                        try {
+                            reloadActiveStateLocked(notes, groupId, state.activeGroupName)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            setError("The linked note was saved. Refresh the household to see it.")
+                        }
+                    }
+                    created
                 }
-            } catch (_: Throwable) {
-                setError("Couldn't save linked note.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
             }
+            if (!saved) setError("Couldn’t save the linked note. The parent or destination might have changed.")
+            onFinished(saved)
         }
     }
 

@@ -870,8 +870,12 @@ private fun ShellMainContent(
                             parentMarkdown = state.notesMap[activePending.parentPath].orEmpty(),
                             roster = state.roster,
                             notesMap = state.notesMap,
-                            onPromoteAndSave = { result -> store.saveLinkedNote(result) },
-                            onSaveChildNote = { path, markdown -> store.saveNote(path, markdown) },
+                            onPromoteAndSave = { result, onFinished ->
+                                store.saveLinkedNote(groupId, result, onFinished)
+                            },
+                            onSaveChildNote = { path, markdown ->
+                                if (store.uiState.value.activeGroupId == groupId) store.saveNote(path, markdown)
+                            },
                             onCancel = { pendingSubNote = null },
                         )
                     } else if (parsedDoc.isContact && (!editingContact || parsedDoc.isLocked || !state.canMutateGroupSettings)) {
@@ -895,7 +899,7 @@ private fun ShellMainContent(
                                 notePath = currentPath,
                                 state = state,
                                 onSaveNote = { path, markdown -> store.saveNote(path, markdown) },
-                                onSaveLinkedNote = { result -> store.saveLinkedNote(result) },
+                                onSaveLinkedNote = { result -> store.saveLinkedNote(groupId, result) },
                                 onCreateCompanion = { expectedParent, title, updateParent ->
                                     store.createLinkedCompanion(state.activeGroupId, currentPath, expectedParent, title, updateParent)
                                 },

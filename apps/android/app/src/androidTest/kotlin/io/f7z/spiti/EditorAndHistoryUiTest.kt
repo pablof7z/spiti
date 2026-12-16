@@ -411,11 +411,12 @@ class EditorAndHistoryUiTest {
                         parentMarkdown = notesMap[activePending.parentPath].orEmpty(),
                         roster = testRoster(),
                         notesMap = notesMap,
-                        onPromoteAndSave = { result ->
+                        onPromoteAndSave = { result, onFinished ->
                             promotedNotes.add(result)
                             notesMap = notesMap +
                                 (result.parentPath to result.parentMarkdown) +
                                 (result.childPath to result.childMarkdown)
+                            onFinished(true)
                         },
                         onSaveChildNote = { path, updated ->
                             notesMap = notesMap + (path to updated)

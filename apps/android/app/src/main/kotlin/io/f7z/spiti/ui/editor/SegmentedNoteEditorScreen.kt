@@ -1247,7 +1247,7 @@ fun PendingSubNoteEditorScreen(
     existingPaths: Set<String>,
     parentMarkdown: String,
     roster: HouseholdRoster?,
-    onPromoteAndSave: (PromotedSubNoteResult) -> Unit,
+    onPromoteAndSave: (PromotedSubNoteResult, (Boolean) -> Unit) -> Unit,
     onCancel: () -> Unit,
     notesMap: Map<String, String> = emptyMap(),
     onSaveChildNote: ((path: String, markdown: String) -> Unit)? = null,
@@ -1259,19 +1259,23 @@ fun PendingSubNoteEditorScreen(
     var promotedPath by remember(pending) { mutableStateOf<String?>(null) }
     var promotedChildMarkdown by remember(pending) { mutableStateOf<String?>(null) }
     var lastPersistedBody by remember(pending) { mutableStateOf(pending.initialBody) }
+    var promoting by remember(pending) { mutableStateOf(false) }
 
     val latestNotesMap by rememberUpdatedState(notesMap)
     val latestExistingPaths by rememberUpdatedState(existingPaths)
     val latestParentMarkdown by rememberUpdatedState(parentMarkdown)
     val latestRoster by rememberUpdatedState(roster)
-    val latestOnPromoteAndSave by rememberUpdatedState(onPromoteAndSave)
-    val latestOnSaveChildNote by rememberUpdatedState(onSaveChildNote)
+    val promoteAndSave = remember(pending) { onPromoteAndSave }
+    val saveChildNote = remember(pending) { onSaveChildNote }
 
-    fun persistIfNonTrivial(nextText: String) {
+    fun persistIfNonTrivial(nextText: String, onSaved: () -> Unit = {}) {
+        if (promoting) return
         val trimmed = nextText.trim()
         val initialTrimmed = pending.initialBody.trim()
-        if (trimmed.isEmpty() || trimmed == initialTrimmed) return
-        if (nextText == lastPersistedBody) return
+        if (trimmed.isEmpty() || trimmed == initialTrimmed || nextText == lastPersistedBody) {
+            onSaved()
+            return
+        }
         val existingPath = promotedPath
         if (existingPath != null) {
             val baseChild = latestNotesMap[existingPath]?.takeIf { it.isNotBlank() }
@@ -1283,19 +1287,21 @@ fun PendingSubNoteEditorScreen(
             }
             promotedChildMarkdown = updatedChild
             lastPersistedBody = nextText
-            val saveChild = latestOnSaveChildNote
+            val saveChild = saveChildNote
             if (saveChild != null) {
                 saveChild(existingPath, updatedChild)
             } else {
-                latestOnPromoteAndSave(
+                promoteAndSave(
                     PromotedSubNoteResult(
                         parentPath = pending.parentPath,
                         parentMarkdown = latestParentMarkdown,
+                        expectedParentMarkdown = latestParentMarkdown,
                         childPath = existingPath,
                         childMarkdown = updatedChild,
-                    )
-                )
+                    ),
+                ) {}
             }
+            onSaved()
             return
         }
         val targetPath = ChecklistSubNotePromoter.proposedChildPath(pending, latestExistingPaths)
@@ -1306,10 +1312,16 @@ fun PendingSubNoteEditorScreen(
             initialBody = nextText,
             roster = latestRoster,
         ) ?: return
-        promotedPath = targetPath
-        promotedChildMarkdown = promoted.childMarkdown
-        lastPersistedBody = nextText
-        latestOnPromoteAndSave(promoted)
+        promoting = true
+        promoteAndSave(promoted) { saved ->
+            promoting = false
+            if (saved) {
+                promotedPath = targetPath
+                promotedChildMarkdown = promoted.childMarkdown
+                lastPersistedBody = nextText
+                if (bodyDraft.text != nextText) persistIfNonTrivial(bodyDraft.text, onSaved) else onSaved()
+            }
+        }
     }
 
     LaunchedEffect(bodyDraft.text, pending) {
@@ -1346,10 +1358,8 @@ fun PendingSubNoteEditorScreen(
                 fontWeight = FontWeight.SemiBold,
             )
             TextButton(
-                onClick = {
-                    persistIfNonTrivial(bodyDraft.text)
-                    onCancel()
-                },
+                onClick = { persistIfNonTrivial(bodyDraft.text, onCancel) },
+                enabled = !promoting,
                 modifier = Modifier.testTag("pending-subnote-done"),
             ) {
                 Text("Done")
