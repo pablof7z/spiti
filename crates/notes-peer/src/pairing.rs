@@ -12,7 +12,9 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
-use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey, Watcher, endpoint::default_relay_mode,
+};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, time::timeout};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
@@ -28,6 +30,7 @@ use crate::{
 const PAIRING_PROTOCOL_VERSION: u32 = 1;
 const MAX_PAIRING_TOKEN: usize = 512;
 const MAX_PAIRING_FRAME: usize = 16 * 1024 * 1024;
+const PAIRING_RELAY_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const PAIRING_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const ENDPOINT_KEY: &str = "endpoint_key";
 
@@ -37,6 +40,8 @@ pub struct PairingInvite {
     pub token: [u8; 32],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loopback: Option<SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<RelayUrl>,
 }
 
 impl PairingInvite {
@@ -48,13 +53,16 @@ impl PairingInvite {
 
     pub fn decode(raw: &str) -> Result<Self> {
         ensure!(raw.len() <= MAX_PAIRING_TOKEN, "pairing token too long");
-        let invite: Self = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(raw)?)?;
+        let mut invite: Self = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(raw)?)?;
         ensure!(
             invite
                 .loopback
                 .is_none_or(|addr| addr.ip().is_loopback() && addr.port() != 0),
             "invalid pairing loopback address"
         );
+        invite.relay = invite
+            .relay
+            .filter(|url| default_relay_mode().relay_map().contains(url));
         Ok(invite)
     }
 
@@ -62,6 +70,8 @@ impl PairingInvite {
         let mut addr = EndpointAddr::new(self.endpoint);
         if let Some(local) = self.loopback {
             addr = addr.with_ip_addr(local);
+        } else if let Some(relay) = &self.relay {
+            addr = addr.with_relay_url(relay.clone());
         }
         addr
     }
@@ -248,11 +258,24 @@ impl DevicePairingHost {
         } else {
             None
         };
+        let relay = if local_fixture {
+            None
+        } else {
+            // The one-use endpoint may still be missing from public address lookup.
+            let _ = timeout(PAIRING_RELAY_READY_TIMEOUT, endpoint.online()).await;
+            endpoint
+                .home_relay_status()
+                .get()
+                .into_iter()
+                .find(|relay| relay.is_connected())
+                .map(|relay| relay.url().clone())
+        };
         let secret_token = random_token();
         let invite = PairingInvite {
             endpoint: ephemeral_key.public(),
             token: secret_token,
             loopback,
+            relay,
         };
         let token_string = invite.encode().map_err(|_| WorkspaceError::Save)?;
         let (cancel_tx, _) = watch::channel(false);
@@ -664,4 +687,96 @@ pub async fn pair_with_device(
 
     endpoint.close().await;
     result.map_err(|_| WorkspaceError::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::{RelayMode, endpoint::presets};
+
+    #[test]
+    fn pairing_offer_relay_is_optional_for_v1_and_limited_to_configured_urls() -> Result<()> {
+        #[derive(Serialize, Deserialize)]
+        struct LegacyOffer {
+            endpoint: EndpointId,
+            token: [u8; 32],
+            loopback: Option<SocketAddr>,
+        }
+
+        let old = LegacyOffer {
+            endpoint: SecretKey::generate().public(),
+            token: random_token(),
+            loopback: None,
+        };
+        let token = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&old)?);
+        let mut decoded = PairingInvite::decode(&token)?;
+        assert_eq!(decoded.endpoint, old.endpoint);
+        assert_eq!(decoded.token, old.token);
+        assert!(decoded.relay.is_none());
+
+        let default_relay = default_relay_mode()
+            .relay_map()
+            .urls::<Vec<_>>()
+            .pop()
+            .context("missing default relay")?;
+        decoded.relay = Some(default_relay.clone());
+        let token = decoded.encode()?;
+        let current = PairingInvite::decode(&token)?;
+        assert_eq!(current.addr().relay_urls().next(), Some(&default_relay));
+        let old_reader: LegacyOffer = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token)?)?;
+        assert_eq!(old_reader.endpoint, old.endpoint);
+        assert_eq!(old_reader.token, old.token);
+        assert!(old_reader.loopback.is_none());
+
+        decoded.relay = Some("https://unconfigured.example.invalid".parse()?);
+        let ignored = PairingInvite::decode(&decoded.encode()?)?;
+        assert_eq!(ignored.endpoint, old.endpoint);
+        assert!(ignored.addr().relay_urls().next().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn relay_only_pairing_requires_route_when_discovery_is_unavailable() -> Result<()> {
+        timeout(Duration::from_secs(30), async {
+            let (relay_map, relay, _server) = iroh::test_utils::run_relay_server().await?;
+            let endpoint = || {
+                Endpoint::builder(presets::Minimal)
+                    .clear_ip_transports()
+                    .alpns(vec![PAIRING_ALPN.to_vec()])
+                    .relay_mode(RelayMode::Custom(relay_map.clone()))
+                    .ca_tls_config(iroh_relay::tls::CaTlsConfig::insecure_skip_verify())
+                    .bind()
+            };
+            let (client, host) = tokio::try_join!(endpoint(), endpoint())?;
+            tokio::join!(client.online(), host.online());
+
+            let mut invite = PairingInvite {
+                endpoint: host.id(),
+                token: random_token(),
+                loopback: None,
+                relay: None,
+            };
+            let error = client
+                .connect(invite.addr(), PAIRING_ALPN)
+                .await
+                .expect_err("no lookup service can resolve this pairing endpoint");
+            println!("Unhinted pairing failed: {error:#}");
+
+            invite.relay = Some(relay);
+            let pairing_addr = invite.addr();
+            let accepted = async {
+                Ok::<_, anyhow::Error>(host.accept().await.context("pairing host closed")?.await?)
+            };
+            let (outbound, inbound) = tokio::try_join!(
+                async { Ok::<_, anyhow::Error>(client.connect(pairing_addr, PAIRING_ALPN).await?) },
+                accepted,
+            )?;
+            assert_eq!(outbound.remote_id(), host.id());
+            assert_eq!(inbound.remote_id(), client.id());
+            drop((outbound, inbound));
+            tokio::join!(client.close(), host.close());
+            Ok(())
+        })
+        .await?
+    }
 }
