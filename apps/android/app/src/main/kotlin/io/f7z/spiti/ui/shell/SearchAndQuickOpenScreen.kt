@@ -78,6 +78,7 @@ import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
 import io.f7z.spiti.domain.views.SavedView
+import io.f7z.spiti.domain.views.SavedViewEvaluationResult
 import io.f7z.spiti.domain.views.SavedViewEvaluator
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewRuleFormatter
