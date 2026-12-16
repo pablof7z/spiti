@@ -26,7 +26,7 @@ class LiveAppExchangeUiTest {
     private val resetRule = object : ExternalResource() {
         override fun before() {
             assumeTrue("Requires a disposable emulator and an invite from the iPhone app", invite.isNotBlank())
-            check(Build.FINGERPRINT.startsWith("google/sdk_gphone")) { "Use a disposable Google Android emulator" }
+            check(Build.HARDWARE == "ranchu") { "Use a disposable Android emulator" }
             val app = InstrumentationRegistry.getInstrumentation()
                 .targetContext.applicationContext as SpitiApplication
             runBlocking { app.resetForInstrumentationTest(localFixture = false) }
