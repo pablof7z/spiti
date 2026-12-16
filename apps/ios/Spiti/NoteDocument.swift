@@ -432,6 +432,32 @@ struct NoteDocument {
         }
     }
 
+    /// All scalar frontmatter properties normalized for structured search/filtering
+    /// (including single-quoted strings, numbers, booleans, `Created by`, `Assigned to`, `created_at`, and `type`).
+    var searchableScalarProperties: [(key: String, value: String)] {
+        rows.compactMap { row in
+            guard let key = row.key else { return nil }
+            let normalizedID = row.id
+            if normalizedID == "lock" || normalizedID == "locked_by" || normalizedID == "locked by" || normalizedID == "views" {
+                return nil
+            }
+            if let value = row.value {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : (key, trimmed)
+            }
+            guard let raw = Self.extractRawValue(from: row.line.text) else { return nil }
+            guard let first = raw.first, first != "[", first != "{" else { return nil }
+            let unquoted: String
+            if raw.count >= 2 && ((raw.first == "\"" && raw.last == "\"") || (raw.first == "'" && raw.last == "'")) {
+                unquoted = String(raw.dropFirst().dropLast())
+            } else {
+                unquoted = raw
+            }
+            let trimmed = unquoted.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : (key, trimmed)
+        }
+    }
+
     var builtInSummaryPropertyKeys: [String] {
         [
             personRow(.createdBy)?.key,

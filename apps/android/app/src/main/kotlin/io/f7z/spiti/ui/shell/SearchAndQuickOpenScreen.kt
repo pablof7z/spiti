@@ -247,16 +247,11 @@ fun SearchAndQuickOpenScreen(
         )
     }
 
-    val evaluation = remember(hasActiveSearch, previewView, query, evalContext) {
-        if (hasActiveSearch) {
+    val evaluation = remember(hasActiveSearch, isPureQuickOpenMode, previewView, query, evalContext) {
+        if (hasActiveSearch && !isPureQuickOpenMode) {
             SavedViewEvaluator.evaluate(previewView, extraSearchText = query, context = evalContext)
         } else {
-            SavedViewEvaluator.evaluate(previewView, extraSearchText = "", context = evalContext).copy(
-                entries = emptyList(),
-                todoGroups = emptyList(),
-                calendarItems = emptyList(),
-                matchingCount = 0,
-            )
+            SavedViewEvaluationResult.EMPTY
         }
     }
 

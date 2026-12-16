@@ -65,7 +65,19 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Re
         "search evaluator is missing beside spiti; build it with apps/backend/scripts/build-search-engine.sh"
     );
     let group_id = resolve_group(socket, selector).await?;
-    let mut snapshot = rpc(socket, &ControlRequest::SearchSnapshot { group_id }).await?;
+    let mut snapshot = rpc(
+        socket,
+        &ControlRequest::SearchSnapshot {
+            group_id,
+            view: if view_path.is_none() {
+                view.clone()
+            } else {
+                None
+            },
+            member_id: member_id.map(|id| id.to_string()),
+        },
+    )
+    .await?;
     ensure!(
         snapshot
             .get("group_id")

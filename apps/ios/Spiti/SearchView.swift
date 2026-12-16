@@ -268,16 +268,14 @@ struct WorkspaceSearchView: View {
         }
         .onChange(of: retentionKey) { _, nextKey in
             if hasActiveSearch {
-                let nextEval = store.evaluateSavedView(previewView, extraSearchText: query)
-                stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
+                stickyRetention.sync(with: evaluation, key: nextKey, index: store.index)
             } else {
                 stickyRetention.clear()
             }
         }
         .onChange(of: store.revisionTick) { _, _ in
             if hasActiveSearch {
-                let nextEval = store.evaluateSavedView(previewView, extraSearchText: query)
-                stickyRetention.sync(with: nextEval, key: retentionKey, index: store.index)
+                stickyRetention.sync(with: evaluation, key: retentionKey, index: store.index)
             }
         }
         .onDisappear {
@@ -739,12 +737,16 @@ struct WorkspaceEntryRow: View {
         return entry.preview
     }
 
+    private static let abbreviatedRelativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
     static func relativeTimestamp(for date: Date, now: Date = Date()) -> String {
         let interval = now.timeIntervalSince(date)
         if interval < 60 { return "Just now" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: date, relativeTo: now)
+        return Self.abbreviatedRelativeFormatter.localizedString(for: date, relativeTo: now)
     }
 }
 

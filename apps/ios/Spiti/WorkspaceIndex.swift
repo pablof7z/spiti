@@ -145,6 +145,7 @@ struct WorkspaceIndex {
     let summaryPropertyKeys: [String]
     let iconsByPath: [String: String]
     let pathCatalog: LogicalPathCatalog
+    let searchIndex: WorkspaceSearchIndex
     private let entriesByLowerPath: [String: WorkspaceEntrySummary]
 
     init(
@@ -166,10 +167,19 @@ struct WorkspaceIndex {
         self.iconsByPath = Dictionary(entries.compactMap { entry in
             entry.icon.map { (entry.path.lowercased(), $0) }
         }, uniquingKeysWith: { first, _ in first })
-        self.pathCatalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
-        self.entriesByLowerPath = Dictionary(
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        self.pathCatalog = catalog
+        let byLowerPath = Dictionary(
             entries.map { ($0.path.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
+        )
+        self.entriesByLowerPath = byLowerPath
+        self.searchIndex = WorkspaceSearchIndex.build(
+            entries: entries,
+            entriesByLowerPath: byLowerPath,
+            pathCatalog: catalog,
+            todos: todos,
+            calendar: calendar
         )
     }
 

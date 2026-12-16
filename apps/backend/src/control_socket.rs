@@ -45,6 +45,10 @@ pub enum ControlRequest {
     },
     SearchSnapshot {
         group_id: Uuid,
+        #[serde(default)]
+        view: Option<serde_json::Value>,
+        #[serde(default)]
+        member_id: Option<String>,
     },
     VerifyPeer {
         endpoint_id: String,
@@ -303,7 +307,11 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 },
             }
         }
-        ControlRequest::SearchSnapshot { group_id } => {
+        ControlRequest::SearchSnapshot {
+            group_id,
+            view,
+            member_id,
+        } => {
             let group_id_str = group_id.to_string();
             let entry = match manager.resolve(Some(&group_id_str)).await {
                 Ok(entry) => entry,
@@ -315,7 +323,20 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
-            match (entry.peer.notes(), entry.peer.roster()) {
+            let roster_res = entry.peer.roster();
+            let effective_member_id = member_id.or_else(|| {
+                roster_res
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.as_ref())
+                    .and_then(|r| r.current_member_id.clone())
+            });
+            match (
+                entry
+                    .peer
+                    .notes_for_search_view(view.as_ref(), effective_member_id.as_deref()),
+                roster_res,
+            ) {
                 (Ok(notes), Ok(roster)) => {
                     let current_member_id =
                         roster.as_ref().and_then(|r| r.current_member_id.clone());

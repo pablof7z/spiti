@@ -1122,6 +1122,79 @@ impl LocalNotes {
         Ok(available)
     }
 
+    /// Loads only the candidate notes matching `view_json` via the SQLite metadata index
+    /// when the filter can be safely narrowed, falling back to `self.notes()` otherwise.
+    pub fn notes_for_search_view(
+        &self,
+        view_json: Option<&serde_json::Value>,
+        member_id: Option<&str>,
+    ) -> Result<Vec<PeerNote>, WorkspaceError> {
+        let Some(view_json) = view_json else {
+            return self.notes();
+        };
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        let candidate_rooms = store
+            .query_search_candidate_rooms(view_json, member_id)
+            .map_err(|_| WorkspaceError::Read)?;
+        let Some(rooms) = candidate_rooms else {
+            drop(store);
+            return self.notes();
+        };
+        let local_author = store.author();
+        let local_fork_authors = store
+            .local_fork_authors()
+            .map_err(|_| WorkspaceError::Read)?;
+        let people = GroupMobile::people(&store).map_err(|_| WorkspaceError::Read)?;
+        let current_member_id = people
+            .as_ref()
+            .and_then(|roster| roster.peers.get(&self.peer.endpoint_id()))
+            .and_then(|peer| peer.person);
+        let mut available = Vec::with_capacity(rooms.len());
+        for room in rooms {
+            let Some(path) = store
+                .search_catalog_path(&room)
+                .map_err(|_| WorkspaceError::Read)?
+            else {
+                continue;
+            };
+            if !store
+                .has_document(&room)
+                .map_err(|_| WorkspaceError::Read)?
+            {
+                continue;
+            }
+            let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Read)?;
+            let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
+                Some(loro::ValueOrContainer::Value(LoroValue::I64(ts))) => ts,
+                _ => 0,
+            };
+            let markdown = checkpoint.document.get_text("content").to_string();
+            let vv = checkpoint.document.oplog_vv();
+            let remote_version = remote_version_token(
+                &vv,
+                local_author,
+                &local_fork_authors,
+                current_member_id,
+                people.as_ref(),
+            );
+            let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
+            let note_id = room.strip_prefix("note/").unwrap_or(&room).to_owned();
+            available.push(PeerNote {
+                path,
+                markdown,
+                pending: checkpoint
+                    .confirmed_coverage
+                    .as_ref()
+                    .is_none_or(|version| !version.includes_vv(&vv)),
+                updated_at_ms,
+                note_id,
+                remote_version,
+                content_hash,
+            });
+        }
+        Ok(available)
+    }
+
     fn read_pending_note_paths(&self) -> Result<Vec<String>> {
         let store = self
             .store

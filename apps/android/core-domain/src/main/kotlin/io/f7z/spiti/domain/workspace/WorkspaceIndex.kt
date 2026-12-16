@@ -7,6 +7,7 @@ import io.f7z.spiti.domain.markdown.WorkspaceHashtags
 import io.f7z.spiti.domain.views.WorkspaceCalendarExtractor
 import io.f7z.spiti.domain.views.WorkspaceCalendarSnapshot
 import io.f7z.spiti.domain.views.WorkspacePageFilterMetadata
+import io.f7z.spiti.domain.views.WorkspaceSearchIndex
 import io.f7z.spiti.domain.views.WorkspaceTodoExtractor
 import io.f7z.spiti.domain.views.WorkspaceTodoPageGroup
 import io.f7z.spiti.domain.views.WorkspaceTodoSnapshot
@@ -113,6 +114,13 @@ class WorkspaceIndex(
             if (!containsKey(key)) put(key, summary)
         }
     }
+
+    val searchIndex: WorkspaceSearchIndex = WorkspaceSearchIndex.build(
+        entries = entries,
+        entriesByLowerPath = entriesByLowerPath,
+        todos = todos,
+        calendar = calendar,
+    )
 
     fun entry(forPath: String): WorkspaceEntrySummary? =
         entriesByLowerPath[forPath.lowercase(Locale.ROOT)]
