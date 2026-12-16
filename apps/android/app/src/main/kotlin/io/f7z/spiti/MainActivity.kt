@@ -26,6 +26,7 @@ import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.state.AgentStore
 import io.f7z.spiti.state.ExternalLinkPrompt
 import io.f7z.spiti.state.WorkspaceStore
+import io.f7z.spiti.ui.commands.WorkspaceHotkeys
 import io.f7z.spiti.ui.onboarding.OnboardingScreen
 import io.f7z.spiti.ui.settings.SettingsScreen
 import io.f7z.spiti.ui.shell.WorkspaceShellScreen
@@ -76,9 +77,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_P && (event.isCtrlPressed || event.isMetaPressed) &&
-            !event.isShiftPressed && !event.isAltPressed &&
-            ::store.isInitialized && store.uiState.value.activeGroupId != null
+        if (::store.isInitialized && store.uiState.value.activeGroupId != null &&
+            WorkspaceHotkeys.matchesPalette(this, event)
         ) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) commandPaletteRequested = true
             return true

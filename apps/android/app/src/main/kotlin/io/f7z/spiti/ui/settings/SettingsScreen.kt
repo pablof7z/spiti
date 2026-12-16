@@ -81,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -93,6 +94,7 @@ import io.f7z.spiti.state.AgentStore
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.agent.AgentGroupSettingsSection
+import io.f7z.spiti.ui.commands.WorkspaceHotkeySettings
 import io.f7z.spiti.ui.onboarding.CreateGroupScreen
 import io.f7z.spiti.ui.onboarding.JoinGroupScreen
 import io.f7z.spiti.ui.onboarding.QrCodeImage
@@ -249,6 +251,10 @@ private fun SettingsRootPage(
     onOpenGroups: () -> Unit,
     onOpenDevices: () -> Unit,
 ) {
+    val isWide = LocalConfiguration.current.screenWidthDp >= 600
+    var showHotkeys by remember { mutableStateOf(false) }
+    if (showHotkeys && isWide) WorkspaceHotkeySettings(onDismiss = { showHotkeys = false })
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -302,6 +308,14 @@ private fun SettingsRootPage(
                     }
                     Icon(Icons.Default.ChevronRight, contentDescription = null)
                 }
+            }
+
+            if (isWide) {
+                ListItem(
+                    headlineContent = { Text("Keyboard shortcuts") },
+                    trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
+                    modifier = Modifier.clickable { showHotkeys = true }.testTag("settings-hotkeys-row"),
+                )
             }
 
             Card(

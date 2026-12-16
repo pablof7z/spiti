@@ -58,6 +58,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,6 +89,7 @@ import io.f7z.spiti.ui.commands.LocalQuickActionPropertyChoices
 import io.f7z.spiti.ui.commands.QuickActionsSettings
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandPalette
+import io.f7z.spiti.ui.commands.WorkspaceHotkeys
 import io.f7z.spiti.ui.commands.createQuickActionNote
 import io.f7z.spiti.ui.editor.NoteChangesScreen
 import io.f7z.spiti.ui.editor.NotePropertiesSheet
@@ -364,6 +367,8 @@ private fun ShellMainContent(
     onConfigureQuickActions: (SettingsPathTarget) -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
+    val isWide = LocalConfiguration.current.screenWidthDp >= 600
+    val shortcutLabel = if (isWide) WorkspaceHotkeys.paletteLabel(LocalContext.current) else null
     val activeNotePath = state.destination.activeNotePath
     val persistedMarkdown = activeNotePath?.let { state.notesMap[it] }.orEmpty()
     val parsedDoc = remember(persistedMarkdown) { NoteDocument(persistedMarkdown) }
@@ -583,6 +588,7 @@ private fun ShellMainContent(
                                 DropdownMenuItem(
                                     text = { Text("Command Palette") },
                                     modifier = Modifier.testTag("open-command-palette"),
+                                    trailingIcon = shortcutLabel?.let { label -> { Text(label) } },
                                     onClick = {
                                         overflowExpanded = false
                                         showCommandPalette = true
