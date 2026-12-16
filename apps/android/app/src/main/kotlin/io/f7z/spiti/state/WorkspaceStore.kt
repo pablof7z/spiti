@@ -22,6 +22,8 @@ import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.LocalSettingsDocument
 import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.PersonalViewsStore
+import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
+import io.f7z.spiti.domain.views.QuickOpenHistoryStore
 import io.f7z.spiti.domain.views.QuickOpenItem
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
@@ -303,6 +305,7 @@ class WorkspaceStore(
     private var seenChangeStore: SeenChangeStore? = null
     private var personalViewsStore: PersonalViewsStore? = null
     private var recentSearchesStore: RecentSearchesStore? = null
+    private var quickOpenHistoryStore: QuickOpenHistoryStore? = null
     private var localSettingsStore: LocalSettingsStore = LocalSettingsStore(storageLayout.rootDir)
     private var latestFingerprints: Map<String, SeenNoteFingerprint> = emptyMap()
     private val cachedAssets = ConcurrentHashMap<String, ByteArray>()
@@ -422,6 +425,7 @@ class WorkspaceStore(
         seenChangeStore = SeenChangeStore(groupDirFile)
         personalViewsStore = PersonalViewsStore(groupDirFile)
         recentSearchesStore = RecentSearchesStore(groupDirFile)
+        quickOpenHistoryStore = QuickOpenHistoryStore(groupDirFile)
         cachedAssets.clear()
         inFlightAssetFetches.clear()
         latestFingerprints = emptyMap()
@@ -549,6 +553,7 @@ class WorkspaceStore(
         val notes = activeNotes
         activeNotes = null
         activeGroupDir = null
+        quickOpenHistoryStore = null
         if (notes != null) {
             withContext(Dispatchers.IO) {
                 runCatching { notes.close() }
@@ -863,6 +868,7 @@ class WorkspaceStore(
                     seenChangeStore = SeenChangeStore(groupDirFile)
                     personalViewsStore = PersonalViewsStore(groupDirFile)
                     recentSearchesStore = RecentSearchesStore(groupDirFile)
+                    quickOpenHistoryStore = QuickOpenHistoryStore(groupDirFile)
                     cachedAssets.clear()
                     inFlightAssetFetches.clear()
                     latestFingerprints = emptyMap()
@@ -1057,6 +1063,7 @@ class WorkspaceStore(
                     seenChangeStore = SeenChangeStore(groupDirFile)
                     personalViewsStore = PersonalViewsStore(groupDirFile)
                     recentSearchesStore = RecentSearchesStore(groupDirFile)
+                    quickOpenHistoryStore = QuickOpenHistoryStore(groupDirFile)
                     cachedAssets.clear()
                     inFlightAssetFetches.clear()
                     latestFingerprints = emptyMap()
@@ -1602,7 +1609,14 @@ class WorkspaceStore(
                 editingForPresence = editing && path != null &&
                     !NoteDocument(_uiState.value.notesMap[path].orEmpty()).isLocked
                 _uiState.update { it.copy(destination = dest, isEditingNote = editingForPresence) }
-                if (path != null) markNoteSeenLocked(path)
+                if (path != null) {
+                    if (changingNote) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { quickOpenHistoryStore?.recordOpen(path) }
+                        }
+                    }
+                    markNoteSeenLocked(path)
+                }
                 openPathForPresence = path
                 updatePresenceLocked()
             }
@@ -1802,8 +1816,15 @@ class WorkspaceStore(
         }
     }
 
-    fun createNote(inDirectory: String = "", title: String = "New Note") {
+    fun createNote(inDirectory: String = "", title: String = "New Note", exactPath: String? = null) {
+        val requestedPath = exactPath?.let {
+            WorkspacePath.normalize(it) ?: run {
+                setError("Invalid note path.")
+                return
+            }
+        }
         val cleanTitle = title.trim().ifEmpty { "New Note" }
+        val sourceGroupId = _uiState.value.activeGroupId
         scope.launch {
             try {
                 var createdPath: String? = null
@@ -1811,8 +1832,17 @@ class WorkspaceStore(
                     if (!flushEditorLocked(leaving = true)) return@launch
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
-                    val slug = WorkspacePath.slugify(cleanTitle)
-                    val candidate = availablePath(inDirectory.trim('/'), slug, _uiState.value.notesMap.keys)
+                    if (gid != sourceGroupId) return@withLock
+                    val existing = _uiState.value.notesMap.keys
+                    val existingTarget = requestedPath?.let { path ->
+                        existing.firstOrNull { it.equals(path, ignoreCase = true) }
+                    }
+                    if (existingTarget != null) {
+                        createdPath = existingTarget
+                        return@withLock
+                    }
+                    val candidate = requestedPath
+                        ?: availablePath(inDirectory.trim('/'), WorkspacePath.slugify(cleanTitle), existing)
                     var initial = "# $cleanTitle\n\n"
                     initial = runCatching {
                         NoteDocument(initial).settingCreatedAt(Instant.now())
@@ -1832,7 +1862,7 @@ class WorkspaceStore(
                     createdPath = candidate
                 }
                 createdPath?.let { path ->
-                    openNote(path, startInEditing = true)
+                    if (_uiState.value.activeGroupId == sourceGroupId) openNote(path, startInEditing = true)
                 }
             } catch (_: Throwable) {
                 setError("Couldn't create note.")
@@ -2074,9 +2104,12 @@ class WorkspaceStore(
         return QuickOpenRanker.rank(
             rawQuery = query,
             entries = state.index.entries,
-            history = emptyMap(),
+            history = quickOpenHistory(),
         )
     }
+
+    fun quickOpenHistory(): Map<String, QuickOpenHistoryEntry> =
+        quickOpenHistoryStore?.entries.orEmpty()
 
     fun readAssetBytes(rawPath: String): ByteArray? {
         val normalized = WorkspacePath.normalizeAsset(rawPath) ?: return null

@@ -16,6 +16,33 @@ data class QuickOpenHistoryEntry(
     val lastOpenedAtMs: Long
 )
 
+class QuickOpenHistoryStore(directory: File) {
+    private val file = File(directory, "quick-open-history.json")
+
+    var entries: Map<String, QuickOpenHistoryEntry> = runCatching {
+        Json.decodeFromString<Map<String, QuickOpenHistoryEntry>>(file.readText())
+    }.getOrDefault(emptyMap())
+        private set
+
+    fun recordOpen(path: String, atMs: Long = System.currentTimeMillis()) {
+        val key = WorkspacePath.normalize(path)?.lowercase(Locale.ROOT) ?: return
+        val previous = entries[key]
+        val entry = QuickOpenHistoryEntry(
+            openCount = (previous?.openCount ?: 0) + 1,
+            lastOpenedAtMs = maxOf(previous?.lastOpenedAtMs ?: atMs, atMs),
+        )
+        entries = entries + (key to entry)
+
+        val temporary = File(file.parentFile, "${file.name}.tmp")
+        try {
+            temporary.writeText(Json.encodeToString(entries))
+            check(temporary.renameTo(file)) { "Could not save Quick Open history" }
+        } finally {
+            temporary.delete()
+        }
+    }
+}
+
 data class QuickOpenFuzzyMatch(
     val score: Int,
     val matchedIndices: List<Int>

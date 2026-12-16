@@ -1,6 +1,7 @@
 package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
+import io.f7z.spiti.domain.views.QuickOpenHistoryStore
 import io.f7z.spiti.domain.views.QuickOpenItem
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
@@ -8,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 import java.time.ZoneOffset
 
 class QuickOpenParityTests {
@@ -67,6 +69,25 @@ class QuickOpenParityTests {
         assertEquals("İstanbul Map", result.displayTitle)
         assertTrue(result.matchedTitleIndices.all { it in result.displayTitle.indices })
         assertEquals("İMap", result.matchedTitleIndices.sorted().map(result.displayTitle::get).joinToString(""))
+    }
+
+    @Test
+    fun historyPersistsOneEntryForCaseVariantsAndStaysInsideItsGroup() {
+        val root = Files.createTempDirectory("spiti-quick-open-history").toFile()
+        try {
+            val first = root.resolve("first").apply { mkdir() }
+            val second = root.resolve("second").apply { mkdir() }
+            val history = QuickOpenHistoryStore(first)
+            history.recordOpen("Projects/Former/README.md", 20)
+            history.recordOpen("projects/former/readme.MD", 10)
+            assertEquals(
+                mapOf("projects/former/readme.md" to QuickOpenHistoryEntry(2, 20)),
+                QuickOpenHistoryStore(first).entries,
+            )
+            assertTrue(QuickOpenHistoryStore(second).entries.isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private fun rank(query: String): List<QuickOpenItem> =

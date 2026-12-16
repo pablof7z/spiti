@@ -187,6 +187,9 @@ fun WorkspaceShellScreen(
         val initialRecents = remember(showSearchDialog, state.activeGroupId) {
             store.recentSearchesStoreOrNull()?.entries ?: emptyList()
         }
+        val quickOpenHistory = remember(showSearchDialog, state.activeGroupId) {
+            store.quickOpenHistory()
+        }
         val readIconAsset = remember(store, state.activeGroupId, state.assetRevision) {
             { path: String -> store.readAssetBytes(path) }
         }
@@ -205,6 +208,7 @@ fun WorkspaceShellScreen(
                     recentSearchesStore = null,
                     recentSearches = initialRecents,
                     readIconAsset = readIconAsset,
+                    quickOpenHistory = quickOpenHistory,
                     initialQuery = searchInitialQuery,
                     initialTags = searchInitialTags,
                     canMutateHouseholdViews = state.canMutateGroupSettings,
@@ -215,9 +219,7 @@ fun WorkspaceShellScreen(
                     },
                     onCreateNote = { path ->
                         showSearchDialog = false
-                        val dir = WorkspacePath.parentDirectory(path)
-                        val title = WorkspacePath.displayName(path)
-                        store.createNote(inDirectory = dir, title = title)
+                        store.createNote(title = WorkspacePath.displayName(path), exactPath = path)
                     },
                     onTogglePin = { path, _ -> store.togglePin(path) },
                     onRecordRecentSearch = { entry -> store.recordRecentSearch(entry) },

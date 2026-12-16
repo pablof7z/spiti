@@ -348,6 +348,7 @@ class ViewsAndSearchUiTest {
 
         val notes = mutableMapOf(
             "README.md" to "# Home\n",
+            "trips/README.md" to "# Travel Plans\n",
             "trips/packing.md" to "# Packing List\n\nBring sunblock #travel\n",
         )
         var openedPath: String? = null
@@ -385,6 +386,7 @@ class ViewsAndSearchUiTest {
         // Fuzzy Quick Open match for trips/packing.md
         composeRule.onNodeWithTag("search-query-field").performTextInput("pkng")
         composeRule.onNodeWithTag("quick-open-note-trips/packing.md").assertIsDisplayed()
+        composeRule.onNodeWithText("Travel Plans").assertIsDisplayed()
 
         // Save search as shared view via Save -> Share with group switch
         composeRule.onNodeWithTag("search-save-view-button").performClick()
@@ -401,6 +403,11 @@ class ViewsAndSearchUiTest {
         // Tapping Quick Open result opens it
         composeRule.onNodeWithTag("quick-open-note-trips/packing.md").performClick()
         assertEquals("trips/packing.md", openedPath)
+
+        composeRule.onNodeWithTag("search-query-field").performTextReplacement("trips/")
+        composeRule.onNodeWithTag("quick-open-folder-trips/").assertDoesNotExist()
+        composeRule.onNodeWithTag("quick-open-note-trips/README.md").performClick()
+        assertEquals("trips/README.md", openedPath)
     }
 
     @Test
