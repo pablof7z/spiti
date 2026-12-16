@@ -72,6 +72,23 @@ class MarkdownParityTests {
         assertEquals(2, requireNotNull(MarkdownTable.parse(table.insertingRow(0))).rowCount)
     }
 
+    @Test
+    fun fencedCodeAutoClosesAndKeepsCaretForLanguageAndIndentation() {
+        val opener = "``"
+        val openEdit = requireNotNull(CodeFenceInput.typed(opener, Utf16Range.ofLength(2, 0), '`'))
+        assertEquals("```\n```", openEdit.applyTo(opener))
+        assertEquals(Utf16Range.ofLength(3, 0), openEdit.selection)
+
+        val source = "```kotlin\n    if (ok) {}\n```"
+        val offset = source.indexOf('}')
+        val newline = requireNotNull(CodeFenceInput.typed(source, Utf16Range.ofLength(offset, 0), '\n'))
+        assertEquals("```kotlin\n    if (ok) {\n        \n    }\n```", newline.applyTo(source))
+        val inside = source.indexOf("if")
+        val tab = requireNotNull(CodeFenceInput.tab(source, Utf16Range.ofLength(inside, 0), outdent = false))
+        assertTrue(tab.applyTo(source).contains("        if (ok)"))
+        assertNull(CodeFenceInput.tab(source, Utf16Range.ofLength(source.length, 0), outdent = false))
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun fixturesRoot(): File {

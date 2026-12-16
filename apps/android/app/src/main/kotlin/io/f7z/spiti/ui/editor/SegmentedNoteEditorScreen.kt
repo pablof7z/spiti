@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +69,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -94,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.AutocompleteTrigger
 import io.f7z.spiti.domain.markdown.ChecklistSegment
+import io.f7z.spiti.domain.markdown.CodeFenceInput
 import io.f7z.spiti.domain.markdown.EditableProse
 import io.f7z.spiti.domain.markdown.MarkdownTable
 import io.f7z.spiti.domain.markdown.MarkdownTableAlignment
@@ -469,18 +477,62 @@ private fun LiveDocumentContent(
     }
     val displayTitle = segmented.title.ifBlank { WorkspacePath.displayName(notePath) }
     val titleFocus = remember(notePath) { FocusRequester() }
+    val listState = rememberLazyListState()
 
     LaunchedEffect(notePath) {
         if (requestInitialFocus && !isLocked) titleFocus.requestFocus()
     }
 
-    fun focusProse(id: String, range: Utf16Range) {
+    fun focusProse(id: String, range: Utf16Range, atEnd: Boolean = true) {
         if (isLocked) return
         val snippet = range.substring(doc.body)
         focusedItemId = null
         editingProse = EditableProse(id, range)
-        fieldValue = TextFieldValue(snippet, TextRange(snippet.length))
+        fieldValue = TextFieldValue(snippet, TextRange(if (atEnd) snippet.length else 0))
         onEditingModeChange(true)
+    }
+
+    fun reveal(key: String, index: Int, afterScroll: () -> Unit = {}) {
+        if (listState.layoutInfo.visibleItemsInfo.any { it.key == key }) {
+            afterScroll()
+        } else {
+            scope.launch {
+                listState.scrollToItem(index)
+                afterScroll()
+            }
+        }
+    }
+
+    fun moveFocus(from: Int, direction: Int): Boolean {
+        val hasProperties = doc.hasDisplayableProperties || doc.isContact || propertiesExpanded
+        val firstBlock = if (hasProperties) 2 else 1
+        var index = from + direction
+        while (index in segmented.segments.indices) {
+            when (val target = segmented.segments[index]) {
+                is ProseSegment -> {
+                    focusProse(target.id, segmented.segmentRanges[index], atEnd = direction < 0)
+                    reveal(target.id, firstBlock + index)
+                    return true
+                }
+                is ChecklistSegment -> {
+                    editingProse = null
+                    focusedItemId = if (direction > 0) target.items.first().id else target.items.last().id
+                    reveal(target.id, firstBlock + index)
+                    return true
+                }
+                is StandaloneImageSegment -> Unit
+            }
+            index += direction
+        }
+        if (direction < 0 && titleFocused.not()) {
+            reveal("note-header", 0) { titleFocus.requestFocus() }
+            return true
+        }
+        if (direction > 0 && segmented.segments.lastOrNull() !is ProseSegment) {
+            focusProse("trailing-prose-field", Utf16Range.ofLength(doc.body.length, 0), atEnd = false)
+            return true
+        }
+        return false
     }
 
     fun finish() {
@@ -593,6 +645,7 @@ private fun LiveDocumentContent(
                 .weight(1f)
                 .fillMaxWidth()
                 .testTag("note-reader-list"),
+            state = listState,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -758,13 +811,59 @@ private fun LiveDocumentContent(
                                     id = segment.id,
                                     value = fieldValue,
                                     onValueChange = { next ->
-                                        val decision = SmartUrlPasteHelper.detectFromSplice(fieldValue, next)
-                                        when (decision) {
-                                            is SmartURLPaste.PasteDecision.WrapSelection ->
-                                                editProse(MarkdownFormattingActions.applyMarkdownEdit(fieldValue, decision.edit))
-                                            is SmartURLPaste.PasteDecision.InsertBareURL ->
-                                                editProse(MarkdownFormattingActions.applyMarkdownEdit(fieldValue, decision.edit))
-                                            else -> editProse(next)
+                                        val range = Utf16Range(fieldValue.selection.min, fieldValue.selection.max)
+                                        val typed = next.text.getOrNull(range.start)?.takeIf {
+                                            (it == '`' || it == '~' || it == '\n') &&
+                                                next.selection.start == range.start + 1 &&
+                                                next.text.length == fieldValue.text.length - range.length + 1 &&
+                                                next.text.removeRange(range.start, range.start + 1) ==
+                                                    fieldValue.text.removeRange(range.start, range.endExclusive)
+                                        }
+                                        val codeEdit = typed?.let { CodeFenceInput.typed(fieldValue.text, range, it) }
+                                        val decision = if (codeEdit == null) {
+                                            SmartUrlPasteHelper.detectFromSplice(fieldValue, next)
+                                        } else {
+                                            null
+                                        }
+                                        val pasteEdit = when (decision) {
+                                            is SmartURLPaste.PasteDecision.WrapSelection -> decision.edit
+                                            is SmartURLPaste.PasteDecision.InsertBareURL -> decision.edit
+                                            else -> null
+                                        }
+                                        val edit = codeEdit ?: pasteEdit
+                                        editProse(if (edit != null) {
+                                            MarkdownFormattingActions.applyMarkdownEdit(fieldValue, edit)
+                                        } else {
+                                            next
+                                        })
+                                        if (decision is SmartURLPaste.PasteDecision.InsertBareURL &&
+                                            SmartURLPaste.isPublicFetchableUrl(decision.url)
+                                        ) {
+                                            scope.launch {
+                                                val title = UrlTitleFetcher.fetchTitle(decision.url) ?: return@launch
+                                                if (editingProse?.id != segment.id) return@launch
+                                                val current = fieldValue
+                                                val selection = Utf16Range(current.selection.min, current.selection.max)
+                                                val upgrade = SmartURLPaste.upgradeBareUrlEdit(
+                                                    currentText = current.text,
+                                                    originalUrl = decision.url,
+                                                    preferredRange = decision.urlRange,
+                                                    title = title,
+                                                    currentSelection = selection,
+                                                ) ?: return@launch
+                                                editProse(MarkdownFormattingActions.applyMarkdownEdit(current, upgrade))
+                                            }
+                                        }
+                                    },
+                                    onMove = { direction -> moveFocus(index, direction) },
+                                    onTab = { outdent ->
+                                        val range = Utf16Range(fieldValue.selection.min, fieldValue.selection.max)
+                                        val edit = CodeFenceInput.tab(fieldValue.text, range, outdent)
+                                        if (edit != null) {
+                                            editProse(MarkdownFormattingActions.applyMarkdownEdit(fieldValue, edit))
+                                            true
+                                        } else {
+                                            false
                                         }
                                     },
                                     collaborators = segmentCollaborators,
@@ -922,6 +1021,8 @@ private fun LiveProseField(
     id: String,
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
+    onMove: (direction: Int) -> Boolean,
+    onTab: (outdent: Boolean) -> Boolean,
     collaborators: List<PresenceInput>,
     onBlur: () -> Unit,
 ) {
@@ -949,6 +1050,20 @@ private fun LiveProseField(
         },
         modifier = Modifier.fillMaxWidth()
             .focusRequester(focus)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.key == Key.Tab) return@onPreviewKeyEvent onTab(event.isShiftPressed)
+                if (event.isShiftPressed || value.selection.min != value.selection.max) return@onPreviewKeyEvent false
+                val caret = value.selection.min
+                val textLayout = layout
+                val line = textLayout?.getLineForOffset(caret.coerceIn(0, textLayout.layoutInput.text.length))
+                when (event.key) {
+                    Key.DirectionUp -> line == 0 && onMove(-1)
+                    Key.DirectionDown -> line != null && line == (textLayout?.lineCount ?: 0) - 1 && onMove(1)
+                    Key.Backspace -> caret == 0 && onMove(-1)
+                    else -> false
+                }
+            }
             .onFocusChanged {
                 val blurred = wasFocused && !it.isFocused
                 wasFocused = it.isFocused
