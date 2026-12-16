@@ -35,7 +35,20 @@ final class SegmentedEditorSession {
         case linkList(UUID)
     }
 
+    enum LinkListFocusTarget: Equatable {
+        case item(UUID)
+        case newItem
+    }
+
+    struct LinkListFocusRequest: Equatable {
+        let blockID: UUID
+        let target: LinkListFocusTarget
+        let token: Int
+    }
+
     var activeFocus: FocusTarget? = nil
+    var linkListFocusRequest: LinkListFocusRequest? = nil
+    @ObservationIgnored private var linkListFocusCounter: Int = 0
 
     var isAnyBlockFocused: Bool {
         activeFocus != nil || focusedProseID != nil || focusedItemID != nil
@@ -259,6 +272,7 @@ final class SegmentedEditorSession {
             focusedItemID = nil
             focusedProseID = nil
             duePickerItemID = nil
+            linkListFocusRequest = nil
         }
         onRequestActiveField?(nil)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -632,6 +646,77 @@ final class SegmentedEditorSession {
         itemFocusTokens[itemID, default: 0] += 1
     }
 
+    func visibleLinkListItems(in items: [SegmentedLinkListItem]) -> [SegmentedLinkListItem] {
+        guard let store else { return items }
+        return items.filter { item in
+            guard let resolved = store.index.checklistLinkedNote(item.target, from: path) else {
+                return true
+            }
+            return !resolved.isArchived
+        }
+    }
+
+    func focusLinkList(blockID: UUID, target: LinkListFocusTarget) {
+        guard interactionMode.allowsDocumentEditing else { return }
+        focusedProseID = nil
+        focusedItemID = nil
+        onRequestActiveField?(nil)
+        activeFocus = .linkList(blockID)
+        linkListFocusCounter += 1
+        linkListFocusRequest = LinkListFocusRequest(
+            blockID: blockID,
+            target: target,
+            token: linkListFocusCounter
+        )
+    }
+
+    func moveFocusOutOfLinkList(blockID: UUID, delta: Int) -> Bool {
+        guard interactionMode.allowsDocumentEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
+        if activeFocus == .linkList(blockID) {
+            activeFocus = nil
+        }
+        if delta < 0 {
+            if blockIndex == 0 {
+                focusedProseID = nil
+                focusedItemID = nil
+                onRequestActiveField?(.title)
+                return true
+            }
+            focusEndOfBlock(at: blockIndex - 1)
+            return true
+        } else if delta > 0 {
+            var nextIdx = blockIndex + 1
+            while nextIdx < parsed.blocks.count {
+                switch parsed.blocks[nextIdx] {
+                case .prose(let id, _):
+                    focusProseBlock(id, at: 0)
+                    return true
+                case .checklist(_, let items):
+                    if let first = items.first {
+                        focusChecklistItem(first.id)
+                        return true
+                    }
+                    nextIdx += 1
+                case .linkList(let nextListID, let items):
+                    if let first = visibleLinkListItems(in: items).first {
+                        focusLinkList(blockID: nextListID, target: .item(first.id))
+                        return true
+                    }
+                    nextIdx += 1
+                case .image, .table, .cards:
+                    nextIdx += 1
+                }
+            }
+            let newID = UUID()
+            parsed.blocks.append(.prose(id: newID, text: ""))
+            persist(scope: .document)
+            focusProseBlock(newID, at: 0)
+            return true
+        }
+        return false
+    }
+
     func focusEndOfBlock(at index: Int) {
         guard index >= 0, index < parsed.blocks.count else {
             focusedItemID = nil
@@ -648,7 +733,14 @@ final class SegmentedEditorSession {
             } else {
                 focusEndOfBlock(at: index - 1)
             }
-        case .image, .linkList, .table, .cards:
+        case .linkList(let listID, let items):
+            if interactionMode.allowsDocumentEditing,
+               let last = visibleLinkListItems(in: items).last {
+                focusLinkList(blockID: listID, target: .item(last.id))
+            } else {
+                focusEndOfBlock(at: index - 1)
+            }
+        case .image, .table, .cards:
             focusEndOfBlock(at: index - 1)
         }
     }
@@ -720,7 +812,13 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .image, .linkList, .table, .cards:
+                case .linkList(let listID, let items):
+                    if let first = visibleLinkListItems(in: items).first {
+                        focusLinkList(blockID: listID, target: .item(first.id))
+                        return true
+                    }
+                    nextIdx += 1
+                case .image, .table, .cards:
                     nextIdx += 1
                 }
             }
@@ -1261,7 +1359,16 @@ final class SegmentedEditorSession {
                         return
                     }
                     nextBlockIdx += 1
-                case .image, .linkList, .table, .cards:
+                case .linkList(let listID, let nextItems):
+                    if interactionMode.allowsDocumentEditing,
+                       let first = visibleLinkListItems(in: nextItems).first {
+                        commitQuickNoteIfNeeded()
+                        pruneEmptyChecklistItems(keeping: nil)
+                        focusLinkList(blockID: listID, target: .item(first.id))
+                        return
+                    }
+                    nextBlockIdx += 1
+                case .image, .table, .cards:
                     nextBlockIdx += 1
                 }
             }

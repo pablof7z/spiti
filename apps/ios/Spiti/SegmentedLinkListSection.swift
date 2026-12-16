@@ -1,19 +1,17 @@
+import Observation
 import SwiftUI
 import UIKit
 
 /// Native WYSIWYG editable link-list widget rendered in place of link-only bullet lists.
-/// Matches `MarkdownLinkListContainer` visuals while supporting:
-/// - Tap a row to open its linked note or URL
-/// - Tap `+` to type inline right in the list (link an existing note via chips, paste a URL, or create a brand-new note on Return)
-/// - Swipe right / long-press `Edit` to edit any row inline in place (no modal sheet)
-/// - Swipe left to remove, drag & drop to reorder
+/// Backed by `SelfSizingLinkListCollectionView` (`UICollectionView` + compositional list layout)
+/// for true native live-reordering drag & drop, native swipe actions, and native context menus.
 struct SegmentedLinkListSection: View {
     let items: [SegmentedLinkListItem]
     let store: WorkspaceStore
     let parentPath: String
     let appearance: AppearanceSettings
     let allowsEditing: Bool
-    @Binding var revealedSwipeRow: UUID?
+    var focusRequest: SegmentedEditorSession.LinkListFocusRequest? = nil
 
     let onOpenLink: (String) -> Void
     let onAddItem: (SegmentedLinkListItem) -> Void
@@ -24,6 +22,7 @@ struct SegmentedLinkListSection: View {
     var canArchiveLink: (String) -> Bool = { _ in false }
     let onReorder: (UUID, UUID) -> Void
     let onMoveItem: (UUID, Int) -> Void
+    var onMoveFocusOut: (Int) -> Void = { _ in }
     let onEditRawMarkdown: () -> Void
     var onFocusChange: (Bool) -> Void = { _ in }
     var onRequestScrollTo: (AnyHashable) -> Void = { _ in }
@@ -33,20 +32,10 @@ struct SegmentedLinkListSection: View {
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     @Environment(\.workspaceOpenWebLink) private var openWebLink
     #endif
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private enum InlineFocus: Hashable {
-        case newItem
-        case editTitle(UUID)
-        case editTarget(UUID)
-    }
-
-    @FocusState private var inlineFocus: InlineFocus?
-    @State private var isComposingNew = false
-    @State private var newItemDraft = ""
-    @State private var editingItemID: UUID?
-    @State private var editTitleDraft = ""
-    @State private var editTargetDraft = ""
-    @State private var confirmsRemovalID: UUID?
+    @State private var controller = SegmentedLinkListController()
+    @State private var lastHandledFocusToken: Int = 0
 
     private var visibleItems: [SegmentedLinkListItem] {
         items.filter { item in
@@ -81,77 +70,64 @@ struct SegmentedLinkListSection: View {
         }.prefix(8))
     }
 
+    private func displayTitle(for item: SegmentedLinkListItem, resolved: WorkspaceEntrySummary?) -> String {
+        if item.usesWikilink {
+            return item.alias ?? resolved?.title ?? item.label
+        }
+        return item.label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: item.target)) : item.label
+    }
+
+    private func syncController() {
+        controller.items = items
+        controller.visibleItems = visibleItems
+        controller.store = store
+        controller.parentPath = parentPath
+        controller.appearance = appearance
+        controller.allowsEditing = allowsEditing
+        controller.hasAnyIcon = hasAnyIcon
+        controller.blockID = blockID
+        controller.onOpenLink = onOpenLink
+        controller.onAddItem = onAddItem
+        controller.onCreateNoteForTitle = onCreateNoteForTitle
+        controller.onUpdateItem = onUpdateItem
+        controller.onRemoveItem = onRemoveItem
+        controller.onArchiveLink = onArchiveLink
+        controller.canArchiveLink = canArchiveLink
+        controller.onReorder = onReorder
+        controller.onMoveItem = onMoveItem
+        controller.onMoveFocusOut = onMoveFocusOut
+        controller.onEditRawMarkdown = onEditRawMarkdown
+        controller.onFocusChange = onFocusChange
+        controller.onRequestScrollTo = onRequestScrollTo
+        #if targetEnvironment(macCatalyst)
+        controller.openLinkInSplit = openLinkInSplit
+        controller.openWebLink = openWebLink
+        #endif
+    }
+
     var body: some View {
         let _ = store.linkMetadataTick
+        let _ = syncController()
+        let showListFooter = allowsEditing && controller.isListFocused
+
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
-                let resolved = store.index.checklistLinkedNote(item.target, from: parentPath)
-                let iconImage = resolved.flatMap { store.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
-                let emojiIcon: String? = {
-                    guard iconImage == nil,
-                          let raw = resolved?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !raw.isEmpty,
-                          !WorkspacePath.isSupportedImagePath(raw) else {
-                        return nil
-                    }
-                    return raw
-                }()
-                let displayTitle: String = {
-                    if item.usesWikilink {
-                        return item.alias ?? resolved?.title ?? item.label
-                    }
-                    return item.label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: item.target)) : item.label
-                }()
-                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
-                let subtitle = descriptions.short ?? descriptions.long
-                let statusBadge = resolved?.statusProperty
-                let isExternal = WorkspacePath.isExternalURL(item.target)
+            NativeEditableLinkListCollectionView(
+                controller: controller,
+                visibleItems: visibleItems,
+                appearance: appearance,
+                allowsEditing: allowsEditing,
+                hasAnyIcon: hasAnyIcon,
+                showsBottomSeparatorOnLastRow: showListFooter,
+                linkMetadataTick: store.linkMetadataTick,
+                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+            )
 
-                if editingItemID == item.id && allowsEditing {
-                    inlineEditRow(
-                        item: item,
-                        emojiIcon: emojiIcon,
-                        iconImage: iconImage,
-                        isExternal: isExternal
-                    )
-                } else {
-                    linkRow(
-                        item: item,
-                        resolvedPath: resolved?.path,
-                        index: index,
-                        totalVisible: visibleItems.count,
-                        title: displayTitle,
-                        subtitle: subtitle,
-                        emojiIcon: emojiIcon,
-                        iconImage: iconImage,
-                        statusBadge: statusBadge,
-                        isExternal: isExternal
-                    )
-                }
-
-                if index < visibleItems.count - 1 || (allowsEditing && isComposingNew) {
-                    Divider()
-                        .padding(.leading, hasAnyIcon ? 56 : 20)
-                }
-            }
-
-            if allowsEditing {
-                if isComposingNew {
+            if showListFooter {
+                if controller.isComposingNew {
                     inlineAddRow
                 } else {
-                    if !visibleItems.isEmpty {
-                        Divider()
-                            .padding(.leading, hasAnyIcon ? 56 : 20)
-                    }
                     Button {
-                        commitInlineEditIfNeeded()
-                        revealedSwipeRow = nil
-                        newItemDraft = ""
-                        isComposingNew = true
-                        DispatchQueue.main.async {
-                            inlineFocus = .newItem
-                            onRequestScrollTo("link-list-add-\(blockID.uuidString)")
-                        }
+                        controller.beginComposingNew()
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "plus")
@@ -171,54 +147,62 @@ struct SegmentedLinkListSection: View {
             }
         }
         .accessibilityIdentifier("segmented-link-list")
-        .onChange(of: newItemDraft.isEmpty) { wasEmpty, isEmpty in
-            if wasEmpty && !isEmpty && isComposingNew {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    onRequestScrollTo("link-list-add-\(blockID.uuidString)")
-                }
-            }
+        .onChange(of: focusRequest) { _, request in
+            handleFocusRequest(request)
         }
-        .onChange(of: inlineFocus) { _, newFocus in
-            onFocusChange(newFocus != nil)
-            if let newFocus {
-                let targetID: AnyHashable = switch newFocus {
-                case .newItem: "link-list-add-\(blockID.uuidString)"
-                case .editTitle(let id), .editTarget(let id): "link-list-row-\(id.uuidString)"
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                    onRequestScrollTo(targetID)
-                }
-            }
-            if newFocus == nil {
-                if isComposingNew {
-                    commitNewItemDraft(keepComposing: false)
-                }
-                commitInlineEditIfNeeded()
+        .onAppear {
+            handleFocusRequest(focusRequest)
+        }
+        .onChange(of: allowsEditing) { _, editable in
+            if !editable {
+                controller.endAllEditing()
             }
         }
         .confirmationDialog(
             "Remove link?",
             isPresented: Binding(
-                get: { confirmsRemovalID != nil },
-                set: { if !$0 { confirmsRemovalID = nil } }
+                get: { controller.confirmsRemovalID != nil },
+                set: { if !$0 { controller.confirmsRemovalID = nil } }
             ),
             titleVisibility: .visible,
-            presenting: confirmsRemovalID
+            presenting: controller.confirmsRemovalID
         ) { itemID in
             Button("Remove", role: .destructive) {
-                if editingItemID == itemID {
-                    editingItemID = nil
+                if controller.editingItemID == itemID {
+                    controller.editingItemID = nil
                 }
                 onRemoveItem(itemID)
             }
         }
     }
 
+    private func handleFocusRequest(_ request: SegmentedEditorSession.LinkListFocusRequest?) {
+        guard allowsEditing,
+              let request,
+              request.blockID == blockID,
+              request.token != lastHandledFocusToken else { return }
+        lastHandledFocusToken = request.token
+        switch request.target {
+        case .item(let itemID):
+            if let item = visibleItems.first(where: { $0.id == itemID }) {
+                let resolved = store.index.checklistLinkedNote(item.target, from: parentPath)
+                controller.beginInlineEdit(for: item, currentTitle: displayTitle(for: item, resolved: resolved), tapPoint: nil)
+            } else if let first = visibleItems.first {
+                let resolved = store.index.checklistLinkedNote(first.target, from: parentPath)
+                controller.beginInlineEdit(for: first, currentTitle: displayTitle(for: first, resolved: resolved), tapPoint: nil)
+            } else {
+                controller.beginComposingNew()
+            }
+        case .newItem:
+            controller.beginComposingNew()
+        }
+    }
+
     // MARK: - Inline WYSIWYG Add Row
 
     private var inlineAddRow: some View {
-        let trimmed = newItemDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let suggestions = matchingNotes(for: newItemDraft)
+        let trimmed = controller.newItemDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suggestions = matchingNotes(for: controller.newItemDraft)
         let isURL = WorkspacePath.isExternalURL(trimmed)
         let hasExactTitleMatch = suggestions.contains { $0.title.caseInsensitiveCompare(trimmed) == .orderedSame }
 
@@ -231,19 +215,42 @@ struct SegmentedLinkListSection: View {
                         .frame(width: 24, height: 24)
                 }
 
-                TextField("New note, existing note, or URL", text: $newItemDraft)
-                    .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize))
-                    .foregroundStyle(.primary)
-                    .focused($inlineFocus, equals: .newItem)
-                    .submitLabel(.done)
-                    .onSubmit {
-                        commitNewItemDraft(keepComposing: !trimmed.isEmpty)
+                LinkListInlineTextField(
+                    text: Binding(
+                        get: { controller.newItemDraft },
+                        set: { controller.newItemDraft = $0 }
+                    ),
+                    placeholder: "New note, existing note, or URL",
+                    font: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize),
+                    textColor: .label,
+                    isAutocapitalized: true,
+                    returnKeyType: .done,
+                    focusToken: controller.activeField == .newItem ? controller.focusToken : 0,
+                    pendingTapPoint: nil,
+                    accessibilityID: "link-list-inline-input",
+                    onBeginEditing: {
+                        controller.handleFieldDidBeginEditing(.newItem)
+                    },
+                    onEndEditing: {
+                        controller.handleFieldDidEndEditing(.newItem)
+                    },
+                    onReturn: {
+                        controller.commitNewItemDraft(keepComposing: !trimmed.isEmpty)
+                    },
+                    onMoveUp: {
+                        controller.handleNewItemMoveUp()
+                    },
+                    onMoveDown: {
+                        controller.handleNewItemMoveDown()
+                    },
+                    onEscape: {
+                        controller.cancelComposingNew()
                     }
-                    .accessibilityIdentifier("link-list-inline-input")
+                )
 
                 if !trimmed.isEmpty {
                     Button {
-                        commitNewItemDraft(keepComposing: false)
+                        controller.commitNewItemDraft(keepComposing: false)
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title3)
@@ -251,17 +258,6 @@ struct SegmentedLinkListSection: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Add")
-                } else {
-                    Button {
-                        isComposingNew = false
-                        inlineFocus = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.body)
-                            .foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel")
                 }
             }
 
@@ -270,7 +266,7 @@ struct SegmentedLinkListSection: View {
                     HStack(spacing: 6) {
                         if !isURL && !hasExactTitleMatch {
                             Button {
-                                createAndAddNote(title: trimmed, keepComposing: true)
+                                controller.createAndAddNote(title: trimmed, keepComposing: true)
                             } label: {
                                 Label("Create \"\(trimmed)\"", systemImage: "doc.badge.plus")
                                     .font(.caption.weight(.medium))
@@ -284,7 +280,7 @@ struct SegmentedLinkListSection: View {
 
                         if isURL {
                             Button {
-                                addExternalURL(trimmed, keepComposing: true)
+                                controller.addExternalURL(trimmed, keepComposing: true)
                             } label: {
                                 Label("Add Link", systemImage: "link")
                                     .font(.caption.weight(.medium))
@@ -298,17 +294,7 @@ struct SegmentedLinkListSection: View {
 
                         ForEach(suggestions) { entry in
                             Button {
-                                UISelectionFeedbackGenerator().selectionChanged()
-                                let target = WorkspacePath.relativeLink(from: parentPath, to: entry.path)
-                                let item = SegmentedLinkListItem(
-                                    target: target,
-                                    label: entry.title,
-                                    alias: nil,
-                                    usesWikilink: true
-                                )
-                                onAddItem(item)
-                                newItemDraft = ""
-                                inlineFocus = .newItem
+                                controller.addSuggestedNote(entry)
                             } label: {
                                 HStack(spacing: 4) {
                                     if let icon = entry.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
@@ -338,12 +324,290 @@ struct SegmentedLinkListSection: View {
         .padding(.vertical, 10)
         .id("link-list-add-\(blockID.uuidString)")
     }
+}
 
-    private func commitNewItemDraft(keepComposing: Bool) {
+// MARK: - Observable State Controller
+
+@MainActor
+@Observable
+final class SegmentedLinkListController {
+    enum ActiveField: Equatable {
+        case newItem
+        case editTitle(UUID)
+        case editTarget(UUID)
+    }
+
+    var editingItemID: UUID? = nil
+    var editTitleDraft: String = ""
+    var editTargetDraft: String = ""
+    var pendingTapPoint: CGPoint? = nil
+    var isComposingNew: Bool = false
+    var newItemDraft: String = ""
+    var activeField: ActiveField? = nil
+    var focusToken: Int = 0
+    var confirmsRemovalID: UUID? = nil
+
+    var isListFocused: Bool {
+        editingItemID != nil || isComposingNew || activeField != nil
+    }
+
+    // Bound context updated on render
+    @ObservationIgnored var items: [SegmentedLinkListItem] = []
+    @ObservationIgnored var visibleItems: [SegmentedLinkListItem] = []
+    @ObservationIgnored var store: WorkspaceStore?
+    @ObservationIgnored var parentPath: String = ""
+    @ObservationIgnored var appearance: AppearanceSettings = .default
+    @ObservationIgnored var allowsEditing: Bool = false
+    @ObservationIgnored var hasAnyIcon: Bool = false
+    @ObservationIgnored var blockID: UUID = UUID()
+    @ObservationIgnored var onOpenLink: (String) -> Void = { _ in }
+    @ObservationIgnored var onAddItem: (SegmentedLinkListItem) -> Void = { _ in }
+    @ObservationIgnored var onCreateNoteForTitle: (String) -> String? = { _ in nil }
+    @ObservationIgnored var onUpdateItem: (SegmentedLinkListItem) -> Void = { _ in }
+    @ObservationIgnored var onRemoveItem: (UUID) -> Void = { _ in }
+    @ObservationIgnored var onArchiveLink: ((String) -> Void)? = nil
+    @ObservationIgnored var canArchiveLink: (String) -> Bool = { _ in false }
+    @ObservationIgnored var onReorder: (UUID, UUID) -> Void = { _, _ in }
+    @ObservationIgnored var onMoveItem: (UUID, Int) -> Void = { _, _ in }
+    @ObservationIgnored var onMoveFocusOut: (Int) -> Void = { _ in }
+    @ObservationIgnored var onEditRawMarkdown: () -> Void = {}
+    @ObservationIgnored var onFocusChange: (Bool) -> Void = { _ in }
+    @ObservationIgnored var onRequestScrollTo: (AnyHashable) -> Void = { _ in }
+    @ObservationIgnored var onLayoutInvalidationNeeded: (() -> Void)?
+    #if targetEnvironment(macCatalyst)
+    @ObservationIgnored var openLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?
+    @ObservationIgnored var openWebLink: ((URL, WorkspaceLinkOpenMode) -> Void)?
+    #endif
+
+    @ObservationIgnored private var focusTransitionGeneration: Int = 0
+    @ObservationIgnored private var reportedFocus: Bool = false
+
+    private func notifyFocusIfChanged(_ focused: Bool) {
+        if reportedFocus != focused {
+            reportedFocus = focused
+            onFocusChange(focused)
+        }
+    }
+
+    func matchingNotes(for rawQuery: String) -> [WorkspaceEntrySummary] {
+        guard let store else { return [] }
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, !WorkspacePath.isExternalURL(query) else { return [] }
+        let candidates = store.index.entries.filter { $0.path != parentPath && !$0.isView }
+        return Array(candidates.filter {
+            $0.title.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query)
+        }.prefix(8))
+    }
+
+    func displayTitle(for item: SegmentedLinkListItem, resolved: WorkspaceEntrySummary?) -> String {
+        if item.usesWikilink {
+            return item.alias ?? resolved?.title ?? item.label
+        }
+        return item.label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: item.target)) : item.label
+    }
+
+    func beginInlineEdit(for item: SegmentedLinkListItem, currentTitle: String, tapPoint: CGPoint?) {
+        guard allowsEditing else { return }
+        focusTransitionGeneration += 1
+        commitInlineEditIfNeeded()
+        isComposingNew = false
+        newItemDraft = ""
+        editingItemID = item.id
+        editTitleDraft = item.usesWikilink ? (item.alias ?? currentTitle) : item.label
+        editTargetDraft = item.target
+        pendingTapPoint = tapPoint
+        activeField = .editTitle(item.id)
+        focusToken += 1
+        notifyFocusIfChanged(true)
+        onLayoutInvalidationNeeded?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.onRequestScrollTo("link-list-row-\(item.id.uuidString)")
+        }
+    }
+
+    func beginComposingNew() {
+        guard allowsEditing else { return }
+        focusTransitionGeneration += 1
+        commitInlineEditIfNeeded()
+        editingItemID = nil
+        pendingTapPoint = nil
+        newItemDraft = ""
+        isComposingNew = true
+        activeField = .newItem
+        focusToken += 1
+        notifyFocusIfChanged(true)
+        onLayoutInvalidationNeeded?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self else { return }
+            self.onRequestScrollTo("link-list-add-\(self.blockID.uuidString)")
+        }
+    }
+
+    func focusEditTitle(for itemID: UUID) {
+        guard editingItemID == itemID else { return }
+        focusTransitionGeneration += 1
+        pendingTapPoint = nil
+        activeField = .editTitle(itemID)
+        focusToken += 1
+    }
+
+    func focusEditTarget(for itemID: UUID) {
+        guard editingItemID == itemID else { return }
+        focusTransitionGeneration += 1
+        pendingTapPoint = nil
+        activeField = .editTarget(itemID)
+        focusToken += 1
+    }
+
+    func handleFieldDidBeginEditing(_ field: ActiveField) {
+        focusTransitionGeneration += 1
+        activeField = field
+        notifyFocusIfChanged(true)
+        onLayoutInvalidationNeeded?()
+    }
+
+    func handleFieldDidEndEditing(_ field: ActiveField) {
+        let gen = focusTransitionGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  gen == self.focusTransitionGeneration,
+                  self.activeField == field else { return }
+            self.activeField = nil
+            if self.isComposingNew {
+                self.commitNewItemDraft(keepComposing: false)
+            }
+            self.commitInlineEditIfNeeded()
+            self.notifyFocusIfChanged(false)
+            self.onLayoutInvalidationNeeded?()
+        }
+    }
+
+    func endAllEditing() {
+        focusTransitionGeneration += 1
+        if isComposingNew {
+            commitNewItemDraft(keepComposing: false)
+        }
+        commitInlineEditIfNeeded()
+        isComposingNew = false
+        editingItemID = nil
+        activeField = nil
+        notifyFocusIfChanged(false)
+        onLayoutInvalidationNeeded?()
+    }
+
+    func commitInlineEditIfNeeded() {
+        guard let id = editingItemID,
+              let original = items.first(where: { $0.id == id }) else {
+            editingItemID = nil
+            return
+        }
+        let trimmedTarget = editTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = editTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTarget.isEmpty {
+            let isExternal = WorkspacePath.isExternalURL(trimmedTarget)
+            let resolved = store?.index.checklistLinkedNote(trimmedTarget, from: parentPath)
+            let defaultTitle = resolved?.title ?? WorkspacePath.displayName(for: trimmedTarget)
+            let usesWikilink = isExternal ? false : original.usesWikilink
+            let updated = SegmentedLinkListItem(
+                id: original.id,
+                bulletMarker: original.bulletMarker,
+                target: trimmedTarget,
+                label: trimmedTitle.isEmpty ? defaultTitle : trimmedTitle,
+                alias: usesWikilink ? (trimmedTitle.isEmpty || trimmedTitle == defaultTitle ? nil : trimmedTitle) : nil,
+                usesWikilink: usesWikilink
+            )
+            if updated != original {
+                onUpdateItem(updated)
+            }
+        }
+        editingItemID = nil
+        pendingTapPoint = nil
+        onLayoutInvalidationNeeded?()
+    }
+
+    func handleEditItemMoveUp(itemID: UUID) {
+        guard let idx = visibleItems.firstIndex(where: { $0.id == itemID }) else { return }
+        if idx > 0 {
+            let prev = visibleItems[idx - 1]
+            let resolved = store?.index.checklistLinkedNote(prev.target, from: parentPath)
+            beginInlineEdit(for: prev, currentTitle: displayTitle(for: prev, resolved: resolved), tapPoint: nil)
+        } else {
+            focusTransitionGeneration += 1
+            commitInlineEditIfNeeded()
+            activeField = nil
+            notifyFocusIfChanged(false)
+            onMoveFocusOut(-1)
+        }
+    }
+
+    func handleEditItemMoveDownOrReturn(itemID: UUID) {
+        guard let idx = visibleItems.firstIndex(where: { $0.id == itemID }) else { return }
+        if idx + 1 < visibleItems.count {
+            let next = visibleItems[idx + 1]
+            let resolved = store?.index.checklistLinkedNote(next.target, from: parentPath)
+            beginInlineEdit(for: next, currentTitle: displayTitle(for: next, resolved: resolved), tapPoint: nil)
+        } else {
+            beginComposingNew()
+        }
+    }
+
+    func handleEditItemEscape() {
+        focusTransitionGeneration += 1
+        commitInlineEditIfNeeded()
+        activeField = nil
+        notifyFocusIfChanged(false)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    func handleNewItemMoveUp() {
+        let trimmed = newItemDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            commitNewItemDraft(keepComposing: false)
+        }
+        if let last = visibleItems.last {
+            let resolved = store?.index.checklistLinkedNote(last.target, from: parentPath)
+            beginInlineEdit(for: last, currentTitle: displayTitle(for: last, resolved: resolved), tapPoint: nil)
+        } else {
+            focusTransitionGeneration += 1
+            isComposingNew = false
+            newItemDraft = ""
+            activeField = nil
+            notifyFocusIfChanged(false)
+            onMoveFocusOut(-1)
+        }
+    }
+
+    func handleNewItemMoveDown() {
+        focusTransitionGeneration += 1
+        let trimmed = newItemDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            commitNewItemDraft(keepComposing: false)
+        } else {
+            isComposingNew = false
+            newItemDraft = ""
+            activeField = nil
+        }
+        notifyFocusIfChanged(false)
+        onMoveFocusOut(1)
+    }
+
+    func cancelComposingNew() {
+        focusTransitionGeneration += 1
+        isComposingNew = false
+        newItemDraft = ""
+        activeField = nil
+        notifyFocusIfChanged(false)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    func commitNewItemDraft(keepComposing: Bool) {
         let trimmed = newItemDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            focusTransitionGeneration += 1
             isComposingNew = false
-            inlineFocus = nil
+            activeField = nil
+            notifyFocusIfChanged(false)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             return
         }
         if WorkspacePath.isExternalURL(trimmed) {
@@ -356,17 +620,22 @@ struct SegmentedLinkListSection: View {
             onAddItem(SegmentedLinkListItem(target: target, label: exact.title, alias: nil, usesWikilink: true))
             newItemDraft = ""
             if keepComposing {
-                inlineFocus = .newItem
+                focusTransitionGeneration += 1
+                isComposingNew = true
+                activeField = .newItem
+                focusToken += 1
             } else {
+                focusTransitionGeneration += 1
                 isComposingNew = false
-                inlineFocus = nil
+                activeField = nil
+                notifyFocusIfChanged(false)
             }
             return
         }
         createAndAddNote(title: trimmed, keepComposing: keepComposing)
     }
 
-    private func createAndAddNote(title: String, keepComposing: Bool) {
+    func createAndAddNote(title: String, keepComposing: Bool) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if let createdTarget = onCreateNoteForTitle(title) {
             onAddItem(SegmentedLinkListItem(
@@ -385,14 +654,19 @@ struct SegmentedLinkListSection: View {
         }
         newItemDraft = ""
         if keepComposing {
-            inlineFocus = .newItem
+            focusTransitionGeneration += 1
+            isComposingNew = true
+            activeField = .newItem
+            focusToken += 1
         } else {
+            focusTransitionGeneration += 1
             isComposingNew = false
-            inlineFocus = nil
+            activeField = nil
+            notifyFocusIfChanged(false)
         }
     }
 
-    private func addExternalURL(_ urlString: String, keepComposing: Bool) {
+    func addExternalURL(_ urlString: String, keepComposing: Bool) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let label = URL(string: urlString)?.host ?? urlString
         onAddItem(SegmentedLinkListItem(
@@ -403,114 +677,685 @@ struct SegmentedLinkListSection: View {
         ))
         newItemDraft = ""
         if keepComposing {
-            inlineFocus = .newItem
+            focusTransitionGeneration += 1
+            isComposingNew = true
+            activeField = .newItem
+            focusToken += 1
         } else {
+            focusTransitionGeneration += 1
             isComposingNew = false
-            inlineFocus = nil
+            activeField = nil
+            notifyFocusIfChanged(false)
         }
     }
 
-    // MARK: - Inline WYSIWYG Edit Row
-
-    private func beginInlineEdit(for item: SegmentedLinkListItem, currentTitle: String) {
-        commitInlineEditIfNeeded()
-        isComposingNew = false
+    func addSuggestedNote(_ entry: WorkspaceEntrySummary) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        let target = WorkspacePath.relativeLink(from: parentPath, to: entry.path)
+        let item = SegmentedLinkListItem(
+            target: target,
+            label: entry.title,
+            alias: nil,
+            usesWikilink: true
+        )
+        onAddItem(item)
         newItemDraft = ""
-        revealedSwipeRow = nil
-        editingItemID = item.id
-        editTitleDraft = item.usesWikilink ? (item.alias ?? currentTitle) : item.label
-        editTargetDraft = item.target
-        DispatchQueue.main.async {
-            inlineFocus = .editTitle(item.id)
-        }
+        focusTransitionGeneration += 1
+        isComposingNew = true
+        activeField = .newItem
+        focusToken += 1
+    }
+}
+
+// MARK: - Native UICollectionView Backing (Live Reorder Drag & Drop + Native Swipe Actions + Context Menus)
+
+private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
+    let controller: SegmentedLinkListController
+    let visibleItems: [SegmentedLinkListItem]
+    let appearance: AppearanceSettings
+    let allowsEditing: Bool
+    let hasAnyIcon: Bool
+    let showsBottomSeparatorOnLastRow: Bool
+    let linkMetadataTick: Int
+    let isAccessibilitySize: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller)
     }
 
-    private func commitInlineEditIfNeeded() {
-        guard let id = editingItemID,
-              let original = items.first(where: { $0.id == id }) else {
-            editingItemID = nil
-            return
+    func makeUIView(context: Context) -> SelfSizingLinkListCollectionView {
+        var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
+        listConfig.backgroundColor = .clear
+        listConfig.showsSeparators = true
+        listConfig.headerTopPadding = 0
+        listConfig.leadingSwipeActionsConfigurationProvider = { [weak coordinator = context.coordinator] indexPath in
+            coordinator?.leadingSwipeActions(at: indexPath)
         }
-        let trimmedTarget = editTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedTitle = editTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedTarget.isEmpty {
-            let isExternal = WorkspacePath.isExternalURL(trimmedTarget)
-            let resolved = store.index.checklistLinkedNote(trimmedTarget, from: parentPath)
-            let defaultTitle = resolved?.title ?? WorkspacePath.displayName(for: trimmedTarget)
-            let usesWikilink = isExternal ? false : original.usesWikilink
-            let updated = SegmentedLinkListItem(
-                id: original.id,
-                bulletMarker: original.bulletMarker,
-                target: trimmedTarget,
-                label: trimmedTitle.isEmpty ? defaultTitle : trimmedTitle,
-                alias: usesWikilink ? (trimmedTitle.isEmpty || trimmedTitle == defaultTitle ? nil : trimmedTitle) : nil,
-                usesWikilink: usesWikilink
-            )
-            if updated != original {
-                onUpdateItem(updated)
+        listConfig.trailingSwipeActionsConfigurationProvider = { [weak coordinator = context.coordinator] indexPath in
+            coordinator?.trailingSwipeActions(at: indexPath)
+        }
+        listConfig.itemSeparatorHandler = { [weak coordinator = context.coordinator] indexPath, sectionSeparatorConfiguration in
+            var config = sectionSeparatorConfiguration
+            let leading: CGFloat = (coordinator?.hasAnyIcon == true) ? 56 : 20
+            config.topSeparatorVisibility = .hidden
+            config.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: 0)
+            let isLast = indexPath.item == (coordinator?.visibleItems.count ?? 0) - 1
+            if isLast && coordinator?.showsBottomSeparatorOnLastRow != true {
+                config.bottomSeparatorVisibility = .hidden
+            } else {
+                config.bottomSeparatorVisibility = .visible
+            }
+            return config
+        }
+
+        let layout = UICollectionViewCompositionalLayout.list(using: listConfig)
+        let collectionView = SelfSizingLinkListCollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.backgroundColor = .clear
+        collectionView.isScrollEnabled = false
+        collectionView.alwaysBounceVertical = false
+        collectionView.showsVerticalScrollIndicator = false
+        collectionView.showsHorizontalScrollIndicator = false
+        collectionView.allowsSelection = false
+        collectionView.delegate = context.coordinator
+        collectionView.dragDelegate = context.coordinator
+        collectionView.dropDelegate = context.coordinator
+        collectionView.dragInteractionEnabled = allowsEditing
+        collectionView.reorderingCadence = .immediate
+
+        context.coordinator.collectionView = collectionView
+        context.coordinator.configureDataSource(for: collectionView)
+        controller.onLayoutInvalidationNeeded = { [weak collectionView] in
+            DispatchQueue.main.async {
+                guard let collectionView else { return }
+                collectionView.collectionViewLayout.invalidateLayout()
+                collectionView.invalidateIntrinsicContentSize()
             }
         }
-        editingItemID = nil
+        context.coordinator.apply(
+            visibleItems: visibleItems,
+            appearance: appearance,
+            allowsEditing: allowsEditing,
+            hasAnyIcon: hasAnyIcon,
+            showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
+            linkMetadataTick: linkMetadataTick,
+            to: collectionView
+        )
+        return collectionView
+    }
+
+    func updateUIView(_ collectionView: SelfSizingLinkListCollectionView, context: Context) {
+        collectionView.dragInteractionEnabled = allowsEditing
+        context.coordinator.controller = controller
+        controller.onLayoutInvalidationNeeded = { [weak collectionView] in
+            DispatchQueue.main.async {
+                guard let collectionView else { return }
+                collectionView.collectionViewLayout.invalidateLayout()
+                collectionView.invalidateIntrinsicContentSize()
+            }
+        }
+        context.coordinator.apply(
+            visibleItems: visibleItems,
+            appearance: appearance,
+            allowsEditing: allowsEditing,
+            hasAnyIcon: hasAnyIcon,
+            showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
+            linkMetadataTick: linkMetadataTick,
+            to: collectionView
+        )
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView collectionView: SelfSizingLinkListCollectionView,
+        context: Context
+    ) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        guard !visibleItems.isEmpty else { return CGSize(width: width, height: 0) }
+        let estimatedFloor = CGFloat(visibleItems.count) * (isAccessibilitySize ? 160 : 88)
+        if abs(collectionView.bounds.width - width) > 0.5 || collectionView.bounds.height < estimatedFloor {
+            collectionView.bounds = CGRect(
+                origin: .zero,
+                size: CGSize(width: width, height: max(collectionView.bounds.height, estimatedFloor))
+            )
+            collectionView.collectionViewLayout.invalidateLayout()
+        }
+        collectionView.layoutIfNeeded()
+        let contentHeight = ceil(collectionView.collectionViewLayout.collectionViewContentSize.height)
+        return CGSize(width: width, height: max(1, contentHeight))
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
+        private enum Section: Hashable {
+            case main
+        }
+
+        var controller: SegmentedLinkListController
+        weak var collectionView: SelfSizingLinkListCollectionView?
+        var visibleItems: [SegmentedLinkListItem] = []
+        var appearance: AppearanceSettings = .default
+        var allowsEditing: Bool = false
+        var hasAnyIcon: Bool = false
+        var showsBottomSeparatorOnLastRow: Bool = false
+        private var lastLinkMetadataTick: Int = -1
+        private var dataSource: UICollectionViewDiffableDataSource<Section, UUID>?
+
+        init(controller: SegmentedLinkListController) {
+            self.controller = controller
+        }
+
+        func configureDataSource(for collectionView: UICollectionView) {
+            let registration = UICollectionView.CellRegistration<UICollectionViewListCell, UUID> { [weak self] cell, _, itemID in
+                guard let self,
+                      let item = self.visibleItems.first(where: { $0.id == itemID }) else { return }
+                cell.backgroundConfiguration = UIBackgroundConfiguration.clear()
+                cell.contentConfiguration = UIHostingConfiguration {
+                    SegmentedLinkListCellView(
+                        item: item,
+                        controller: self.controller,
+                        appearance: self.appearance,
+                        allowsEditing: self.allowsEditing,
+                        hasAnyIcon: self.hasAnyIcon
+                    )
+                }
+                .margins(.all, 0)
+            }
+
+            dataSource = UICollectionViewDiffableDataSource<Section, UUID>(collectionView: collectionView) { collectionView, indexPath, itemID in
+                collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: itemID)
+            }
+        }
+
+        func apply(
+            visibleItems: [SegmentedLinkListItem],
+            appearance: AppearanceSettings,
+            allowsEditing: Bool,
+            hasAnyIcon: Bool,
+            showsBottomSeparatorOnLastRow: Bool,
+            linkMetadataTick: Int,
+            to collectionView: SelfSizingLinkListCollectionView
+        ) {
+            let oldItems = self.visibleItems
+            let oldIDs = oldItems.map(\.id)
+            let newIDs = visibleItems.map(\.id)
+            let metadataChanged = (self.appearance != appearance)
+                || (self.allowsEditing != allowsEditing)
+                || (self.hasAnyIcon != hasAnyIcon)
+                || (self.lastLinkMetadataTick != linkMetadataTick)
+            let separatorChanged = (self.showsBottomSeparatorOnLastRow != showsBottomSeparatorOnLastRow)
+
+            self.visibleItems = visibleItems
+            self.appearance = appearance
+            self.allowsEditing = allowsEditing
+            self.hasAnyIcon = hasAnyIcon
+            self.showsBottomSeparatorOnLastRow = showsBottomSeparatorOnLastRow
+            self.lastLinkMetadataTick = linkMetadataTick
+
+            guard let dataSource else { return }
+
+            var snapshot = NSDiffableDataSourceSnapshot<Section, UUID>()
+            snapshot.appendSections([.main])
+            snapshot.appendItems(newIDs, toSection: .main)
+
+            // Only reconfigure non-editing items whose data or metadata actually changed,
+            // so an active UITextField inside UIHostingConfiguration never loses first responder.
+            let editingID = controller.editingItemID
+            if oldIDs == newIDs {
+                var toReconfigure: [UUID] = []
+                if metadataChanged {
+                    toReconfigure = newIDs.filter { $0 != editingID }
+                } else {
+                    let oldByID = Dictionary(uniqueKeysWithValues: oldItems.map { ($0.id, $0) })
+                    for item in visibleItems where item.id != editingID {
+                        if oldByID[item.id] != item {
+                            toReconfigure.append(item.id)
+                        }
+                    }
+                }
+                if !toReconfigure.isEmpty {
+                    snapshot.reconfigureItems(toReconfigure)
+                    dataSource.apply(snapshot, animatingDifferences: false)
+                }
+            } else {
+                dataSource.apply(snapshot, animatingDifferences: false)
+            }
+
+            if metadataChanged || separatorChanged || oldIDs != newIDs {
+                collectionView.collectionViewLayout.invalidateLayout()
+                collectionView.invalidateIntrinsicContentSize()
+            }
+        }
+
+        // MARK: - Native Swipe Actions
+
+        func leadingSwipeActions(at indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+            guard allowsEditing,
+                  let itemID = dataSource?.itemIdentifier(for: indexPath),
+                  controller.editingItemID != itemID,
+                  let item = visibleItems.first(where: { $0.id == itemID }) else { return nil }
+            let resolved = controller.store?.index.checklistLinkedNote(item.target, from: controller.parentPath)
+            let title = controller.displayTitle(for: item, resolved: resolved)
+            let editAction = UIContextualAction(style: .normal, title: "Edit") { [weak self] _, _, complete in
+                complete(true)
+                self?.controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: nil)
+            }
+            editAction.image = UIImage(systemName: "pencil")
+            editAction.backgroundColor = .systemGray
+            let config = UISwipeActionsConfiguration(actions: [editAction])
+            config.performsFirstActionWithFullSwipe = true
+            return config
+        }
+
+        func trailingSwipeActions(at indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+            guard allowsEditing,
+                  let itemID = dataSource?.itemIdentifier(for: indexPath) else { return nil }
+            let removeAction = UIContextualAction(style: .destructive, title: "Remove") { [weak self] _, _, complete in
+                complete(false)
+                self?.controller.confirmsRemovalID = itemID
+            }
+            removeAction.image = UIImage(systemName: "trash")
+            let config = UISwipeActionsConfiguration(actions: [removeAction])
+            config.performsFirstActionWithFullSwipe = false
+            return config
+        }
+
+        // MARK: - Native Context Menu
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+            point: CGPoint
+        ) -> UIContextMenuConfiguration? {
+            guard indexPaths.count == 1,
+                  let indexPath = indexPaths.first,
+                  let itemID = dataSource?.itemIdentifier(for: indexPath),
+                  controller.editingItemID != itemID,
+                  let index = visibleItems.firstIndex(where: { $0.id == itemID }) else { return nil }
+            let item = visibleItems[index]
+            let resolved = controller.store?.index.checklistLinkedNote(item.target, from: controller.parentPath)
+            let title = controller.displayTitle(for: item, resolved: resolved)
+            let isExternal = WorkspacePath.isExternalURL(item.target)
+            let totalVisible = visibleItems.count
+
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                guard let self else { return nil }
+                var sections: [UIMenuElement] = []
+
+                var openActions: [UIMenuElement] = [
+                    UIAction(title: "Open", image: UIImage(systemName: isExternal ? "arrow.up.right" : "doc.text")) { _ in
+                        self.controller.onOpenLink(item.target)
+                    }
+                ]
+                #if targetEnvironment(macCatalyst)
+                if isExternal, let url = URL(string: item.target), let openWebLink = self.controller.openWebLink {
+                    openActions.append(UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                        openWebLink(url, .splitVertical)
+                    })
+                    openActions.append(UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                        openWebLink(url, .newTab)
+                    })
+                    openActions.append(UIAction(title: "Open in Browser", image: UIImage(systemName: "safari")) { _ in
+                        openWebLink(url, .externalBrowser)
+                    })
+                } else if !isExternal, let openLinkInSplit = self.controller.openLinkInSplit {
+                    openActions.append(UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                        openLinkInSplit(item.target, .splitVertical)
+                    })
+                    openActions.append(UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                        openLinkInSplit(item.target, .splitHorizontal)
+                    })
+                    openActions.append(UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                        openLinkInSplit(item.target, .newTab)
+                    })
+                }
+                #endif
+                sections.append(UIMenu(options: .displayInline, children: openActions))
+
+                if self.allowsEditing {
+                    var editActions: [UIMenuElement] = [
+                        UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
+                            self.controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: nil)
+                        }
+                    ]
+                    if index > 0 {
+                        editActions.append(UIAction(title: "Move Up", image: UIImage(systemName: "arrow.up")) { _ in
+                            self.controller.onMoveItem(item.id, -1)
+                        })
+                    }
+                    if index < totalVisible - 1 {
+                        editActions.append(UIAction(title: "Move Down", image: UIImage(systemName: "arrow.down")) { _ in
+                            self.controller.onMoveItem(item.id, 1)
+                        })
+                    }
+                    if let resolvedPath = resolved?.path,
+                       let onArchiveLink = self.controller.onArchiveLink,
+                       self.controller.canArchiveLink(resolvedPath) {
+                        editActions.append(UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in
+                            onArchiveLink(resolvedPath)
+                        })
+                    }
+                    sections.append(UIMenu(options: .displayInline, children: editActions))
+
+                    let trailingActions: [UIMenuElement] = [
+                        UIAction(title: "Edit Raw Markdown", image: UIImage(systemName: "chevron.left.forwardslash.chevron.right")) { _ in
+                            self.controller.onEditRawMarkdown()
+                        },
+                        UIAction(title: "Remove", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                            self.controller.confirmsRemovalID = item.id
+                        }
+                    ]
+                    sections.append(UIMenu(options: .displayInline, children: trailingActions))
+                }
+
+                return UIMenu(children: sections)
+            }
+        }
+
+        // MARK: - Native Drag & Drop Reordering
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            itemsForBeginning session: UIDragSession,
+            at indexPath: IndexPath
+        ) -> [UIDragItem] {
+            guard allowsEditing,
+                  let itemID = dataSource?.itemIdentifier(for: indexPath),
+                  controller.editingItemID != itemID else {
+                return []
+            }
+            let provider = NSItemProvider(object: itemID.uuidString as NSString)
+            let dragItem = UIDragItem(itemProvider: provider)
+            dragItem.localObject = itemID
+            return [dragItem]
+        }
+
+        func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
+            guard allowsEditing, session.localDragSession != nil else { return false }
+            return session.items.contains { dragItem in
+                guard let id = dragItem.localObject as? UUID else { return false }
+                return visibleItems.contains { $0.id == id }
+            }
+        }
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            dropSessionDidUpdate session: UIDropSession,
+            withDestinationIndexPath destinationIndexPath: IndexPath?
+        ) -> UICollectionViewDropProposal {
+            guard allowsEditing, session.localDragSession != nil, collectionView.hasActiveDrag else {
+                return UICollectionViewDropProposal(operation: .cancel)
+            }
+            return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
+        }
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            performDropWith coordinator: UICollectionViewDropCoordinator
+        ) {
+            guard allowsEditing,
+                  coordinator.proposal.operation == .move,
+                  let dropItem = coordinator.items.first,
+                  let sourceIndexPath = dropItem.sourceIndexPath,
+                  let draggedID = dataSource?.itemIdentifier(for: sourceIndexPath),
+                  !visibleItems.isEmpty else {
+                return
+            }
+            let rawDest = coordinator.destinationIndexPath?.item ?? (visibleItems.count - 1)
+            let clampedDest = min(max(0, rawDest), visibleItems.count - 1)
+            let destinationIndexPath = IndexPath(item: clampedDest, section: 0)
+
+            guard sourceIndexPath != destinationIndexPath else {
+                coordinator.drop(dropItem.dragItem, toItemAt: destinationIndexPath)
+                return
+            }
+
+            let targetID = visibleItems[clampedDest].id
+
+            // Apply the reordered snapshot immediately so UIKit animates the drop cleanly into place.
+            if let dataSource {
+                var ids = dataSource.snapshot().itemIdentifiers
+                if let fromIdx = ids.firstIndex(of: draggedID) {
+                    ids.remove(at: fromIdx)
+                    let insertIdx = min(clampedDest, ids.count)
+                    ids.insert(draggedID, at: insertIdx)
+                    var updatedSnapshot = NSDiffableDataSourceSnapshot<Section, UUID>()
+                    updatedSnapshot.appendSections([.main])
+                    updatedSnapshot.appendItems(ids, toSection: .main)
+                    dataSource.apply(updatedSnapshot, animatingDifferences: true)
+                }
+            }
+            coordinator.drop(dropItem.dragItem, toItemAt: destinationIndexPath)
+            controller.onReorder(draggedID, targetID)
+        }
+    }
+}
+
+// MARK: - Cell Content View (Display + Minimal-Mutation Inline Edit)
+
+private struct SegmentedLinkListCellView: View {
+    let item: SegmentedLinkListItem
+    let controller: SegmentedLinkListController
+    let appearance: AppearanceSettings
+    let allowsEditing: Bool
+    let hasAnyIcon: Bool
+
+    var body: some View {
+        let store = controller.store
+        let resolved = store?.index.checklistLinkedNote(item.target, from: controller.parentPath)
+        let iconImage = resolved.flatMap { store?.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
+        let emojiIcon: String? = {
+            guard iconImage == nil,
+                  let raw = resolved?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  !WorkspacePath.isSupportedImagePath(raw) else {
+                return nil
+            }
+            return raw
+        }()
+        let title = controller.displayTitle(for: item, resolved: resolved)
+        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
+        let subtitle = descriptions.short ?? descriptions.long
+        let statusBadge = resolved?.statusProperty
+        let isExternal = WorkspacePath.isExternalURL(item.target)
+        let isEditing = allowsEditing && controller.editingItemID == item.id
+
+        if isEditing {
+            inlineEditRow(
+                emojiIcon: emojiIcon,
+                iconImage: iconImage,
+                statusBadge: statusBadge,
+                isExternal: isExternal
+            )
+        } else {
+            displayRow(
+                title: title,
+                subtitle: subtitle,
+                emojiIcon: emojiIcon,
+                iconImage: iconImage,
+                statusBadge: statusBadge,
+                isExternal: isExternal
+            )
+        }
+    }
+
+    private func displayRow(
+        title: String,
+        subtitle: String?,
+        emojiIcon: String?,
+        iconImage: UIImage?,
+        statusBadge: String?,
+        isExternal: Bool
+    ) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            if hasAnyIcon {
+                iconSlot(iconImage: iconImage, emojiIcon: emojiIcon, isExternal: isExternal)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                if allowsEditing {
+                    Text(title)
+                        .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture(coordinateSpace: .local) { location in
+                            controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: location)
+                        }
+                } else {
+                    Text(title)
+                        .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let statusBadge, !statusBadge.isEmpty {
+                statusBadgeView(statusBadge)
+            }
+
+            Image(systemName: isExternal ? "arrow.up.right" : "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, subtitle == nil ? 11 : 10)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            controller.onOpenLink(item.target)
+        }
+        .id("link-list-row-\(item.id.uuidString)")
     }
 
     private func inlineEditRow(
-        item: SegmentedLinkListItem,
         emojiIcon: String?,
         iconImage: UIImage?,
+        statusBadge: String?,
         isExternal: Bool
     ) -> some View {
-        let suggestions = matchingNotes(for: editTargetDraft)
-        return VStack(alignment: .leading, spacing: 6) {
+        let suggestions = controller.matchingNotes(for: controller.editTargetDraft)
+        let isEditingTitle = controller.activeField == .editTitle(item.id)
+        let isEditingTarget = controller.activeField == .editTarget(item.id)
+
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 12) {
                 if hasAnyIcon {
                     iconSlot(iconImage: iconImage, emojiIcon: emojiIcon, isExternal: isExternal)
                 }
 
-                TextField("Display title", text: $editTitleDraft)
-                    .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize))
-                    .foregroundStyle(.primary)
-                    .focused($inlineFocus, equals: .editTitle(item.id))
-                    .submitLabel(.done)
-                    .onSubmit {
-                        commitInlineEditIfNeeded()
-                        inlineFocus = nil
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    LinkListInlineTextField(
+                        text: Binding(
+                            get: { controller.editTitleDraft },
+                            set: { controller.editTitleDraft = $0 }
+                        ),
+                        placeholder: "Display title",
+                        font: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize),
+                        textColor: .label,
+                        isAutocapitalized: true,
+                        returnKeyType: .next,
+                        focusToken: isEditingTitle ? controller.focusToken : 0,
+                        pendingTapPoint: isEditingTitle ? controller.pendingTapPoint : nil,
+                        accessibilityID: "link-list-edit-title",
+                        onBeginEditing: {
+                            controller.pendingTapPoint = nil
+                            controller.handleFieldDidBeginEditing(.editTitle(item.id))
+                        },
+                        onEndEditing: {
+                            controller.handleFieldDidEndEditing(.editTitle(item.id))
+                        },
+                        onReturn: {
+                            controller.handleEditItemMoveDownOrReturn(itemID: item.id)
+                        },
+                        onMoveUp: {
+                            controller.handleEditItemMoveUp(itemID: item.id)
+                        },
+                        onMoveDown: {
+                            controller.handleEditItemMoveDownOrReturn(itemID: item.id)
+                        },
+                        onEscape: {
+                            controller.handleEditItemEscape()
+                        }
+                    )
 
-                Button("Done") {
-                    commitInlineEditIfNeeded()
-                    inlineFocus = nil
+                    HStack(spacing: 5) {
+                        Image(systemName: "link")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        LinkListInlineTextField(
+                            text: Binding(
+                                get: { controller.editTargetDraft },
+                                set: {
+                                    controller.editTargetDraft = $0
+                                    controller.onLayoutInvalidationNeeded?()
+                                }
+                            ),
+                            placeholder: "Note path or URL",
+                            font: UIFont.preferredFont(forTextStyle: .caption1),
+                            textColor: .secondaryLabel,
+                            isAutocapitalized: false,
+                            returnKeyType: .done,
+                            focusToken: isEditingTarget ? controller.focusToken : 0,
+                            pendingTapPoint: nil,
+                            accessibilityID: "link-list-edit-target",
+                            onBeginEditing: {
+                                controller.handleFieldDidBeginEditing(.editTarget(item.id))
+                            },
+                            onEndEditing: {
+                                controller.handleFieldDidEndEditing(.editTarget(item.id))
+                            },
+                            onReturn: {
+                                controller.handleEditItemMoveDownOrReturn(itemID: item.id)
+                            },
+                            onMoveUp: {
+                                controller.focusEditTitle(for: item.id)
+                            },
+                            onMoveDown: {
+                                controller.handleEditItemMoveDownOrReturn(itemID: item.id)
+                            },
+                            onEscape: {
+                                controller.handleEditItemEscape()
+                            }
+                        )
+                    }
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let statusBadge, !statusBadge.isEmpty {
+                    statusBadgeView(statusBadge)
+                }
+
+                Button {
+                    let target = item.target
+                    controller.endAllEditing()
+                    controller.onOpenLink(target)
+                } label: {
+                    Image(systemName: isExternal ? "arrow.up.right" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Open link")
             }
 
-            HStack(spacing: 6) {
-                Image(systemName: "link")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("Note path or URL", text: $editTargetDraft)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($inlineFocus, equals: .editTarget(item.id))
-                    .submitLabel(.done)
-                    .onSubmit {
-                        commitInlineEditIfNeeded()
-                        inlineFocus = nil
-                    }
-            }
-            .padding(.leading, hasAnyIcon ? 36 : 0)
-
-            if !suggestions.isEmpty && inlineFocus == .editTarget(item.id) {
+            if !suggestions.isEmpty && isEditingTarget {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(suggestions) { entry in
                             Button {
-                                editTargetDraft = WorkspacePath.relativeLink(from: parentPath, to: entry.path)
-                                if editTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    editTitleDraft = entry.title
+                                controller.editTargetDraft = WorkspacePath.relativeLink(from: controller.parentPath, to: entry.path)
+                                if controller.editTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    controller.editTitleDraft = entry.title
                                 }
                             } label: {
                                 Text(entry.title)
@@ -529,202 +1374,21 @@ struct SegmentedLinkListSection: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
-        .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.45))
         .id("link-list-row-\(item.id.uuidString)")
     }
 
-    // MARK: - Display Row
-
-    @ViewBuilder
-    private func linkRow(
-        item: SegmentedLinkListItem,
-        resolvedPath: String?,
-        index: Int,
-        totalVisible: Int,
-        title: String,
-        subtitle: String?,
-        emojiIcon: String?,
-        iconImage: UIImage?,
-        statusBadge: String?,
-        isExternal: Bool
-    ) -> some View {
-        let baseRow = Button {
-            revealedSwipeRow = nil
-            onOpenLink(item.target)
-        } label: {
-            HStack(alignment: .center, spacing: 12) {
-                if hasAnyIcon {
-                    iconSlot(iconImage: iconImage, emojiIcon: emojiIcon, isExternal: isExternal)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-
-                    if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if let statusBadge, !statusBadge.isEmpty {
-                    Text(statusBadge)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(Color(uiColor: HashtagColor.foreground(for: statusBadge)))
-                        .lineLimit(1)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            Color(uiColor: HashtagColor.solidUIColor(forSlot: HashtagColor.slot(for: statusBadge)))
-                                .opacity(0.13),
-                            in: Capsule()
-                        )
-                }
-
-                Image(systemName: isExternal ? "arrow.up.right" : "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, subtitle == nil ? 11 : 10)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-
-        let withContextMenu = baseRow.contextMenu {
-            Button {
-                onOpenLink(item.target)
-            } label: {
-                Label("Open", systemImage: isExternal ? "arrow.up.right" : "doc.text")
-            }
-
-            #if targetEnvironment(macCatalyst)
-            if isExternal, let url = URL(string: item.target), let openWebLink {
-                Button {
-                    openWebLink(url, .splitVertical)
-                } label: {
-                    Label("Open in Split Right", systemImage: "rectangle.split.2x1")
-                }
-                Button {
-                    openWebLink(url, .newTab)
-                } label: {
-                    Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
-                }
-                Button {
-                    openWebLink(url, .externalBrowser)
-                } label: {
-                    Label("Open in Browser", systemImage: "safari")
-                }
-            } else if !isExternal, let openLinkInSplit {
-                Button {
-                    openLinkInSplit(item.target, .splitVertical)
-                } label: {
-                    Label("Open in Split Right", systemImage: "rectangle.split.2x1")
-                }
-                Button {
-                    openLinkInSplit(item.target, .splitHorizontal)
-                } label: {
-                    Label("Open in Split Below", systemImage: "rectangle.split.1x2")
-                }
-                Button {
-                    openLinkInSplit(item.target, .newTab)
-                } label: {
-                    Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
-                }
-            }
-            #endif
-
-            if allowsEditing {
-                Divider()
-
-                Button {
-                    beginInlineEdit(for: item, currentTitle: title)
-                } label: {
-                    Label("Edit", systemImage: "pencil")
-                }
-
-                if index > 0 {
-                    Button {
-                        onMoveItem(item.id, -1)
-                    } label: {
-                        Label("Move Up", systemImage: "arrow.up")
-                    }
-                }
-
-                if index < totalVisible - 1 {
-                    Button {
-                        onMoveItem(item.id, 1)
-                    } label: {
-                        Label("Move Down", systemImage: "arrow.down")
-                    }
-                }
-
-                if let resolvedPath, let onArchiveLink, canArchiveLink(resolvedPath) {
-                    Button {
-                        onArchiveLink(resolvedPath)
-                    } label: {
-                        Label("Archive", systemImage: "archivebox")
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    onEditRawMarkdown()
-                } label: {
-                    Label("Edit Raw Markdown", systemImage: "chevron.left.forwardslash.chevron.right")
-                }
-
-                Button(role: .destructive) {
-                    confirmsRemovalID = item.id
-                } label: {
-                    Label("Remove", systemImage: "trash")
-                }
-            }
-        }
-
-        if allowsEditing {
-            withContextMenu
-                .modifier(DocumentRowSwipeActions(
-                    revealedRow: $revealedSwipeRow,
-                    onOpen: { beginInlineEdit(for: item, currentTitle: title) },
-                    onRemove: { confirmsRemovalID = item.id }
-                ))
-                .draggable(item.id.uuidString) {
-                    HStack(spacing: 8) {
-                        if let emojiIcon {
-                            Text(emojiIcon)
-                        }
-                        Text(title)
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                }
-                .dropDestination(for: String.self) { dropped, _ in
-                    guard let raw = dropped.first,
-                          let draggedID = UUID(uuidString: raw),
-                          items.contains(where: { $0.id == draggedID }) else {
-                        return false
-                    }
-                    onReorder(draggedID, item.id)
-                    return true
-                }
-        } else {
-            withContextMenu
-        }
+    private func statusBadgeView(_ statusBadge: String) -> some View {
+        Text(statusBadge)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(Color(uiColor: HashtagColor.foreground(for: statusBadge)))
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                Color(uiColor: HashtagColor.solidUIColor(forSlot: HashtagColor.slot(for: statusBadge)))
+                    .opacity(0.13),
+                in: Capsule()
+            )
     }
 
     @ViewBuilder
@@ -746,5 +1410,199 @@ struct SegmentedLinkListSection: View {
             }
         }
         .frame(width: 24, height: 24)
+    }
+}
+
+// MARK: - Keyboard-Aware Inline UITextField
+
+private final class LinkListUITextField: UITextField {
+    var onMoveUp: (() -> Void)?
+    var onMoveDown: (() -> Void)?
+    var onEscape: (() -> Void)?
+    var pendingFocusOnMoveToWindow = false
+    var pendingTapPoint: CGPoint?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && pendingFocusOnMoveToWindow && isEnabled {
+            pendingFocusOnMoveToWindow = false
+            DispatchQueue.main.async { [weak self] in
+                self?.becomeFirstResponderAndPlaceCaret()
+            }
+        }
+    }
+
+    func becomeFirstResponderAndPlaceCaret() {
+        guard becomeFirstResponder() else { return }
+        placeCaretIfNeeded()
+    }
+
+    func placeCaretIfNeeded() {
+        let tapPoint = pendingTapPoint
+        pendingTapPoint = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isFirstResponder else { return }
+            self.layoutIfNeeded()
+            if let tapPoint, let pos = self.closestPosition(to: tapPoint) {
+                self.selectedTextRange = self.textRange(from: pos, to: pos)
+            } else {
+                let end = self.endOfDocument
+                self.selectedTextRange = self.textRange(from: end, to: end)
+            }
+        }
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleMoveUp))
+        up.wantsPriorityOverSystemBehavior = true
+        let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleMoveDown))
+        down.wantsPriorityOverSystemBehavior = true
+        let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
+        esc.wantsPriorityOverSystemBehavior = true
+        return [up, down, esc]
+    }
+
+    @objc private func handleMoveUp() {
+        onMoveUp?()
+    }
+
+    @objc private func handleMoveDown() {
+        onMoveDown?()
+    }
+
+    @objc private func handleEscape() {
+        onEscape?()
+    }
+}
+
+private struct LinkListInlineTextField: UIViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let font: UIFont
+    let textColor: UIColor
+    let isAutocapitalized: Bool
+    let returnKeyType: UIReturnKeyType
+    let focusToken: Int
+    let pendingTapPoint: CGPoint?
+    let accessibilityID: String
+    let onBeginEditing: () -> Void
+    let onEndEditing: () -> Void
+    let onReturn: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onEscape: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextField {
+        let tf = LinkListUITextField()
+        tf.delegate = context.coordinator
+        tf.placeholder = placeholder
+        tf.font = font
+        tf.textColor = textColor
+        tf.adjustsFontForContentSizeCategory = true
+        tf.returnKeyType = returnKeyType
+        tf.borderStyle = .none
+        tf.backgroundColor = .clear
+        tf.accessibilityIdentifier = accessibilityID
+        tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if !isAutocapitalized {
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+        }
+        #if targetEnvironment(macCatalyst)
+        tf.autocorrectionType = .no
+        tf.autocapitalizationType = .none
+        tf.spellCheckingType = .no
+        tf.inlinePredictionType = .no
+        tf.smartQuotesType = .no
+        tf.smartDashesType = .no
+        tf.smartInsertDeleteType = .no
+        #endif
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
+        tf.onMoveUp = { [weak coord = context.coordinator] in
+            coord?.parent.onMoveUp()
+        }
+        tf.onMoveDown = { [weak coord = context.coordinator] in
+            coord?.parent.onMoveDown()
+        }
+        tf.onEscape = { [weak coord = context.coordinator] in
+            coord?.parent.onEscape()
+        }
+        tf.text = text
+        context.coordinator.lastFocusToken = focusToken
+        if focusToken > 0 {
+            tf.pendingTapPoint = pendingTapPoint
+            if tf.window != nil {
+                DispatchQueue.main.async {
+                    tf.becomeFirstResponderAndPlaceCaret()
+                }
+            } else {
+                tf.pendingFocusOnMoveToWindow = true
+            }
+        }
+        return tf
+    }
+
+    func updateUIView(_ uiView: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if uiView.text != text {
+            uiView.text = text
+        }
+        if uiView.font != font {
+            uiView.font = font
+        }
+        uiView.textColor = textColor
+        if let linkTF = uiView as? LinkListUITextField,
+           focusToken > 0,
+           focusToken != context.coordinator.lastFocusToken {
+            context.coordinator.lastFocusToken = focusToken
+            linkTF.pendingTapPoint = pendingTapPoint
+            if linkTF.window != nil {
+                DispatchQueue.main.async {
+                    linkTF.becomeFirstResponderAndPlaceCaret()
+                }
+            } else {
+                linkTF.pendingFocusOnMoveToWindow = true
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextField, context: Context) -> CGSize? {
+        let width = proposal.width ?? 300
+        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let minHeight = ceil(font.lineHeight)
+        return CGSize(width: width, height: max(minHeight, ceil(measured)))
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: LinkListInlineTextField
+        var lastFocusToken: Int = 0
+
+        init(_ parent: LinkListInlineTextField) {
+            self.parent = parent
+        }
+
+        @objc func textDidChange(_ sender: UITextField) {
+            let value = sender.text ?? ""
+            if parent.text != value {
+                parent.text = value
+            }
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            parent.onBeginEditing()
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            parent.onEndEditing()
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            parent.onReturn()
+            return false
+        }
     }
 }

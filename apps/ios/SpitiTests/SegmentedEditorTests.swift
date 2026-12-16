@@ -1489,12 +1489,87 @@ final class SegmentedEditorTests: XCTestCase {
         session.updateCardsBlock(blockID: cID, rawCode: "colors:\n  - blue")
         XCTAssertTrue(session.parsed.blocks.isEmpty, "Unparseable ghost .cards block should be removed")
 
-        // 10. Cross-block arrow navigation creates trailing prose below trailing widget
+        // 10. Cross-block arrow navigation enters linkList and exits downward into trailing prose
         session.loadFromBody("# Nav\n\nIntro\n\n- [[notes/a|A]]\n- [[notes/b|B]]")
-        guard case .prose(let introID, _) = session.parsed.blocks[0] else { return XCTFail("Expected .prose") }
+        guard case .prose(let introID, _) = session.parsed.blocks[0],
+              case .linkList(let listID, let listItems) = session.parsed.blocks[1] else {
+            return XCTFail("Expected .prose followed by .linkList")
+        }
         XCTAssertTrue(session.moveFocusAcrossBlocks(fromProseID: introID, delta: 1))
+        XCTAssertEqual(session.activeFocus, .linkList(listID))
+        XCTAssertEqual(session.linkListFocusRequest?.blockID, listID)
+        XCTAssertEqual(session.linkListFocusRequest?.target, .item(listItems[0].id))
+
+        XCTAssertTrue(session.moveFocusOutOfLinkList(blockID: listID, delta: 1))
         XCTAssertEqual(session.parsed.blocks.count, 3)
-        if case .prose = session.parsed.blocks[2] {} else { XCTFail("Expected trailing prose block") }
+        guard case .prose(let trailingID, _) = session.parsed.blocks[2] else {
+            return XCTFail("Expected trailing prose block")
+        }
+        XCTAssertEqual(session.focusedProseID, trailingID)
+
+        // Pressing Up from trailing prose re-enters the last item of the linkList
+        XCTAssertTrue(session.moveFocusAcrossBlocks(fromProseID: trailingID, delta: -1))
+        XCTAssertEqual(session.activeFocus, .linkList(listID))
+        XCTAssertEqual(session.linkListFocusRequest?.target, .item(listItems[1].id))
+
+        // Exiting upward from linkList returns focus to Intro prose
+        XCTAssertTrue(session.moveFocusOutOfLinkList(blockID: listID, delta: -1))
+        XCTAssertEqual(session.focusedProseID, introID)
+    }
+
+    @MainActor
+    func testLinkListControllerKeyboardNavigationAndFocusVisibility() throws {
+        let item1 = SegmentedLinkListItem(target: "decisions/a.md", label: "First", alias: nil, usesWikilink: false)
+        let item2 = SegmentedLinkListItem(target: "decisions/b.md", label: "Second", alias: nil, usesWikilink: false)
+        let controller = SegmentedLinkListController()
+        controller.items = [item1, item2]
+        controller.visibleItems = [item1, item2]
+        controller.allowsEditing = true
+
+        var exitedDeltas: [Int] = []
+        var updatedItems: [SegmentedLinkListItem] = []
+        controller.onMoveFocusOut = { exitedDeltas.append($0) }
+        controller.onUpdateItem = { updatedItems.append($0) }
+
+        // Initially not focused -> '+' add row is hidden
+        XCTAssertFalse(controller.isListFocused)
+
+        // Enter edit on first item
+        controller.beginInlineEdit(for: item1, currentTitle: "First", tapPoint: nil)
+        XCTAssertTrue(controller.isListFocused)
+        XCTAssertEqual(controller.editingItemID, item1.id)
+        XCTAssertEqual(controller.activeField, .editTitle(item1.id))
+
+        // Pressing Down or Return on first item advances to second item
+        controller.editTitleDraft = "First Edited"
+        controller.handleEditItemMoveDownOrReturn(itemID: item1.id)
+        XCTAssertEqual(updatedItems.last?.label, "First Edited")
+        XCTAssertEqual(controller.editingItemID, item2.id)
+        XCTAssertEqual(controller.activeField, .editTitle(item2.id))
+
+        // Pressing Down or Return on last item opens the inline new-row item
+        controller.handleEditItemMoveDownOrReturn(itemID: item2.id)
+        XCTAssertNil(controller.editingItemID)
+        XCTAssertTrue(controller.isComposingNew)
+        XCTAssertEqual(controller.activeField, .newItem)
+
+        // Pressing Up on empty new-row item returns to last item
+        controller.handleNewItemMoveUp()
+        XCTAssertFalse(controller.isComposingNew)
+        XCTAssertEqual(controller.editingItemID, item2.id)
+
+        // Pressing Down to new-row, then Down again exits downward
+        controller.handleEditItemMoveDownOrReturn(itemID: item2.id)
+        controller.handleNewItemMoveDown()
+        XCTAssertFalse(controller.isComposingNew)
+        XCTAssertFalse(controller.isListFocused)
+        XCTAssertEqual(exitedDeltas, [1])
+
+        // Pressing Up on first item exits upward
+        controller.beginInlineEdit(for: item1, currentTitle: "First", tapPoint: nil)
+        controller.handleEditItemMoveUp(itemID: item1.id)
+        XCTAssertFalse(controller.isListFocused)
+        XCTAssertEqual(exitedDeltas, [1, -1])
     }
 
     @MainActor
