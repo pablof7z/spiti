@@ -77,6 +77,7 @@ import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewDocument
+import io.f7z.spiti.domain.views.SavedViewResolution
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.state.AgentStore
@@ -97,6 +98,7 @@ import io.f7z.spiti.ui.editor.PageSettingsSheet
 import io.f7z.spiti.ui.editor.PendingSubNote
 import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
+import io.f7z.spiti.ui.views.BrokenSavedViewContent
 import io.f7z.spiti.ui.views.ContactDetailScreen
 import io.f7z.spiti.ui.views.PageViewsSettingsSheet
 import io.f7z.spiti.ui.views.SavedViewScreen
@@ -327,7 +329,9 @@ fun WorkspaceShellScreen(
                     onClearRecentSearches = { store.clearRecentSearches() },
                     onSaveView = { view -> store.upsertSavedView(view) },
                     onSaveNote = { path, markdown -> store.saveNote(path, markdown) },
-                    onCreateCalendarNote = { path, markdown -> store.createNoteAtPath(path, markdown) },
+                    onCreateCalendarNote = { path, markdown ->
+                        store.createViewNote(state.activeGroupId, path, markdown)
+                    },
                     onDismiss = { showSearchDialog = false },
                 )
             }
@@ -779,13 +783,32 @@ private fun ShellMainContent(
                     val currentPath = dest.activeNotePath ?: WorkspacePath.ROOT_README
                     val activePending = pendingSubNote
                     if (selectedAttachmentId != null) {
-                        val resolved = selectedAttachment?.let {
-                            SavedViewDocument.resolve(it, currentPath, state::viewDefinition).resolvedView
+                        val resolution = selectedAttachment?.let {
+                            SavedViewDocument.resolve(it, currentPath, state::viewDefinition)
                         }
-                        if (resolved == null || selectedAttachment == null) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                TextButton(onClick = { showAttachedViews = true }) { Text("Manage unavailable view") }
-                            }
+                        val resolved = resolution?.resolvedView
+                        if (selectedAttachment == null) {
+                            BrokenSavedViewContent(null, emptyList(), canRepair = false, onReplaceBase = {})
+                        } else if (resolved == null) {
+                            BrokenSavedViewContent(
+                                resolution = resolution,
+                                candidates = state.baseViewCandidates((selectedAttachment as? AttachedViewSpec.ViewNote)?.path),
+                                canRepair = !parsedDoc.isLocked && state.canMutateGroupSettings,
+                                onReplaceBase = { path ->
+                                    val replacement = when (selectedAttachment) {
+                                        is AttachedViewSpec.ViewNote -> path?.let { AttachedViewSpec.ViewNote(it) }
+                                        is AttachedViewSpec.Overlay -> AttachedViewSpec.Overlay(
+                                            selectedAttachment.overlay.copy(extendsPath = path),
+                                        )
+                                    }
+                                    store.updateAttachedViews(
+                                        currentPath,
+                                        persistedMarkdown,
+                                        attachments.mapNotNull { if (it.id == selectedAttachment.id) replacement else it },
+                                    )
+                                    if (replacement?.id != selectedAttachment.id) store.selectAttachedView(currentPath, null)
+                                },
+                            )
                         } else {
                             val overlay = (selectedAttachment as? AttachedViewSpec.Overlay)?.overlay
                             val definition = when (selectedAttachment) {
@@ -830,12 +853,11 @@ private fun ShellMainContent(
                                     }
                                 },
                                 resolve = { draft ->
-                                    val result = if (overlay == null) {
+                                    if (overlay == null) {
                                         SavedViewDocument.resolve(draft, state::viewDefinition)
                                     } else {
                                         SavedViewDocument.resolve(updateAttachment(draft), currentPath, state::viewDefinition)
                                     }
-                                    result.resolvedView ?: draft
                                 },
                             )
                         }
@@ -1066,8 +1088,8 @@ private fun WorkspaceViewContent(
     onOpenTag: (String) -> Unit,
     onSave: (SavedView) -> Unit,
     onDelete: ((SavedView) -> Unit)? = null,
-    resolve: (SavedView) -> SavedView = { draft ->
-        SavedViewDocument.resolve(draft, state::viewDefinition).resolvedView ?: draft
+    resolve: (SavedView) -> SavedViewResolution = { draft ->
+        SavedViewDocument.resolve(draft, state::viewDefinition)
     },
 ) {
     SavedViewScreen(
@@ -1085,11 +1107,27 @@ private fun WorkspaceViewContent(
         onOpenPage = { store.openNote(it) },
         onSaveNote = store::saveNote,
         onCreateContactNote = { path, markdown -> store.createNoteAtPath(path, markdown) },
-        onCreateCalendarNote = store::createNoteAtPath,
+        onCreateCalendarNote = { path, markdown -> store.createViewNote(state.activeGroupId, path, markdown) },
         onOpenTagSearch = onOpenTag,
         onSaveKanbanConfig = { onSave(definition.copy(kanbanConfig = it)) },
         onMoveKanbanNote = store::saveNoteIfUnchanged,
         resolveForEvaluation = resolve,
+        baseViewCandidates = state.baseViewCandidates(definition.id),
         canPin = canPin,
     )
+}
+
+private fun WorkspaceUiState.baseViewCandidates(excluding: String?): List<SavedView> = fileViews.values
+    .filter { it.extendsPath.isNullOrBlank() && !it.id.equals(excluding, ignoreCase = true) }
+    .sortedBy { it.title.lowercase() }
+
+private suspend fun WorkspaceStore.createViewNote(groupId: String?, path: String, markdown: String): String? {
+    if (groupId == null) return "Open a group to create a note."
+    return try {
+        if (createNoteIfAbsent(groupId, path, markdown)) null else "A note already exists at $path. Try again."
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        "Couldn’t create the note. Try again."
+    }
 }

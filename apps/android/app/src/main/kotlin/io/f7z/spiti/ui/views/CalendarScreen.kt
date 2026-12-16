@@ -167,7 +167,7 @@ fun CalendarScreen(
     newEventTrigger: Int = 0,
     defaultDestinationDirectory: String? = null,
     onOpenPage: (String) -> Unit,
-    onCreateEventNote: (path: String, markdown: String) -> String?,
+    onCreateEventNote: suspend (path: String, markdown: String) -> String?,
     onShowMessage: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {

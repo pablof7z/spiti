@@ -57,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -86,6 +87,7 @@ import io.f7z.spiti.domain.views.KanbanRuleKind
 import io.f7z.spiti.domain.views.KanbanRuleTarget
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import java.util.UUID
+import kotlinx.coroutines.launch
 
 private data class BoardDrag(val surface: Any, val path: String, val fromColumn: String)
 
@@ -99,7 +101,7 @@ internal fun KanbanScreen(
     onOpenPage: (String) -> Unit,
     onMove: (path: String, target: KanbanColumn) -> Unit,
     onSetFolded: (column: KanbanColumn, folded: Boolean) -> Unit,
-    onCreate: (column: KanbanColumn, title: String, description: String) -> String?,
+    onCreate: suspend (column: KanbanColumn, title: String, description: String) -> String?,
     onEditColumns: () -> Unit,
     onEditFilters: () -> Unit,
     modifier: Modifier = Modifier,
@@ -107,6 +109,29 @@ internal fun KanbanScreen(
     var composer by rememberSaveable(viewKey) { mutableStateOf<String?>(null) }
     var explanation by remember(viewKey) { mutableStateOf<String?>(null) }
     val dragSurface = remember(viewKey) { Any() }
+    val scope = rememberCoroutineScope()
+    var creating by remember(viewKey) { mutableStateOf(false) }
+    var createError by rememberSaveable(viewKey) { mutableStateOf<String?>(null) }
+
+    fun setComposer(columnId: String?) {
+        if (creating) return
+        composer = columnId
+        createError = null
+    }
+
+    fun create(column: KanbanColumn, title: String, description: String) {
+        if (creating || readOnly) return
+        creating = true
+        createError = null
+        scope.launch {
+            try {
+                val error = onCreate(column, title, description)
+                if (error == null) composer = null else createError = error
+            } finally {
+                creating = false
+            }
+        }
+    }
 
     if (board.buckets.isEmpty()) {
         Column(
@@ -152,7 +177,8 @@ internal fun KanbanScreen(
                         ) {
                             bucketContent(
                                 bucket, composer, notesMap, readOnly, moveTargets, issues[column.id], dragSurface,
-                                onOpenPage, onMove, onSetFolded, onCreate, { composer = it }, { explanation = it },
+                                onOpenPage, onMove, onSetFolded, ::create, ::setComposer, { explanation = it },
+                                creating, createError, { createError = null },
                             )
                         }
                     }
@@ -167,7 +193,8 @@ internal fun KanbanScreen(
                 for (bucket in board.buckets) {
                     bucketContent(
                         bucket, composer, notesMap, readOnly, moveTargets, issues[bucket.column.id], null,
-                        onOpenPage, onMove, onSetFolded, onCreate, { composer = it }, { explanation = it },
+                        onOpenPage, onMove, onSetFolded, ::create, ::setComposer, { explanation = it },
+                        creating, createError, { createError = null },
                     )
                 }
                 if (board.totalVisibleCount == 0) {
@@ -202,13 +229,17 @@ private fun LazyListScope.bucketContent(
     onOpenPage: (String) -> Unit,
     onMove: (String, KanbanColumn) -> Unit,
     onSetFolded: (KanbanColumn, Boolean) -> Unit,
-    onCreate: (KanbanColumn, String, String) -> String?,
+    onCreate: (KanbanColumn, String, String) -> Unit,
     setComposer: (String?) -> Unit,
     onIssue: (String) -> Unit,
+    creating: Boolean,
+    createError: String?,
+    onEditDraft: () -> Unit,
 ) {
     val column = bucket.column
     item("header:${column.id}") {
-        KanbanColumnHeader(bucket, issue, !readOnly && !column.isFallback, onIssue, {
+        KanbanColumnHeader(bucket, issue, !creating && !readOnly && !column.isFallback, onIssue, {
+            if (creating && composer == column.id) return@KanbanColumnHeader
             if (composer == column.id) setComposer(null)
             onSetFolded(column, !column.startsFolded)
         }) {
@@ -224,13 +255,15 @@ private fun LazyListScope.bucketContent(
                 dragSurface?.let { BoardDrag(it, entry.path, column.id) }, onOpenPage, onMove,
             )
         }
-        if (composer == column.id && !readOnly && !column.isFallback && issue == null) {
+        if (composer == column.id && !column.isFallback) {
             item("compose:${column.id}") {
-                KanbanComposer(onCancel = { setComposer(null) }) { title, description ->
-                    onCreate(column, title, description).also { error ->
-                        if (error == null) setComposer(null)
-                    }
-                }
+                KanbanComposer(
+                    creating = creating,
+                    canSubmit = !readOnly && issue == null,
+                    error = createError ?: issue,
+                    onEditDraft = onEditDraft,
+                    onCancel = { setComposer(null) },
+                ) { title, description -> onCreate(column, title, description) }
             }
         }
     }
@@ -371,36 +404,41 @@ private fun Modifier.boardDropTarget(
 
 @Composable
 private fun KanbanComposer(
+    creating: Boolean,
+    canSubmit: Boolean,
+    error: String?,
+    onEditDraft: () -> Unit,
     onCancel: () -> Unit,
-    onCreate: (title: String, description: String) -> String?,
+    onCreate: (title: String, description: String) -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf("") }
     var description by rememberSaveable { mutableStateOf("") }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
     val requester = remember { FocusRequester() }
     LaunchedEffect(Unit) { requester.requestFocus() }
     OutlinedCard(modifier = Modifier.fillMaxWidth().testTag("kanban-composer")) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = title,
-                onValueChange = { title = it; error = null },
+                onValueChange = { title = it; onEditDraft() },
+                enabled = !creating,
                 label = { Text("Title") },
                 modifier = Modifier.fillMaxWidth().focusRequester(requester).testTag("kanban-composer-title"),
                 singleLine = true,
             )
             OutlinedTextField(
                 value = description,
-                onValueChange = { description = it; error = null },
+                onValueChange = { description = it; onEditDraft() },
+                enabled = !creating,
                 label = { Text("Description") },
                 modifier = Modifier.fillMaxWidth().testTag("kanban-composer-description"),
                 minLines = 2,
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("kanban-create-error")) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = onCancel, enabled = !creating) { Text("Cancel") }
                 Button(
-                    onClick = { error = onCreate(title, description) },
-                    enabled = title.isNotBlank(),
+                    onClick = { onCreate(title, description) },
+                    enabled = !creating && canSubmit && title.isNotBlank(),
                     modifier = Modifier.testTag("kanban-compose-submit"),
                 ) { Text("Add card") }
             }

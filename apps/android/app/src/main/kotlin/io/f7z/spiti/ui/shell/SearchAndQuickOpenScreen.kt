@@ -126,7 +126,7 @@ fun SearchAndQuickOpenScreen(
     onClearRecentSearches: () -> Unit = {},
     onSaveView: (SavedView) -> Unit = {},
     onSaveNote: (path: String, markdown: String) -> Unit = { _, _ -> },
-    onCreateCalendarNote: (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
+    onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {

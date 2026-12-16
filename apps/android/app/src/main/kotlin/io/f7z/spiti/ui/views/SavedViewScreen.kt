@@ -135,6 +135,7 @@ import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewAssigneeToken
 import io.f7z.spiti.domain.views.SavedViewEvaluator
 import io.f7z.spiti.domain.views.SavedViewPresentation
+import io.f7z.spiti.domain.views.SavedViewResolution
 import io.f7z.spiti.domain.views.SavedViewRuleFormatter
 import io.f7z.spiti.domain.views.SavedViewScope
 import io.f7z.spiti.domain.views.SavedViewSort
@@ -308,6 +309,60 @@ fun upsertSavedViewToStores(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+internal fun BrokenSavedViewContent(
+    resolution: SavedViewResolution?,
+    candidates: List<SavedView>,
+    canRepair: Boolean,
+    onReplaceBase: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val title: String
+    val description: String
+    when (resolution) {
+        is SavedViewResolution.UnresolvedBase -> {
+            title = "Base View Not Found"
+            description = "This view extends “${resolution.missingPath}”, which no longer exists."
+        }
+        is SavedViewResolution.ChainedExtensionNotAllowed -> {
+            title = "Nested View Extension"
+            description = "“${resolution.basePath}” already extends another view. Only one level of extension is supported."
+        }
+        else -> {
+            title = "View Removed"
+            description = "This saved view is no longer available."
+        }
+    }
+    Column(
+        modifier = modifier.fillMaxSize().padding(24.dp).testTag("saved-view-unavailable"),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(description, modifier = Modifier.padding(vertical = 12.dp))
+        if (canRepair && resolution != null) {
+            if (candidates.isNotEmpty()) {
+                var choosingBase by remember { mutableStateOf(false) }
+                Box {
+                    FilledTonalButton(onClick = { choosingBase = true }) { Text("Choose Base View") }
+                    DropdownMenu(expanded = choosingBase, onDismissRequest = { choosingBase = false }) {
+                        for (candidate in candidates) {
+                            DropdownMenuItem(
+                                text = { Text(candidate.title) },
+                                onClick = {
+                                    choosingBase = false
+                                    onReplaceBase(candidate.id)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = { onReplaceBase(null) }) { Text("Detach from Base View") }
+        }
+    }
+}
+
+@Composable
 fun SavedViewScreen(
     view: SavedView,
     index: WorkspaceIndex,
@@ -324,11 +379,13 @@ fun SavedViewScreen(
     onOpenPage: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
     onCreateContactNote: (path: String, markdown: String) -> Unit = onSaveNote,
-    onCreateCalendarNote: (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
+    onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
     onOpenTagSearch: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onSaveKanbanConfig: (KanbanBoardConfig) -> Unit = { config -> onSaveView(view.copy(kanbanConfig = config)) },
-    resolveForEvaluation: (SavedView) -> SavedView = { it },
+    resolveForEvaluation: (SavedView) -> SavedViewResolution = { SavedViewResolution.Resolved(it) },
+    baseViewCandidates: List<SavedView> = emptyList(),
+    onReplaceBase: (String?) -> Unit = { onSaveView(view.copy(extendsPath = it)) },
     canPin: Boolean = true,
     onMoveKanbanNote: (path: String, previousMarkdown: String, markdown: String) -> Unit =
         { path, _, markdown -> onSaveNote(path, markdown) },
@@ -399,7 +456,18 @@ fun SavedViewScreen(
         )
     }
 
-    val effectiveView = resolveForEvaluation(liveDraftView)
+    val resolution = resolveForEvaluation(liveDraftView)
+    val effectiveView = resolution.resolvedView
+    if (effectiveView == null) {
+        BrokenSavedViewContent(
+            resolution = resolution,
+            candidates = baseViewCandidates,
+            canRepair = !isReadOnly && (view.scope == SavedViewScope.PERSONAL || canMutateHouseholdViews),
+            onReplaceBase = onReplaceBase,
+            modifier = modifier,
+        )
+        return
+    }
     val isDirty = remember(view, liveDraftView) {
         liveDraftView != view
     }
@@ -798,7 +866,7 @@ fun SavedViewScreen(
                         },
                         onCreate = { column, title, description ->
                             when (val card = KanbanBoard.create(
-                                liveDraftView, column, title, description, notesMap.keys, kanbanIdentity,
+                                effectiveView, column, title, description, notesMap.keys, kanbanIdentity,
                             )) {
                                 is KanbanCreation.Ready -> onCreateCalendarNote(card.path, card.markdown)
                                 is KanbanCreation.Rejected -> card.reason

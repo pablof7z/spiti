@@ -59,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +79,7 @@ import io.f7z.spiti.domain.views.CalendarEventCreationKind
 import io.f7z.spiti.domain.views.CalendarEventDraft
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
 import io.f7z.spiti.ui.theme.SpitiColors
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -100,11 +102,13 @@ fun CalendarEventCreationSheet(
     sidebarNodes: List<WorkspaceSidebarNode>,
     isExpandedLayout: Boolean = false,
     onDismiss: () -> Unit,
-    onSave: (CalendarEventDraft) -> String?,
+    onSave: suspend (CalendarEventDraft) -> String?,
 ) {
+    var saving by remember(initialDraft.id) { mutableStateOf(false) }
+    val dismissIfIdle = { if (!saving) onDismiss() }
     if (isExpandedLayout) {
         Dialog(
-            onDismissRequest = onDismiss,
+            onDismissRequest = dismissIfIdle,
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             Surface(
@@ -121,13 +125,15 @@ fun CalendarEventCreationSheet(
                     sidebarNodes = sidebarNodes,
                     onDismiss = onDismiss,
                     onSave = onSave,
+                    saving = saving,
+                    onSavingChange = { saving = it },
                 )
             }
         }
     } else {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = onDismiss,
+            onDismissRequest = dismissIfIdle,
             sheetState = sheetState,
         ) {
             CalendarEventCreationBody(
@@ -135,6 +141,8 @@ fun CalendarEventCreationSheet(
                 sidebarNodes = sidebarNodes,
                 onDismiss = onDismiss,
                 onSave = onSave,
+                saving = saving,
+                onSavingChange = { saving = it },
                 modifier = Modifier.imePadding(),
             )
         }
@@ -147,9 +155,12 @@ private fun CalendarEventCreationBody(
     initialDraft: CalendarEventDraft,
     sidebarNodes: List<WorkspaceSidebarNode>,
     onDismiss: () -> Unit,
-    onSave: (CalendarEventDraft) -> String?,
+    onSave: suspend (CalendarEventDraft) -> String?,
+    saving: Boolean,
+    onSavingChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val scope = rememberCoroutineScope()
     var draft by remember(initialDraft.id) { mutableStateOf(initialDraft) }
     var isEditingDates by remember(initialDraft.id) { mutableStateOf(true) }
     var isPickingDestination by remember(initialDraft.id) { mutableStateOf(false) }
@@ -168,12 +179,16 @@ private fun CalendarEventCreationBody(
     }
 
     val attemptSave = {
-        if (draft.canSave) {
-            val error = onSave(draft)
-            if (error == null) {
-                onDismiss()
-            } else {
-                saveErrorMessage = error
+        if (draft.canSave && !saving) {
+            val submitted = draft
+            onSavingChange(true)
+            scope.launch {
+                try {
+                    val error = onSave(submitted)
+                    if (error == null) onDismiss() else saveErrorMessage = error
+                } finally {
+                    onSavingChange(false)
+                }
             }
         }
     }
@@ -203,6 +218,7 @@ private fun CalendarEventCreationBody(
             CalendarEventCreationKind.entries.forEachIndexed { index, kind ->
                 SegmentedButton(
                     selected = draft.kind == kind,
+                    enabled = !saving,
                     onClick = { draft = draft.withKind(kind) },
                     shape = SegmentedButtonDefaults.itemShape(
                         index = index,
@@ -236,6 +252,7 @@ private fun CalendarEventCreationBody(
             )
             OutlinedTextField(
                 value = draft.title,
+                enabled = !saving,
                 onValueChange = {
                     draft = draft.copy(title = it)
                     saveErrorMessage = null
@@ -517,6 +534,7 @@ private fun CalendarEventCreationBody(
         ) {
             TextButton(
                 onClick = onDismiss,
+                enabled = !saving,
                 modifier = Modifier.testTag("calendar-event-cancel-button"),
             ) {
                 Text("Cancel")
@@ -524,7 +542,7 @@ private fun CalendarEventCreationBody(
             Button(
                 colors = spitiPrimaryActionColors(),
                 onClick = attemptSave,
-                enabled = draft.canSave,
+                enabled = draft.canSave && !saving,
                 modifier = Modifier.testTag("calendar-event-save-button"),
             ) {
                 Text("Save")
@@ -694,7 +712,7 @@ private fun MaterialCalendarDateDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !saving) {
                 Text("Cancel")
             }
         },
@@ -728,7 +746,7 @@ private fun MaterialCalendarTimeDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !saving) {
                 Text("Cancel")
             }
         },

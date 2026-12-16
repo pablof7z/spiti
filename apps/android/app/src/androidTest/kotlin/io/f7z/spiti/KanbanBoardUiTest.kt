@@ -6,20 +6,31 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.FilterField
+import io.f7z.spiti.domain.views.FilterGroup
+import io.f7z.spiti.domain.views.FilterNode
+import io.f7z.spiti.domain.views.FilterOperator
+import io.f7z.spiti.domain.views.FilterRule
+import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.KanbanBoardConfig
 import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewPresentation
+import io.f7z.spiti.domain.views.SavedViewDocument
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.ui.theme.SpitiTheme
 import io.f7z.spiti.ui.views.SavedViewScreen
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -33,7 +44,18 @@ class KanbanBoardUiTest {
 
     @Test
     fun foldMoveAndCreateUseTheViewAndNoteCallbacks() {
-        val notes = mutableStateMapOf("card.md" to "# Existing card")
+        val notes = mutableStateMapOf("projects/card.md" to "# Existing card")
+        val base = SavedView(
+            id = "views/base.md",
+            title = "Projects",
+            filter = FilterGroup(children = listOf(FilterNode.Rule(FilterRule(
+                field = FilterField.Path,
+                op = FilterOperator.STARTS_WITH,
+                value = FilterValue.Str("projects/"),
+            )))),
+        )
+        val firstSave = CompletableDeferred<String>()
+        var attempts = 0
         var savedConfig = KanbanBoardConfig.defaults
         composeRule.setContent {
             var view by remember { mutableStateOf(SavedView(
@@ -41,6 +63,7 @@ class KanbanBoardUiTest {
                 title = "Work",
                 viewAs = SavedViewPresentation.KANBAN,
                 kanbanConfig = savedConfig,
+                extendsPath = base.id,
             )) }
             val snapshot = notes.toMap()
             val index = remember(snapshot) { WorkspaceIndex.build(snapshot.keys.toList(), snapshot::getValue) }
@@ -52,7 +75,15 @@ class KanbanBoardUiTest {
                     onSaveView = { view = it },
                     onOpenPage = {},
                     onSaveNote = { path, markdown -> notes[path] = markdown },
-                    onCreateCalendarNote = { path, markdown -> notes[path] = markdown; null },
+                    onCreateCalendarNote = { path, markdown ->
+                        attempts += 1
+                        assertEquals("projects/finished-the-report.md", path)
+                        if (attempts == 1) firstSave.await() else {
+                            notes[path] = markdown
+                            null
+                        }
+                    },
+                    resolveForEvaluation = { draft -> SavedViewDocument.resolve(draft) { base } },
                     onSaveKanbanConfig = { config ->
                         savedConfig = config
                         view = view.copy(kanbanConfig = config)
@@ -70,12 +101,12 @@ class KanbanBoardUiTest {
         composeRule.onNodeWithTag("kanban-column-done").performClick()
         composeRule.runOnIdle { assertFalse(savedConfig.columns.single { it.id == "done" }.startsFolded) }
 
-        list.performScrollToNode(hasTestTag("kanban-move-card.md"))
-        composeRule.onNodeWithTag("kanban-move-card.md").performClick()
+        list.performScrollToNode(hasTestTag("kanban-move-projects/card.md"))
+        composeRule.onNodeWithTag("kanban-move-projects/card.md").performClick()
         composeRule.onNodeWithTag("kanban-move-to-done").performClick()
-        composeRule.runOnIdle { assertEquals("done", NoteDocument(notes.getValue("card.md")).propertyValue("status")) }
-        list.performScrollToNode(hasTestTag("kanban-card-card.md"))
-        composeRule.onNodeWithTag("kanban-card-card.md").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals("done", NoteDocument(notes.getValue("projects/card.md")).propertyValue("status")) }
+        list.performScrollToNode(hasTestTag("kanban-card-projects/card.md"))
+        composeRule.onNodeWithTag("kanban-card-projects/card.md").assertIsDisplayed()
 
         list.performScrollToNode(hasTestTag("kanban-add-done"))
         composeRule.onNodeWithTag("kanban-add-done").performClick()
@@ -83,8 +114,54 @@ class KanbanBoardUiTest {
         composeRule.onNodeWithTag("kanban-composer-title").performTextInput("Finished the report")
         list.performScrollToNode(hasTestTag("kanban-compose-submit"))
         composeRule.onNodeWithTag("kanban-compose-submit").performClick()
+        composeRule.onNodeWithTag("kanban-compose-submit").assertIsNotEnabled()
+        firstSave.complete("A note already exists. Try again.")
+        list.performScrollToNode(hasTestTag("kanban-create-error"))
+        composeRule.onNodeWithTag("kanban-create-error").assertIsDisplayed()
+        list.performScrollToNode(hasTestTag("kanban-composer-title"))
+        composeRule.onNodeWithTag("kanban-composer-title").assertTextContains("Finished the report")
+        list.performScrollToNode(hasTestTag("kanban-compose-submit"))
+        composeRule.onNodeWithTag("kanban-compose-submit").performClick()
         composeRule.runOnIdle {
-            assertEquals("done", NoteDocument(notes.getValue("finished-the-report.md")).propertyValue("status"))
+            assertEquals("done", NoteDocument(notes.getValue("projects/finished-the-report.md")).propertyValue("status"))
         }
+    }
+
+    @Test
+    fun missingBaseHidesFallbackResultsAndCanBeReplaced() {
+        val replacement = SavedView(id = "views/work-base.md", title = "Work base")
+        var storedBase: String? = null
+        composeRule.setContent {
+            var view by remember { mutableStateOf(SavedView(
+                id = "views/work.md",
+                title = "Work",
+                viewAs = SavedViewPresentation.KANBAN,
+                extendsPath = "views/missing.md",
+            )) }
+            SpitiTheme {
+                SavedViewScreen(
+                    view = view,
+                    index = WorkspaceIndex.build(emptyList(), { "" }),
+                    notesMap = emptyMap(),
+                    onSaveView = { updated ->
+                        storedBase = updated.extendsPath
+                        view = updated
+                    },
+                    onOpenPage = {},
+                    onSaveNote = { _, _ -> },
+                    resolveForEvaluation = { draft ->
+                        SavedViewDocument.resolve(draft) { path -> replacement.takeIf { it.id == path } }
+                    },
+                    baseViewCandidates = listOf(replacement),
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Base View Not Found").assertIsDisplayed()
+        composeRule.onNodeWithTag("kanban-board").assertDoesNotExist()
+        composeRule.onNodeWithText("Choose Base View").performClick()
+        composeRule.onNodeWithText("Work base").performClick()
+        composeRule.onNodeWithTag("kanban-board").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(replacement.id, storedBase) }
     }
 }
