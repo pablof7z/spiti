@@ -261,6 +261,7 @@ impl PathResolver {
             .is_some_and(|leaf| leaf.eq_ignore_ascii_case("README"))
             && let Some(parent) = candidate.parent()
             && let Some(found) = self.resolve_existing(&parent)
+            && self.is_folder_readme(&found)
         {
             return Some(self.logical_for_storage(&found));
         }

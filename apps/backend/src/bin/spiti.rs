@@ -78,7 +78,7 @@ async fn run() -> Result<()> {
         .map(|arg| arg.into_string().ok().context("arguments must be UTF-8"))
         .collect::<Result<Vec<_>>>()?;
 
-    if raw_args.iter().any(|arg| arg == "--force-help") {
+    if has_standalone_force_help(&raw_args) {
         print!("{}", format_force_help());
         return Ok(());
     }
@@ -173,7 +173,7 @@ async fn run() -> Result<()> {
                     .context("specify --group NAME_OR_UUID")?;
                 spiti_commands::guarded(&socket_path, group, "properties", &args[1..]).await
             }
-            "edit" if args.get(1).is_some_and(|arg| arg == "--manifest") => {
+            "edit" if args[1..].iter().any(|arg| arg == "--manifest") => {
                 let group = group_override
                     .as_deref()
                     .context("specify --group NAME_OR_UUID")?;
@@ -1307,6 +1307,26 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
         std::process::exit(3);
     }
     Ok(())
+}
+
+fn has_standalone_force_help(args: &[String]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--force-help" => return true,
+            // Flags taking 2 values:
+            "--replace" => i += 3,
+            // Flags taking 1 value:
+            "--config" | "--state-dir" | "--socket" | "--group" | "--path" | "--event"
+            | "--limit" | "--depth" | "--title" | "--add" | "--prop" | "--unset-prop"
+            | "--content-file" | "--manifest" | "--force" | "--view" | "--text" | "--as-member"
+            | "--time-zone" | "--value" | "--base-sha256" | "--display-name" | "--name" => {
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 fn read_stdin_string() -> Result<String> {

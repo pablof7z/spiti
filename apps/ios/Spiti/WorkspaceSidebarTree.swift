@@ -781,13 +781,38 @@ enum WorkspaceSidebarTree {
                             from: extraReadme.path,
                             companionDirectory: extraCompanionDir
                         )
-                        extraChildren = buildNodes(
-                            in: nestedReadmeFolder,
-                            textForPath: textForPath,
-                            contactPaths: contactPaths,
-                            insideChecklist: childInsideChecklist,
-                            parentChecklistLinks: nestedLinks
+                        if let nestedReadme = nestedReadmeFolder.readmeEntry {
+                            let nestedIcon = classifyIcon(
+                                forPath: nestedReadme.path,
+                                markdown: textForPath?(nestedReadme.path),
+                                isDirectory: false,
+                                hasChildren: false,
+                                contactPaths: contactPaths
+                            )
+                            extraChildren.append(
+                                WorkspaceSidebarNode(
+                                    id: nestedReadme.path,
+                                    title: nestedReadme.title,
+                                    notePath: nestedReadme.path,
+                                    childDirectory: "\(extraCompanionDir)/README",
+                                    isDirectory: false,
+                                    iconKind: nestedIcon,
+                                    icon: nestedReadme.icon,
+                                    isInsideChecklist: childInsideChecklist,
+                                    children: nil
+                                )
+                            )
+                        }
+                        extraChildren.append(
+                            contentsOf: buildNodes(
+                                in: nestedReadmeFolder,
+                                textForPath: textForPath,
+                                contactPaths: contactPaths,
+                                insideChecklist: childInsideChecklist,
+                                parentChecklistLinks: nestedLinks
+                            )
                         )
+                        extraChildren.sort(by: sortNodes)
                     }
                     let extraIcon = classifyIcon(
                         forPath: extraReadme.path,

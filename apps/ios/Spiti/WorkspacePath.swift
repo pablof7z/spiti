@@ -321,8 +321,8 @@ enum WorkspacePath {
 
         var last = stack.removeLast()
         if trailingSlash {
+            last += ".md"
             stack.append(last)
-            stack.append("README.md")
         } else if !last.lowercased().hasSuffix(".md") {
             last += ".md"
             stack.append(last)

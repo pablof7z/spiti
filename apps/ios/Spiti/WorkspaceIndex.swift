@@ -499,7 +499,7 @@ struct WorkspaceIndex {
         guard !isContact(path: documentPath) else { return [] }
         let dir = pathCatalog.companionDirectory(forStorage: documentPath)
         let linkedLowerPaths: Set<String> = body.map {
-            Set(MarkdownBlocks.extractLinkedWorkspacePaths(from: $0, sourcePath: documentPath).map { $0.lowercased() })
+            Set(MarkdownBlocks.extractLinkedWorkspacePaths(from: $0, sourcePath: documentPath, catalog: pathCatalog).map { $0.lowercased() })
         } ?? []
         return entries
             .filter { entry in

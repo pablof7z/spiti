@@ -251,7 +251,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func resolvedAppearance(forNotePath notePath: String?) -> ResolvedAppearance {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: index.pathCatalog) } ?? "/"
         return resolvedAppearance(forScopePath: scope)
     }
 
@@ -265,7 +265,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func resolvedFont(forNotePath notePath: String?) -> ResolvedFont {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: index.pathCatalog) } ?? "/"
         return resolvedFont(forScopePath: scope)
     }
 
@@ -344,7 +344,7 @@ final class WorkspaceStore: ObservableObject {
         forNotePath notePath: String?,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: index.pathCatalog) } ?? "/"
         return resolvedQuickActions(forScopePath: scope, surface: surface)
     }
 
@@ -1702,7 +1702,9 @@ final class WorkspaceStore: ObservableObject {
             )
             pathMapping[sourcePath] = newNotePath
             if !childPaths.isEmpty {
-                let newCompanion = WorkspacePath.companionDirectory(for: newNotePath)
+                let newCompanion = newNotePath.lowercased().hasSuffix(".md")
+                    ? String(newNotePath.dropLast(3))
+                    : newNotePath
                 for child in childPaths {
                     let suffix = String(child.dropFirst(oldCompanion.count + 1))
                     pathMapping[child] = "\(newCompanion)/\(suffix)"

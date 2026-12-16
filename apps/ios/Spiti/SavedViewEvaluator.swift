@@ -657,7 +657,8 @@ enum SavedViewEvaluator {
             let derivedStatus: String? = hasTodo ? (hasOpenTodo ? "open" : "done") : nil
             let hasCalendar = calendarPathsLower.contains(lowerPath)
             let kind = entry.isView ? "view" : (entry.isContact ? "contact" : "note")
-            let searchable = [entry.title, entry.path, entry.preview, entry.phone, entry.email, entry.role]
+            let logicalPath = context.index.pathCatalog.logicalPath(forStorage: entry.path)
+            let searchable = [entry.title, logicalPath, entry.preview, entry.phone, entry.email, entry.role]
                 .compactMap { $0 }
                 .joined(separator: "\n")
 

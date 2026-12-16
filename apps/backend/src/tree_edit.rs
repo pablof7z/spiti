@@ -183,6 +183,15 @@ impl WorkspaceOverlay {
             .to_owned()
     }
 
+    fn join_path(&self, note_path: &WorkspacePath, suffix: &str) -> String {
+        let base = self.display_path(note_path);
+        if base == "/" {
+            format!("/{suffix}")
+        } else {
+            format!("{base}/{suffix}")
+        }
+    }
+
     fn existing_keys(&self) -> HashSet<String> {
         self.notes
             .iter()
@@ -275,6 +284,7 @@ impl WorkspaceOverlay {
         raw_path: &str,
         patch: &NodePatch,
         force: &ForceFlags,
+        initial_resolver: &PathResolver,
     ) -> ResolvedTarget {
         let logical = match LogicalPath::parse(raw_path) {
             Ok(lp) => lp,
@@ -290,9 +300,18 @@ impl WorkspaceOverlay {
         let display_raw = logical.as_str().to_owned();
         let resolver = self.path_resolver();
 
-        // Exact existing note match via the single-source-of-truth PathResolver.
-        if let Some(existing) = resolver.resolve_existing(&logical) {
+        // Exact existing note match: check pre-existing catalog via `initial_resolver` first
+        // (so creating `/rev/README` earlier in the same batch does not hijack `/rev`), then
+        // check exact `storage_path_for_create()` for notes newly created earlier in this batch.
+        if let Some(existing) = initial_resolver.resolve_existing(&logical)
+            && self.get_text(&existing).is_some()
+        {
             return ResolvedTarget::ExistingNote(existing);
+        }
+        if let Ok(direct_storage) = logical.storage_path_for_create()
+            && self.get_text(&direct_storage).is_some()
+        {
+            return ResolvedTarget::ExistingNote(direct_storage);
         }
 
         // Workspace root (`/`): create `README.md` if missing.
@@ -339,25 +358,14 @@ impl WorkspaceOverlay {
             } else {
                 self.has_any_note_under_prefix(&segments[..=matched_len])
             };
-            let is_readme_host = resolver.is_folder_readme(&start_note);
             let walk = self.walk_inside_note(&display_raw, start_note, remaining, has_subfolder);
-            if !is_readme_host {
-                match walk {
-                    ResolvedTarget::Blocked {
-                        status: "not_found",
-                        ..
-                    } if is_note_creation_patch(patch) => {}
-                    other => return other,
-                }
-            } else {
-                match walk {
-                    ResolvedTarget::Section { .. } if is_note_creation_patch(patch) => {}
-                    ResolvedTarget::Blocked {
-                        status: "not_found",
-                        ..
-                    } if is_note_creation_patch(patch) => {}
-                    other => return other,
-                }
+            match walk {
+                ResolvedTarget::Section { .. } if is_note_creation_patch(patch) => {}
+                ResolvedTarget::Blocked {
+                    status: "not_found",
+                    ..
+                } if is_note_creation_patch(patch) => {}
+                other => return other,
             }
         }
 
@@ -371,7 +379,9 @@ impl WorkspaceOverlay {
                 candidates: None,
             };
         }
-        match resolve_for_write_checked(raw_path, &resolver, force) {
+        // Validate against `initial_resolver` for README-collision checks so creating `/rev/README`
+        // earlier in the same batch still allows creating `/rev` (`rev.md`).
+        match resolve_for_write_checked(raw_path, initial_resolver, force) {
             Ok((_, ResolvedWrite::Create(new_path))) => ResolvedTarget::CreateNote(new_path),
             Ok((_, ResolvedWrite::Existing(existing))) => ResolvedTarget::ExistingNote(existing),
             Err(err) => ResolvedTarget::Blocked {
@@ -397,17 +407,19 @@ impl WorkspaceOverlay {
             return ResolvedTarget::Blocked {
                 path: raw_path.to_owned(),
                 status: "not_found",
-                message: format!("note {} not found", canonical_tree_path(&note_path)),
+                message: format!("note {} not found", self.display_path(&note_path)),
                 candidates: None,
             };
         };
-        let outline = match DocumentOutline::parse(&note_path, text) {
+        let resolver = self.path_resolver();
+        let outline = match DocumentOutline::parse_with_resolver(&note_path, text, Some(&resolver))
+        {
             Ok(o) => o,
             Err(err) => {
                 return ResolvedTarget::Blocked {
                     path: raw_path.to_owned(),
                     status: "conflict",
-                    message: format!("could not parse {}: {err}", canonical_tree_path(&note_path)),
+                    message: format!("could not parse {}: {err}", self.display_path(&note_path)),
                     candidates: None,
                 };
             }
@@ -435,14 +447,14 @@ impl WorkspaceOverlay {
                     message: format!(
                         "segment {:?} matches both a subfolder and section in {}",
                         remaining[0],
-                        canonical_tree_path(&note_path)
+                        self.display_path(&note_path)
                     ),
                     candidates: Some(vec![
-                        join_tree_path(&note_path, &remaining[0]),
+                        self.join_path(&note_path, &remaining[0]),
                         format!(
                             "section {} in {}",
                             remaining[0],
-                            canonical_tree_path(&note_path)
+                            self.display_path(&note_path)
                         ),
                     ]),
                 };
@@ -461,7 +473,7 @@ impl WorkspaceOverlay {
                 {
                     let cands: Vec<String> = matching_sections
                         .iter()
-                        .map(|&idx| join_tree_path(&note_path, &outline.sections[idx].id))
+                        .map(|&idx| self.join_path(&note_path, &outline.sections[idx].id))
                         .collect();
                     return ResolvedTarget::Blocked {
                         path: raw_path.to_owned(),
@@ -469,7 +481,7 @@ impl WorkspaceOverlay {
                         message: format!(
                             "multiple sections match {:?} in {}; specify an explicit suffix",
                             remaining[0],
-                            canonical_tree_path(&note_path)
+                            self.display_path(&note_path)
                         ),
                         candidates: Some(cands),
                     };
@@ -560,7 +572,7 @@ impl WorkspaceOverlay {
             message: format!(
                 "section or item {:?} not found in {}",
                 remaining[0],
-                canonical_tree_path(&note_path)
+                self.display_path(&note_path)
             ),
             candidates: None,
         }
@@ -594,7 +606,7 @@ impl WorkspaceOverlay {
                     "item {:?} not found in section {:?} of {}",
                     remaining[0],
                     sec.id,
-                    canonical_tree_path(&note_path)
+                    self.display_path(&note_path)
                 ),
                 candidates: None,
             };
@@ -611,7 +623,7 @@ impl WorkspaceOverlay {
             } else {
                 let cands: Vec<String> = matching
                     .iter()
-                    .map(|it| join_tree_path(&note_path, &format!("{}/{}", sec.id, it.id)))
+                    .map(|it| self.join_path(&note_path, &format!("{}/{}", sec.id, it.id)))
                     .collect();
                 return ResolvedTarget::Blocked {
                     path: raw_path.to_owned(),
@@ -619,7 +631,7 @@ impl WorkspaceOverlay {
                     message: format!(
                         "multiple items match {:?} in {}; disambiguate or rename",
                         remaining[0],
-                        join_tree_path(&note_path, &sec.id)
+                        self.join_path(&note_path, &sec.id)
                     ),
                     candidates: Some(cands),
                 };
@@ -771,7 +783,7 @@ pub async fn apply_tree_edit(
         for (raw_path, patch) in &patches.0 {
             let patch_force = force.union(&patch.force);
             let skip_read_check = patch_force.has(ForceOption::SkipReadCheck);
-            match overlay.resolve_target(raw_path, patch, &patch_force) {
+            match overlay.resolve_target(raw_path, patch, &patch_force, &initial_resolver) {
                 ResolvedTarget::Blocked {
                     path,
                     status,

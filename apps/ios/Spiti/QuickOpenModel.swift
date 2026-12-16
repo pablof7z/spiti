@@ -293,11 +293,7 @@ enum QuickOpenPathFormatting {
         }
 
         guard !cleaned.isEmpty else { return nil }
-        var joined = cleaned.joined(separator: "/")
-        if !joined.lowercased().hasSuffix(".md") {
-            joined += ".md"
-        }
-        return joined
+        return cleaned.joined(separator: "/") + ".md"
     }
 
     /// Human-readable title for the initial `# Heading` of a newly created note.
@@ -334,19 +330,25 @@ struct QuickOpenItem: Identifiable, Equatable {
     let breadcrumbs: [QuickOpenBreadcrumb]
     let matchedPathIndices: Set<Int>
     let matchedTitleIndices: Set<Int>
+    let logicalPath: String?
+    let isFolderReadme: Bool
 
     init(
         kind: Kind,
         splitPath: QuickOpenPathFormatting.SplitPath,
         breadcrumbs: [QuickOpenBreadcrumb] = [],
         matchedPathIndices: Set<Int>,
-        matchedTitleIndices: Set<Int> = []
+        matchedTitleIndices: Set<Int> = [],
+        logicalPath: String? = nil,
+        isFolderReadme: Bool = false
     ) {
         self.kind = kind
         self.splitPath = splitPath
         self.breadcrumbs = breadcrumbs
         self.matchedPathIndices = matchedPathIndices
         self.matchedTitleIndices = matchedTitleIndices
+        self.logicalPath = logicalPath
+        self.isFolderReadme = isFolderReadme
     }
 
     var id: String {
@@ -402,6 +404,11 @@ struct QuickOpenItem: Identifiable, Equatable {
     var completionText: String {
         switch kind {
         case .note(let path, _, _, _, _):
+            if let logicalPath {
+                if logicalPath == "/" { return "" }
+                let trimmed = String(logicalPath.dropFirst())
+                return isFolderReadme ? "\(trimmed)/" : trimmed
+            }
             if WorkspacePath.isReadme(path) {
                 let dir = WorkspacePath.parentDirectory(of: path)
                 return dir.isEmpty ? "" : "\(dir)/"
@@ -422,6 +429,10 @@ struct QuickOpenItem: Identifiable, Equatable {
     var footerTargetPath: String {
         switch kind {
         case .note(let path, _, _, _, _):
+            if let logicalPath {
+                if logicalPath == "/" { return "/" }
+                return String(logicalPath.dropFirst())
+            }
             if WorkspacePath.isReadme(path) {
                 let dir = WorkspacePath.parentDirectory(of: path)
                 return dir.isEmpty ? "/" : dir
@@ -503,15 +514,15 @@ enum QuickOpenRanker {
             let sortPath: String
         }
 
+        let pathCatalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         var scored: [ScoredCandidate] = []
         scored.reserveCapacity(entries.count + 8)
 
         for entry in entries {
-            let isReadme = WorkspacePath.isReadme(entry.path)
+            let isReadme = pathCatalog.isFolderReadme(forStorage: entry.path)
             let parentDir = WorkspacePath.parentDirectory(of: entry.path)
-            let displayPath = isReadme
-                ? (parentDir.isEmpty ? "/" : parentDir)
-                : QuickOpenPathFormatting.stripMarkdownExtension(entry.path)
+            let entryLogical = pathCatalog.logicalPath(forStorage: entry.path)
+            let displayPath = entryLogical == "/" ? "/" : String(entryLogical.dropFirst())
             let foldedPath = displayPath.lowercased()
             let split = QuickOpenPathFormatting.split(notePath: entry.path)
             let foldedFilename = isReadme ? "" : split.filename.lowercased()
@@ -641,7 +652,9 @@ enum QuickOpenRanker {
                 splitPath: split,
                 breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
                 matchedPathIndices: matchedIndices,
-                matchedTitleIndices: titleMatchIndices
+                matchedTitleIndices: titleMatchIndices,
+                logicalPath: entryLogical,
+                isFolderReadme: isReadme
             )
             scored.append(ScoredCandidate(
                 item: item,
@@ -765,7 +778,8 @@ enum QuickOpenRanker {
         // Create-on-Enter target: if the typed path is valid and does not already exist,
         // place it first when there are no matching notes, or append it so the user can pick/create it.
         if let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: query),
-           !existingLowerPaths.contains(createPath.lowercased()) {
+           !existingLowerPaths.contains(createPath.lowercased()),
+           pathCatalog.resolveStoragePath(forLogical: "/" + QuickOpenPathFormatting.stripMarkdownExtension(createPath)) == nil {
             let createDir = WorkspacePath.parentDirectory(of: createPath)
             let createItem = QuickOpenItem(
                 kind: .create(path: createPath),

@@ -164,7 +164,7 @@ struct WorkspaceRootView: View {
         if !usesSidebarNavigation, let last = compactNavPath.last {
             switch last {
             case .file(let path, _, _):
-                return WorkspacePath.companionDirectory(for: path)
+                return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
             case .newDraft(let directory):
                 return directory
             case .search:
@@ -173,7 +173,7 @@ struct WorkspaceRootView: View {
         }
         switch sidebarSelection ?? .home {
         case .note(let path):
-            return WorkspacePath.companionDirectory(for: path)
+            return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
         case .newDraft(let directory):
             return directory
         case .home, .agent, .search, .web:
@@ -2998,7 +2998,7 @@ struct WorkspaceDocumentScreen: View {
             },
             onOpenLinkedTarget: handleOpenLinkedTarget,
             onOpenCreatedPage: { target in
-                guard let resolved = WorkspacePath.resolveLink(target, from: effectivePath) else { return }
+                guard let resolved = WorkspacePath.resolveLink(target, from: effectivePath, in: store.index.pathCatalog) else { return }
                 onNavigate(.file(path: resolved, autoFocus: true))
             },
             onOpenPendingSubNote: handleCreateOrOpenSubNote,
@@ -3260,7 +3260,7 @@ struct WorkspaceDocumentScreen: View {
             openURL(url)
             return
         }
-        guard let resolved = WorkspacePath.resolveLink(target, from: effectivePath) else { return }
+        guard let resolved = WorkspacePath.resolveLink(target, from: effectivePath, in: store.index.pathCatalog) else { return }
         onNavigate(.file(path: resolved, autoFocus: !store.exists(resolved)))
     }
 

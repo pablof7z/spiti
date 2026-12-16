@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Bare `--force` is intentionally unsupported so callers must state exactly which safety guard
 /// they are overriding.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ForceOption {
     /// Allow creating a note whose logical path ends in `.md` (stored as `<path>.md` on disk,
@@ -18,6 +18,16 @@ pub enum ForceOption {
     SkipReadCheck,
     /// Run `spiti hooks test` even when the hook's group, path, or search filter does not match.
     IgnoreHookFilter,
+}
+
+impl<'de> Deserialize<'de> for ForceOption {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
 }
 
 impl ForceOption {

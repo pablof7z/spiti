@@ -970,7 +970,7 @@ struct WorkspaceSplitView: View {
             handleMacOpenWebLink(url: webURL, mode: mode, sourcePaneID: sourcePaneID)
             return
         }
-        guard let resolved = WorkspacePath.resolveLink(target, from: fromPath) else { return }
+        guard let resolved = WorkspacePath.resolveLink(target, from: fromPath, in: store.index.pathCatalog) else { return }
         let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
             ? .home
             : .note(path: resolved)

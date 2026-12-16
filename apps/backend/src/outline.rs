@@ -265,33 +265,23 @@ pub fn relative_link_path(parent: &WorkspacePath, child: &WorkspacePath) -> Stri
     }
 }
 
-/// Resolves a link target (`groceries/buy-cheese.md`, `buy-olive-oil/foo.md`, etc.) relative to `source`.
+/// Resolves a link target (`groceries/buy-cheese.md`, `/projects/workout.md`, `../other.md`, etc.)
+/// relative to `source`, delegating to `PathResolver::resolve_markdown_link` when a catalog resolver
+/// is provided.
+pub fn resolve_link_target_with_resolver(
+    source: &WorkspacePath,
+    raw_target: &str,
+    resolver: Option<&PathResolver>,
+) -> Option<WorkspacePath> {
+    if let Some(resolver) = resolver {
+        return resolver.resolve_markdown_link(raw_target, source);
+    }
+    let fallback = PathResolver::new(std::iter::once(source));
+    fallback.resolve_markdown_link(raw_target, source)
+}
+
 pub fn resolve_link_target(source: &WorkspacePath, raw_target: &str) -> Option<WorkspacePath> {
-    let trimmed = raw_target.trim().trim_start_matches("./");
-    if trimmed.is_empty() || trimmed.contains("://") {
-        return None;
-    }
-    let with_ext = if trimmed.to_ascii_lowercase().ends_with(".md") {
-        trimmed.to_owned()
-    } else {
-        format!("{trimmed}.md")
-    };
-    if let Some(root_rel) = with_ext.strip_prefix('/') {
-        return WorkspacePath::parse(root_rel).ok();
-    }
-    let parent_dir = source
-        .as_str()
-        .rsplit_once('/')
-        .map(|(d, _)| d)
-        .unwrap_or("");
-    if parent_dir.is_empty() {
-        return WorkspacePath::parse(&with_ext).ok();
-    }
-    let combined = format!("{parent_dir}/{with_ext}");
-    if let Ok(resolved) = WorkspacePath::parse(&combined) {
-        return Some(resolved);
-    }
-    WorkspacePath::parse(&with_ext).ok()
+    resolve_link_target_with_resolver(source, raw_target, None)
 }
 
 /// Extracts link target and optional display label from a checklist/bullet body.
@@ -464,6 +454,14 @@ fn parse_heading_line(line: &str) -> Option<(usize, &str)> {
 
 impl DocumentOutline {
     pub fn parse(path: &WorkspacePath, markdown: &str) -> Result<Self> {
+        Self::parse_with_resolver(path, markdown, None)
+    }
+
+    pub fn parse_with_resolver(
+        path: &WorkspacePath,
+        markdown: &str,
+        resolver: Option<&PathResolver>,
+    ) -> Result<Self> {
         let fm = Frontmatter::parse(markdown)?;
         let properties = fm.properties_map()?;
         let lines: Vec<String> = markdown.lines().map(str::to_owned).collect();
@@ -591,7 +589,8 @@ impl DocumentOutline {
                     }
                 }
 
-                let items = parse_item_tree(path, &lines, start_line, end_line, base_indent);
+                let items =
+                    parse_item_tree(path, &lines, start_line, end_line, base_indent, resolver);
                 let base_slug = heading_title
                     .as_deref()
                     .map(slugify_label)
@@ -752,6 +751,7 @@ fn parse_item_tree(
     start: usize,
     end: usize,
     base_indent: usize,
+    resolver: Option<&PathResolver>,
 ) -> Vec<ParsedItem> {
     let mut raw_items: Vec<ParsedItem> = Vec::new();
     let mut i = start;
@@ -795,7 +795,7 @@ fn parse_item_tree(
             let (linked_target, label) = parse_item_link(text);
             let resolved_path = linked_target
                 .as_deref()
-                .and_then(|t| resolve_link_target(source, t));
+                .and_then(|t| resolve_link_target_with_resolver(source, t, resolver));
             let title = label.unwrap_or_else(|| {
                 if let Some(target) = &linked_target {
                     let trimmed = target.trim().trim_matches('/');
@@ -827,7 +827,7 @@ fn parse_item_tree(
                 let first_child_indent = (i + 1..branch_end)
                     .find_map(|idx| parse_list_line(&lines[idx]).map(|(ind, _, _, _)| ind));
                 if let Some(child_ind) = first_child_indent {
-                    parse_item_tree(source, lines, i + 1, branch_end, child_ind)
+                    parse_item_tree(source, lines, i + 1, branch_end, child_ind, resolver)
                 } else {
                     Vec::new()
                 }
@@ -989,7 +989,13 @@ pub fn materialize_item_input(
             if !patch.requires_child_file() {
                 return Ok(format_list_item_line(kind, checked, item_title, None));
             }
-            let child_path = parent.propose_child_path(item_title, existing_keys)?;
+            let companion_dir = companion_dir_with_keys(parent, existing_keys);
+            let child_path = WorkspacePath::propose_child_path_in_dir(
+                &companion_dir,
+                item_title,
+                existing_keys,
+            )?;
+            existing_keys.insert(child_path.comparison_key());
             render_note_tree(
                 &child_path,
                 Some(item_title),
@@ -1002,4 +1008,22 @@ pub fn materialize_item_input(
             Ok(format_list_item_line(kind, checked, item_title, Some(&rel)))
         }
     }
+}
+
+fn companion_dir_with_keys(
+    parent: &WorkspacePath,
+    existing_keys: &std::collections::HashSet<String>,
+) -> String {
+    let raw = parent.as_str();
+    if parent.is_readme() && !raw.eq_ignore_ascii_case("README.md") {
+        let dir = parent.parent_dir();
+        if let Ok(sibling) = WorkspacePath::parse(&format!("{dir}.md"))
+            && existing_keys.contains(&sibling.comparison_key())
+        {
+            let leaf = raw.rsplit_once('/').map_or(raw, |(_, l)| l);
+            let leaf_stem = &leaf[..leaf.len() - 3];
+            return format!("{dir}/{leaf_stem}");
+        }
+    }
+    parent.companion_dir()
 }

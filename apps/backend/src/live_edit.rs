@@ -492,9 +492,12 @@ pub async fn apply_edit_request(
             match resolve_for_write_checked(&edit.path, &resolver, &force_flags) {
                 Ok(pair) => pair,
                 Err(err) => {
+                    let receipt_path = notes_peer::logical_path::LogicalPath::parse(&edit.path)
+                        .map(|lp| lp.as_str().to_owned())
+                        .unwrap_or_else(|_| display_path_without_catalog(&edit.path));
                     results.push(EditResult {
                         id: edit.id,
-                        path: display_path_without_catalog(&edit.path),
+                        path: receipt_path,
                         status: "forbidden_path".into(),
                         sha256: None,
                         text: None,

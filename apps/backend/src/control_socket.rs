@@ -490,11 +490,13 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     }
                     let locked = has_frontmatter_lock(&text);
                     let display_path = canonical_tree_path_with_resolver(&parsed, &resolver);
-                    let structured = DocumentOutline::parse(&parsed, &text).and_then(|outline| {
-                        outline.to_read_json(locked, depth.unwrap_or(0), &|child_path| {
-                            Ok(entry.workspace.read_live_note(child_path)?.map(|(_, t)| t))
-                        })
-                    });
+                    let structured =
+                        DocumentOutline::parse_with_resolver(&parsed, &text, Some(&resolver))
+                            .and_then(|outline| {
+                                outline.to_read_json(locked, depth.unwrap_or(0), &|child_path| {
+                                    Ok(entry.workspace.read_live_note(child_path)?.map(|(_, t)| t))
+                                })
+                            });
                     let mut body = match structured {
                         Ok(serde_json::Value::Object(map)) => map,
                         _ => {

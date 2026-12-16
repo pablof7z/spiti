@@ -132,10 +132,14 @@ pub fn sanitize_search_result(result: &mut Value, resolver: &PathResolver) {
 
     if let Some(groups) = result.get_mut("todoGroups").and_then(Value::as_array_mut) {
         for group in groups {
+            let group_storage = group
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(|raw| WorkspacePath::parse_normalized(raw).ok());
             rewrite_string_field(group, "path", resolver);
             if let Some(items) = group.get_mut("items").and_then(Value::as_array_mut) {
                 for item in items {
-                    rewrite_link_target_field(item, "linkTarget", resolver);
+                    rewrite_link_target_field(item, "linkTarget", group_storage.as_ref(), resolver);
                 }
             }
         }
@@ -159,7 +163,12 @@ fn rewrite_string_field(obj: &mut Value, key: &str, resolver: &PathResolver) {
     }
 }
 
-fn rewrite_link_target_field(obj: &mut Value, key: &str, resolver: &PathResolver) {
+fn rewrite_link_target_field(
+    obj: &mut Value,
+    key: &str,
+    from_storage: Option<&WorkspacePath>,
+    resolver: &PathResolver,
+) {
     if let Some(val) = obj.get_mut(key)
         && let Some(raw) = val.as_str()
     {
@@ -172,7 +181,12 @@ fn rewrite_link_target_field(obj: &mut Value, key: &str, resolver: &PathResolver
         {
             return;
         }
-        if let Ok(storage) = WorkspacePath::parse_normalized(raw) {
+        let fallback_root = WorkspacePath::parse("README.md").ok();
+        if let Some(source) = from_storage.or(fallback_root.as_ref())
+            && let Some(resolved) = resolver.resolve_markdown_link(raw, source)
+        {
+            *val = Value::String(resolver.logical_for_storage(&resolved).as_str().to_owned());
+        } else if let Ok(storage) = WorkspacePath::parse_normalized(raw) {
             *val = Value::String(resolver.logical_for_storage(&storage).as_str().to_owned());
         }
     }
