@@ -109,6 +109,18 @@ class MarkdownParityTests {
         assertNull(MarkdownCardColor.parse("rgb(300 0 0)"))
     }
 
+    @Test
+    fun editingACardKeepsPaletteAndUnknownSourceLines() {
+        val raw = "colors: [teal, purple]\r\n- [[plans.md|Plans]]\r\nFuture option: keep\r\n- [Site](https://example.com)"
+        val cards = requireNotNull(MarkdownCards.parse(raw))
+        val changed = cards.items.toMutableList().apply { set(0, first().copy(label = "Project plans")) }
+        assertEquals(raw.replace("|Plans", "|Project plans"), cards.replacingItems(raw, changed))
+        assertEquals(
+            raw.replace("- [[plans.md|Plans]]\r\n", ""),
+            cards.replacingItems(raw, changed.drop(1)),
+        )
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun fixturesRoot(): File {

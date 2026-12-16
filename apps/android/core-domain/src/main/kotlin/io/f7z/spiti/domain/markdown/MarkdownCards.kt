@@ -1,17 +1,47 @@
 package io.f7z.spiti.domain.markdown
 
 
-data class MarkdownCard(val target: String, val label: String?, val subtitle: String?)
+data class MarkdownCard(
+    val target: String,
+    val label: String?,
+    val subtitle: String?,
+    val lineIndex: Int = -1,
+    val usesWikilink: Boolean = true,
+) {
+    fun markdownLine(): String {
+        val link = if (usesWikilink && !target.startsWith("https://") && !target.startsWith("http://")) {
+            val alias = label?.takeIf { it.isNotBlank() }?.let { "|$it" }.orEmpty()
+            "[[$target$alias]]"
+        } else {
+            "[${label?.takeIf { it.isNotBlank() } ?: target}]($target)"
+        }
+        val description = subtitle?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+        return "- $link$description"
+    }
+}
 
 data class MarkdownCards(val items: List<MarkdownCard>, val colors: List<MarkdownCardColor>) {
     fun colorAt(index: Int): MarkdownCardColor? = if (colors.isEmpty()) null else colors[index % colors.size]
+
+    fun replacingItems(source: String, updated: List<MarkdownCard>): String {
+        val originalByLine = items.associateBy { it.lineIndex }
+        val updatedByLine = updated.filter { it.lineIndex >= 0 }.associateBy { it.lineIndex }
+        val newline = if ("\r\n" in source) "\r\n" else "\n"
+        val lines = source.split(newline).mapIndexedNotNull { index, line ->
+            val original = originalByLine[index] ?: return@mapIndexedNotNull line
+            val replacement = updatedByLine[index] ?: return@mapIndexedNotNull null
+            if (replacement == original) line else replacement.markdownLine()
+        }
+        val additions = updated.filter { it.lineIndex < 0 }.map { it.markdownLine() }
+        return (lines + additions).joinToString(newline)
+    }
 
     companion object {
         fun parse(source: String): MarkdownCards? {
             val items = mutableListOf<MarkdownCard>()
             val colors = mutableListOf<MarkdownCardColor>()
             var paletteIndent: Int? = null
-            for (line in source.lineSequence()) {
+            for ((lineIndex, line) in source.lineSequence().withIndex()) {
                 val trimmed = line.trim()
                 if (trimmed.isEmpty()) continue
                 val indent = line.takeWhile { it == ' ' || it == '\t' }.fold(0) { count, char -> count + if (char == '\t') 4 else 1 }
@@ -33,7 +63,7 @@ data class MarkdownCards(val items: List<MarkdownCard>, val colors: List<Markdow
                     if (indent > activeIndent) continue
                 }
                 paletteIndent = null
-                parseLink(value)?.let(items::add)
+                parseLink(value)?.let { items.add(it.copy(lineIndex = lineIndex)) }
             }
             return if (items.isEmpty()) null else MarkdownCards(items, colors)
         }
@@ -63,7 +93,7 @@ data class MarkdownCards(val items: List<MarkdownCard>, val colors: List<Markdow
                 destination.takeWhile { !it.isWhitespace() }
             }
             return target.takeIf { it.isNotEmpty() }?.let {
-                MarkdownCard(it, label, subtitle(value.substring(destinationEnd + 1)))
+                MarkdownCard(it, label, subtitle(value.substring(destinationEnd + 1)), usesWikilink = false)
             }
         }
 

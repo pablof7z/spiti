@@ -43,7 +43,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -106,6 +108,7 @@ import io.f7z.spiti.domain.markdown.AutocompleteTrigger
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.CodeFenceInput
 import io.f7z.spiti.domain.markdown.EditableProse
+import io.f7z.spiti.domain.markdown.MarkdownCard
 import io.f7z.spiti.domain.markdown.MarkdownCardColor
 import io.f7z.spiti.domain.markdown.MarkdownCards
 import io.f7z.spiti.domain.markdown.MarkdownTable
@@ -893,7 +896,7 @@ private fun LiveDocumentContent(
                                     } else {
                                         null
                                     },
-                                    onReplaceTable = if (!isLocked && segmentRange != null) {
+                                    onReplaceBlock = if (!isLocked && segmentRange != null) {
                                         { tableRange, replacement ->
                                             val start = segmentRange.start + tableRange.start
                                             val end = segmentRange.start + tableRange.endExclusive
@@ -1226,7 +1229,7 @@ fun MarkdownReadContent(
     onOpenTag: (tag: String) -> Unit,
     collaborators: List<PresenceInput> = emptyList(),
     onEdit: (() -> Unit)? = null,
-    onReplaceTable: ((Utf16Range, String) -> Unit)? = null,
+    onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -1256,7 +1259,7 @@ fun MarkdownReadContent(
                     onOpenTag = onOpenTag,
                     onOpenExternalUrl = { url -> runCatching { uriHandler.openUri(url) } },
                     collaborators = collaborators,
-                    onReplaceTable = onReplaceTable,
+                    onReplaceBlock = onReplaceBlock,
                     onWidgetFocus = onWidgetFocus,
                 )
             }
@@ -1278,7 +1281,7 @@ private fun RenderGfmBlock(
     onOpenTag: (tag: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     collaborators: List<PresenceInput>,
-    onReplaceTable: ((Utf16Range, String) -> Unit)? = null,
+    onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
 ) {
     when (block) {
@@ -1353,10 +1356,14 @@ private fun RenderGfmBlock(
         }
         is GfmBlock.Cards -> LinkedCards(
             spec = block.spec,
+            markdown = block.code,
             sourcePath = sourcePath,
             notesMap = notesMap,
             onOpenNote = onOpenNote,
             onOpenExternalUrl = onOpenExternalUrl,
+            onReplace = onReplaceBlock?.let { replace ->
+                { source -> replace(block.range, source) }
+            },
         )
         is GfmBlock.CodeBlock -> {
             Surface(
@@ -1417,7 +1424,7 @@ private fun RenderGfmBlock(
             onOpenNote = onOpenNote,
             onOpenTag = onOpenTag,
             onOpenExternalUrl = onOpenExternalUrl,
-            onReplace = onReplaceTable?.let { replace ->
+            onReplace = onReplaceBlock?.let { replace ->
                 { source -> replace(block.range, source) }
             },
             onFocusChange = onWidgetFocus,
@@ -1449,11 +1456,14 @@ private fun Color.contrastingText(): Color = if (luminance() <= 0.179f) Color.Wh
 @Composable
 private fun LinkedCards(
     spec: MarkdownCards,
+    markdown: String,
     sourcePath: String,
     notesMap: Map<String, String>,
     onOpenNote: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onReplace: ((String) -> Unit)?,
 ) {
+    var showsEditor by remember { mutableStateOf(false) }
     val columnCount = if (LocalDensity.current.fontScale >= 1.5f) 1 else 2
     FlowRow(
         modifier = Modifier.fillMaxWidth().testTag("markdown-cards"),
@@ -1493,6 +1503,88 @@ private fun LinkedCards(
                     if (!subtitle.isNullOrBlank()) {
                         Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
+                }
+            }
+        }
+    }
+    if (onReplace != null) {
+        TextButton(
+            onClick = { showsEditor = true },
+            modifier = Modifier.testTag("cards-edit-button"),
+        ) {
+            Text("Edit cards")
+        }
+        if (showsEditor) {
+            CardsEditorSheet(
+                spec = spec,
+                onSave = {
+                    onReplace(spec.replacingItems(markdown, it))
+                    showsEditor = false
+                },
+                onDismiss = { showsEditor = false },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CardsEditorSheet(
+    spec: MarkdownCards,
+    onSave: (List<MarkdownCard>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var cards by remember { mutableStateOf(spec.items) }
+    fun update(index: Int, card: MarkdownCard) {
+        cards = cards.toMutableList().apply { set(index, card) }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Cards", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TextButton(
+                        enabled = cards.isNotEmpty() && cards.all { it.target.isNotBlank() },
+                        onClick = { onSave(cards) },
+                        modifier = Modifier.testTag("cards-save-button"),
+                    ) { Text("Save") }
+                }
+            }
+            itemsIndexed(cards) { index, card ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = card.target,
+                        onValueChange = { update(index, card.copy(target = it)) },
+                        label = { Text("Link") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = card.label.orEmpty(),
+                        onValueChange = { update(index, card.copy(label = it.ifBlank { null })) },
+                        label = { Text("Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("card-title-editor-$index"),
+                    )
+                    OutlinedTextField(
+                        value = card.subtitle.orEmpty(),
+                        onValueChange = { update(index, card.copy(subtitle = it.ifBlank { null })) },
+                        label = { Text("Subtitle") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(onClick = { cards = cards.toMutableList().apply { removeAt(index) } }) {
+                        Text("Remove card")
+                    }
+                    HorizontalDivider()
+                }
+            }
+            item {
+                TextButton(onClick = { cards = cards + MarkdownCard("", null, null) }) {
+                    Text("Add card")
                 }
             }
         }
@@ -1738,7 +1830,7 @@ private sealed interface GfmBlock {
     data class Paragraph(val text: String) : GfmBlock
     data class Blockquote(val children: List<GfmBlock>) : GfmBlock
     data class CodeBlock(val language: String?, val code: String) : GfmBlock
-    data class Cards(val spec: MarkdownCards) : GfmBlock
+    data class Cards(val spec: MarkdownCards, val code: String, val range: Utf16Range) : GfmBlock
     data class ListItem(val marker: String, val indentLevel: Int, val text: String) : GfmBlock
     data class Table(val table: MarkdownTable, val range: Utf16Range) : GfmBlock
     data object HorizontalRule : GfmBlock
@@ -1793,6 +1885,8 @@ private object GfmReadParser {
                 val lang = fence.groupValues[2].trim().ifEmpty { null }
                 val codeLines = mutableListOf<String>()
                 i++
+                val bodyStart = i
+                var bodyEnd = i
                 while (i < lines.size) {
                     val cur = lines[i]
                     val curTrim = cur.trim()
@@ -1805,10 +1899,21 @@ private object GfmReadParser {
                     }
                     codeLines.add(cur)
                     i++
+                    bodyEnd = i
                 }
                 val code = codeLines.joinToString("\n")
-                val cards = if (lang.equals("cards", ignoreCase = true)) MarkdownCards.parse(code) else null
-                out.add(if (cards != null) GfmBlock.Cards(cards) else GfmBlock.CodeBlock(lang, code))
+                val range = if (bodyStart < bodyEnd) {
+                    Utf16Range(offsets[bodyStart], offsets[bodyEnd - 1] + lines[bodyEnd - 1].length)
+                } else {
+                    null
+                }
+                val rawCode = range?.substring(markdown)
+                val cards = if (lang.equals("cards", ignoreCase = true)) rawCode?.let { MarkdownCards.parse(it) } else null
+                if (cards != null && rawCode != null && range != null) {
+                    out.add(GfmBlock.Cards(cards, rawCode, range))
+                } else {
+                    out.add(GfmBlock.CodeBlock(lang, code))
+                }
                 continue
             }
 
