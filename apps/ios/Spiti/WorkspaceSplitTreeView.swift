@@ -635,13 +635,15 @@ struct WorkspaceTabStripCollectionView: UIViewRepresentable {
     let onSelectTab: (UUID) -> Void
     let onCloseTab: (UUID) -> Void
     let onCloseOtherTabs: (UUID) -> Void
+    var onOpenTabInNewWindow: ((UUID) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             items: items,
             onSelectTab: onSelectTab,
             onCloseTab: onCloseTab,
-            onCloseOtherTabs: onCloseOtherTabs
+            onCloseOtherTabs: onCloseOtherTabs,
+            onOpenTabInNewWindow: onOpenTabInNewWindow
         )
     }
 
@@ -688,6 +690,7 @@ struct WorkspaceTabStripCollectionView: UIViewRepresentable {
         context.coordinator.onSelectTab = onSelectTab
         context.coordinator.onCloseTab = onCloseTab
         context.coordinator.onCloseOtherTabs = onCloseOtherTabs
+        context.coordinator.onOpenTabInNewWindow = onOpenTabInNewWindow
         if changed {
             uiView.reloadData()
         }
@@ -713,17 +716,20 @@ struct WorkspaceTabStripCollectionView: UIViewRepresentable {
         var onSelectTab: (UUID) -> Void
         var onCloseTab: (UUID) -> Void
         var onCloseOtherTabs: (UUID) -> Void
+        var onOpenTabInNewWindow: ((UUID) -> Void)?
 
         init(
             items: [WorkspaceTabStripItem],
             onSelectTab: @escaping (UUID) -> Void,
             onCloseTab: @escaping (UUID) -> Void,
-            onCloseOtherTabs: @escaping (UUID) -> Void
+            onCloseOtherTabs: @escaping (UUID) -> Void,
+            onOpenTabInNewWindow: ((UUID) -> Void)? = nil
         ) {
             self.items = items
             self.onSelectTab = onSelectTab
             self.onCloseTab = onCloseTab
             self.onCloseOtherTabs = onCloseOtherTabs
+            self.onOpenTabInNewWindow = onOpenTabInNewWindow
         }
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -760,13 +766,20 @@ struct WorkspaceTabStripCollectionView: UIViewRepresentable {
             guard let first = indexPaths.first, first.item < items.count else { return nil }
             let item = items[first.item]
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                var children: [UIMenuElement] = []
+                if let onOpenInNewWindow = self?.onOpenTabInNewWindow {
+                    children.append(UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
+                        onOpenInNewWindow(item.id)
+                    })
+                }
                 let close = UIAction(title: "Close Tab", image: UIImage(systemName: "xmark")) { _ in
                     self?.onCloseTab(item.id)
                 }
                 let closeOthers = UIAction(title: "Close Other Tabs", image: UIImage(systemName: "xmark.square")) { _ in
                     self?.onCloseOtherTabs(item.id)
                 }
-                return UIMenu(children: [close, closeOthers])
+                children.append(contentsOf: [close, closeOthers])
+                return UIMenu(children: children)
             }
         }
     }
@@ -777,13 +790,15 @@ struct WorkspaceTabStripView: View {
     let onSelectTab: (UUID) -> Void
     let onCloseTab: (UUID) -> Void
     let onCloseOtherTabs: (UUID) -> Void
+    var onOpenTabInNewWindow: ((UUID) -> Void)? = nil
 
     var body: some View {
         WorkspaceTabStripCollectionView(
             items: items,
             onSelectTab: onSelectTab,
             onCloseTab: onCloseTab,
-            onCloseOtherTabs: onCloseOtherTabs
+            onCloseOtherTabs: onCloseOtherTabs,
+            onOpenTabInNewWindow: onOpenTabInNewWindow
         )
         .frame(height: 32)
     }

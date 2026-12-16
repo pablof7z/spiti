@@ -1216,6 +1216,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                     openActions.append(UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                         openWebLink(url, .newTab)
                     })
+                    openActions.append(UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
+                        openWebLink(url, .newWindow)
+                    })
                     openActions.append(UIAction(title: "Open in Browser", image: UIImage(systemName: "safari")) { _ in
                         openWebLink(url, .externalApp)
                     })
@@ -1228,6 +1231,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                     })
                     openActions.append(UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                         openLinkInSplit(item.target, .newTab)
+                    })
+                    openActions.append(UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
+                        openLinkInSplit(item.target, .newWindow)
                     })
                 }
                 #endif

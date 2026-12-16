@@ -697,6 +697,9 @@ struct MarkdownCardsGridView: View {
                             Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
                                 openLinkInSplit(webURL.absoluteString, .newTab)
                             }
+                            Button("Open in New Window", systemImage: "macwindow.badge.plus") {
+                                openLinkInSplit(webURL.absoluteString, .newWindow)
+                            }
                             Button("Open in Default Browser", systemImage: "safari") {
                                 openLinkInSplit(webURL.absoluteString, .externalApp)
                             }
@@ -709,6 +712,9 @@ struct MarkdownCardsGridView: View {
                             }
                             Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
                                 openLinkInSplit(resolved.target, .newTab)
+                            }
+                            Button("Open in New Window", systemImage: "macwindow.badge.plus") {
+                                openLinkInSplit(resolved.target, .newWindow)
                             }
                         }
                     }

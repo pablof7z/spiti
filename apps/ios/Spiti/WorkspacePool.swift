@@ -86,6 +86,7 @@ final class WorkspacePool: ObservableObject {
     private var inFlightLoads: [WorkspaceLocation: Task<WorkspaceSession, Error>] = [:]
     private var windowLocations: [UUID: WorkspaceLocation] = [:]
     private var windowActiveStates: [UUID: Bool] = [:]
+    private var detachedWindowIDs: Set<UUID> = []
     private var prewarmTask: Task<Void, Never>?
     private var memoryWarningObserver: NSObjectProtocol?
     private var wasAnyWindowActive = false
@@ -288,9 +289,19 @@ final class WorkspacePool: ObservableObject {
 
     // MARK: - Window Registration & Sync Activity
 
-    func registerWindow(_ windowID: UUID, location: WorkspaceLocation, isActive: Bool) {
+    func registerWindow(
+        _ windowID: UUID,
+        location: WorkspaceLocation,
+        isActive: Bool,
+        isDetached: Bool = false
+    ) {
         windowLocations[windowID] = location
         windowActiveStates[windowID] = isActive
+        if isDetached {
+            detachedWindowIDs.insert(windowID)
+        } else {
+            detachedWindowIDs.remove(windowID)
+        }
         if isActive || focusedWindowID == nil {
             focusedWindowID = windowID
             focusedLocation = location
@@ -318,6 +329,7 @@ final class WorkspacePool: ObservableObject {
     func unregisterWindow(_ windowID: UUID) {
         windowLocations.removeValue(forKey: windowID)
         windowActiveStates.removeValue(forKey: windowID)
+        detachedWindowIDs.remove(windowID)
         if focusedWindowID == windowID {
             if let nextActive = windowActiveStates.first(where: { $0.value })?.key ?? windowLocations.keys.first {
                 focusedWindowID = nextActive
@@ -345,7 +357,16 @@ final class WorkspacePool: ObservableObject {
     }
 
     func requestSwitchInFocusedWindow(to entry: JoinedGroupEntry) async throws {
-        guard let targetWindowID = focusedWindowID ?? windowLocations.keys.first else {
+        let primaryFocusedWindowID: UUID? = {
+            if let focusedWindowID, !detachedWindowIDs.contains(focusedWindowID) {
+                return focusedWindowID
+            }
+            if let activePrimary = windowActiveStates.first(where: { $0.value && !detachedWindowIDs.contains($0.key) })?.key {
+                return activePrimary
+            }
+            return windowLocations.keys.first(where: { !detachedWindowIDs.contains($0) })
+        }()
+        guard let targetWindowID = primaryFocusedWindowID else {
             _ = try await openSession(for: entry.location)
             try writeSelectedLocation(entry.location)
             return

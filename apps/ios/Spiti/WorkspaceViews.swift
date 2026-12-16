@@ -2,7 +2,7 @@ import NotesPeer
 import PhotosUI
 import SwiftUI
 
-struct NewNoteDraft: Hashable, Sendable {
+struct NewNoteDraft: Codable, Hashable, Sendable {
     let id: UUID
     let directory: String
     /// Optional explicit target path (e.g., from Quick Open "Create `projects/foo.md`").
@@ -111,6 +111,9 @@ struct WorkspaceRootView: View {
     var windowSceneID: String? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
+    var showsSidebar: Bool = true
+    var initialDetachedTarget: DetachedWindowTarget? = nil
+    var onDetachedTitleChange: ((String) -> Void)? = nil
     @State private var commandActionsBox = WorkspaceCommandActionsBox()
 
     init(
@@ -124,7 +127,10 @@ struct WorkspaceRootView: View {
         openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil,
         windowSceneID: String? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
-        onDeepLinkNoteMissing: (() -> Void)? = nil
+        onDeepLinkNoteMissing: (() -> Void)? = nil,
+        showsSidebar: Bool = true,
+        initialDetachedTarget: DetachedWindowTarget? = nil,
+        onDetachedTitleChange: ((String) -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -137,9 +143,23 @@ struct WorkspaceRootView: View {
         self.windowSceneID = windowSceneID
         self._pendingDeepLink = pendingDeepLink
         self.onDeepLinkNoteMissing = onDeepLinkNoteMissing
+        self.showsSidebar = showsSidebar
+        self.initialDetachedTarget = initialDetachedTarget
+        self.onDetachedTitleChange = onDetachedTitleChange
         #if targetEnvironment(macCatalyst)
         let pool = WorkspaceWebViewPool()
-        let controller = WorkspaceLayoutController(layoutStore: store.layoutStore)
+        let controller: WorkspaceLayoutController
+        if let detached = initialDetachedTarget {
+            controller = WorkspaceLayoutController(
+                layoutStore: nil,
+                initialSelection: detached.resolvedSidebarSelection,
+                initialAttachedViewID: detached.attachedViewID,
+                initialWebTitle: detached.selection.persistedWebTitle,
+                initialAutoFocus: detached.autoFocus
+            )
+        } else {
+            controller = WorkspaceLayoutController(layoutStore: store.layoutStore)
+        }
         controller.onPanesClosed = { [weak pool] ids in
             pool?.evict(paneIDs: ids)
         }
@@ -351,10 +371,14 @@ struct WorkspaceRootView: View {
                     onGoForward: goForwardInSidebar,
                     layoutController: macLayoutController,
                     onPaneFramesChange: { macPaneFrames = $0 },
-                    onSplitContainerSizeChange: { macSplitContainerSize = $0 }
+                    onSplitContainerSizeChange: { macSplitContainerSize = $0 },
+                    showsSidebar: showsSidebar,
+                    windowSceneID: windowSceneID,
+                    onOpenInNewWindow: macOpenInNewWindowHandler
                 )
                 #if targetEnvironment(macCatalyst)
                 .environment(\.workspaceWebViewPool, webViewPool)
+                .environment(\.workspaceWindowSceneID, windowSceneID)
                 #endif
             } else {
                 ZStack {
@@ -440,6 +464,10 @@ struct WorkspaceRootView: View {
             if sidebarSelection != next {
                 sidebarSelection = next
             }
+            publishDetachedTitleIfNeeded()
+        }
+        .onChange(of: layoutController.activePane.webTitle) { _, _ in
+            publishDetachedTitleIfNeeded()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
@@ -494,6 +522,9 @@ struct WorkspaceRootView: View {
         }
         #if targetEnvironment(macCatalyst)
         .onDisappear {
+            layoutController.flushAllPanes()
+            layoutController.persistImmediately()
+            webViewPool.evictAll()
             if let windowSceneID {
                 MacWorkspaceCommandRouter.shared.unregister(sceneID: windowSceneID)
             }
@@ -504,8 +535,11 @@ struct WorkspaceRootView: View {
             let isLocalFolderOnly = !sync.isLinked && store.folder != nil
             let initialAgentEnabled = !isLocalFolderOnly
                 && store.groupID.map { AgentPreferences.isEnabled(for: $0, in: store.localSettings) } == true
-            layoutController.sanitizeAgainstStore(store, agentEnabled: initialAgentEnabled || agentStore.isEnabled)
+            if initialDetachedTarget?.draft == nil {
+                layoutController.sanitizeAgainstStore(store, agentEnabled: initialAgentEnabled || agentStore.isEnabled)
+            }
             sidebarSelection = layoutController.activeSelection
+            publishDetachedTitleIfNeeded()
             if scenePhase == .active {
                 openPendingWhatsNewTabIfNeeded()
             }
@@ -518,6 +552,7 @@ struct WorkspaceRootView: View {
             if sidebarSelection != layoutController.activeSelection {
                 sidebarSelection = layoutController.activeSelection
             }
+            publishDetachedTitleIfNeeded()
         }
         #endif
         .onChange(of: pendingDeepLink) { _, _ in
@@ -805,9 +840,41 @@ struct WorkspaceRootView: View {
 
     #if targetEnvironment(macCatalyst)
     private func openPendingWhatsNewTabIfNeeded() {
+        guard showsSidebar else { return }
         guard let markdown = MacRestartCoordinator.shared.takePendingWhatsNew() else { return }
         layoutController.createTab(opening: .whatsNew(markdown: markdown))
         sidebarSelection = layoutController.activeSelection
+    }
+
+    private func publishDetachedTitleIfNeeded() {
+        guard !showsSidebar else { return }
+        onDetachedTitleChange?(layoutController.activePane.displayTitle(using: store))
+    }
+
+    private func openTargetInDetachedWindow(
+        _ target: NavigationTarget,
+        attachedViewID: String? = nil,
+        webTitle: String? = nil
+    ) {
+        layoutController.flushPane(id: layoutController.activePaneID)
+        let request = DetachedWindowTarget(
+            location: activeGroupLocation,
+            sidebarSelection: target.sidebarSelection,
+            attachedViewID: attachedViewID,
+            webTitle: webTitle,
+            autoFocus: target.autoFocus
+        )
+        openWindow(id: "detached", value: request)
+    }
+
+    private var macOpenInNewWindowHandler: ((NavigationTarget, String?, String?) -> Void)? {
+        { target, attachedViewID, webTitle in
+            openTargetInDetachedWindow(target, attachedViewID: attachedViewID, webTitle: webTitle)
+        }
+    }
+    #else
+    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, String?, String?) -> Void)? {
+        nil
     }
     #endif
 
@@ -873,7 +940,8 @@ struct WorkspaceRootView: View {
                     sourcePaneID: nil,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
-                    openExternalURL: { openURL($0) }
+                    openExternalURL: { openURL($0) },
+                    openInNewWindow: { openTargetInDetachedWindow($0) }
                 )
                 return
             }
@@ -982,7 +1050,8 @@ struct WorkspaceRootView: View {
 
     private var macClosePaneOrTabAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
-        layoutController.canClosePaneOrTab ? {
+        let canClose = showsSidebar ? layoutController.canClosePaneOrTab : !layoutController.isSingleTabSinglePane
+        return canClose ? {
             if layoutController.closeActivePaneOrTab() {
                 sidebarSelection = layoutController.activeSelection
             }
@@ -1039,9 +1108,9 @@ struct WorkspaceRootView: View {
 
     private var macToggleSidebarAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
-        {
-            NotificationCenter.default.post(name: .spitiToggleSidebar, object: nil)
-        }
+        showsSidebar ? {
+            NotificationCenter.default.post(name: .spitiToggleSidebar, object: windowSceneID)
+        } : nil
         #else
         nil
         #endif
@@ -1050,7 +1119,7 @@ struct WorkspaceRootView: View {
     private var macTogglePropertiesAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
         {
-            NotificationCenter.default.post(name: .spitiToggleProperties, object: nil)
+            NotificationCenter.default.post(name: .spitiToggleProperties, object: windowSceneID)
         }
         #else
         nil
@@ -1319,7 +1388,8 @@ struct WorkspaceRootView: View {
                 sourcePaneID: sourcePaneID,
                 controller: layoutController,
                 availableSize: macSplitContainerSize,
-                openExternalURL: { openURL($0) }
+                openExternalURL: { openURL($0) },
+                openInNewWindow: { openTargetInDetachedWindow($0) }
             )
             return
         }
@@ -1651,30 +1721,32 @@ struct WorkspaceRootView: View {
             perform: openSettings
         ))
 
-        // Group switching
-        for entry in joinedGroups where entry.location != activeGroupLocation {
-            items.append(WorkspaceCommandItem(
-                id: "switch-group-\(entry.id)",
-                title: "Switch Group: \(entry.name)",
-                subtitle: "Switch active workspace",
-                category: .groups,
-                systemImage: "person.2",
-                keywords: ["group", "switch", "workspace", "household", entry.name],
-                perform: {
-                    Task {
-                        #if targetEnvironment(macCatalyst)
-                        layoutController.flushAllPanes()
-                        layoutController.persistImmediately()
-                        webViewPool.evictAll()
-                        #endif
-                        do {
-                            try await switchGroup(entry)
-                        } catch {
-                            commandPaletteAlertMessage = error.localizedDescription
+        // Group switching (primary workspace windows only)
+        if showsSidebar {
+            for entry in joinedGroups where entry.location != activeGroupLocation {
+                items.append(WorkspaceCommandItem(
+                    id: "switch-group-\(entry.id)",
+                    title: "Switch Group: \(entry.name)",
+                    subtitle: "Switch active workspace",
+                    category: .groups,
+                    systemImage: "person.2",
+                    keywords: ["group", "switch", "workspace", "household", entry.name],
+                    perform: {
+                        Task {
+                            #if targetEnvironment(macCatalyst)
+                            layoutController.flushAllPanes()
+                            layoutController.persistImmediately()
+                            webViewPool.evictAll()
+                            #endif
+                            do {
+                                try await switchGroup(entry)
+                            } catch {
+                                commandPaletteAlertMessage = error.localizedDescription
+                            }
                         }
                     }
-                }
-            ))
+                ))
+            }
         }
 
         // Mac Catalyst layout & window commands
@@ -1789,6 +1861,23 @@ struct WorkspaceRootView: View {
                 perform: previousTab
             ))
         }
+
+        items.append(WorkspaceCommandItem(
+            id: "open-in-new-window",
+            title: "Open in New Window",
+            subtitle: "Open current view in a detached window",
+            category: .window,
+            systemImage: "macwindow.badge.plus",
+            keywords: ["window", "detach", "detached", "pop out", "independent", "open", "new"],
+            perform: {
+                let pane = layoutController.activePane
+                openTargetInDetachedWindow(
+                    .selection(pane.selection),
+                    attachedViewID: pane.attachedViewID,
+                    webTitle: pane.webTitle
+                )
+            }
+        ))
 
         items.append(WorkspaceCommandItem(
             id: "new-window",
@@ -2056,7 +2145,9 @@ struct WorkspaceDocumentScreen: View {
 
     @Environment(\.openURL) private var openURL
     #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
     @Environment(\.workspaceOpenWebLink) private var openWebLink
+    @Environment(\.workspaceWindowSceneID) private var windowSceneID
     #endif
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -2829,6 +2920,20 @@ struct WorkspaceDocumentScreen: View {
                                 } label: {
                                     Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
                                 }
+                                #if targetEnvironment(macCatalyst)
+                                if let openInNewWindow {
+                                    Button {
+                                        let targetSelection: WorkspaceSidebarSelection =
+                                            path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                                            ? .home
+                                            : .note(path: path)
+                                        openInNewWindow(targetSelection, effectiveAttachedViewID)
+                                    } label: {
+                                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                                    }
+                                    .accessibilityIdentifier("note-open-in-new-window")
+                                }
+                                #endif
                                 archiveMenuItem(for: path, isLocked: isLocked, hasSavedDocument: hasSavedDocument)
                                 Button { showsPageSettings = true } label: {
                                     Label("Settings", systemImage: "gearshape")
@@ -2890,7 +2995,14 @@ struct WorkspaceDocumentScreen: View {
                 }
             )
         }
-        .onReceive(NotificationCenter.default.publisher(for: .spitiToggleProperties)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .spitiToggleProperties)) { notification in
+            #if targetEnvironment(macCatalyst)
+            if let targetSceneID = notification.object as? String,
+               let windowSceneID,
+               targetSceneID != windowSceneID {
+                return
+            }
+            #endif
             guard isActivePane, canShowPropertiesInspector else { return }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                 setPropertiesPresented(!isPropertiesPresented)

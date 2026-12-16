@@ -421,6 +421,9 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
                 UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                     self?.onOpenWebLink?(valid, .newTab)
                 },
+                UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
+                    self?.onOpenWebLink?(valid, .newWindow)
+                },
                 UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
                     self?.onOpenWebLink?(valid, .externalApp)
                 },
@@ -1059,6 +1062,9 @@ final class WebPaneToolbarContainerView: UIView {
             UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { [weak self] _ in
                 self?.onOpenWebLink?(.newTab)
             },
+            UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { [weak self] _ in
+                self?.onOpenWebLink?(.newWindow)
+            },
         ]
         let externalActions = [
             UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { [weak self] _ in
@@ -1317,6 +1323,11 @@ struct WorkspaceWebPaneView: View {
                                 onOpenWebLink(session.effectiveURL, .newTab)
                             } label: {
                                 Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
+                            }
+                            Button {
+                                onOpenWebLink(session.effectiveURL, .newWindow)
+                            } label: {
+                                Label("Open in New Window", systemImage: "macwindow.badge.plus")
                             }
                         }
                         Section {

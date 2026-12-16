@@ -75,6 +75,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         XCTAssertEqual(QuickActionOpenMode.splitBelow.openDisposition, .split(.down))
         XCTAssertEqual(QuickActionOpenMode.currentPane.openDisposition, .currentPane)
         XCTAssertEqual(QuickActionOpenMode.newTab.openDisposition, .newTab)
+        XCTAssertEqual(QuickActionOpenMode.newWindow.openDisposition, .newWindow)
     }
 
     #if targetEnvironment(macCatalyst)
@@ -98,6 +99,9 @@ final class WorkspaceNavigatorTests: XCTestCase {
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note, modifiers: .shift), .split(.right))
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: [.command, .shift]), .newTab)
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane, modifiers: [.command, .shift]), .newTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane, modifiers: [.command, .option]), .newWindow)
 
         // Option flips external <-> in-app for web URLs only
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane, modifiers: .option), .externalApp)
@@ -166,6 +170,40 @@ final class WorkspaceNavigatorTests: XCTestCase {
         } else {
             XCTFail("Expected split node")
         }
+    }
+
+    func testNavigatorNewWindowInvokesHandlerWithoutMutatingOriginController() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "notes/origin.md"))
+        var openedTargets: [NavigationTarget] = []
+
+        let handled = WorkspaceNavigator.execute(
+            target: .selection(.note(path: "notes/detached.md"), autoFocus: true),
+            disposition: .newWindow,
+            sourcePaneID: controller.activePaneID,
+            controller: controller,
+            availableSize: CGSize(width: 1000, height: 700),
+            openExternalURL: { _ in XCTFail("Should not open external URL") },
+            openInNewWindow: { openedTargets.append($0) }
+        )
+
+        XCTAssertTrue(handled)
+        XCTAssertEqual(openedTargets, [.selection(.note(path: "notes/detached.md"), autoFocus: true)])
+        XCTAssertEqual(controller.tabs.count, 1)
+        XCTAssertEqual(controller.activeTab.paneCount, 1)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/origin.md"))
+
+        // Without a new-window handler, falls back cleanly to opening a new tab.
+        let fallbackHandled = WorkspaceNavigator.execute(
+            target: .selection(.note(path: "notes/fallback.md")),
+            disposition: .newWindow,
+            sourcePaneID: controller.activePaneID,
+            controller: controller,
+            availableSize: CGSize(width: 1000, height: 700),
+            openExternalURL: { _ in XCTFail("Should not open external URL") }
+        )
+        XCTAssertTrue(fallbackHandled)
+        XCTAssertEqual(controller.tabs.count, 2)
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/fallback.md"))
     }
 
     func testMacKeyModifiersTracksAllFourAndConsumesOnce() {

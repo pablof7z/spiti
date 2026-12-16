@@ -35,6 +35,7 @@ enum QuickActionOpenMode: String, Codable, CaseIterable, Equatable, Hashable, Se
     case splitBelow = "split_below"
     case currentPane = "current_pane"
     case newTab = "new_tab"
+    case newWindow = "new_window"
 
     var id: String { rawValue }
 
@@ -44,6 +45,7 @@ enum QuickActionOpenMode: String, Codable, CaseIterable, Equatable, Hashable, Se
         case .splitBelow: return "Split Below"
         case .currentPane: return "Current Pane"
         case .newTab: return "New Tab"
+        case .newWindow: return "New Window"
         }
     }
 }

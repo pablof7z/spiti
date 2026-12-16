@@ -1701,6 +1701,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                             openLinkInSplit(webURL.absoluteString, .newTab)
                         },
+                        UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
+                            openLinkInSplit(webURL.absoluteString, .newWindow)
+                        },
                         UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
                             openLinkInSplit(webURL.absoluteString, .externalApp)
                         },
@@ -1717,6 +1720,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
                         },
                         UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                             openLinkInSplit(link.target, .newTab)
+                        },
+                        UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
+                            openLinkInSplit(link.target, .newWindow)
                         },
                     ]
                     return UIMenu(children: [UIMenu(options: .displayInline, children: noteActions)] + suggestedActions + [editAction])

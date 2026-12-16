@@ -35,6 +35,7 @@ enum OpenDisposition: Equatable, Hashable, Sendable {
     case split(SplitDirection)
     case newTab
     case backgroundTab
+    case newWindow
     case externalApp
 }
 
@@ -49,6 +50,8 @@ extension QuickActionOpenMode {
             return .currentPane
         case .newTab:
             return .newTab
+        case .newWindow:
+            return .newWindow
         }
     }
 }
@@ -126,6 +129,9 @@ enum WorkspaceNavigationPolicy {
         if let explicitDisposition {
             return explicitDisposition
         }
+        if modifiers.contains([.command, .option]) {
+            return .newWindow
+        }
         if modifiers.contains([.command, .shift]) {
             return .newTab
         }
@@ -156,7 +162,8 @@ enum WorkspaceNavigator {
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController,
         availableSize: CGSize?,
-        openExternalURL: (URL) -> Void
+        openExternalURL: (URL) -> Void,
+        openInNewWindow: ((NavigationTarget) -> Void)? = nil
     ) -> Bool {
         let selection = target.sidebarSelection
         let autoFocus = target.autoFocus
@@ -189,6 +196,13 @@ enum WorkspaceNavigator {
             return true
         case .backgroundTab:
             controller.createBackgroundTab(opening: selection)
+            return true
+        case .newWindow:
+            if let openInNewWindow {
+                openInNewWindow(target)
+            } else {
+                controller.createTab(opening: selection, autoFocus: autoFocus)
+            }
             return true
         case .externalApp:
             if case .webURL(let url) = target {
@@ -223,5 +237,6 @@ enum WorkspaceNavigator {
 extension EnvironmentValues {
     @Entry var workspaceOpenLinkInSplit: ((_ target: String, _ disposition: OpenDisposition) -> Void)? = nil
     @Entry var workspaceOpenWebLink: ((_ url: URL, _ disposition: OpenDisposition) -> Void)? = nil
+    @Entry var workspaceOpenInNewWindow: ((_ selection: WorkspaceSidebarSelection, _ attachedViewID: String?) -> Void)? = nil
 }
 #endif

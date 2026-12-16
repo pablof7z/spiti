@@ -285,6 +285,7 @@ final class WorkspaceLayoutTests: XCTestCase {
     func testSidebarSplitMenuActionsRouteToController() {
         let sidebarController = WorkspaceSidebarOutlineController()
         let layoutController = WorkspaceLayoutController(initialSelection: .home)
+        var detachedTargets: [WorkspaceSidebarSelection] = []
 
         sidebarController.onOpenInSplit = { target, axis in
             layoutController.splitActivePane(axis: axis, opening: target)
@@ -292,9 +293,119 @@ final class WorkspaceLayoutTests: XCTestCase {
         sidebarController.onOpenInNewTab = { target in
             layoutController.createTab(opening: target)
         }
+        sidebarController.onOpenInNewWindow = { target in
+            detachedTargets.append(target)
+        }
 
         let actions = sidebarController.splitMenuActions(for: .note(path: "kitchen.md"))
-        XCTAssertEqual(actions.map(\.title), ["Open in Split Right", "Open in Split Below", "Open in New Tab"])
+        XCTAssertEqual(
+            actions.map(\.title),
+            ["Open in Split Right", "Open in Split Below", "Open in New Tab", "Open in New Window"]
+        )
+        XCTAssertTrue(detachedTargets.isEmpty)
+    }
+
+    func testDetachedWindowTargetCodableRoundTripAndIsolatedController() throws {
+        let groupID = UUID()
+        let location = WorkspaceLocation.workspace(groupID)
+
+        // Note with attached view
+        let noteTarget = DetachedWindowTarget(
+            location: location,
+            sidebarSelection: .note(path: "projects/spiti/README.md"),
+            attachedViewID: "board",
+            autoFocus: true
+        )
+        let encodedNote = try JSONEncoder().encode(noteTarget)
+        let decodedNote = try JSONDecoder().decode(DetachedWindowTarget.self, from: encodedNote)
+        XCTAssertEqual(decodedNote, noteTarget)
+        XCTAssertEqual(decodedNote.resolvedSidebarSelection, .note(path: "projects/spiti/README.md"))
+        XCTAssertEqual(decodedNote.attachedViewID, "board")
+        XCTAssertTrue(decodedNote.autoFocus)
+
+        // Web target preserves URL and title
+        let webTarget = DetachedWindowTarget(
+            location: location,
+            sidebarSelection: .web(url: "https://example.com/docs"),
+            webTitle: "Docs"
+        )
+        let decodedWeb = try JSONDecoder().decode(
+            DetachedWindowTarget.self,
+            from: try JSONEncoder().encode(webTarget)
+        )
+        XCTAssertEqual(decodedWeb, webTarget)
+        XCTAssertEqual(decodedWeb.resolvedSidebarSelection, .web(url: "https://example.com/docs"))
+        XCTAssertEqual(decodedWeb.selection.persistedWebTitle, "Docs")
+
+        // New draft target preserves draft and sets autoFocus
+        let draft = NewNoteDraft(directory: "projects/spiti", displayTitle: "Quick Idea")
+        let draftTarget = DetachedWindowTarget(location: location, sidebarSelection: .newDraft(draft))
+        let decodedDraft = try JSONDecoder().decode(
+            DetachedWindowTarget.self,
+            from: try JSONEncoder().encode(draftTarget)
+        )
+        XCTAssertEqual(decodedDraft, draftTarget)
+        XCTAssertEqual(decodedDraft.resolvedSidebarSelection, .newDraft(draft))
+        XCTAssertTrue(decodedDraft.autoFocus)
+
+        // Ephemeral detached controller preserves initial state without touching workspace-layout.json
+        let dir = try makeTempDirectory()
+        let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
+        let detachedController = WorkspaceLayoutController(
+            layoutStore: nil,
+            initialSelection: decodedNote.resolvedSidebarSelection,
+            initialAttachedViewID: decodedNote.attachedViewID,
+            initialWebTitle: decodedNote.selection.persistedWebTitle,
+            initialAutoFocus: decodedNote.autoFocus
+        )
+        XCTAssertEqual(detachedController.activeSelection, .note(path: "projects/spiti/README.md"))
+        XCTAssertEqual(detachedController.activeAttachedViewID, "board")
+        XCTAssertEqual(detachedController.activePane.pendingAutoFocusPath, "projects/spiti/README.md")
+        detachedController.navigateActivePane(to: .note(path: "projects/spiti/other.md"))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: layoutStore.fileURL.path),
+            "Detached controller must never write to workspace-layout.json"
+        )
+    }
+
+    func testWorkspacePoolDetachedWindowKeepsSyncActiveWithoutHijackingGroupSwitch() async throws {
+        let dir = try makeTempDirectory()
+        let pool = WorkspacePool(storageDirectory: dir, sharingEnabled: false)
+        let mainWindowID = UUID()
+        let detachedWindowID = UUID()
+        let groupA = WorkspaceLocation.workspace(UUID())
+        let groupB = WorkspaceLocation.workspace(UUID())
+
+        pool.registerWindow(mainWindowID, location: groupA, isActive: false, isDetached: false)
+        pool.registerWindow(detachedWindowID, location: groupA, isActive: true, isDetached: true)
+        XCTAssertTrue(pool.hasActiveWindow)
+        XCTAssertEqual(pool.focusedWindowID, detachedWindowID)
+        XCTAssertEqual(pool.focusedLocation, groupA)
+
+        // Create group B directory and warm session so requestSwitchInFocusedWindow can target mainWindowID.
+        let groupBDir = groupB.directory(in: dir)
+        try FileManager.default.createDirectory(at: groupBDir, withIntermediateDirectories: true)
+        let storeB = try WorkspaceStore(rootDirectory: groupBDir)
+        let sessionB = pool.makeSession(from: storeB, location: groupB)
+        pool.installSession(sessionB)
+        let entryB = JoinedGroupEntry(
+            location: groupB,
+            groupID: UUID(),
+            name: "Group B",
+            memberCount: 1,
+            lastActiveAt: Date()
+        )
+        try await pool.requestSwitchInFocusedWindow(to: entryB)
+        XCTAssertEqual(
+            pool.pendingWindowSwitch?.windowID,
+            mainWindowID,
+            "Switching groups from Settings must target the primary workspace window, not a detached window"
+        )
+
+        pool.unregisterWindow(mainWindowID)
+        XCTAssertTrue(pool.hasActiveWindow, "Detached window alone must keep sync active")
+        pool.unregisterWindow(detachedWindowID)
+        XCTAssertFalse(pool.hasActiveWindow)
     }
 
     func testSplitSpecificUnfocusedPaneAndTokenGuardedFlushUnregister() {
@@ -510,6 +621,71 @@ final class WorkspaceLayoutTests: XCTestCase {
     }
 
     #if targetEnvironment(macCatalyst)
+    func testDetachedSplitViewOmitsSidebarAndMountsNavigationChrome() throws {
+        let dir = try makeTempDirectory()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("README.md", text: "# Home\n")
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n\nDetached body\n")
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let agentStore = AgentStore()
+        let controller = WorkspaceLayoutController(
+            layoutStore: nil,
+            initialSelection: .note(path: "projects/spiti/README.md")
+        )
+
+        let view = WorkspaceSplitView(
+            store: store,
+            sync: sync,
+            agentStore: agentStore,
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            onSwitchGroup: { _ in },
+            selection: .constant(.note(path: "projects/spiti/README.md")),
+            detailNavPath: .constant([]),
+            pendingAutoFocusPath: .constant(nil),
+            searchQuery: .constant(""),
+            searchSelectedTags: .constant([]),
+            pendingSearchFocus: .constant(false),
+            onShowSettings: {},
+            onShowSearch: { _, _ in },
+            onOpenEntry: { _ in },
+            onCreateNote: { _ in },
+            onSelectHistoryTarget: { _ in },
+            canGoBack: false,
+            canGoForward: false,
+            onGoBack: {},
+            onGoForward: {},
+            layoutController: controller,
+            showsSidebar: false
+        )
+
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 720))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findControllers<T: UIViewController>(in root: UIViewController, as type: T.Type) -> [T] {
+            var matches: [T] = []
+            if let match = root as? T { matches.append(match) }
+            for child in root.children {
+                matches.append(contentsOf: findControllers(in: child, as: type))
+            }
+            return matches
+        }
+
+        XCTAssertTrue(
+            findControllers(in: host, as: UISplitViewController.self).isEmpty,
+            "Detached window must not mount a UISplitViewController sidebar"
+        )
+        XCTAssertFalse(
+            findControllers(in: host, as: UINavigationController.self).isEmpty,
+            "Detached window must mount a UINavigationController for its own toolbar and breadcrumbs"
+        )
+        window.isHidden = true
+    }
+
     func testMacBreadcrumbMeasuredWidthFitsEmojiTrailWithoutTruncation() {
         let crumbs = [
             WorkspaceSplitView.MacBreadcrumb(title: "Personal", icon: "🧭") {},

@@ -1547,6 +1547,11 @@ private struct InlineCustomPropertyRow: View {
                         } label: {
                             Label("Open in New Tab", systemImage: "plus.rectangle.on.rectangle")
                         }
+                        Button {
+                            openWebLink(validWeb, .newWindow)
+                        } label: {
+                            Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                        }
                         Divider()
                         Button {
                             openWebLink(validWeb, .externalApp)

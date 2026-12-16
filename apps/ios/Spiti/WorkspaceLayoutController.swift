@@ -16,7 +16,10 @@ final class WorkspaceLayoutController: ObservableObject {
 
     init(
         layoutStore: WorkspaceLayoutStore? = nil,
-        initialSelection: WorkspaceSidebarSelection = .home
+        initialSelection: WorkspaceSidebarSelection = .home,
+        initialAttachedViewID: String? = nil,
+        initialWebTitle: String? = nil,
+        initialAutoFocus: Bool = false
     ) {
         self.layoutStore = layoutStore
         if let snapshot = layoutStore?.load() {
@@ -32,7 +35,13 @@ final class WorkspaceLayoutController: ObservableObject {
                 return
             }
         }
-        let defaultTab = WorkspaceTab(selection: initialSelection)
+        let initialPane = WorkspacePaneState(
+            selection: initialSelection,
+            attachedViewID: initialAttachedViewID,
+            webTitle: initialWebTitle,
+            pendingAutoFocusPath: initialAutoFocus ? initialSelection.activeNotePath : nil
+        )
+        let defaultTab = WorkspaceTab(root: .leaf(initialPane), activePaneID: initialPane.id)
         self.tabs = [defaultTab]
         self.activeTabID = defaultTab.id
     }

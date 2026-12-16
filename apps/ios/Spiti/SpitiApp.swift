@@ -399,6 +399,17 @@ struct SpitiApp: App {
                 .frame(minWidth: 660, minHeight: 460)
         }
         .defaultSize(width: 720, height: 520)
+
+        WindowGroup(id: "detached", for: DetachedWindowTarget.self) { $target in
+            if let target {
+                DetachedWorkspaceWindowHost(
+                    pool: pool,
+                    target: target,
+                    openSettingsWindow: openSettingsWindow
+                )
+            }
+        }
+        .defaultSize(width: 820, height: 720)
         #endif
     }
 
@@ -607,7 +618,8 @@ private struct WorkspaceWindowHost: View {
 
     #if targetEnvironment(macCatalyst)
     private func configureMacWindow(_ windowScene: UIWindowScene) {
-        if windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String == "settings" {
+        let sceneID = windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String
+        if sceneID == "settings" || sceneID == "detached" {
             return
         }
         if case .ready(let session) = loadState, let groupName = session.store.groupName, !groupName.isEmpty {
@@ -1596,6 +1608,158 @@ private struct WorkspaceWindowHost: View {
     }()
     #endif
 }
+
+#if targetEnvironment(macCatalyst)
+private struct DetachedWorkspaceWindowHost: View {
+    @ObservedObject var pool: WorkspacePool
+    let target: DetachedWindowTarget
+    let openSettingsWindow: () -> Void
+
+    @Environment(\.scenePhase) private var phase
+    @State private var windowID = UUID()
+    @State private var windowSceneID: String?
+    @State private var hostedScene: UIWindowScene?
+    @State private var loadState: AppLoadState = .loading
+    @State private var activeTitle: String?
+    @State private var pendingDeepLink: SpitiNoteDeepLink?
+
+    private func closeDetachedScene() {
+        guard let hostedScene else { return }
+        UIApplication.shared.requestSceneSessionDestruction(
+            hostedScene.session,
+            options: nil,
+            errorHandler: nil
+        )
+    }
+
+    private func configureMacWindow(_ windowScene: UIWindowScene) {
+        let trimmedTitle = activeTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedTitle.isEmpty {
+            windowScene.title = trimmedTitle
+        } else if case .ready(let session) = loadState,
+                  let groupName = session.store.groupName,
+                  !groupName.isEmpty {
+            windowScene.title = groupName
+        } else {
+            windowScene.title = "Spiti+"
+        }
+        windowScene.titlebar?.titleVisibility = .hidden
+        windowScene.sizeRestrictions?.minimumSize = CGSize(width: 480, height: 360)
+        windowScene.sizeRestrictions?.maximumSize = CGSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        windowScene.sizeRestrictions?.allowsFullScreen = true
+        for window in windowScene.windows {
+            MacKeyModifiers.installTrackerIfNeeded(on: window)
+        }
+    }
+
+    private func applySession(_ session: WorkspaceSession) {
+        loadState = .ready(session)
+        pool.registerWindow(windowID, location: session.location, isActive: phase == .active, isDetached: true)
+        if let hostedScene {
+            configureMacWindow(hostedScene)
+        }
+    }
+
+    private func openTargetWorkspace() async {
+        do {
+            if let warm = pool.cachedSession(for: target.location) {
+                applySession(warm)
+                return
+            }
+            let session = try await pool.openSession(for: target.location, priority: .userInitiated)
+            applySession(session)
+        } catch {
+            loadState = .failed
+        }
+    }
+
+    var body: some View {
+        Group {
+            switch loadState {
+            case .loading:
+                ProgressView("Opening…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .ready(let session):
+                WorkspaceRootView(
+                    store: session.store,
+                    sync: session.coordinator,
+                    agentStore: session.agentStore,
+                    joinedGroups: pool.groupRegistry.sortedGroups,
+                    activeGroupLocation: session.location,
+                    switchGroup: { _ in },
+                    openSettings: openSettingsWindow,
+                    openGroupInNewWindow: nil,
+                    windowSceneID: windowSceneID,
+                    pendingDeepLink: $pendingDeepLink,
+                    showsSidebar: false,
+                    initialDetachedTarget: target,
+                    onDetachedTitleChange: { nextTitle in
+                        guard activeTitle != nextTitle else { return }
+                        activeTitle = nextTitle
+                        if let hostedScene {
+                            configureMacWindow(hostedScene)
+                        }
+                    }
+                )
+                .id(ObjectIdentifier(session.coordinator))
+            case .failed:
+                ContentUnavailableView(
+                    "Workspace Unavailable",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text("Close this window or reopen the workspace from the main window.")
+                )
+            }
+        }
+        .background(
+            WindowSceneAccessor { scene in
+                hostedScene = scene
+                windowSceneID = scene.session.persistentIdentifier
+                configureMacWindow(scene)
+            }
+            .frame(width: 0, height: 0)
+        )
+        .frame(minWidth: 480, minHeight: 360)
+        .onAppear {
+            if let hostedScene {
+                configureMacWindow(hostedScene)
+            }
+        }
+        .task {
+            if case .loading = loadState {
+                await openTargetWorkspace()
+            }
+        }
+        .onDisappear {
+            pool.unregisterWindow(windowID)
+        }
+        .onChange(of: phase) { _, newPhase in
+            if newPhase == .active {
+                if let hostedScene {
+                    configureMacWindow(hostedScene)
+                }
+                if let windowSceneID {
+                    MacWorkspaceCommandRouter.shared.markActive(sceneID: windowSceneID)
+                }
+            }
+            pool.setWindowActive(windowID, isActive: newPhase == .active)
+        }
+        .onChange(of: pool.sessionRevision) { _, _ in
+            if pool.redirectedLocations[target.location] != nil {
+                closeDetachedScene()
+                return
+            }
+            if case .ready(let current) = loadState,
+               let latest = pool.cachedSession(for: target.location),
+               latest !== current {
+                applySession(latest)
+            }
+        }
+    }
+}
+#endif
 
 private struct SpitiRoot: View {
     private struct RootAlert {

@@ -75,6 +75,13 @@ struct WorkspaceSplitView: View {
     var layoutController: WorkspaceLayoutController? = nil
     var onPaneFramesChange: (([UUID: CGRect]) -> Void)? = nil
     var onSplitContainerSizeChange: ((CGSize) -> Void)? = nil
+    var showsSidebar: Bool = true
+    var windowSceneID: String? = nil
+    #if targetEnvironment(macCatalyst)
+    var onOpenInNewWindow: ((NavigationTarget, String?, String?) -> Void)? = nil
+    #else
+    var onOpenInNewWindow: ((WorkspaceSidebarSelection, String?, String?) -> Void)? = nil
+    #endif
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
@@ -99,41 +106,48 @@ struct WorkspaceSplitView: View {
         let _ = store.revisionTick
         let tree = store.sidebarTree
 
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebar(tree: tree)
-                .navigationSplitViewColumnWidth(
-                    min: typeSize.isAccessibilitySize ? 280 : 220,
-                    ideal: typeSize.isAccessibilitySize ? 320 : 260,
-                    max: 400
-                )
-        } detail: {
-            #if targetEnvironment(macCatalyst)
-            if let layoutController {
-                MacWorkspaceDetailObserver(controller: layoutController) { observedController in
-                    macDetailContainer(controller: observedController)
+        Group {
+            if showsSidebar {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
+                    sidebar(tree: tree)
+                        .navigationSplitViewColumnWidth(
+                            min: typeSize.isAccessibilitySize ? 280 : 220,
+                            ideal: typeSize.isAccessibilitySize ? 320 : 260,
+                            max: 400
+                        )
+                } detail: {
+                    splitDetailContent
                 }
+                .navigationSplitViewStyle(.balanced)
             } else {
-                detailPane
-                    .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
+                splitDetailContent
             }
-            #else
-            detailPane
-            #endif
         }
-        .navigationSplitViewStyle(.balanced)
         .onChange(of: selection) { _, newValue in
             detailNavPath = []
             agentNavPath = []
-            expandAncestorsIfNeeded(for: newValue, in: tree)
+            if showsSidebar {
+                expandAncestorsIfNeeded(for: newValue, in: tree)
+            }
         }
         .onChange(of: store.revisionTick) { _, _ in
-            expandAncestorsIfNeeded(for: selection, in: tree)
+            if showsSidebar {
+                expandAncestorsIfNeeded(for: selection, in: tree)
+            }
         }
         .onAppear {
-            expandAncestorsIfNeeded(for: selection, in: tree)
+            if showsSidebar {
+                expandAncestorsIfNeeded(for: selection, in: tree)
+            }
         }
         #if targetEnvironment(macCatalyst)
-        .onReceive(NotificationCenter.default.publisher(for: .spitiToggleSidebar)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .spitiToggleSidebar)) { notification in
+            guard showsSidebar else { return }
+            if let targetSceneID = notification.object as? String,
+               let windowSceneID,
+               targetSceneID != windowSceneID {
+                return
+            }
             toggleMacSidebar()
         }
         #endif
@@ -187,6 +201,22 @@ struct WorkspaceSplitView: View {
         } message: {
             Text(switchGroupErrorMessage ?? "")
         }
+    }
+
+    @ViewBuilder
+    private var splitDetailContent: some View {
+        #if targetEnvironment(macCatalyst)
+        if let layoutController {
+            MacWorkspaceDetailObserver(controller: layoutController) { observedController in
+                macDetailContainer(controller: observedController)
+            }
+        } else {
+            detailPane
+                .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
+        }
+        #else
+        detailPane
+        #endif
     }
 
     private var toolbarGroupSelectionBinding: Binding<WorkspaceLocation?> {
@@ -345,7 +375,8 @@ struct WorkspaceSplitView: View {
                         sourcePaneID: nil,
                         controller: controller,
                         availableSize: macSplitContainerSize,
-                        openExternalURL: { openURL($0) }
+                        openExternalURL: { openURL($0) },
+                        openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
                     )
                     #else
                     controller.splitActivePane(axis: axis, opening: target, availableSize: nil)
@@ -357,6 +388,17 @@ struct WorkspaceSplitView: View {
                     controller.createTab(opening: target)
                 }
             },
+            onOpenInNewWindow: {
+                #if targetEnvironment(macCatalyst)
+                return onOpenInNewWindow.map { handler in
+                    { target in
+                        handler(.selection(target), nil, nil)
+                    }
+                }
+                #else
+                return nil
+                #endif
+            }(),
             extraContentInsets: extraInsets
         )
 
@@ -461,8 +503,8 @@ struct WorkspaceSplitView: View {
     }
 
     private var macMaxBreadcrumbWidth: CGFloat {
-        let containerWidth = macSplitContainerSize.width > 0 ? macSplitContainerSize.width : 900
-        return max(240, containerWidth - 260)
+        let containerWidth = macSplitContainerSize.width > 0 ? macSplitContainerSize.width : (showsSidebar ? 900 : 760)
+        return max(showsSidebar ? 240 : 160, containerWidth - (showsSidebar ? 260 : 280))
     }
 
     private var rootBreadcrumbDestination: WorkspaceDestination? {
@@ -785,6 +827,7 @@ struct WorkspaceSplitView: View {
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in onShowSearch(tag, false) },
                 onDraftCommitted: documentRoute.onDraftCommitted,
+                sharesWindowInspectorState: showsSidebar,
                 onRegisterFlush: layoutController.map { controller in
                     let paneID = controller.activePaneID
                     return { token, handler in
@@ -816,7 +859,8 @@ struct WorkspaceSplitView: View {
                             sourcePaneID: controller.activePaneID,
                             controller: controller,
                             availableSize: macSplitContainerSize,
-                            openExternalURL: { openURL($0) }
+                            openExternalURL: { openURL($0) },
+                            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
                         )
                         #else
                         let paneID = controller.activePaneID
@@ -1031,7 +1075,8 @@ struct WorkspaceSplitView: View {
             sourcePaneID: sourcePaneID,
             controller: layoutController,
             availableSize: macSplitContainerSize,
-            openExternalURL: { openURL($0) }
+            openExternalURL: { openURL($0) },
+            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
         )
     }
 
@@ -1050,13 +1095,23 @@ struct WorkspaceSplitView: View {
         let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
             ? .home
             : .note(path: resolved)
+        let attachedViewID: String? = {
+            guard disposition == .newWindow,
+                  let sourcePaneID,
+                  let sourcePane = controller.activeTab.root.pane(id: sourcePaneID),
+                  sourcePane.selection == targetSelection else {
+                return nil
+            }
+            return sourcePane.attachedViewID
+        }()
         WorkspaceNavigator.execute(
             target: .selection(targetSelection),
             disposition: disposition,
             sourcePaneID: sourcePaneID,
             controller: controller,
             availableSize: macSplitContainerSize,
-            openExternalURL: { openURL($0) }
+            openExternalURL: { openURL($0) },
+            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, attachedViewID, nil) } }
         )
     }
 
@@ -1078,7 +1133,8 @@ struct WorkspaceSplitView: View {
             sourcePaneID: sourcePaneID,
             controller: layoutController,
             availableSize: macSplitContainerSize,
-            openExternalURL: { openURL($0) }
+            openExternalURL: { openURL($0) },
+            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
         )
     }
 
@@ -1199,6 +1255,11 @@ struct WorkspaceSplitView: View {
                     .environment(\.workspaceOpenWebLink) { url, disposition in
                         handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: controller.activePaneID)
                     }
+                    .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
+                        { targetSelection, attachedViewID in
+                            handler(.selection(targetSelection), attachedViewID, nil)
+                        }
+                    })
             } else {
                 // Row 1 (NSToolbar): always strictly the current view's controls —
                 // [Sidebar Toggle] [Back/Forward] [Active Breadcrumbs] ... [View Actions].
@@ -1248,7 +1309,14 @@ struct WorkspaceSplitView: View {
                                         items: tabItems,
                                         onSelectTab: { controller.selectTab(id: $0) },
                                         onCloseTab: { _ = controller.closeTab(id: $0) },
-                                        onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) }
+                                        onCloseOtherTabs: { controller.closeOtherTabs(keeping: $0) },
+                                        onOpenTabInNewWindow: onOpenInNewWindow.map { handler in
+                                            { tabID in
+                                                guard let tab = controller.tabs.first(where: { $0.id == tabID }) else { return }
+                                                let pane = tab.activePane
+                                                handler(.selection(pane.selection), pane.attachedViewID, pane.webTitle)
+                                            }
+                                        }
                                     )
                                     .padding(.leading, 6)
                                     .padding(.vertical, 2)
@@ -1370,6 +1438,11 @@ struct WorkspaceSplitView: View {
         }
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
+        .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
+            { targetSelection, attachedViewID in
+                handler(.selection(targetSelection), attachedViewID, nil)
+            }
+        })
         .navigationDestination(for: WorkspaceDestination.self) { destination in
             WorkspaceDestinationRouter(
                 destination: destination,
@@ -1642,6 +1715,11 @@ struct WorkspaceSplitView: View {
             .environment(\.isActiveWorkspacePane, isActive)
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
             .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
+            .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
+                { targetSelection, attachedViewID in
+                    handler(.selection(targetSelection), attachedViewID, nil)
+                }
+            })
             .id(pane.id)
         } else {
             let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
@@ -1692,6 +1770,11 @@ struct WorkspaceSplitView: View {
             .environment(\.isActiveWorkspacePane, isActive)
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
             .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
+            .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
+                { targetSelection, attachedViewID in
+                    handler(.selection(targetSelection), attachedViewID, nil)
+                }
+            })
             .id(pane.id)
         }
     }
@@ -1779,7 +1862,7 @@ struct WorkspaceSplitView: View {
                 },
                 onDraftCommitted: route.onDraftCommitted,
                 isActivePane: isActive,
-                sharesWindowInspectorState: !controller.hasMultiplePanesInActiveTab,
+                sharesWindowInspectorState: showsSidebar && !controller.hasMultiplePanesInActiveTab,
                 onRegisterFlush: { token, handler in
                     controller.registerFlushHandler(for: pane.id, token: token, handler: handler)
                 },
@@ -1806,7 +1889,8 @@ struct WorkspaceSplitView: View {
                         sourcePaneID: pane.id,
                         controller: controller,
                         availableSize: macSplitContainerSize,
-                        openExternalURL: { openURL($0) }
+                        openExternalURL: { openURL($0) },
+                        openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
                     )
                 }
             )
@@ -1883,7 +1967,16 @@ struct WorkspaceSplitView: View {
                 )
             )
         }
-        return macBreadcrumbView(for: rootBreadcrumbDestination)
+        if let crumbs = macBreadcrumbView(for: rootBreadcrumbDestination) {
+            return crumbs
+        }
+        guard !showsSidebar else { return nil }
+        let title = pane.displayTitle(using: store)
+        let identity = "detached-title|\(title)|w=\(Int(maxWidth))"
+        return EquatableToolbarContent(
+            identity: identity,
+            view: AnyView(macBreadcrumbTitle([MacBreadcrumb(title: title, open: nil)], maxWidth: maxWidth))
+        )
     }
 
     private func macWebLocationBar(
@@ -1979,6 +2072,7 @@ struct EquatableToolbarContent: Equatable {
 
 extension EnvironmentValues {
     @Entry var workspaceBreadcrumbTitle: EquatableToolbarContent? = nil
+    @Entry var workspaceWindowSceneID: String? = nil
 }
 #endif
 

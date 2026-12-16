@@ -771,3 +771,58 @@ struct WorkspaceLayoutSnapshot: Codable, Equatable {
         self.tabs = tabs
     }
 }
+
+struct DetachedWindowTarget: Codable, Equatable, Hashable, Sendable {
+    let id: UUID
+    let location: WorkspaceLocation
+    let selection: PersistedPaneSelection
+    let attachedViewID: String?
+    let autoFocus: Bool
+    let draft: NewNoteDraft?
+
+    init(
+        id: UUID = UUID(),
+        location: WorkspaceLocation,
+        selection: PersistedPaneSelection,
+        attachedViewID: String? = nil,
+        autoFocus: Bool = false,
+        draft: NewNoteDraft? = nil
+    ) {
+        self.id = id
+        self.location = location
+        self.selection = selection
+        self.attachedViewID = attachedViewID
+        self.autoFocus = autoFocus
+        self.draft = draft
+    }
+
+    init(
+        id: UUID = UUID(),
+        location: WorkspaceLocation,
+        sidebarSelection: WorkspaceSidebarSelection,
+        attachedViewID: String? = nil,
+        webTitle: String? = nil,
+        autoFocus: Bool = false
+    ) {
+        self.id = id
+        self.location = location
+        if case .newDraft(let draft) = sidebarSelection {
+            self.selection = .home
+            self.attachedViewID = nil
+            self.autoFocus = true
+            self.draft = draft
+        } else {
+            self.selection = PersistedPaneSelection(from: sidebarSelection, webTitle: webTitle)
+            self.attachedViewID = sidebarSelection.activeNotePath != nil ? attachedViewID : nil
+            self.autoFocus = autoFocus
+            self.draft = nil
+        }
+    }
+
+    var resolvedSidebarSelection: WorkspaceSidebarSelection {
+        if let draft {
+            return .newDraft(draft)
+        }
+        return selection.sidebarSelection
+    }
+}

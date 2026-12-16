@@ -10,10 +10,11 @@ Mac Catalyst split panes and workspace tabs let a user view and edit multiple no
 - `split-sibling-identity` preserves the exact `ObjectIdentifier` of sibling `UINavigationBar` instances when the active pane changes selection or focus.
 - `split-scoped-ticks` keeps plain body edits from bumping structural sidebar/link ticks (`todosRevisionTick`, `linkMetadataTick`) so typing in one pane does not cascade re-renders across sibling panes.
 - `split-live-sync-and-persistence` live-syncs duplicate views of the same note, flushes on focus/tab change, and persists per-group layout in `<rootDirectory>/workspace-layout.json`.
+- `detached-windows` opens any target (note, Saved View, attached view, web URL, or quick-action draft) in an independent sidebar-free Mac Catalyst window (`WindowGroup(id: "detached", for: DetachedWindowTarget.self)`) with its own window chrome toolbar, clickable breadcrumbs, independent Properties inspector state, live shared `WorkspaceStore`, and ephemeral layout (`layoutStore: nil`).
 
 ## How to get to it (user POV)
 
-- On Mac Catalyst, press `⌘D` to split vertically (right) or `⇧⌘D` to split horizontally (below), or right-click a sidebar row and choose `Open in Split Right`, `Open in Split Below`, or `Open in New Tab`.
+- On Mac Catalyst, press `⌘D` to split vertically (right) or `⇧⌘D` to split horizontally (below), or right-click a sidebar row, link, card, URL property, tab, or Kanban card and choose `Open in Split Right`, `Open in Split Below`, `Open in New Tab`, or `Open in New Window` (or `⌘⌥`-click any link/row, or run `Open in New Window` from Command Palette / note `...` menu).
 - Press `⌘T` to open a new workspace tab and `⇧⌘[` / `⇧⌘]` to switch tabs; press `⌥⌘Arrow` or click a pane to move focus.
 - Drag a divider between panes to resize, and press `⌘W` to close the active pane (collapsing its sibling cleanly) before closing the tab or window.
 

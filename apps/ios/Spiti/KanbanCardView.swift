@@ -30,6 +30,9 @@ struct KanbanCardView: View {
     let assigneeLabel: String?
     let onOpen: () -> Void
     let onMove: (KanbanColumn) -> Void
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
+    #endif
 
     private var availableTargets: [KanbanColumn] {
         moveTargets.filter { $0.id != currentColumnID && !$0.rules.isEmpty }
@@ -81,6 +84,20 @@ struct KanbanCardView: View {
             } label: {
                 Label("Open Note", systemImage: "doc.text")
             }
+
+            #if targetEnvironment(macCatalyst)
+            if let openInNewWindow {
+                Button {
+                    let target: WorkspaceSidebarSelection =
+                        entry.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        ? .home
+                        : .note(path: entry.path)
+                    openInNewWindow(target, nil)
+                } label: {
+                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                }
+            }
+            #endif
 
             if !availableTargets.isEmpty {
                 Menu {
@@ -145,6 +162,9 @@ struct KanbanChildRowView: View {
     let onOpen: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenInNewWindow) private var openInNewWindow
+    #endif
 
     var body: some View {
         Button(action: onOpen) {
@@ -178,6 +198,19 @@ struct KanbanChildRowView: View {
             Button(action: onOpen) {
                 Label("Open Note", systemImage: "doc.text")
             }
+            #if targetEnvironment(macCatalyst)
+            if let openInNewWindow {
+                Button {
+                    let target: WorkspaceSidebarSelection =
+                        child.entry.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        ? .home
+                        : .note(path: child.entry.path)
+                    openInNewWindow(target, nil)
+                } label: {
+                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                }
+            }
+            #endif
         }
         .draggable(parentPath)
         .accessibilityIdentifier("kanban-child-row-\(child.entry.path)")

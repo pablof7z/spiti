@@ -36,6 +36,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
     var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)? = nil
     var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)? = nil
+    var onOpenInNewWindow: ((WorkspaceSidebarSelection) -> Void)? = nil
     var extraContentInsets: UIEdgeInsets = .zero
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
@@ -52,6 +53,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onRunQuickAction = onRunQuickAction
         controller.onOpenInSplit = onOpenInSplit
         controller.onOpenInNewTab = onOpenInNewTab
+        controller.onOpenInNewWindow = onOpenInNewWindow
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -91,6 +93,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onRunQuickAction = onRunQuickAction
         controller.onOpenInSplit = onOpenInSplit
         controller.onOpenInNewTab = onOpenInNewTab
+        controller.onOpenInNewWindow = onOpenInNewWindow
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
         controller.quickActionsForPath = quickActionsForPath
@@ -843,6 +846,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)?
     var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)?
     var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)?
+    var onOpenInNewWindow: ((WorkspaceSidebarSelection) -> Void)?
 
     func splitMenuActions(for target: WorkspaceSidebarSelection) -> [UIAction] {
         var actions: [UIAction] = []
@@ -871,6 +875,16 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     image: UIImage(systemName: "plus.rectangle.on.rectangle")
                 ) { _ in
                     onOpenInNewTab(target)
+                }
+            )
+        }
+        if let onOpenInNewWindow {
+            actions.append(
+                UIAction(
+                    title: "Open in New Window",
+                    image: UIImage(systemName: "macwindow.badge.plus")
+                ) { _ in
+                    onOpenInNewWindow(target)
                 }
             )
         }
