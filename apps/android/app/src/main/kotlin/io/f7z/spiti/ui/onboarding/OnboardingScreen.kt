@@ -1,5 +1,6 @@
 package io.f7z.spiti.ui.onboarding
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +72,10 @@ fun OnboardingScreen(
     onJoinOrPair: (rawInput: String) -> Unit,
 ) {
     var step by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
+    val returnToWelcome = { step = OnboardingStep.WELCOME }
+    BackHandler(enabled = step != OnboardingStep.WELCOME) {
+        if (!isBusy) returnToWelcome()
+    }
 
     when (step) {
         OnboardingStep.WELCOME -> {
@@ -84,7 +89,7 @@ fun OnboardingScreen(
             CreateGroupScreen(
                 existingProfileName = existingDisplayName,
                 isBusy = isBusy,
-                onBack = { step = OnboardingStep.WELCOME },
+                onBack = returnToWelcome,
                 onCreate = { groupName, displayName ->
                     onCreateGroup(groupName, displayName)
                 },
@@ -93,7 +98,7 @@ fun OnboardingScreen(
         OnboardingStep.JOIN_GROUP -> {
             JoinGroupScreen(
                 isBusy = isBusy,
-                onBack = { step = OnboardingStep.WELCOME },
+                onBack = returnToWelcome,
                 onJoinInput = { link -> onJoinOrPair(link) },
             )
         }

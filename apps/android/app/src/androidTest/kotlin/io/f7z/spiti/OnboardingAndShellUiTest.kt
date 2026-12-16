@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import kotlinx.coroutines.runBlocking
@@ -58,7 +59,8 @@ class OnboardingAndShellUiTest {
         composeRule.onNodeWithTag("join-scan-qr").assertIsDisplayed()
         composeRule.onNodeWithTag("join-link-input").assertIsDisplayed()
         composeRule.onNodeWithTag("join-paste-link").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Back").performClick()
+        pressBack()
+        composeRule.onNodeWithTag("onboarding-create-group").assertIsDisplayed()
 
         // Complete Create a Group onboarding
         createGroupFromOnboarding(groupName = "Casa Athens", displayName = "Pablo")
