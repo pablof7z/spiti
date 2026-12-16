@@ -1,15 +1,23 @@
 package io.f7z.spiti.ui.editor
 
+import android.content.ClipData
 import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropSource
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -18,16 +26,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,7 +53,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropTransferData
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -68,6 +91,8 @@ import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+internal val LocalLinkRowArchive = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
 internal data class LinkedRow(val raw: String, val item: ItemLink) {
     private val source = raw.trim().drop(1).trimStart()
@@ -106,6 +131,9 @@ private data class InlineLinkEdit(
     val displayedTitle: String = "",
 )
 
+private data class LinkDrag(val owner: Any, val source: Int)
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun LinkedNoteRows(
     rows: List<LinkedRow>,
@@ -123,9 +151,13 @@ internal fun LinkedNoteRows(
     onMoveOutside: ((Int) -> Boolean)? = null,
 ) {
     val canEdit = onReplace != null
+    val archiveLink = LocalLinkRowArchive.current
     var editor by remember { mutableStateOf<InlineLinkEdit?>(null) }
     var targetFocused by remember { mutableStateOf(false) }
-    var removing by remember { mutableStateOf<LinkedRow?>(null) }
+    var removing by remember { mutableStateOf<Pair<Int, LinkedRow>?>(null) }
+    val dragOwner = remember { Any() }
+    var draggedIndex by remember { mutableStateOf<Int?>(null) }
+    var previewOrder by remember { mutableStateOf<List<Int>?>(null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -146,6 +178,26 @@ internal fun LinkedNoteRows(
         val held = this[index]
         this[index] = this[neighbor]
         this[neighbor] = held
+    }
+
+    fun previewMove(source: Int, target: Int) {
+        if (source == target) return
+        val order = previewOrder ?: visibleIndices
+        val from = order.indexOf(source)
+        val insertion = order.indexOf(target)
+        if (from < 0 || insertion < 0) return
+        previewOrder = order.toMutableList().apply { add(insertion, removeAt(from)) }
+    }
+
+    fun commitDrop(): Boolean {
+        val order = previewOrder ?: return false
+        if (order.toSet() != visibleIndices.toSet()) return false
+        if (order != visibleIndices) editRows {
+            for ((position, index) in visibleIndices.withIndex()) this[index] = rows[order[position]].raw
+        }
+        previewOrder = null
+        draggedIndex = null
+        return true
     }
 
     fun begin(index: Int, offset: Int? = null) {
@@ -178,10 +230,6 @@ internal fun LinkedNoteRows(
         return true
     }
 
-    fun switchTo(index: Int, offset: Int? = null) {
-        if (!saving && commitExisting()) begin(index, offset)
-    }
-
     val linkQuery = editor?.let { if (it.index == ADD_LINK) it.primary.text else it.target }?.singleLineValue().orEmpty()
     val pages = remember(notesMap, sourcePath, editor != null) {
         if (editor == null) emptyList() else notesMap.entries.asSequence()
@@ -191,13 +239,17 @@ internal fun LinkedNoteRows(
             .map { (path, doc) -> path to (doc.title ?: WorkspacePath.displayName(path)) }
             .toList()
     }
-    val suggestions = remember(pages, linkQuery) {
-        if (linkQuery.isBlank() || WorkspacePath.isExternalURL(linkQuery)) emptyList() else pages.filter { (path, title) ->
-            title.contains(linkQuery, ignoreCase = true) || path.contains(linkQuery, ignoreCase = true)
-        }.take(8)
+    val exact = remember(pages, linkQuery) {
+        pages.firstOrNull { (_, title) -> title.equals(linkQuery, ignoreCase = true) }
+            ?: pages.firstOrNull { (path, _) -> path.equals(linkQuery, ignoreCase = true) }
     }
-    val exact = suggestions.firstOrNull { (path, title) ->
-        title.equals(linkQuery, ignoreCase = true) || path.equals(linkQuery, ignoreCase = true)
+    val suggestions = remember(pages, linkQuery, exact) {
+        if (linkQuery.isBlank() || WorkspacePath.isExternalURL(linkQuery)) emptyList() else buildList {
+            exact?.let(::add)
+            pages.asSequence().filter { (path, title) ->
+                path != exact?.first && (title.contains(linkQuery, ignoreCase = true) || path.contains(linkQuery, ignoreCase = true))
+            }.take(8 - size).toCollection(this)
+        }
     }
     fun link(path: String) = "[[${WorkspacePath.relativeLink(sourcePath, path)}]]"
 
@@ -240,6 +292,18 @@ internal fun LinkedNoteRows(
         }
     }
 
+    fun switchTo(index: Int, offset: Int? = null) {
+        if (saving) return
+        if (editor?.index == ADD_LINK) commitAdd(keepAdding = false) { begin(index, offset) }
+        else if (commitExisting()) begin(index, offset)
+    }
+
+    fun openLink(open: () -> Unit) {
+        if (saving) return
+        if (editor?.index == ADD_LINK) commitAdd(keepAdding = false, after = open)
+        else if (commitExisting()) open()
+    }
+
     fun moveFromEdit(index: Int, delta: Int) {
         if (saving) return
         val position = visibleIndices.indexOf(index)
@@ -274,11 +338,19 @@ internal fun LinkedNoteRows(
     Column(
         Modifier.fillMaxWidth().testTag("markdown-link-list")
             .onFocusChanged {
-                if (hadFocus && !it.hasFocus) latestBlur()
+                if (hadFocus && !it.hasFocus) {
+                    val blurred = editor
+                    scope.launch {
+                        withFrameNanos { }
+                        if (!hadFocus && editor == blurred) latestBlur()
+                    }
+                }
                 hadFocus = it.hasFocus
             }.focusGroup(),
     ) {
-        visibleRows.forEachIndexed { position, (index, row, linkedPath) -> key(index) {
+        val displayed = previewOrder?.mapNotNull { id -> visibleRows.firstOrNull { it.first == id } } ?: visibleRows
+        displayed.forEach { (index, row, linkedPath) -> key(index) {
+            val position = visibleIndices.indexOf(index)
             val linkedSource = linkedPath?.let(notesMap::get)
             val linked = remember(linkedSource) { linkedSource?.let(::NoteDocument) }
             val title = row.displayTitle(linked)
@@ -297,7 +369,7 @@ internal fun LinkedNoteRows(
                     .pointerInput(Unit) {
                         detectTapGestures { point -> beginEditing(titleLayout?.getOffsetForPosition(point)) }
                     }.semantics { onClick(label = "Edit link title") { beginEditing(null); true } }
-                ListItem(
+                val display: @Composable () -> Unit = { ListItem(
                     headlineContent = { Text(title, modifier = editTitle, onTextLayout = { titleLayout = it }) },
                     supportingContent = if (subtitle == null) null else {
                         { Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis) }
@@ -305,18 +377,68 @@ internal fun LinkedNoteRows(
                     leadingContent = if (icon == null) null else { { Text(icon) } },
                     trailingContent = if (canEdit) {
                         {
-                            LinkRowActions(
-                                canMoveUp = position > 0,
-                                canMoveDown = position < visibleRows.lastIndex,
-                                edit = { switchTo(index) },
-                                move = { delta -> visibleIndices.getOrNull(position + delta)?.let { moveRow(index, it) } },
-                                remove = { removing = row },
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (visibleRows.size > 1) Icon(
+                                    Icons.Default.DragHandle, contentDescription = "Drag to reorder",
+                                    modifier = Modifier.size(44.dp).dragAndDropSource {
+                                        detectDragGesturesAfterLongPress(onDragStart = {
+                                            draggedIndex = index
+                                            previewOrder = visibleIndices
+                                            startTransfer(DragAndDropTransferData(
+                                                clipData = ClipData.newPlainText("Spiti link", ""),
+                                                localState = LinkDrag(dragOwner, index),
+                                            ))
+                                        }) { change, _ -> change.consume() }
+                                    }.padding(10.dp),
+                                )
+                                LinkRowActions(
+                                    canMoveUp = position > 0,
+                                    canMoveDown = position < visibleRows.lastIndex,
+                                    edit = { switchTo(index) },
+                                    move = { delta -> visibleIndices.getOrNull(position + delta)?.let { moveRow(index, it) } },
+                                    archive = if (archiveLink != null && linkedPath != null && linked?.isLocked == false) {
+                                        { archiveLink(linkedPath) }
+                                    } else null,
+                                    remove = { removing = index to row },
+                                )
+                            }
                         }
                     } else null,
-                    modifier = (activate?.let { Modifier.clickable(onClick = it) } ?: Modifier)
+                    colors = if (draggedIndex == index) ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                        else ListItemDefaults.colors(),
+                    modifier = (activate?.let { Modifier.clickable { openLink(it) } } ?: Modifier)
                         .testTag("markdown-link-row-$index"),
-                )
+                ) }
+                if (canEdit) {
+                    val confirmSwipe by rememberUpdatedState<(SwipeToDismissBoxValue) -> Boolean> { value ->
+                        when (value) {
+                            SwipeToDismissBoxValue.StartToEnd -> switchTo(index)
+                            SwipeToDismissBoxValue.EndToStart -> removing = index to row
+                            SwipeToDismissBoxValue.Settled -> Unit
+                        }
+                        false
+                    }
+                    val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { confirmSwipe(it) })
+                    SwipeToDismissBox(
+                        state = swipe,
+                        gesturesEnabled = draggedIndex == null,
+                        modifier = linkDropTarget(
+                            owner = dragOwner,
+                            onHover = { source -> previewMove(source, index) },
+                            onDrop = ::commitDrop,
+                            onEnd = { draggedIndex = null; previewOrder = null },
+                        ),
+                        backgroundContent = {
+                            val remove = swipe.dismissDirection == SwipeToDismissBoxValue.EndToStart
+                            Box(
+                                Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                                contentAlignment = if (remove) Alignment.CenterEnd else Alignment.CenterStart,
+                            ) {
+                                Icon(if (remove) Icons.Default.DeleteOutline else Icons.Default.Edit, contentDescription = null)
+                            }
+                        },
+                    ) { display() }
+                } else display()
             } else {
                 val titleFocus = remember { FocusRequester() }
                 val targetFocus = remember { FocusRequester() }
@@ -414,9 +536,39 @@ internal fun LinkedNoteRows(
         onDismissRequest = { removing = null },
         title = { Text("Remove link?") },
         confirmButton = {
-            TextButton(onClick = { editRows { remove(candidate.raw) }; removing = null }) { Text("Remove") }
+            TextButton(onClick = {
+                editRows { if (getOrNull(candidate.first) == candidate.second.raw) removeAt(candidate.first) }
+                removing = null
+            }) { Text("Remove") }
         },
         dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun linkDropTarget(
+    owner: Any,
+    onHover: (Int) -> Unit,
+    onDrop: () -> Boolean,
+    onEnd: () -> Unit,
+): Modifier {
+    val hover by rememberUpdatedState(onHover)
+    val drop by rememberUpdatedState(onDrop)
+    val end by rememberUpdatedState(onEnd)
+    val target = remember(owner) {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) {
+                val payload = event.toAndroidDragEvent().localState as? LinkDrag ?: return
+                hover(payload.source)
+            }
+            override fun onDrop(event: DragAndDropEvent): Boolean = drop()
+            override fun onEnded(event: DragAndDropEvent) = end()
+        }
+    }
+    return Modifier.dragAndDropTarget(
+        shouldStartDragAndDrop = { (it.toAndroidDragEvent().localState as? LinkDrag)?.owner === owner },
+        target = target,
     )
 }
 
@@ -497,6 +649,7 @@ private fun LinkRowActions(
     canMoveDown: Boolean,
     edit: () -> Unit,
     move: (Int) -> Unit,
+    archive: (() -> Unit)?,
     remove: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -511,6 +664,9 @@ private fun LinkRowActions(
             }
             if (canMoveDown) {
                 DropdownMenuItem(text = { Text("Move down") }, onClick = { expanded = false; move(1) })
+            }
+            if (archive != null) {
+                DropdownMenuItem(text = { Text("Archive") }, onClick = { expanded = false; archive() })
             }
             DropdownMenuItem(text = { Text("Remove") }, onClick = { expanded = false; remove() })
         }
