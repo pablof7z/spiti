@@ -370,6 +370,33 @@ export class AgentStore {
     return Boolean(row);
   }
 
+  createTelegramTurn(input: {
+    id: string;
+    sessionId: string;
+    source: TurnSource;
+    chatId: number;
+    groupId: string;
+    messages: Array<{ key: string; id: number }>;
+  }): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (input.messages.some(({ key }) => this.hasTelegramUpdate(key))) {
+        this.db.exec('ROLLBACK');
+        return false;
+      }
+      this.createTurn({ ...input, clientMessageId: input.messages[0].key });
+      for (const { key, id } of input.messages) {
+        this.recordTelegramUpdate(key, 'processed', input.sessionId);
+        this.saveTelegramRoute(input.chatId, id, input.sessionId, input.groupId);
+      }
+      this.db.exec('COMMIT');
+      return true;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   recordTelegramUpdate(updateKey: string, disposition: string, sessionId: string | null = null): void {
     this.db.prepare(`
       INSERT OR IGNORE INTO telegram_dedupe (update_key, disposition, session_id, at_ms)

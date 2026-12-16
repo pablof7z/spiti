@@ -119,7 +119,7 @@ export function createAgentHttpServer(deps: {
 
       // Unified Telegram webhook route.
       if (method === 'POST' && pathname === '/telegram/webhook') {
-        if (!deps.config.telegram || !deps.telegram) {
+        if (!deps.config.telegram || !deps.telegram || deps.config.telegram.inbox) {
           sendJson(res, 404, { error: 'telegram_not_configured' });
           finishLog(404, 'telegram_not_configured');
           return;

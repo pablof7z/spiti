@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": "24.x" },
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
@@ -11,6 +13,10 @@
   },
   "devDependencies": {
     "@types/node": "24.13.2",
+    "@types/ws": "8.18.2",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "ws": "8.23.2"
   }
 }

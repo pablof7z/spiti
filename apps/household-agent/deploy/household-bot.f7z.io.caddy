@@ -1,0 +1,11 @@
+household-bot.f7z.io {
+	@inbox {
+		path /healthz /telegram/webhook /telegram/inbox /telegram/inbox/wake
+	}
+	handle @inbox {
+		reverse_proxy 127.0.0.1:3418
+	}
+	handle {
+		respond 404
+	}
+}

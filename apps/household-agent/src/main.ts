@@ -5,6 +5,7 @@ import { PiSessionManager } from './pi-manager.ts';
 import { AgentStore } from './store.ts';
 import { createTelegramTransport, TelegramBridge } from './telegram.ts';
 import { createWhisperTranscriber } from './transcribe.ts';
+import { startTelegramInboxWorker } from './telegram-inbox-worker.ts';
 
 function parseArgs(argv: string[]): { command: string; configPath?: string; groupId?: string } {
   const [command = 'run', ...rest] = argv;
@@ -69,6 +70,7 @@ async function main(): Promise<void> {
     piBin: config.piBin,
     spitiBin: config.spitiBin,
     idleTimeoutMs: config.idleTimeoutMs,
+    limitTelegramTools: Boolean(config.telegram?.inbox),
   });
 
   const telegram = config.telegram
@@ -87,11 +89,15 @@ async function main(): Promise<void> {
     : undefined;
 
   const server = createAgentHttpServer({ config, store, peerClient, pi, telegram });
+  const stopInbox = telegram && config.telegram?.inbox
+    ? startTelegramInboxWorker({ ...config.telegram.inbox, bridge: telegram })
+    : undefined;
   server.listen(config.listenPort, config.listenHost, () => {
     console.log(JSON.stringify({ event: 'listening', host: config.listenHost, port: config.listenPort, groups: config.groups.length }));
   });
 
   const shutdown = () => {
+    stopInbox?.();
     pi.shutdownAll();
     server.close(() => {
       store.close();

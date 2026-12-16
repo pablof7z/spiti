@@ -1,0 +1,19 @@
+[Unit]
+Description=Spiti+ Telegram inbox
+After=network.target
+
+[Service]
+Type=simple
+User=household-telegram
+Group=household-telegram
+StateDirectory=household-telegram
+StateDirectoryMode=0700
+WorkingDirectory=/opt/spiti-telegram/current
+ExecStart=/opt/household-telegram/runtime/node_modules/node-linux-x64/bin/node src/telegram-inbox-main.ts /var/lib/household-telegram/inbox.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
