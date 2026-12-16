@@ -69,6 +69,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -76,6 +78,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
@@ -103,6 +106,8 @@ import io.f7z.spiti.domain.markdown.AutocompleteTrigger
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.CodeFenceInput
 import io.f7z.spiti.domain.markdown.EditableProse
+import io.f7z.spiti.domain.markdown.MarkdownCardColor
+import io.f7z.spiti.domain.markdown.MarkdownCards
 import io.f7z.spiti.domain.markdown.MarkdownTable
 import io.f7z.spiti.domain.markdown.MarkdownTableAlignment
 import io.f7z.spiti.domain.markdown.MemberReference
@@ -1346,6 +1351,13 @@ private fun RenderGfmBlock(
                 }
             }
         }
+        is GfmBlock.Cards -> LinkedCards(
+            spec = block.spec,
+            sourcePath = sourcePath,
+            notesMap = notesMap,
+            onOpenNote = onOpenNote,
+            onOpenExternalUrl = onOpenExternalUrl,
+        )
         is GfmBlock.CodeBlock -> {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1425,6 +1437,64 @@ private fun RenderGfmBlock(
                 readAssetBytes = readAssetBytes,
                 onOpenLightbox = onOpenLightbox,
             )
+        }
+    }
+}
+
+private fun MarkdownCardColor.asColor(): Color = Color(red, green, blue, alpha)
+
+private fun Color.contrastingText(): Color = if (luminance() <= 0.179f) Color.White else Color.Black
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LinkedCards(
+    spec: MarkdownCards,
+    sourcePath: String,
+    notesMap: Map<String, String>,
+    onOpenNote: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+) {
+    val columnCount = if (LocalDensity.current.fontScale >= 1.5f) 1 else 2
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().testTag("markdown-cards"),
+        maxItemsInEachRow = columnCount,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        spec.items.forEachIndexed { index, item ->
+            val linkedPath = remember(item.target, sourcePath, notesMap) {
+                resolveNoteLinkPath(item.target, sourcePath, notesMap.keys)
+            }
+            val linkedSource = notesMap[linkedPath]
+            val note = remember(linkedSource) { linkedSource?.let(::NoteDocument) }
+            val external = WorkspacePath.isExternalURL(item.target)
+            val title = item.label ?: note?.title ?: WorkspacePath.displayName(item.target)
+            val subtitle = item.subtitle ?: note?.propertyValue("short-description")
+                ?: note?.propertyValue("description")
+            val surface = MaterialTheme.colorScheme.surfaceContainer
+            val fill = spec.colorAt(index)?.asColor()?.compositeOver(surface)
+            val foreground = fill?.contrastingText() ?: MaterialTheme.colorScheme.onSurface
+            val open: (() -> Unit)? = when {
+                external -> { { onOpenExternalUrl(item.target) } }
+                linkedPath != null -> { { onOpenNote(linkedPath) } }
+                else -> null
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = fill ?: surface, contentColor = foreground),
+                modifier = Modifier.weight(1f)
+                    .then(if (open == null) Modifier else Modifier.clickable(onClick = open))
+                    .testTag("markdown-card-$index"),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    note?.icon?.takeUnless { WorkspacePath.isSupportedImagePath(it) }?.let {
+                        Text(it, style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
         }
     }
 }
@@ -1668,6 +1738,7 @@ private sealed interface GfmBlock {
     data class Paragraph(val text: String) : GfmBlock
     data class Blockquote(val children: List<GfmBlock>) : GfmBlock
     data class CodeBlock(val language: String?, val code: String) : GfmBlock
+    data class Cards(val spec: MarkdownCards) : GfmBlock
     data class ListItem(val marker: String, val indentLevel: Int, val text: String) : GfmBlock
     data class Table(val table: MarkdownTable, val range: Utf16Range) : GfmBlock
     data object HorizontalRule : GfmBlock
@@ -1735,7 +1806,9 @@ private object GfmReadParser {
                     codeLines.add(cur)
                     i++
                 }
-                out.add(GfmBlock.CodeBlock(language = lang, code = codeLines.joinToString("\n")))
+                val code = codeLines.joinToString("\n")
+                val cards = if (lang.equals("cards", ignoreCase = true)) MarkdownCards.parse(code) else null
+                out.add(if (cards != null) GfmBlock.Cards(cards) else GfmBlock.CodeBlock(lang, code))
                 continue
             }
 
@@ -1877,6 +1950,8 @@ private fun buildInlineMarkdownAnnotatedString(
                 val s = builder.length
                 builder.append(inner)
                 val e = builder.length
+                val color = MarkdownCardColor.parse(inner, allowNamed = false)
+                    ?.asColor()?.compositeOver(codeBg)
                 builder.addStyle(
                     SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg),
                     start = s,
