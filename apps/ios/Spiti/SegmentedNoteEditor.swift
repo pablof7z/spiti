@@ -344,7 +344,7 @@ struct SegmentedNoteEditor: View {
                                     parentPath: path,
                                     appearance: appearance,
                                     allowsEditing: allowsDocumentEditing,
-                                    revealedSwipeRow: $revealedSwipeRow,
+                                    focusRequest: session.linkListFocusRequest?.blockID == blockID ? session.linkListFocusRequest : nil,
                                     onOpenLink: { target in
                                         onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
                                     },
@@ -367,6 +367,9 @@ struct SegmentedNoteEditor: View {
                                     },
                                     onMoveItem: { itemID, delta in
                                         session.moveLinkListItem(blockID: blockID, itemID: itemID, delta: delta)
+                                    },
+                                    onMoveFocusOut: { delta in
+                                        _ = session.moveFocusOutOfLinkList(blockID: blockID, delta: delta)
                                     },
                                     onEditRawMarkdown: {
                                         session.convertBlockToRawProse(blockID: blockID)

@@ -451,9 +451,21 @@ final class MarkdownInputTextView: UITextView {
                onArrowUpAtStart?() == true {
                 return
             }
+            if key.keyCode == .keyboardLeftArrow,
+               isAutocompleteVisible?() != true,
+               selectedRange.location == 0,
+               onArrowUpAtStart?() == true {
+                return
+            }
             if key.keyCode == .keyboardDownArrow,
                isAutocompleteVisible?() != true,
                isCaretOnLastVisualLine(),
+               onArrowDownAtEnd?() == true {
+                return
+            }
+            if key.keyCode == .keyboardRightArrow,
+               isAutocompleteVisible?() != true,
+               selectedRange.location >= textStorage.length,
                onArrowDownAtEnd?() == true {
                 return
             }
