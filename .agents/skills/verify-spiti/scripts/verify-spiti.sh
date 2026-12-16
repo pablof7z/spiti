@@ -246,6 +246,7 @@ cmd_drive() {
         "-only-testing:SpitiTests/WorkspaceSidebarTreeTests"
         "-only-testing:SpitiTests/MarkdownReadParserTests/testMacCoalescingCombinesConsecutiveProseAndSplitsAroundInteractiveBlocks"
         "-only-testing:SpitiTests/SavedViewsTests"
+        "-only-testing:SpitiTests/KanbanTests"
         "-only-testing:SpitiTests/TodosTests"
         "-only-testing:SpitiTests/CalendarTests"
       )
