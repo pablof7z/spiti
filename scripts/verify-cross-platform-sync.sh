@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the component suites needed before a live Android and iPhone exchange.
+# Run component suites and, with an iPhone destination, a native peer exchange.
 set -euo pipefail
 
 root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -7,6 +7,7 @@ runner="$HOME/.agents/skills/m1-simulator-tests/run-android.sh"
 artifacts_dir="${SPITI_E2E_ARTIFACTS_DIR:-$(mktemp -d /tmp/spiti-mobile-checks.XXXXXX)}"
 ios_device=""
 daylight_serial=""
+exchange_only=false
 
 if [[ "$(hostname)" != M1-laptop.local ]]; then
     echo "Run the Android suites on M1-laptop.local." >&2
@@ -17,12 +18,19 @@ while (( $# )); do
     case "$1" in
         --ios-device) ios_device="${2:?Pass a disposable iPhone simulator UUID}"; shift 2 ;;
         --daylight) daylight_serial="${2:?Pass the Daylight USB serial}"; shift 2 ;;
+        --exchange-only) exchange_only=true; shift ;;
         --skip-ios) shift ;;
-        *) echo "Usage: $0 [--ios-device UUID] [--daylight SERIAL]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--ios-device UUID] [--daylight SERIAL] [--exchange-only]" >&2; exit 2 ;;
     esac
 done
 
+if [[ "$exchange_only" == true && -z "$ios_device" ]]; then
+    echo "--exchange-only requires --ios-device with a disposable iPhone simulator UUID." >&2
+    exit 2
+fi
+
 mkdir -p "$artifacts_dir"
+artifacts_dir="$(cd "$artifacts_dir" && pwd)"
 cd "$root"
 git rev-parse HEAD | tee "$artifacts_dir/revision.txt"
 python3 apps/android/scripts/check-android-guardrails.py
@@ -30,23 +38,87 @@ python3 apps/ios/scripts/check-ios-guardrails.py
 
 export PATH="$HOME/.cargo/bin:$PATH"
 "$runner" --host apps/android/scripts/build-notes-peer.sh
-(
-    cd apps/android
-    "$runner" --host ./gradlew --no-daemon assembleDebug testDebugUnitTest --console=plain
-    "$runner" --emulator ./gradlew --no-daemon connectedDebugAndroidTest --console=plain
-) 2>&1 | tee "$artifacts_dir/android.log"
 
-tools/bazelw test //... --test_output=errors 2>&1 | tee "$artifacts_dir/rust.log"
+if [[ "$exchange_only" == false ]]; then
+    (
+        cd apps/android
+        "$runner" --host ./gradlew --no-daemon assembleDebug testDebugUnitTest --console=plain
+        "$runner" --emulator ./gradlew --no-daemon connectedDebugAndroidTest --console=plain
+    ) 2>&1 | tee "$artifacts_dir/android.log"
+
+    tools/bazelw test //... --test_output=errors 2>&1 | tee "$artifacts_dir/rust.log"
+fi
 
 if [[ -n "$ios_device" ]]; then
     apps/ios/scripts/build-notes-peer.sh
-    xcodebuild -project apps/ios/Spiti.xcodeproj -scheme Spiti \
-        -destination "id=$ios_device" \
-        -derivedDataPath "$artifacts_dir/ios-build" \
-        -resultBundlePath "$artifacts_dir/ios-fixtures.xcresult" \
-        -parallel-testing-enabled NO \
-        -only-testing:SpitiTests/CrossPlatformFixturesTests test \
-        2>&1 | tee "$artifacts_dir/ios.log"
+    ios_build_args=(-project apps/ios/Spiti.xcodeproj -scheme Spiti
+        -destination "id=$ios_device" -derivedDataPath "$artifacts_dir/ios-build"
+        -parallel-testing-enabled NO)
+    xcodebuild "${ios_build_args[@]}" build-for-testing 2>&1 | tee "$artifacts_dir/ios-build.log"
+    if [[ "$exchange_only" == false ]]; then
+        xcodebuild "${ios_build_args[@]}" \
+            -resultBundlePath "$artifacts_dir/ios-fixtures.xcresult" \
+            -only-testing:SpitiTests/CrossPlatformFixturesTests test-without-building \
+            2>&1 | tee "$artifacts_dir/ios-fixtures.log"
+    fi
+    (
+        cd apps/android
+        "$runner" --host ./gradlew --no-daemon :core-peer:assembleDebugAndroidTest --console=plain
+    ) 2>&1 | tee "$artifacts_dir/android-exchange-build.log"
+
+    "$runner" --emulator bash -s -- "$artifacts_dir" "${ios_build_args[@]}" <<'MOBILE_EXCHANGE'
+set -euo pipefail
+artifacts="$1"
+shift
+exchange="$(mktemp -d "$artifacts/.exchange.XXXXXX")"
+ios_pid=
+cleanup() {
+    if [[ -n "$ios_pid" ]]; then
+        kill "$ios_pid" 2>/dev/null || true
+        wait "$ios_pid" 2>/dev/null || true
+    fi
+    rm -rf "$exchange"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+TEST_RUNNER_SPITI_MOBILE_EXCHANGE_DIR="$exchange" xcodebuild "$@" \
+    -resultBundlePath "$artifacts/ios-exchange.xcresult" \
+    -only-testing:SpitiTests/MobilePeerExchangeTests \
+    -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
+    -maximum-test-execution-time-allowance 180 test-without-building \
+    > "$artifacts/ios-exchange.log" 2>&1 &
+ios_pid=$!
+deadline=$((SECONDS + 180))
+until [[ -s "$exchange/invite" ]]; do
+    if ! kill -0 "$ios_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+        echo "iPhone produced no synthetic invite. See $artifacts/ios-exchange.log." >&2
+        exit 1
+    fi
+    sleep 1
+done
+
+{
+    IFS= read -r group
+    IFS= read -r invite
+} < "$exchange/invite"
+rm "$exchange/invite"
+
+cd apps/android
+./gradlew --no-daemon :core-peer:connectedDebugAndroidTest --console=plain \
+    -Pandroid.testInstrumentationRunnerArguments.class=io.f7z.spiti.peer.MobilePeerExchangeTest \
+    -Pandroid.testInstrumentationRunnerArguments.mobileExchange=true \
+    "-Pandroid.testInstrumentationRunnerArguments.mobileExchangeGroup=$group" \
+    "-Pandroid.testInstrumentationRunnerArguments.mobileExchangeInvite=$invite" \
+    2>&1 | tee "$artifacts/android-exchange.log"
+touch "$exchange/android-passed"
+
+wait "$ios_pid"
+ios_pid=
+echo "iPhone and Android verified the same synthetic group's Markdown, settings, and asset in both directions."
+MOBILE_EXCHANGE
 fi
 
 if [[ -n "$daylight_serial" ]]; then
@@ -60,5 +132,4 @@ if [[ -n "$daylight_serial" ]]; then
     "$runner" --host adb -s "$daylight_serial" shell am start -W -n io.f7z.spiti/.MainActivity
 fi
 
-echo "Component results are in $artifacts_dir."
-echo "Cross-client scenarios are listed in specs/049-android-iphone-parity/quickstart.md."
+echo "Results are in $artifacts_dir."
