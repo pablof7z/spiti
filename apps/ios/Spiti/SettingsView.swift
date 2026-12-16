@@ -2001,6 +2001,8 @@ struct FontSizeMenuRow: View {
                     Text(size.displayName).tag(size)
                 }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
         } label: {
             LabeledContent {
                 HStack(spacing: 4) {
