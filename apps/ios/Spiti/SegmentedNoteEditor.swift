@@ -269,9 +269,11 @@ struct SegmentedNoteEditor: View {
                                             }
                                             session.setWidgetFocus(.prose(blockID))
                                             onFocusChange(true)
-                                        } else if session.focusedProseID == blockID {
+                                        } else {
                                             session.resegmentAfterProseBlur(blockID: blockID)
-                                            session.focusedProseID = nil
+                                            if session.focusedProseID == blockID {
+                                                session.focusedProseID = nil
+                                            }
                                             if session.activeFocus == .prose(blockID) {
                                                 session.activeFocus = nil
                                             }
@@ -310,6 +312,9 @@ struct SegmentedNoteEditor: View {
                                     },
                                     onBackspaceAtStart: {
                                         session.handleProseBackspaceAtStart(blockID: blockID)
+                                    },
+                                    onForwardDeleteWhenEmpty: {
+                                        session.handleProseForwardDeleteWhenEmpty(blockID: blockID)
                                     },
                                     onArrowUpAtStart: {
                                         session.moveFocusAcrossBlocks(fromProseID: blockID, delta: -1)

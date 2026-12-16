@@ -1496,4 +1496,95 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(session.parsed.blocks.count, 3)
         if case .prose = session.parsed.blocks[2] {} else { XCTFail("Expected trailing prose block") }
     }
+
+    @MainActor
+    func testEmptyProseBetweenTitleAndLinkListDeletesViaBackspaceForwardDeleteAndBlur() throws {
+        let body = """
+        # Spitimas
+
+        - [Family](family/README.md)
+        - [Home](home/README.md)
+        """
+        let session = SegmentedEditorSession()
+        session.interactionMode = .editing
+        session.persistDebounceNanoseconds = 0
+        var saved = body
+        var requestedFields: [SegmentedNoteEditor.ActiveField?] = []
+        session.onEdit = { _, updated in
+            saved = updated
+            return true
+        }
+        session.onRequestActiveField = { requestedFields.append($0) }
+
+        // 1. Backspace at start removes empty leading prose inserted from title Return
+        session.loadFromBody(body)
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        session.jumpFromTitleIntoBody(carrying: "")
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        guard case .prose(let emptyID1, let text1) = session.parsed.blocks[0] else {
+            return XCTFail("Expected empty leading prose block")
+        }
+        XCTAssertEqual(text1, "")
+        XCTAssertTrue(session.handleProseBackspaceAtStart(blockID: emptyID1))
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        if case .linkList = session.parsed.blocks[0] {} else { XCTFail("Expected linkList to remain at index 0") }
+        XCTAssertEqual(requestedFields.last, .title)
+        XCTAssertEqual(saved, body)
+
+        // 2. Forward Delete removes empty leading prose between title and link list
+        session.jumpFromTitleIntoBody(carrying: "")
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        let emptyID2 = session.parsed.blocks[0].id
+        XCTAssertTrue(session.handleProseForwardDeleteWhenEmpty(blockID: emptyID2))
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        if case .linkList = session.parsed.blocks[0] {} else { XCTFail("Expected linkList to remain at index 0") }
+        XCTAssertEqual(requestedFields.last, .title)
+
+        // 3. Blurring empty leading prose prunes it automatically
+        session.jumpFromTitleIntoBody(carrying: "")
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        let emptyID3 = session.parsed.blocks[0].id
+        session.resegmentAfterProseBlur(blockID: emptyID3)
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        if case .linkList = session.parsed.blocks[0] {} else { XCTFail("Expected linkList after blur pruning") }
+
+        // 4. Dismissing editing prunes empty prose blocks
+        session.jumpFromTitleIntoBody(carrying: "")
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        session.dismissEditing()
+        XCTAssertEqual(session.parsed.blocks.count, 1)
+        if case .linkList = session.parsed.blocks[0] {} else { XCTFail("Expected linkList after dismissEditing") }
+
+        // 5. Real MarkdownInputTextView exposes priority UIKeyCommands for Backspace & Forward Delete when empty
+        let tv = MarkdownInputTextView()
+        tv.isEditable = true
+        tv.text = ""
+        tv.selectedRange = NSRange(location: 0, length: 0)
+        var backspaceCount = 0
+        var forwardDeleteCount = 0
+        tv.onDeleteAtStart = { backspaceCount += 1; return true }
+        tv.onForwardDeleteWhenEmpty = { forwardDeleteCount += 1; return true }
+
+        let emptyCommands = tv.keyCommands ?? []
+        let backspaceCmd = try XCTUnwrap(emptyCommands.first(where: { $0.input == UIKeyCommand.inputDelete && $0.modifierFlags.isEmpty }))
+        let forwardDeleteCmd = try XCTUnwrap(emptyCommands.first(where: { $0.input == "\u{7f}" && $0.modifierFlags.isEmpty }))
+        XCTAssertTrue(backspaceCmd.wantsPriorityOverSystemBehavior)
+        XCTAssertTrue(forwardDeleteCmd.wantsPriorityOverSystemBehavior)
+        XCTAssertTrue(tv.canPerformAction(backspaceCmd.action!, withSender: nil))
+        XCTAssertTrue(tv.canPerformAction(forwardDeleteCmd.action!, withSender: nil))
+
+        tv.perform(backspaceCmd.action!)
+        XCTAssertEqual(backspaceCount, 1)
+        tv.perform(forwardDeleteCmd.action!)
+        XCTAssertEqual(forwardDeleteCount, 1)
+
+        // When caret is not at start of non-empty text, those commands are not claimed
+        tv.text = "Hello"
+        tv.selectedRange = NSRange(location: 5, length: 0)
+        let midTextCommands = tv.keyCommands ?? []
+        XCTAssertNil(midTextCommands.first(where: { $0.input == UIKeyCommand.inputDelete && $0.modifierFlags.isEmpty }))
+        XCTAssertNil(midTextCommands.first(where: { $0.input == "\u{7f}" && $0.modifierFlags.isEmpty }))
+        XCTAssertFalse(tv.canPerformAction(backspaceCmd.action!, withSender: nil))
+        XCTAssertFalse(tv.canPerformAction(forwardDeleteCmd.action!, withSender: nil))
+    }
 }

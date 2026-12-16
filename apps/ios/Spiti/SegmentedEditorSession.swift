@@ -253,6 +253,7 @@ final class SegmentedEditorSession {
         flushPendingPersist()
         commitQuickNoteIfNeeded()
         pruneEmptyChecklistItems(keeping: nil)
+        pruneEmptyProseBlocks(keeping: nil)
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             activeFocus = nil
             focusedItemID = nil
@@ -262,6 +263,24 @@ final class SegmentedEditorSession {
         onRequestActiveField?(nil)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         onDismissKeyboard?()
+    }
+
+    func pruneEmptyProseBlocks(keeping keptBlockID: UUID? = nil) {
+        guard interactionMode.allowsDocumentEditing else { return }
+        var removedAny = false
+        var idx = parsed.blocks.count - 1
+        while idx >= 0 {
+            if case .prose(let id, let text) = parsed.blocks[idx],
+               id != keptBlockID,
+               text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                parsed.blocks.remove(at: idx)
+                removedAny = true
+            }
+            idx -= 1
+        }
+        if removedAny {
+            mergeAdjacentProseBlocks()
+        }
     }
 
     func pruneEmptyChecklistItems(keeping keptItemID: UUID? = nil) {
@@ -656,6 +675,12 @@ final class SegmentedEditorSession {
         // Only reload from persistedBody when persistence actually succeeded (don't wipe unsaved edits on failure).
         guard expectedBody == persistedBody else { return }
 
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parsed.blocks.remove(at: blockIndex)
+            mergeAdjacentProseBlocks()
+            return
+        }
+
         let reparsed = SegmentedDocumentCodec.parse(text).blocks
         let promotedWidget = reparsed.contains { block in
             switch block {
@@ -765,6 +790,40 @@ final class SegmentedEditorSession {
         }
 
         focusEndOfBlock(at: blockIndex - 1)
+        return true
+    }
+
+    func handleProseForwardDeleteWhenEmpty(blockID: UUID) -> Bool {
+        guard let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
+        return handleProseForwardDeleteWhenEmpty(blockIndex: blockIndex)
+    }
+
+    func handleProseForwardDeleteWhenEmpty(blockIndex: Int) -> Bool {
+        guard interactionMode.allowsDocumentEditing,
+              blockIndex < parsed.blocks.count,
+              case .prose(_, let text) = parsed.blocks[blockIndex],
+              text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+
+        parsed.blocks.remove(at: blockIndex)
+        mergeAdjacentProseBlocks()
+        persist(scope: .document)
+        focusedProseID = nil
+        if blockIndex < parsed.blocks.count {
+            switch parsed.blocks[blockIndex] {
+            case .prose(let id, _):
+                focusProseBlock(id, at: 0)
+            case .checklist(_, let items):
+                if let first = items.first {
+                    focusChecklistItem(first.id)
+                } else {
+                    focusEndOfBlock(at: blockIndex - 1)
+                }
+            case .image, .linkList, .table, .cards:
+                focusEndOfBlock(at: blockIndex - 1)
+            }
+        } else {
+            focusEndOfBlock(at: blockIndex - 1)
+        }
         return true
     }
 
