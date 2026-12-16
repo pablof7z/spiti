@@ -96,3 +96,7 @@ The final signed `59199d5` APK passed the same Android checks. The browser’s *
 
 - `54718/transcript^0,^205,^206` and iPhone `f744b0e` establish that leaving an untouched editor or template creates no file. An edited title, body, attachment or property makes the draft eligible for persistence. Android `43c2ddf` applies this behavior to New Note, Quick Open and Quick Actions without changing creation from structured views.
 - Android `bd16bcc` passed 41 app tests on M1’s Pixel 8 emulator, Android 15/API 35. A Daylight DC-1 on Android 13/API 33 accepted an in-place update signed with its existing debug certificate. The app retained its UID and first-install time, cold-launched to onboarding, displayed QR and manual entry under Join a Group, and returned to onboarding on system Back. The direct-distribution release uses its dedicated certificate. M1 evidence is in `/private/tmp/spiti-parity-bd16bcc-daylight`.
+
+## Live exchange through the apps
+
+At `0e712c2`, the iPhone 17 Pro simulator on iOS 26.5 created a synthetic group through onboarding and copied an invite from Members. The Pixel 8 emulator on Android 15/API 35 joined through its manual link field and displayed the iPhone edit. Android created a draft, saved it with Done, and the iPhone found the new note in its sidebar and read the synchronized body. Both instrumentation tests passed. M1 evidence is in `/private/tmp/spiti-live-app-0e712c2`. The separate native exchange covered exact note and asset bytes, shared settings, pairing and revocation in both directions.
