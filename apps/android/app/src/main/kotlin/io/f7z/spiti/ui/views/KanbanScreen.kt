@@ -70,10 +70,12 @@ import androidx.compose.ui.draganddrop.DragAndDropTransferData
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.NoteDocument
@@ -323,52 +325,65 @@ private fun KanbanCard(
     onMove: (String, KanbanColumn) -> Unit,
 ) {
     var menu by remember(entry.path) { mutableStateOf(false) }
-    val dragModifier = if (drag != null && moveTargets.isNotEmpty()) Modifier.dragAndDropSource {
-        detectDragGesturesAfterLongPress(
-            onDragStart = {
-                startTransfer(DragAndDropTransferData(
-                    clipData = ClipData.newPlainText("Spiti card", ""),
-                    localState = drag,
-                ))
-            },
-        ) { change, _ -> change.consume() }
+    val moveGesture = if (!locked && drag != null && moveTargets.isNotEmpty()) {
+        Modifier.semantics {
+            onLongClick(label = "Move card") {
+                menu = true
+                true
+            }
+        }.dragAndDropSource {
+            var transferred = false
+            detectDragGesturesAfterLongPress(
+                onDragStart = { transferred = false },
+                onDragEnd = { if (!transferred) menu = true },
+            ) { change, movement ->
+                // A stationary long press opens the menu. Moving after the hold starts a native drag.
+                if (!transferred && movement != Offset.Zero) {
+                    transferred = true
+                    startTransfer(DragAndDropTransferData(
+                        clipData = ClipData.newPlainText("Spiti card", ""),
+                        localState = drag,
+                    ))
+                }
+                change.consume()
+            }
+        }
     } else Modifier
     OutlinedCard(
-        modifier = Modifier.fillMaxWidth().then(dragModifier).testTag("kanban-card-${entry.path}"),
+        modifier = Modifier.fillMaxWidth()
+            .clickable(onClick = { onOpenPage(entry.path) })
+            .then(moveGesture)
+            .testTag("kanban-card-${entry.path}"),
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Column(
-                modifier = Modifier.weight(1f).clickable(onClick = { onOpenPage(entry.path) }).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(entry.icon?.let { "$it ${entry.title}" } ?: entry.title, style = MaterialTheme.typography.titleSmall)
-                val description = entry.shortDescription ?: entry.description ?: entry.preview
-                description?.trim()?.takeUnless { it.equals(entry.title, ignoreCase = true) }?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Box {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(entry.icon?.let { "$it ${entry.title}" } ?: entry.title, style = MaterialTheme.typography.titleSmall)
+                    val description = entry.shortDescription ?: entry.description ?: entry.preview
+                    description?.trim()?.takeUnless { it.equals(entry.title, ignoreCase = true) }?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    KanbanBoard.assigneeLabel(entry)?.let {
+                        Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-                KanbanBoard.assigneeLabel(entry)?.let {
-                    Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (locked) {
+                    Icon(Icons.Default.Lock, contentDescription = "Locked", modifier = Modifier.padding(12.dp).size(18.dp))
                 }
             }
-            if (locked) {
-                Icon(Icons.Default.Lock, contentDescription = "Locked", modifier = Modifier.padding(12.dp).size(18.dp))
-            } else if (moveTargets.isNotEmpty()) {
-                Box {
-                    IconButton(onClick = { menu = true }, modifier = Modifier.testTag("kanban-move-${entry.path}")) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Move card")
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        for (target in moveTargets) {
-                            DropdownMenuItem(
-                                text = { Text("Move to ${target.title}") },
-                                onClick = {
-                                    menu = false
-                                    onMove(entry.path, target)
-                                },
-                                modifier = Modifier.testTag("kanban-move-to-${target.id}"),
-                            )
-                        }
-                    }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                for (target in moveTargets) {
+                    DropdownMenuItem(
+                        text = { Text("Move to ${target.title}") },
+                        onClick = {
+                            menu = false
+                            onMove(entry.path, target)
+                        },
+                        modifier = Modifier.testTag("kanban-move-to-${target.id}"),
+                    )
                 }
             }
         }

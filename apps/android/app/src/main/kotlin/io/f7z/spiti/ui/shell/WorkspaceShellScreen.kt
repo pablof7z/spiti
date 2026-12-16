@@ -132,7 +132,7 @@ fun WorkspaceShellScreen(
             try {
                 val path = createQuickActionNote(store, groupId, action)
                 if (store.uiState.value.activeGroupId == groupId) {
-                    store.openNote(path, startInEditing = action.action.openInEditMode)
+                    store.openNote(path, startInEditing = true)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

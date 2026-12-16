@@ -10,12 +10,15 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.FilterField
@@ -59,6 +62,7 @@ class KanbanBoardUiTest {
         val firstSave = CompletableDeferred<String>()
         var attempts = 0
         var savedConfig = KanbanBoardConfig.defaults
+        val opened = mutableListOf<String>()
         composeRule.setContent {
             var view by remember { mutableStateOf(SavedView(
                 id = "views/work.md",
@@ -79,7 +83,7 @@ class KanbanBoardUiTest {
                         view = updated
                         null
                     },
-                    onOpenPage = {},
+                    onOpenPage = { opened.add(it) },
                     onSaveNote = { path, markdown -> notes[path] = markdown },
                     onCreateCalendarNote = { path, markdown ->
                         attempts += 1
@@ -103,12 +107,16 @@ class KanbanBoardUiTest {
         composeRule.onNodeWithTag("kanban-column-done").performClick()
         composeRule.runOnIdle { assertFalse(savedConfig.columns.single { it.id == "done" }.startsFolded) }
 
-        list.performScrollToNode(hasTestTag("kanban-move-projects/card.md"))
-        composeRule.onNodeWithTag("kanban-move-projects/card.md").performClick()
+        val cardTag = "kanban-card-projects/card.md"
+        list.performScrollToNode(hasTestTag(cardTag))
+        composeRule.onNodeWithContentDescription("Move card").assertDoesNotExist()
+        composeRule.onNodeWithTag(cardTag).performTouchInput { longClick() }
+        composeRule.runOnIdle { assertEquals(emptyList<String>(), opened) }
         composeRule.onNodeWithTag("kanban-move-to-done").performClick()
         composeRule.runOnIdle { assertEquals("done", NoteDocument(notes.getValue("projects/card.md")).propertyValue("status")) }
-        list.performScrollToNode(hasTestTag("kanban-card-projects/card.md"))
-        composeRule.onNodeWithTag("kanban-card-projects/card.md").assertIsDisplayed()
+        list.performScrollToNode(hasTestTag(cardTag))
+        composeRule.onNodeWithTag(cardTag).assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(listOf("projects/card.md"), opened) }
 
         list.performScrollToNode(hasTestTag("kanban-add-done"))
         composeRule.onNodeWithTag("kanban-add-done").performClick()

@@ -2,7 +2,6 @@ package io.f7z.spiti.ui.commands
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -14,7 +13,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -156,13 +154,6 @@ private fun QuickActionEditor(
                 QuickActionField(draft.templatePath.orEmpty(), "Template note path") { draft = draft.copy(templatePath = it) }
                 QuickActionField(draft.bodyTemplate.orEmpty(), "Markdown template", singleLine = false) {
                     draft = draft.copy(bodyTemplate = it)
-                }
-                Row {
-                    Checkbox(
-                        checked = draft.openInEditMode,
-                        onCheckedChange = { draft = draft.copy(openInEditMode = it) },
-                    )
-                    TextButton(onClick = { draft = draft.copy(openInEditMode = !draft.openInEditMode) }) { Text("Open for editing") }
                 }
                 draft.properties.forEachIndexed { index, property ->
                     fun update(value: QuickActionProperty) {

@@ -43,6 +43,9 @@ The original request was a completely compatible app with full feature parity an
 - `54672/transcript^0,^33` explores a unified navigation router and Mac modifier configuration. The requested interrogation is complete, and the configurable rule matrix remains a proposal. Android uses the current phone navigation outcomes.
 
 - `54689/transcript^0,^21,^33` and `c2091a8` confirm that Quick Actions are written to the modified path and that the personal-only configuration toggle is removed. Existing personal records remain readable. Preserve neutral selected-row labels in Settings and Page Settings.
+- `54698/transcript^0` and `b355ba8` remove the inline Kanban move button. Tap to open a card, long-press for move options, or drag to a valid column.
+- `2aea70b` removes the Quick Action edit-mode toggle. A newly created note opens with editor focus even if an older action stored `open_in_edit_mode: false`.
+- `1f8ab8b` fixes re-entrant layout in the iPhone link list. Android uses its own Compose row measurement.
 - `54691/transcript^10` proposes hiding or grouping matching descendant cards under a Kanban card while updating only the parent's status when moving it. This is brainstorming and has no current iPhone behavior to port.
 
 ## Runtime checkpoints

@@ -54,7 +54,6 @@ data class PathQuickAction(
     @SerialName("body_template") val bodyTemplate: String? = null,
     @SerialName("default_title") val defaultTitle: String? = null,
     @SerialName("open_mode") val openMode: QuickActionOpenMode = QuickActionOpenMode.SPLIT_RIGHT,
-    @SerialName("open_in_edit_mode") val openInEditMode: Boolean = true,
     val properties: List<QuickActionProperty> = emptyList(),
     val order: Int = 0,
 )
