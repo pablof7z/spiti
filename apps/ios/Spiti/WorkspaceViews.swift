@@ -73,23 +73,6 @@ struct NewNoteDraft: Codable, Hashable, Sendable {
     }
 }
 
-enum WorkspaceCreateKind: Equatable, Hashable, Sendable {
-    case note
-    case contact
-    case view
-}
-
-private struct WorkspaceCreateItemKey: EnvironmentKey {
-    static let defaultValue: ((WorkspaceCreateKind, String) -> Void)? = nil
-}
-
-extension EnvironmentValues {
-    var workspaceCreateItem: ((WorkspaceCreateKind, String) -> Void)? {
-        get { self[WorkspaceCreateItemKey.self] }
-        set { self[WorkspaceCreateItemKey.self] = newValue }
-    }
-}
-
 private struct CreationDirectoryTarget: Identifiable, Hashable {
     let id = UUID()
     let directory: String
@@ -570,16 +553,6 @@ struct WorkspaceRootView: View {
                 }
             }
         }
-        .environment(\.workspaceCreateItem, { kind, directory in
-            switch kind {
-            case .note:
-                createNewNote(inDirectory: directory)
-            case .contact:
-                presentNewContact(inDirectory: directory)
-            case .view:
-                presentNewView(inDirectory: directory)
-            }
-        })
         .onChange(of: sidebarSelection) { _, newValue in
             guard let newValue else { return }
             if let notePath = newValue.activeNotePath {
@@ -2699,11 +2672,9 @@ struct WorkspaceDocumentScreen: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
-    @State private var showingInsertInlineViewSheet = false
     @State private var lightboxItem: PhotoLightboxItem?
 
     @Environment(\.workspaceRunQuickAction) private var runQuickAction
-    @Environment(\.workspaceCreateItem) private var createItem
     @Environment(\.workspaceConsumeAutoFocus) private var consumeAutoFocus
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
@@ -3487,37 +3458,6 @@ struct WorkspaceDocumentScreen: View {
                                     }
                                     .accessibilityIdentifier("note-properties-toggle")
                                 }
-                                if !isDraft, let createItem {
-                                    let targetDirectory = WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
-                                    Menu {
-                                        Button {
-                                            createItem(.note, targetDirectory)
-                                        } label: {
-                                            Label("New Note", systemImage: "square.and.pencil")
-                                        }
-                                        Button {
-                                            createItem(.contact, targetDirectory)
-                                        } label: {
-                                            Label("New Contact", systemImage: "person.badge.plus")
-                                        }
-                                        Button {
-                                            createItem(.view, targetDirectory)
-                                        } label: {
-                                            Label("New View", systemImage: "doc.text.magnifyingglass")
-                                        }
-                                    } label: {
-                                        Label("New", systemImage: "plus")
-                                    }
-                                    Divider()
-                                }
-                                if !isLocked && !documentIsContact {
-                                    Button {
-                                        showingInsertInlineViewSheet = true
-                                    } label: {
-                                        Label("Insert Todo View…", systemImage: "checklist")
-                                    }
-                                    .accessibilityIdentifier("note-insert-inline-view-action")
-                                }
                                 let pinned = store.isPinned(path: path)
                                 Button {
                                     performNoteAction {
@@ -3651,24 +3591,6 @@ struct WorkspaceDocumentScreen: View {
         #endif
         .fullScreenCover(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
-        }
-        .sheet(isPresented: $showingInsertInlineViewSheet) {
-            InlineViewBlockEditorSheet(
-                store: store,
-                parentPath: effectivePath,
-                initialRawCode: nil,
-                mode: .insert
-            ) { rawJSON in
-                if isDraft && pendingSubNote == nil {
-                    commitDraftIfReady(force: true)
-                }
-                let fenced = SegmentedDocumentCodec.formatFencedBlock(
-                    language: SavedViewDocument.fenceLanguage,
-                    rawCode: rawJSON
-                )
-                pendingInsertText = fenced
-                pendingInsertToken += 1
-            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .spitiFlushBeforeRestart)) { _ in
             editorFlushHandle.flush?()
