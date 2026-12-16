@@ -407,7 +407,7 @@ async fn control_socket_reads_stay_responsive_during_reconcile_files() -> Result
     let mut stream = timeout(Duration::from_secs(2), UnixStream::connect(&sock_path)).await??;
     let req = serde_json::to_string(&ControlRequest::Read {
         group: None,
-        path: "note-0000.md".into(),
+        path: "/note-0000".into(),
         depth: None,
         session_id: None,
     })?;
