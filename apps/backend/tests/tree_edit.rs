@@ -1006,7 +1006,7 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
         d.run_spiti(&["edit", "--json"], Some(&seed.to_string()), Some("s1"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
-    // 2. Inline item promotion with `replace` must fail cleanly (no body yet).
+    // 2. Inline item promotion with `replace` must fail cleanly (no body yet) and report the item path.
     let (code, stdout, _) = d.run_spiti(
         &["edit", "tasks/todo/book-flights", "--replace", "old", "new"],
         None,
@@ -1016,7 +1016,9 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
         code, 3,
         "replace on inline item must fail cleanly: {stdout}"
     );
-    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed["results"][0]["status"], "conflict");
+    assert_eq!(parsed["results"][0]["path"], "/tasks/todo/book-flights");
 
     // 3. Inline item promotion with `--add` promotes to a child note and appends the item.
     let (code, stdout, stderr) = d.run_spiti(
@@ -1074,4 +1076,104 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
         "edit against disk-deleted managed file must conflict: {stdout}"
     );
     assert!(stdout.contains("\"conflict\""), "got: {stdout}");
+
+    // 7. Combining `content` + `add` on ExistingNote, linked-child Item, and CreateNote must keep `add`.
+    let create_both = json!({
+        "standalone": {
+            "title": "Standalone",
+            "content": "Initial intro.",
+            "add": ["First step"]
+        }
+    });
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&create_both.to_string()),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    let standalone = d.read_disk("standalone.md").unwrap();
+    assert!(
+        standalone.contains("Initial intro.") && standalone.contains("- [ ] First step"),
+        "CreateNote with content+add lost add: {standalone}"
+    );
+
+    assert_eq!(
+        d.run_spiti(&["read", "standalone", "--json"], None, Some("s1"))
+            .0,
+        0
+    );
+    let overwrite_both = json!({
+        "standalone": {
+            "content": "Updated intro.",
+            "add": ["Second step"]
+        }
+    });
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&overwrite_both.to_string()),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    let standalone = d.read_disk("standalone.md").unwrap();
+    assert!(
+        standalone.contains("Updated intro.") && standalone.contains("- [ ] Second step"),
+        "ExistingNote with content+add lost add: {standalone}"
+    );
+
+    // 8. Linked child with missing companion file must allow `content` creation without impossible read baseline.
+    let broken_parent = json!({
+        "links": {
+            "title": "Links",
+            "content": "- [ ] [links/ghost.md]"
+        }
+    });
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&broken_parent.to_string()),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    let populate_ghost = json!({
+        "links/ghost": {
+            "content": "Materialized companion.",
+            "add": ["Ghost step"]
+        }
+    });
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&populate_ghost.to_string()),
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "populating missing companion file must succeed: stderr={stderr}, stdout={stdout}"
+    );
+    let ghost = d.read_disk("links/ghost.md").unwrap();
+    assert!(
+        ghost.contains("Materialized companion.") && ghost.contains("- [ ] Ghost step"),
+        "populated companion missing content or add: {ghost}"
+    );
+
+    // 9. Creating a note over an unreconciled disk file must conflict before committing to SQLite.
+    std::fs::write(d.markdown_dir.join("unreconciled.md"), "# External draft\n").unwrap();
+    let create_conflict = json!({
+        "unreconciled": {
+            "title": "CLI Draft",
+            "content": "Should not overwrite unreconciled disk file."
+        }
+    });
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&create_conflict.to_string()),
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 3,
+        "create over unreconciled disk file must conflict: {stdout}"
+    );
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
+    assert_eq!(
+        d.read_disk("unreconciled.md").as_deref(),
+        Some("# External draft\n")
+    );
 }
