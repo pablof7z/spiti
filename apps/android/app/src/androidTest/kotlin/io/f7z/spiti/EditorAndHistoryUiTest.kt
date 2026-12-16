@@ -49,6 +49,7 @@ import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.NoteChangeInput
 import io.f7z.spiti.domain.workspace.PresenceInput
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.ui.editor.MarkdownReadContent
 import io.f7z.spiti.ui.editor.NoteChangesScreen
 import io.f7z.spiti.ui.editor.PageSettingsSheet
 import io.f7z.spiti.ui.editor.PendingSubNote
@@ -369,6 +370,36 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithContentDescription("Add link").performClick()
         composeRule.runOnIdle {
             assertEquals("# Plan\n\n- [[first.md]]\n- [[exact.md]]\n", saved)
+        }
+    }
+
+    @Test
+    fun iPhoneLogicalLinksOpenSoloAndShadowedReadmes() {
+        val notes = mapOf(
+            "projects/README.md" to "# Projects landing page",
+            "today.md" to "# Today's note",
+            "today/README.md" to "# Today's README",
+        )
+        val opened = mutableListOf<String>()
+        composeRule.setContent {
+            SpitiTheme {
+                MarkdownReadContent(
+                    markdown = "- [[/projects]]\n- [[/today/README]]\n",
+                    sourcePath = "README.md",
+                    notesMap = notes,
+                    roster = null,
+                    assetRevision = 0,
+                    readAssetBytes = { null },
+                    onOpenLightbox = { _, _ -> },
+                    onOpenNote = { opened.add(it) },
+                    onOpenTag = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("markdown-link-row-0").performClick()
+        composeRule.onNodeWithTag("markdown-link-row-1").performClick()
+        composeRule.runOnIdle {
+            assertEquals(listOf("projects/README.md", "today/README.md"), opened)
         }
     }
 

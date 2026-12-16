@@ -125,17 +125,12 @@ object SavedViewEvaluator {
         )
     }
 
-    fun matchesPathPrefix(candidatePath: String, prefix: String): Boolean {
+    fun matchesPathPrefix(candidatePath: String, prefix: String, paths: WorkspacePath.Catalog? = null): Boolean {
         val cleanedPrefix = prefix.trim().trim('/').lowercase(Locale.ROOT)
         if (cleanedPrefix.isEmpty()) return true
-        val normalizedCandidate = (WorkspacePath.normalize(candidatePath) ?: candidatePath)
-            .trim('/')
-            .lowercase(Locale.ROOT)
-        val stemPrefix = if (cleanedPrefix.endsWith(".md")) cleanedPrefix.dropLast(3) else cleanedPrefix
-        return normalizedCandidate == cleanedPrefix ||
-            normalizedCandidate == "$stemPrefix.md" ||
-            normalizedCandidate == "$stemPrefix/readme.md" ||
-            normalizedCandidate.startsWith("$stemPrefix/")
+        val candidate = (paths ?: WorkspacePath.Catalog(listOf(candidatePath)))
+            .logicalPath(candidatePath).trim('/').lowercase(Locale.ROOT)
+        return candidate == cleanedPrefix || candidate.startsWith("$cleanedPrefix/")
     }
 
     private fun evaluateTodos(
@@ -173,7 +168,7 @@ object SavedViewEvaluator {
                     status = if (item.isChecked) "done" else "open",
                     path = pageGroup.pagePath,
                     title = pageGroup.title,
-                    searchableText = "${pageGroup.title}\n${item.displayText}\n${pageGroup.pagePath}",
+                    searchableText = "${pageGroup.title}\n${item.displayText}\n${context.index.notePaths.logicalPath(pageGroup.pagePath)}",
                     tags = item.effectiveTags,
                     assignedMemberIds = setOfNotNull(pageGroup.assignedToMemberId) + child?.assignedMemberIds.orEmpty(),
                     mentionedMemberIds = item.effectiveMentionedMemberIds + child?.mentionedMemberIds.orEmpty(),
@@ -249,7 +244,7 @@ object SavedViewEvaluator {
                 status = null,
                 path = item.pagePath,
                 title = item.title,
-                searchableText = "${item.title}\n${item.pagePath}",
+                searchableText = "${item.title}\n${context.index.notePaths.logicalPath(item.pagePath)}",
                 tags = item.effectiveTags,
                 assignedMemberIds = entry?.assignedMemberIds.orEmpty(),
                 mentionedMemberIds = entry?.mentionedMemberIds.orEmpty(),
@@ -314,7 +309,8 @@ object SavedViewEvaluator {
                 entry.isContact -> "contact"
                 else -> "note"
             }
-            val searchable = listOfNotNull(entry.title, entry.path, entry.preview, entry.phone, entry.email, entry.role)
+            val logicalPath = context.index.notePaths.logicalPath(entry.path)
+            val searchable = listOfNotNull(entry.title, logicalPath, entry.preview, entry.phone, entry.email, entry.role)
                 .joinToString("\n")
             val createdAtDay = entry.createdAt?.atZone(context.zoneId)?.toLocalDate()
             val updatedAtDay = Instant.ofEpochMilli(entry.updatedAtMs).atZone(context.zoneId).toLocalDate()
@@ -405,7 +401,7 @@ object SavedViewEvaluator {
         FilterField.Status -> evaluateStatusRule(rule.op, rule.value, target)
         FilterField.Assigned -> evaluateMemberRule(rule.op, rule.value, target.assignedMemberIds, context.currentMemberId, true)
         FilterField.Mentions -> evaluateMemberRule(rule.op, rule.value, target.mentionedMemberIds, context.currentMemberId, false)
-        FilterField.Path -> evaluatePathRule(rule.op, rule.value, target.path)
+        FilterField.Path -> evaluatePathRule(rule.op, rule.value, target.path, context.index.notePaths)
         FilterField.Tags -> evaluateTagsRule(rule.op, rule.value, target.tags)
         FilterField.Due -> evaluateDateRule(rule.op, rule.value, target.dueDate, context)
         FilterField.Date -> evaluateDateRule(rule.op, rule.value, target.calendarDate ?: target.dateRangeStartDay, context)
@@ -490,10 +486,10 @@ object SavedViewEvaluator {
         }
     }
 
-    private fun evaluatePathRule(op: FilterOperator, value: FilterValue, path: String): Boolean {
+    private fun evaluatePathRule(op: FilterOperator, value: FilterValue, path: String, paths: WorkspacePath.Catalog): Boolean {
         val prefixes = value.listValue.map { it.trim() }.filter { it.isNotEmpty() }
         if (prefixes.isEmpty()) return true
-        val matched = prefixes.any { matchesPathPrefix(path, it) }
+        val matched = prefixes.any { matchesPathPrefix(path, it, paths) }
         return when (op) {
             FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> !matched
             else -> matched
