@@ -27,6 +27,7 @@ import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -336,6 +337,39 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("markdown-link-edit-title-1").assertIsFocused().performKeyInput { pressKey(Key.Enter) }
         composeRule.onNodeWithTag("markdown-link-draft").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
         prose.assertIsFocused().assertTextContains("After links")
+    }
+
+    @Test
+    fun linkComposerPrefersExistingExactTitleBeyondEightPartialMatches() {
+        val initial = "# Plan\n\n- [[first.md]]\n"
+        val candidates = (1..9).associate { "kitchen-$it.md" to "# Kitchen $it" } +
+            ("exact.md" to "# Kitchen") + ("first.md" to "# First")
+        var saved = initial
+        composeRule.setContent {
+            var markdown by remember { mutableStateOf(initial) }
+            val notes = candidates + ("plan.md" to markdown)
+            SpitiTheme {
+                SegmentedNoteEditorScreen(
+                    notePath = "plan.md", markdown = markdown, isEditing = false, isPendingSync = false,
+                    roster = null, collaborators = emptyList(), autoHidePropertyKeys = emptyList(),
+                    workspaceIndex = WorkspaceIndex.build(notes.keys.toList(), textForPath = { notes.getValue(it) }),
+                    notesMap = notes,
+                    onSaveNote = { _, updated ->
+                        markdown = updated
+                        saved = updated
+                    },
+                    onSaveLinkedNote = {}, onSaveAsset = { _, _ -> true }, readAssetBytes = { null },
+                    onEditingModeChange = {}, onOpenNote = {}, onOpenTag = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("First").performClick()
+        composeRule.onNodeWithTag("markdown-add-linked-row").performClick()
+        composeRule.onNodeWithTag("markdown-link-draft").performTextInput("Kitchen")
+        composeRule.onNodeWithContentDescription("Add link").performClick()
+        composeRule.runOnIdle {
+            assertEquals("# Plan\n\n- [[first.md]]\n- [[exact.md]]\n", saved)
+        }
     }
 
     @Test

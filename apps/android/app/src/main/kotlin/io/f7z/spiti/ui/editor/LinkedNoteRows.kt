@@ -158,6 +158,7 @@ internal fun LinkedNoteRows(
     val dragOwner = remember { Any() }
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
     var previewOrder by remember { mutableStateOf<List<Int>?>(null) }
+    var dragSnapshot by remember { mutableStateOf<List<LinkedRow>?>(null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -189,14 +190,22 @@ internal fun LinkedNoteRows(
         previewOrder = order.toMutableList().apply { add(insertion, removeAt(from)) }
     }
 
+    fun clearDrag() {
+        previewOrder = null
+        draggedIndex = null
+        dragSnapshot = null
+    }
+
     fun commitDrop(): Boolean {
         val order = previewOrder ?: return false
-        if (order.toSet() != visibleIndices.toSet()) return false
+        if (dragSnapshot != rows || order.toSet() != visibleIndices.toSet()) {
+            clearDrag()
+            return false
+        }
         if (order != visibleIndices) editRows {
             for ((position, index) in visibleIndices.withIndex()) this[index] = rows[order[position]].raw
         }
-        previewOrder = null
-        draggedIndex = null
+        clearDrag()
         return true
     }
 
@@ -384,6 +393,7 @@ internal fun LinkedNoteRows(
                                         detectDragGesturesAfterLongPress(onDragStart = {
                                             draggedIndex = index
                                             previewOrder = visibleIndices
+                                            dragSnapshot = rows
                                             startTransfer(DragAndDropTransferData(
                                                 clipData = ClipData.newPlainText("Spiti link", ""),
                                                 localState = LinkDrag(dragOwner, index),
@@ -426,7 +436,7 @@ internal fun LinkedNoteRows(
                             owner = dragOwner,
                             onHover = { source -> previewMove(source, index) },
                             onDrop = ::commitDrop,
-                            onEnd = { draggedIndex = null; previewOrder = null },
+                            onEnd = ::clearDrag,
                         ),
                         backgroundContent = {
                             val remove = swipe.dismissDirection == SwipeToDismissBoxValue.EndToStart

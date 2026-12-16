@@ -166,7 +166,7 @@ class OnboardingAndShellUiTest {
             composeRule.onAllNodesWithTag("markdown-link-row-0").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("markdown-add-linked-row").assertDoesNotExist()
-        composeRule.onNodeWithText("existing").performClick()
+        composeRule.onNodeWithText("Existing").performClick()
         composeRule.onNodeWithTag("markdown-add-linked-row").performClick()
         composeRule.onNodeWithTag("markdown-link-draft").performTextInput("Kitchen Plan")
         composeRule.onNodeWithContentDescription("Create page").performClick()
