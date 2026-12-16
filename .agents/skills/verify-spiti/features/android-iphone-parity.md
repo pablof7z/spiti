@@ -1,0 +1,31 @@
+# Android and iPhone parity
+
+The mobile apps share Markdown, settings, assets and household membership. The parity runner builds both clients and verifies a live exchange between separate synthetic workspaces.
+
+## Sub-features
+
+- `android-app` exercises navigation, editor and widget input, views, household settings, Quick Actions and the Calendar Provider on a disposable Android emulator.
+- `view-wire` reads the same saved view definitions and attachments in Swift and Kotlin.
+- `mobile-peer-exchange` compares exact notes, settings and assets after updates in both directions. Each client pairs a fresh companion and checks memberships, synchronized edits and revocation.
+
+## How to get to it (user POV)
+
+- Open a workspace from the Android drawer or iPhone sidebar. Use Quick Open or select a note, then use Page Settings to manage its attached views.
+- Open a Calendar view and enable its device mirror through the view settings.
+- Open Settings, then Devices, to link or revoke a companion device.
+
+## Driving it with verify-spiti.sh
+
+Preconditions:
+
+- Fetch the pushed commit into a disposable worktree on `M1-laptop.local` and obtain the UUID of a disposable iPhone simulator there.
+- Run `verify-spiti.sh doctor` after building the mobile peer package if the worktree has no package yet.
+
+- Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive android-iphone-parity --simulator-id <UUID>` on M1. Check `revision.txt`, the Android log, the iPhone fixture results and both exchange logs in the evidence directory.
+- For Daylight, run `scripts/verify-cross-platform-sync.sh --daylight <USB-serial>` on M1. Record the model and Android API from the verified USB device, then observe launch and the flows relevant to the commit.
+
+## Gotchas
+
+- Android builds and tests run only on M1. The emulator and iPhone exchange use synthetic data and separate peer identities.
+- The ordinary Android instrumentation task skips the live exchange test. The exchange step runs it with a real iPhone peer and asserts data on each side.
+- An emulator or debug intent does not establish a production HTTPS App Links association. Report it separately from launch and data exchange.

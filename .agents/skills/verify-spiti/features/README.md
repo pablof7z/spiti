@@ -1,6 +1,6 @@
 # Spiti+ verification map
 
-This directory is the maintained source for verifying the user-facing behavior and performance invariants of Spiti+ on iOS 26 and Mac Catalyst. Read this index before driving the app, then follow the matching feature file as the recipe.
+This directory is the maintained source for verifying the user-facing behavior and performance invariants of Spiti+ on iOS 26 and Mac Catalyst, and for checking Android interoperability on M1. Read this index before driving the app, then follow the matching feature file as the recipe.
 
 ## Baseline preconditions
 
@@ -41,3 +41,4 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Split panes](./split-panes.md) covers Mac Catalyst recursive split panes and tabs, sibling `UINavigationBar` structural identity, and scoped `todosRevisionTick` / `linkMetadataTick` updates.
 - [Command palette](./command-palette.md) covers the `⌘P` native Command Palette sheet, contextual active-note/workspace/Mac-pane commands, fuzzy matching, MRU recency, and clipboard path/link formatting.
 - [Archive items](./archive-items.md) covers Spec 046 recursive frontmatter archiving (`archived: true`), trailing `Archive` swipe actions on read-view link lists, default exclusions across all listings/search/filters, explicit `Exclude`/`Include`/`Only` archive filters, `(Archived)` titles, and `Unarchive` / archived-ancestor navigation.
+- [Android and iPhone parity](./android-iphone-parity.md) covers the shared fixtures, Android emulator app and provider suites, and real mobile peer exchange and pairing.

@@ -28,6 +28,7 @@ Commands:
         split-panes
         command-palette
         archive-items
+        android-iphone-parity (on M1, requires --simulator-id)
   snapshot-db <source-sqlite> [dest-dir]
       Create an isolated read-only SQLite backup (never modifies the live Spiti container).
   cleanup
@@ -204,6 +205,19 @@ cmd_drive() {
     esac
   done
 
+  if [[ "$feature" == "android-iphone-parity" ]]; then
+    if [[ -z "$sim_id" || "$platform" != "ios" || "$config" != "Debug" ]]; then
+      echo "Pass a disposable iPhone --simulator-id and use the default platform and configuration." >&2
+      return 2
+    fi
+    if [[ -z "$evidence_dir" ]]; then
+      evidence_dir="$EVIDENCE_ROOT/$(date -u +%Y%m%dT%H%M%SZ)-$feature"
+    fi
+    SPITI_E2E_ARTIFACTS_DIR="$evidence_dir" \
+      "$REPO_ROOT/scripts/verify-cross-platform-sync.sh" --ios-device "$sim_id"
+    return
+  fi
+
   local -a only_testing=()
   case "$feature" in
     prose-typing)
@@ -258,7 +272,7 @@ cmd_drive() {
       ;;
     *)
       echo "Unknown feature: $feature" >&2
-      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, split-panes, command-palette, archive-items" >&2
+      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, split-panes, command-palette, archive-items, android-iphone-parity" >&2
       return 2
       ;;
   esac

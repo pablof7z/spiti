@@ -60,6 +60,8 @@ Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
 - `tree-and-view-switching` — sidebar tree hierarchy, Read-mode coalesced `UITextView`, and Saved Views (`Todos`, `Calendar`, `Contacts`).
 - `split-panes` — Mac Catalyst recursive split panes & tabs, sibling `UINavigationBar` structural identity, native `SplitDividerUIView` pan/pointer handles, and scoped `todosRevisionTick` / `linkMetadataTick` isolation.
 
+- `android-iphone-parity` — M1-only Android component suites, shared fixtures on iPhone, and live bidirectional peer exchange and pairing. Pass the UUID of a disposable iPhone simulator with `--simulator-id`.
+
 For Release-mode timing probes (recommended before reporting latency numbers):
 ```sh
 .agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Release
