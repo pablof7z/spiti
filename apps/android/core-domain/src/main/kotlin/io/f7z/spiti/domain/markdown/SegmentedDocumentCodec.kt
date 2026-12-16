@@ -1539,14 +1539,13 @@ object MarkdownBlocks {
             if (rawTarget.isEmpty() || rawTarget.contains(':')) {
                 return ItemLink(label = content, target = null, isExternal = false)
             }
-            val target = if (rawTarget.lowercase(Locale.ROOT).endsWith(".md")) rawTarget else "$rawTarget.md"
             val label = if (parts.size == 2) {
                 val explicit = parts[1].trim { it == ' ' || it == '\t' }
-                explicit.ifEmpty { MarkdownPathUtil.displayName(target) }
+                explicit.ifEmpty { MarkdownPathUtil.displayName(rawTarget) }
             } else {
-                MarkdownPathUtil.displayName(target)
+                MarkdownPathUtil.displayName(rawTarget)
             }
-            return ItemLink(label = label, target = target, isExternal = false)
+            return ItemLink(label = label, target = rawTarget, isExternal = false)
         }
 
         return ItemLink(label = content, target = null, isExternal = false)

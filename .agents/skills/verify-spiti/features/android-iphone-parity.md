@@ -6,6 +6,7 @@ The mobile apps share Markdown, settings, assets and household membership. The p
 
 - `android-app` exercises navigation, editor and widget input, views, household settings, Quick Actions and the Calendar Provider on a disposable Android emulator. It covers grouped Kanban children, untouched and edited note drafts from Quick Open and Quick Actions, editor focus, and exact HTTPS invite and pairing intent resolution.
 - `view-wire` reads the same saved view definitions and attachments in Swift and Kotlin.
+- Logical note paths cover extensionless links, a folder’s lone README, and a README that coexists with a same-named sibling note. Check link opening, Quick Open, path filters and linked checklist details.
 - `mobile-peer-exchange` compares exact notes, settings and assets after updates in both directions. Each client pairs a fresh companion and checks memberships, synchronized edits and revocation.
 - `mobile-app-exchange` opens the actual apps. iPhone creates a group and invites Android, Android reads the iPhone edit and creates an edited note, and the iPhone opens and reads the new note.
 
