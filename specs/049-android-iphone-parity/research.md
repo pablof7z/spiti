@@ -100,3 +100,7 @@ The final signed `59199d5` APK passed the same Android checks. The browser’s *
 ## Live exchange through the apps
 
 At `0e712c2`, the iPhone 17 Pro simulator on iOS 26.5 created a synthetic group through onboarding and copied an invite from Members. The Pixel 8 emulator on Android 15/API 35 joined through its manual link field and displayed the iPhone edit. Android created a draft, saved it with Done, and the iPhone found the new note in its sidebar and read the synchronized body. Both instrumentation tests passed. M1 evidence is in `/private/tmp/spiti-live-app-0e712c2`. The separate native exchange covered exact note and asset bytes, shared settings, pairing and revocation in both directions.
+
+## Web handoff after backend release changes
+
+The Kind2 release `ed2f23d` contained only the service binary. Caddy previously looked under the active release for the handoff files and returned 404 for both app association files, `/invite`, `/pair` and `/invite.js`. The committed handoff files are now served from `/opt/spiti/invite`. Caddy validation and all five local and public HTTP checks passed. The sync daemon kept its existing process.
