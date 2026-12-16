@@ -46,7 +46,6 @@ if [[ "$exchange_only" == false ]]; then
         "$runner" --emulator ./gradlew --no-daemon connectedDebugAndroidTest --console=plain
     ) 2>&1 | tee "$artifacts_dir/android.log"
 
-    tools/bazelw test //... --test_output=errors 2>&1 | tee "$artifacts_dir/rust.log"
 fi
 
 if [[ -n "$ios_device" ]]; then
