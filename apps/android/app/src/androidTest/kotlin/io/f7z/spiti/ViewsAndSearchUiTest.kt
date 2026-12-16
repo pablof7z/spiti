@@ -6,6 +6,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -48,6 +50,7 @@ import io.f7z.spiti.ui.views.ContactsScreen
 import io.f7z.spiti.ui.views.SavedViewScreen
 import io.f7z.spiti.ui.views.TodosScreen
 import io.f7z.spiti.ui.views.upsertSavedViewToStores
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -237,6 +240,9 @@ class ViewsAndSearchUiTest {
             )),
         )
 
+        val firstSave = CompletableDeferred<String>()
+        var attempts = 0
+
         composeRule.setContent {
             val index = remember(notes.toMap()) {
                 WorkspaceIndex.build(notes.keys.sorted(), { notes[it].orEmpty() })
@@ -253,6 +259,14 @@ class ViewsAndSearchUiTest {
                     onSaveView = {},
                     onOpenPage = {},
                     onSaveNote = { path, markdown -> notes[path] = markdown },
+                    onCreateCalendarNote = { path, markdown ->
+                        assertEquals("events/renew-passport.md", path)
+                        attempts += 1
+                        if (attempts == 1) firstSave.await() else {
+                            notes[path] = markdown
+                            null
+                        }
+                    },
                 )
             }
         }
@@ -269,6 +283,11 @@ class ViewsAndSearchUiTest {
 
         composeRule.onNodeWithTag("calendar-event-kind-due").performClick()
         composeRule.onNodeWithTag("calendar-event-title-field").performTextInput("Renew Passport")
+        composeRule.onNodeWithTag("calendar-event-save-button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("calendar-event-save-button").assertIsNotEnabled()
+        firstSave.complete("A note already exists. Try again.")
+        composeRule.onNodeWithText("A note already exists. Try again.").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("calendar-event-title-field").performScrollTo().assertTextContains("Renew Passport")
         composeRule.onNodeWithTag("calendar-event-save-button").performScrollTo().performClick()
 
         composeRule.waitUntil(5_000) {
