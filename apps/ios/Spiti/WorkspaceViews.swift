@@ -38,6 +38,7 @@ struct WorkspaceRootView: View {
     var windowSceneID: String? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     var onDeepLinkNoteMissing: (() -> Void)? = nil
+    @State private var commandActionsBox = WorkspaceCommandActionsBox()
 
     init(
         store: WorkspaceStore,
@@ -226,6 +227,7 @@ struct WorkspaceRootView: View {
             toggleSidebar: macToggleSidebarAction,
             focusLocationBar: macFocusLocationBarAction
         )
+        let focusedCommands = FocusedWorkspaceCommands(box: commandActionsBox, actions: commandActions)
         #if targetEnvironment(macCatalyst)
         let resolvedSceneID = windowSceneID ?? "default"
         let _ = { MacWorkspaceCommandRouter.shared.register(actions: commandActions, forSceneID: resolvedSceneID) }()
@@ -383,7 +385,7 @@ struct WorkspaceRootView: View {
                 compactNavPath = splitDetailNavPath
             }
         }
-        .focusedSceneValue(\.workspaceActions, commandActions)
+        .focusedSceneValue(\.workspaceCommands, focusedCommands)
         .sheet(isPresented: $showingAgentSheet) {
             NavigationStack {
                 AgentSessionsView(
@@ -2629,7 +2631,7 @@ struct WorkspaceDocumentScreen: View {
                 #if targetEnvironment(macCatalyst)
                 if showsBackButton, let breadcrumbTitle {
                     ToolbarSpacer(.fixed, placement: .topBarLeading)
-                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }
+                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle.view }
                         .sharedBackgroundVisibility(.hidden)
                 }
                 #endif

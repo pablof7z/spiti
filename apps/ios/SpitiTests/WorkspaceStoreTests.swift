@@ -716,4 +716,89 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertGreaterThan(store.todosRevisionTick, afterDeleteTodos)
         XCTAssertGreaterThan(store.linkMetadataTick, afterDeleteLink)
     }
+
+    func testPlainProseEditInChecklistNoteDoesNotBumpTodosRevisionTick() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("notes/mixed.md", text: "# Mixed\n- [ ] Keep this task\n\nInitial prose.\n")
+        let baseTodos = store.todosRevisionTick
+
+        // Editing prose below an unchanged checklist must NOT bump todosRevisionTick.
+        store.edit("notes/mixed.md", text: "# Mixed\n- [ ] Keep this task\n\nUpdated prose paragraph.\n")
+        XCTAssertEqual(store.todosRevisionTick, baseTodos)
+
+        // Modifying the checklist line itself MUST bump todosRevisionTick.
+        store.edit("notes/mixed.md", text: "# Mixed\n- [x] Keep this task\n\nUpdated prose paragraph.\n")
+        XCTAssertGreaterThan(store.todosRevisionTick, baseTodos)
+    }
+
+    func testFolderWatcherRecordLocalWriteSuppressesSelfTriggeredCallback() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileURL = root.appendingPathComponent("note.md")
+        try Data("# Initial\n".utf8).write(to: fileURL)
+
+        var changes = 0
+        let watcher = FolderWatcher(rootURL: root, debounceInterval: 0.04, pollInterval: 0.1) {
+            changes += 1
+        }
+        watcher.start()
+        defer { watcher.stop() }
+
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(changes, 0)
+
+        // Simulate Spiti's own atomic write followed immediately by recordLocalWrite.
+        try Data("# Written by Spiti\n".utf8).write(to: fileURL, options: .atomic)
+        watcher.recordLocalWrite(relativePath: "note.md")
+        try await Task.sleep(for: .milliseconds(220))
+        XCTAssertEqual(changes, 0, "Self-originated write recorded via recordLocalWrite must not trigger FolderWatcher")
+
+        // A real external write without recordLocalWrite must still be detected.
+        try Data("# External edit\n".utf8).write(to: fileURL, options: .atomic)
+        let detected = try await waitForIncrement(of: { changes }, above: 0, timeout: 1.5)
+        XCTAssertTrue(detected, "Real external edit must still trigger FolderWatcher")
+    }
+
+    func testSidebarPinnedViewSummariesDefersBodyOnlyEditsUntilDebounceSettles() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.pinnedViewSummariesDebounceMilliseconds = 150
+        store.edit("notes/inbox.md", text: "# Inbox\nNothing here yet.\n")
+
+        let viewPath = "views/groceries.md"
+        let textView = SavedView(
+            id: viewPath,
+            title: "Groceries",
+            filter: FilterGroup(match: .all, children: [
+                .rule(FilterRule(field: .text, op: .contains, value: .string("groceries")))
+            ]),
+            viewAs: .notes
+        )
+        try store.saveViewNote(textView, at: viewPath)
+        try store.setPinned(true, path: viewPath)
+
+        // Prime sidebar summary cache.
+        XCTAssertEqual(store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 0)
+
+        // Plain body edit matching the text filter defers the sidebar badge update while typing.
+        store.edit("notes/inbox.md", text: "# Inbox\nBuy groceries tonight.\n")
+        XCTAssertEqual(
+            store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount,
+            0,
+            "Sidebar summary should stay cached during active body typing"
+        )
+
+        // After debounce settles, sidebar summary reflects the new count.
+        try await Task.sleep(for: .milliseconds(260))
+        XCTAssertEqual(store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 1)
+    }
 }

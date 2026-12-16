@@ -487,13 +487,18 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             defer { reviewPoll?.cancel() }
             #endif
             var revision: UInt64 = 0
+            var lastCoverageRevision: UInt64 = 0
             while !Task.isCancelled {
                 guard let self else { break }
                 let snapshot = notes.syncSnapshot()
                 if snapshot.dataRevision != lastDataRevision {
                     lastDataRevision = snapshot.dataRevision
+                    lastCoverageRevision = snapshot.coverageRevision
                     await self.store.reconcileFolderAsync(forceReload: true, notifyExternalEdit: false)
                     self.refreshActivity()
+                } else if snapshot.coverageRevision != lastCoverageRevision {
+                    lastCoverageRevision = snapshot.coverageRevision
+                    await self.store.refreshPendingPathsAsync()
                 }
                 if self.applySyncSnapshot(snapshot) {
                     break

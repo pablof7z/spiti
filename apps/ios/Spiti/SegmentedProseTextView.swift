@@ -287,6 +287,8 @@ final class MarkdownInputTextView: UITextView {
         smartQuotesType = .no
         smartDashesType = .no
         smartInsertDeleteType = .no
+        writingToolsBehavior = .none
+        mathExpressionCompletionType = .no
     }
     #endif
 
@@ -514,6 +516,19 @@ final class MarkdownInputTextView: UITextView {
         super.touchesCancelled(touches, with: event)
     }
 
+    private static var cachedPasteboardChangeCount: Int = -1
+    private static var cachedPasteboardHasImages: Bool = false
+
+    private static func pasteboardHasImagesCached() -> Bool {
+        let pasteboard = UIPasteboard.general
+        let count = pasteboard.changeCount
+        if count != cachedPasteboardChangeCount {
+            cachedPasteboardChangeCount = count
+            cachedPasteboardHasImages = pasteboard.hasImages
+        }
+        return cachedPasteboardHasImages
+    }
+
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(handleBackspaceAtStartCommand) {
             return isEditable && !isComposing && selectedRange.length == 0 && selectedRange.location == 0
@@ -521,12 +536,15 @@ final class MarkdownInputTextView: UITextView {
         if action == #selector(handleForwardDeleteWhenEmptyCommand) {
             return isEditable && !isComposing && selectedRange.length == 0 && textStorage.length == 0
         }
-        if action == #selector(UIResponderStandardEditActions.paste(_:)),
-           isEditable,
-           UIPasteboard.general.hasImages {
+        if super.canPerformAction(action, withSender: sender) {
             return true
         }
-        return super.canPerformAction(action, withSender: sender)
+        if action == #selector(UIResponderStandardEditActions.paste(_:)),
+           isEditable,
+           Self.pasteboardHasImagesCached() {
+            return true
+        }
+        return false
     }
 
     override func paste(_ sender: Any?) {
@@ -700,13 +718,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
-        uiView.isEditable = isEditable
+        if uiView.isEditable != isEditable {
+            uiView.isEditable = isEditable
+        }
         if !isEditable && uiView.isFirstResponder {
             DispatchQueue.main.async {
                 uiView.resignFirstResponder()
             }
         }
-        uiView.tintColor = accentUIColor
+        if uiView.tintColor != accentUIColor {
+            uiView.tintColor = accentUIColor
+        }
 
         let isActivelyEditing = uiView.isFirstResponder
         let markdownChangedExternally = !context.coordinator.lastSyncedMarkdown.utf16.elementsEqual(markdown.utf16)
@@ -899,6 +921,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         private func syncCodeInputTraits(insideCodeBlock: Bool) {
             #if targetEnvironment(macCatalyst)
+            guard appliedCodeInputTraits == nil else { return }
             textView?.disableSystemTextSubstitutions()
             appliedCodeInputTraits = insideCodeBlock
             #else
@@ -1765,9 +1788,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
             isPlainASCIILetter(codeUnit)
                 || (codeUnit >= 48 && codeUnit <= 57)  // 0-9
                 || codeUnit == 32                      // space
+                || codeUnit == 34                      // "
+                || codeUnit == 39                      // '
                 || codeUnit == 44                      // ,
                 || codeUnit == 46                      // .
-                || codeUnit == 39                      // '
+                || codeUnit == 59                      // ;
+                || codeUnit == 63                      // ?
         }
 
         private func hasPlainBodyTextAttributes(

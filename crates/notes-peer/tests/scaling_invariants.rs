@@ -449,3 +449,43 @@ fn reconcile_folder_yields_store_mutex_across_all_phases() -> Result<()> {
     );
     Ok(())
 }
+
+/// Ensures `mark_note_saved` updates `file_projection.expected_version` so a subsequent
+/// `reconcile_folder()` does not falsely report a change, and verifies `pending_note_paths()`
+/// matches `notes()` pending flags without full Loro deserialization.
+#[test]
+fn mark_note_saved_is_reconcile_clean_and_pending_paths_match_notes() -> Result<()> {
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    fs::create_dir_all(&folder)?;
+
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+    local.save_note("alpha.md".into(), "# Alpha\nBody\n".into())?;
+    local.save_note("beta.md".into(), "# Beta\nBody\n".into())?;
+
+    // Baseline idle reconcile after save_note is clean.
+    assert!(!local.reconcile_folder()?);
+
+    // Explicit mark_note_saved (Cmd+S) must keep reconcile_folder() clean.
+    local.mark_note_saved("alpha.md".into())?;
+    assert!(
+        !local.reconcile_folder()?,
+        "mark_note_saved() should not dirty reconcile_folder()"
+    );
+
+    let mut from_notes: Vec<String> = local
+        .notes()?
+        .into_iter()
+        .filter(|n| n.pending)
+        .map(|n| n.path)
+        .collect();
+    from_notes.sort();
+    let mut from_fast = local.pending_note_paths()?;
+    from_fast.sort();
+    assert_eq!(from_fast, from_notes);
+    Ok(())
+}

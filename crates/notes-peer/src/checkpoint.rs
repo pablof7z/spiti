@@ -312,6 +312,62 @@ impl CheckpointStore {
         self.set_setting("local-fork-authors", &serde_json::to_vec(&encoded)?)
     }
 
+    /// Returns `(applied_version, has_pending_updates)` for `room` without
+    /// fetching or deserializing the Loro snapshot blob.
+    pub fn applied_version_and_pending(&self, room: &str) -> Result<Option<(Vec<u8>, bool)>> {
+        self.db
+            .query_row(
+                "SELECT applied_version, pending IS NOT NULL
+                 FROM room_checkpoint WHERE room = ?",
+                [room],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Returns whether `room` has local edits not yet confirmed by a peer,
+    /// avoiding full Loro snapshot deserialization when `pending` is empty.
+    pub fn room_is_pending(&self, room: &str) -> Result<Option<bool>> {
+        let record = self
+            .db
+            .query_row(
+                "SELECT applied_version, confirmed_coverage, pending IS NOT NULL
+                 FROM room_checkpoint WHERE room = ?",
+                [room],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((applied_bytes, coverage_bytes, has_pending_blob)) = record else {
+            return Ok(None);
+        };
+        if has_pending_blob {
+            let checkpoint = self.load(room)?;
+            let vv = checkpoint.document.oplog_vv();
+            return Ok(Some(
+                checkpoint
+                    .confirmed_coverage
+                    .as_ref()
+                    .is_none_or(|version| !version.includes_vv(&vv)),
+            ));
+        }
+        if applied_bytes == VersionVector::default().encode() {
+            return Ok(None);
+        }
+        let Some(coverage_bytes) = coverage_bytes else {
+            return Ok(Some(true));
+        };
+        let applied = VersionVector::decode(&applied_bytes)?;
+        let coverage = VersionVector::decode(&coverage_bytes)?;
+        Ok(Some(!coverage.includes_vv(&applied)))
+    }
+
     pub fn load(&self, room: &str) -> Result<RoomCheckpoint> {
         let record = self
             .db

@@ -679,6 +679,11 @@ impl LocalNotes {
         self.read_notes().map_err(|_| WorkspaceError::Read)
     }
 
+    pub fn pending_note_paths(&self) -> Result<Vec<String>, WorkspaceError> {
+        self.read_pending_note_paths()
+            .map_err(|_| WorkspaceError::Read)
+    }
+
     pub fn save_note(&self, path: String, markdown: String) -> Result<(), WorkspaceError> {
         self.save_notes(&[(path, markdown)])
             .map_err(|_| WorkspaceError::Save)
@@ -1083,6 +1088,26 @@ impl LocalNotes {
         Ok(available)
     }
 
+    fn read_pending_note_paths(&self) -> Result<Vec<String>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not read pending note paths"))?;
+        if !store.contains(CATALOG_ROOM)? {
+            return Ok(Vec::new());
+        }
+        let checkpoint = store.load(CATALOG_ROOM)?;
+        let catalog = Catalog::load(&checkpoint.document)?;
+        let mut pending = Vec::new();
+        for entry in catalog.entries() {
+            let room = format!("note/{}", entry.document);
+            if store.room_is_pending(&room)?.unwrap_or(false) {
+                pending.push(entry.path.as_str().to_owned());
+            }
+        }
+        Ok(pending)
+    }
+
     fn read_assets(&self) -> Result<Vec<PeerAsset>> {
         let store = self
             .store
@@ -1279,6 +1304,7 @@ impl LocalNotes {
         let room = format!("note/{}", entry.document);
         ensure!(store.contains(&room)?, "note room not found: {room}");
         let checkpoint = store.load(&room)?;
+        let pre_save_version = checkpoint.document.oplog_vv().encode();
         let prev_saved = history::note_last_saved_ms(&checkpoint.document).unwrap_or(0);
         let now_ms = unix_timestamp_ms().max(prev_saved.saturating_add(1)).max(1);
         checkpoint
@@ -1289,7 +1315,15 @@ impl LocalNotes {
             .document
             .set_next_commit_message(USER_SAVE_COMMIT_MESSAGE);
         checkpoint.document.commit();
-        store.save_all(&[(room.as_str(), &checkpoint)])?;
+        let updated_projection = store.projection(&room)?.and_then(|mut job| {
+            if !job.pending && job.expected_version == pre_save_version {
+                job.expected_version = checkpoint.document.oplog_vv().encode();
+                Some(job)
+            } else {
+                None
+            }
+        });
+        store.save_with_projection(&[(room.as_str(), &checkpoint)], updated_projection.as_ref())?;
         Ok(())
     }
 
