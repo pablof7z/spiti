@@ -368,6 +368,20 @@ object PathQuickActions {
     private fun readTemplate(markdown: String?): Pair<String?, List<QuickActionProperty>> {
         if (markdown == null) return null to emptyList()
         val doc = NoteDocument(markdown)
+        if (doc.canEditProperties) {
+            val properties = buildList {
+                doc.noteType?.let { add(QuickActionProperty("type", it)) }
+                doc.propertyValue("icon")?.let { add(QuickActionProperty("icon", it)) }
+                doc.dueDateString?.let { add(QuickActionProperty("due", it)) }
+                doc.calendarDateString?.let { add(QuickActionProperty("date", it)) }
+                doc.dateRangeString?.let { add(QuickActionProperty("date-range", it)) }
+                doc.assignedTo?.let { add(QuickActionProperty("assigned to", it)) }
+                doc.customProperties.filter { it.id != "type" }.forEach {
+                    add(QuickActionProperty(it.key, it.value))
+                }
+            }
+            return doc.body to properties
+        }
         val lines = markdown.replace("\r\n", "\n").split('\n')
         if (lines.firstOrNull()?.trim() != "---") return doc.body to emptyList()
         val end = lines.indices.drop(1).firstOrNull { lines[it].trim() in setOf("---", "...") }
@@ -395,7 +409,11 @@ object PathQuickActions {
         roster: HouseholdRoster?,
     ): String = runCatching {
         when (property.normalizedKey) {
-            "type" -> doc.settingType(value)
+            "type" -> if (value.isEmpty()) {
+                doc.settingProperty("type", "", doc.customProperties.firstOrNull { it.id == "type" }?.key)
+            } else {
+                doc.settingType(value)
+            }
             "icon" -> if (value.isEmpty()) doc.source else doc.settingRawIconProperty(value)
             "assigned to" -> {
                 val member = roster?.let { available ->
@@ -410,7 +428,8 @@ object PathQuickActions {
             }
             else -> when {
                 NoteDocument.BuiltInField.isDueKey(property.key) -> doc.settingDueDate(value)
-                NoteDocument.BuiltInField.isDateKey(property.key) -> doc.settingCalendarDate(value)
+                NoteDocument.BuiltInField.isDateKey(property.key) ->
+                    NoteDocument.extractCalendarISODate(value)?.let(doc::settingCalendarDate) ?: doc.source
                 NoteDocument.BuiltInField.isDateRangeKey(property.key) -> {
                     WorkspaceDateRange.parse(value)?.let(doc::settingDateRange) ?: doc.source
                 }

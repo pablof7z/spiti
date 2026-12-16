@@ -90,6 +90,26 @@ class PathQuickActionsTest {
     }
 
     @Test
+    fun editableTemplatesPreserveScalarsAndApplyTypedOverrides() {
+        val template = "---\nType: meeting\nreply: \"yes\"\ndate-range: 2026-12-16 to 2026-12-17\n---\n# Meeting\n"
+        val action = PathQuickAction(
+            name = "New Meeting",
+            properties = listOf(
+                QuickActionProperty("type", allowedValues = listOf("meeting", "report")),
+                QuickActionProperty("date", "{{datetime}}"),
+            ),
+        )
+        val result = PathQuickActions.render(action, template, PathQuickActions.RenderContext(
+            "Spiti", "spiti", "Ada", null, Instant.parse("2026-12-16T12:00:00Z"), ZoneId.of("UTC"),
+        ))
+        val doc = NoteDocument(result.markdown)
+        assertEquals("", doc.propertyValue("type"))
+        assertEquals("yes", doc.propertyValue("reply"))
+        assertEquals("2026-12-16", doc.calendarDateString)
+        assertEquals("2026-12-16 to 2026-12-17", doc.dateRangeString)
+    }
+
+    @Test
     fun nonAncestorAbsoluteTargetCanDefineAChoiceForItsNoteType() {
         val item = PathQuickAction(
             "Bug", "new-bug", scope = QuickActionScope.CHILDREN, targetPath = "/bugs",

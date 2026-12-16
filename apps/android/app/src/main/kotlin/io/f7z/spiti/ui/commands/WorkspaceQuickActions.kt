@@ -21,9 +21,13 @@ suspend fun createQuickActionNote(
 
     val anchor = PathQuickActions.targetDirectory("", resolved.anchor).orEmpty()
     val anchorSlug = anchor.substringAfterLast('/')
-    val anchorTitle = listOf("$anchor/README.md", "$anchor.md").firstNotNullOfOrNull { path ->
-        markdownAt(path)?.let(::NoteDocument)?.title?.takeIf(String::isNotBlank)
-    } ?: anchorSlug.ifBlank { state.resolvedGroupTitle }
+    val anchorTitle = if (anchor.isEmpty()) {
+        state.activeGroupName.trim().ifEmpty { "Home" }
+    } else {
+        listOf("$anchor/README.md", "$anchor.md").firstNotNullOfOrNull { path ->
+            markdownAt(path)?.let(::NoteDocument)?.title?.takeIf(String::isNotBlank)
+        } ?: anchorSlug
+    }
     val template = resolved.action.templatePath?.let {
         PathQuickActions.templateCandidates(it, resolved.definedAt, resolved.anchor).firstNotNullOfOrNull(::markdownAt)
     }
