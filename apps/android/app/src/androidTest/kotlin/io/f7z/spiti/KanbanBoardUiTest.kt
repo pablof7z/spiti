@@ -1,10 +1,12 @@
 package io.f7z.spiti
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -19,6 +21,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.FilterField
@@ -28,12 +31,15 @@ import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.KanbanBoardConfig
+import io.f7z.spiti.domain.views.KanbanBoardResult
+import io.f7z.spiti.domain.views.KanbanBucket
 import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewDocument
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.ui.theme.SpitiTheme
 import io.f7z.spiti.ui.views.KanbanColumnsDialog
+import io.f7z.spiti.ui.views.KanbanScreen
 import io.f7z.spiti.ui.views.SavedViewScreen
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
@@ -135,6 +141,61 @@ class KanbanBoardUiTest {
         composeRule.runOnIdle {
             assertEquals("done", NoteDocument(notes.getValue("projects/finished-the-report.md")).propertyValue("status"))
         }
+    }
+
+    @Test
+    fun wideBoardOffersContextMovesAndNativeDrag() {
+        val path = "projects/card.md"
+        val notes = mapOf(path to "# Existing card")
+        val card = WorkspaceIndex.build(notes.keys.toList(), notes::getValue).entries.single()
+        val columns = KanbanBoardConfig.defaults.columns.filterNot { it.isFallback }
+        val buckets = listOf(
+            KanbanBucket(columns.first().copy(startsFolded = false), listOf(card)),
+            KanbanBucket(columns.last(), emptyList()),
+        )
+        val movedTo = mutableListOf<String>()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                SpitiTheme {
+                    KanbanScreen(
+                        viewKey = "fixture",
+                        board = KanbanBoardResult(buckets),
+                        notesMap = notes,
+                        issues = emptyMap(),
+                        readOnly = false,
+                        onOpenPage = { error("A long press should not open the card") },
+                        onMove = { moved, column ->
+                            assertEquals(path, moved)
+                            movedTo.add(column.id)
+                        },
+                        onSetFolded = { _, _ -> },
+                        onCreate = { _, _, _ -> null },
+                        onEditColumns = {},
+                        onEditFilters = {},
+                    )
+                }
+            }
+        }
+        val cardNode = composeRule.onNodeWithTag("kanban-card-$path")
+        cardNode.performTouchInput { longClick() }
+        composeRule.onNodeWithTag("kanban-move-to-done").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(listOf("done"), movedTo) }
+
+        val board = composeRule.onNodeWithTag("kanban-board")
+        val origin = board.fetchSemanticsNode().boundsInRoot.topLeft
+        val from = cardNode.fetchSemanticsNode().boundsInRoot.center - origin
+        val to = composeRule.onNodeWithTag("kanban-column-done").fetchSemanticsNode().boundsInRoot.center - origin
+        board.performTouchInput {
+            down(from)
+            advanceEventTime(700)
+            moveTo((from + to) / 2f)
+        }
+        board.performTouchInput {
+            moveTo(to)
+            moveTo(to.copy(y = to.y + 25f))
+            up()
+        }
+        composeRule.runOnIdle { assertEquals(listOf("done", "done"), movedTo) }
     }
 
     @Test

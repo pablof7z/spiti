@@ -73,6 +73,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -327,6 +328,7 @@ private fun KanbanCard(
 ) {
     var menu by remember(entry.path) { mutableStateOf(false) }
     val openCard = { onOpenPage(entry.path) }
+    val touchSlop = LocalViewConfiguration.current.touchSlop
     val cardInteraction = when {
         moveTargets.isEmpty() -> Modifier.clickable(onClick = openCard)
         drag == null -> Modifier.combinedClickable(
@@ -340,13 +342,17 @@ private fun KanbanCard(
                 true
             }
         }.dragAndDropSource {
+            var origin = Offset.Zero
             var transferred = false
             detectDragGesturesAfterLongPress(
-                onDragStart = { transferred = false },
+                onDragStart = {
+                    origin = it
+                    transferred = false
+                },
                 onDragEnd = { if (!transferred) menu = true },
-            ) { change, movement ->
-                // A stationary long press opens the menu. Moving after the hold starts a native drag.
-                if (!transferred && movement != Offset.Zero) {
+            ) { change, _ ->
+                // Allow small shifts in a stationary hold before starting a native drag.
+                if (!transferred && (change.position - origin).getDistance() > touchSlop) {
                     transferred = true
                     startTransfer(DragAndDropTransferData(
                         clipData = ClipData.newPlainText("Spiti card", ""),
