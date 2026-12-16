@@ -903,7 +903,8 @@ enum PathQuickActionResolver {
     static func renderNote(
         resolved: ResolvedPathQuickAction,
         templateMarkdown: String?,
-        context: RenderContext
+        context: RenderContext,
+        titleOverride: String? = nil
     ) -> RenderedNote {
         let action = resolved.action
         let templateDoc = templateMarkdown.map { NoteDocument($0) }
@@ -924,9 +925,11 @@ enum PathQuickActionResolver {
 
         // 2. Determine title and split any existing H1 from template body.
         let (templateH1, bodyWithoutLeadingH1) = splitLeadingHeading(from: rawTemplateBody)
+        let trimmedOverride = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicitTitle = action.defaultTitle
             .map { substitutePlaceholders($0, context: context).trimmingCharacters(in: .whitespacesAndNewlines) }
         let finalTitle: String = {
+            if let trimmedOverride, !trimmedOverride.isEmpty { return trimmedOverride }
             if let explicitTitle, !explicitTitle.isEmpty { return explicitTitle }
             if let templateH1, !templateH1.isEmpty { return templateH1 }
             return ""

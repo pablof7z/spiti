@@ -93,6 +93,7 @@ extension EnvironmentValues {
 private struct CreationDirectoryTarget: Identifiable, Hashable {
     let id = UUID()
     let directory: String
+    var initialTitle: String = ""
 }
 
 private struct WorkspaceCreationSheetsModifier: ViewModifier {
@@ -113,6 +114,7 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
                 }
             }) { target in
                 NewContactSheet(
+                    initialName: target.initialTitle,
                     onImportFromContacts: {
                         pendingContactPickerDirectory = target.directory
                     },
@@ -146,7 +148,7 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
                 }
             )
             .sheet(item: $newViewTarget) { target in
-                NewViewSheet(directory: target.directory) { view, pinToSidebar in
+                NewViewSheet(directory: target.directory, initialTitle: target.initialTitle) { view, pinToSidebar in
                     do {
                         let createdPath = try store.createViewNote(
                             view,
@@ -922,8 +924,293 @@ struct WorkspaceRootView: View {
             onTogglePin: { path, isPinned in
                 try? sync.setPinned(isPinned, path: path)
             },
+            scopedActionsProvider: { scopeDirectory, scopeNotePath in
+                buildQuickOpenScopedActions(scopeDirectory: scopeDirectory, scopeNotePath: scopeNotePath)
+            },
             onDismiss: { showingQuickOpen = false }
         )
+    }
+
+    private func buildQuickOpenScopedActions(
+        scopeDirectory: String,
+        scopeNotePath: String?
+    ) -> [QuickOpenScopedAction] {
+        var actions: [QuickOpenScopedAction] = []
+        let scopePath = "/\(scopeDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
+
+        // 1. Path Quick Actions resolved for this scope (including inherited actions)
+        let quickActions = store.resolvedQuickActions(
+            forScopePath: scopePath,
+            surface: .commandPalette
+        )
+        for resolved in quickActions {
+            let propKeywords = resolved.action.properties.flatMap { spec -> [String] in
+                var tokens = [spec.key]
+                if let val = spec.defaultValue { tokens.append(val) }
+                return tokens
+            }
+            let descriptor = QuickOpenActionDescriptor(
+                id: "quick-action.\(resolved.definedAtScopePath.lowercased()).\(resolved.action.id.lowercased())",
+                title: resolved.action.name,
+                subtitle: resolved.displayTargetPath,
+                systemImage: resolved.action.icon,
+                keywords: ["quick action", "new", "create", resolved.action.targetPath] + propKeywords,
+                category: .quickAction,
+                acceptsTypedTitle: true,
+                footerVerb: "run",
+                footerTarget: resolved.action.name
+            )
+            actions.append(QuickOpenScopedAction(descriptor: descriptor) { typedTitle in
+                showingQuickOpen = false
+                executeAndOpenQuickAction(resolved, initialTitle: typedTitle)
+            })
+        }
+
+        // 2. Path-scoped creation actions
+        actions.append(QuickOpenScopedAction(
+            descriptor: QuickOpenActionDescriptor(
+                id: "scoped-create.note",
+                title: "New Note",
+                subtitle: nil,
+                systemImage: "square.and.pencil",
+                keywords: ["new", "create", "note", "page"],
+                category: .create,
+                acceptsTypedTitle: false,
+                footerVerb: "create",
+                footerTarget: "New Note"
+            )
+        ) { _ in
+            showingQuickOpen = false
+            createNewNote(inDirectory: scopeDirectory)
+        })
+
+        actions.append(QuickOpenScopedAction(
+            descriptor: QuickOpenActionDescriptor(
+                id: "scoped-create.view",
+                title: "New View",
+                subtitle: nil,
+                systemImage: "rectangle.grid.1x2",
+                keywords: ["new", "create", "view", "saved view", "kanban", "table", "list", "calendar"],
+                category: .create,
+                acceptsTypedTitle: true,
+                footerVerb: "create",
+                footerTarget: "New View"
+            )
+        ) { typedTitle in
+            showingQuickOpen = false
+            newViewTarget = CreationDirectoryTarget(directory: scopeDirectory, initialTitle: typedTitle ?? "")
+        })
+
+        actions.append(QuickOpenScopedAction(
+            descriptor: QuickOpenActionDescriptor(
+                id: "scoped-create.contact",
+                title: "New Contact",
+                subtitle: nil,
+                systemImage: "person.crop.circle.badge.plus",
+                keywords: ["new", "create", "contact", "person", "people"],
+                category: .create,
+                acceptsTypedTitle: true,
+                footerVerb: "create",
+                footerTarget: "New Contact"
+            )
+        ) { typedTitle in
+            showingQuickOpen = false
+            newContactTarget = CreationDirectoryTarget(directory: scopeDirectory, initialTitle: typedTitle ?? "")
+        })
+
+        // 3. Path-aware commands for the scoped note
+        if let notePath = scopeNotePath {
+            let relativePath = CommandPalettePathFormatter.relativePath(for: notePath)
+            let fullPath = CommandPalettePathFormatter.fullFilePath(
+                for: notePath,
+                mirrorFolderURL: store.markdownFolderURL
+            )
+            let wikilink = CommandPalettePathFormatter.wikilink(for: notePath)
+            let spitiLink = CommandPalettePathFormatter.spitiLink(for: notePath, groupID: store.groupID)
+            let pinned = store.isPinned(path: notePath)
+
+            #if targetEnvironment(macCatalyst)
+            actions.append(QuickOpenScopedAction(
+                descriptor: QuickOpenActionDescriptor(
+                    id: "scoped-cmd.open-new-window",
+                    title: "Open in New Window",
+                    subtitle: nil,
+                    systemImage: "macwindow.badge.plus",
+                    keywords: ["window", "detached", "new window", "open"],
+                    category: .command,
+                    acceptsTypedTitle: false,
+                    footerVerb: "open",
+                    footerTarget: "in New Window"
+                )
+            ) { _ in
+                showingQuickOpen = false
+                openTargetInDetachedWindow(.selection(.note(path: notePath), autoFocus: false))
+            })
+
+            actions.append(QuickOpenScopedAction(
+                descriptor: QuickOpenActionDescriptor(
+                    id: "scoped-cmd.open-split-right",
+                    title: "Open in Vertical Split",
+                    subtitle: nil,
+                    systemImage: "rectangle.split.2x1",
+                    keywords: ["split", "vertical", "pane", "side by side"],
+                    category: .command,
+                    acceptsTypedTitle: false,
+                    footerVerb: "open",
+                    footerTarget: "in Vertical Split"
+                )
+            ) { _ in
+                showingQuickOpen = false
+                WorkspaceNavigator.execute(
+                    target: .selection(.note(path: notePath), autoFocus: false),
+                    disposition: .split(.right),
+                    sourcePaneID: nil,
+                    controller: layoutController,
+                    availableSize: macSplitContainerSize,
+                    openExternalURL: { openURL($0) },
+                    openInNewWindow: { openTargetInDetachedWindow($0) }
+                )
+            })
+
+            actions.append(QuickOpenScopedAction(
+                descriptor: QuickOpenActionDescriptor(
+                    id: "scoped-cmd.open-new-tab",
+                    title: "Open in New Tab",
+                    subtitle: nil,
+                    systemImage: "plus.square.on.square",
+                    keywords: ["tab", "new tab", "open"],
+                    category: .command,
+                    acceptsTypedTitle: false,
+                    footerVerb: "open",
+                    footerTarget: "in New Tab"
+                )
+            ) { _ in
+                showingQuickOpen = false
+                WorkspaceNavigator.execute(
+                    target: .selection(.note(path: notePath), autoFocus: false),
+                    disposition: .newTab,
+                    sourcePaneID: nil,
+                    controller: layoutController,
+                    availableSize: macSplitContainerSize,
+                    openExternalURL: { openURL($0) },
+                    openInNewWindow: { openTargetInDetachedWindow($0) }
+                )
+            })
+            #endif
+
+            actions.append(QuickOpenScopedAction(
+                descriptor: QuickOpenActionDescriptor(
+                    id: "scoped-cmd.toggle-pin",
+                    title: pinned ? "Unpin Note" : "Pin Note",
+                    subtitle: nil,
+                    systemImage: pinned ? "pin.slash" : "pin",
+                    keywords: ["pin", "unpin", "favorite", "sidebar"],
+                    category: .command,
+                    acceptsTypedTitle: false,
+                    footerVerb: pinned ? "unpin" : "pin",
+                    footerTarget: relativePath
+                )
+            ) { _ in
+                showingQuickOpen = false
+                do {
+                    try sync.setPinned(!pinned, path: notePath)
+                    showCommandPaletteToast(pinned ? "Note unpinned" : "Note pinned")
+                } catch {
+                    commandPaletteAlertMessage = error.localizedDescription
+                }
+            })
+
+            actions.append(QuickOpenScopedAction(
+                descriptor: QuickOpenActionDescriptor(
+                    id: "scoped-cmd.page-settings",
+                    title: "Page Settings",
+                    subtitle: nil,
+                    systemImage: "slider.horizontal.3",
+                    keywords: ["settings", "page", "quick actions", "icon", "appearance"],
+                    category: .command,
+                    acceptsTypedTitle: false,
+                    footerVerb: "open",
+                    footerTarget: "Page Settings"
+                )
+            ) { _ in
+                showingQuickOpen = false
+                commandPalettePageSettingsPath = notePath
+            })
+
+            actions.append(QuickOpenScopedAction(
+                descriptor: QuickOpenActionDescriptor(
+                    id: "scoped-cmd.copy-relative-path",
+                    title: "Copy Relative File Path",
+                    subtitle: relativePath,
+                    systemImage: "doc.on.doc",
+                    keywords: ["copy", "path", "relative", "file"],
+                    category: .command,
+                    acceptsTypedTitle: false,
+                    footerVerb: "copy",
+                    footerTarget: relativePath
+                )
+            ) { _ in
+                showingQuickOpen = false
+                UIPasteboard.general.string = relativePath
+                showCommandPaletteToast("Copied relative path")
+            })
+
+            actions.append(QuickOpenScopedAction(
+                descriptor: QuickOpenActionDescriptor(
+                    id: "scoped-cmd.copy-full-path",
+                    title: "Copy Full File Path",
+                    subtitle: fullPath,
+                    systemImage: "doc.on.clipboard",
+                    keywords: ["copy", "full", "absolute", "path", "mirror"],
+                    category: .command,
+                    acceptsTypedTitle: false,
+                    footerVerb: "copy",
+                    footerTarget: "Full File Path"
+                )
+            ) { _ in
+                showingQuickOpen = false
+                UIPasteboard.general.string = fullPath
+                showCommandPaletteToast("Copied full file path")
+            })
+
+            actions.append(QuickOpenScopedAction(
+                descriptor: QuickOpenActionDescriptor(
+                    id: "scoped-cmd.copy-wikilink",
+                    title: "Copy Wikilink",
+                    subtitle: wikilink,
+                    systemImage: "link",
+                    keywords: ["copy", "wikilink", "link"],
+                    category: .command,
+                    acceptsTypedTitle: false,
+                    footerVerb: "copy",
+                    footerTarget: wikilink
+                )
+            ) { _ in
+                showingQuickOpen = false
+                UIPasteboard.general.string = wikilink
+                showCommandPaletteToast("Copied wikilink")
+            })
+
+            actions.append(QuickOpenScopedAction(
+                descriptor: QuickOpenActionDescriptor(
+                    id: "scoped-cmd.copy-spiti-link",
+                    title: "Copy Spiti Link",
+                    subtitle: spitiLink,
+                    systemImage: "link.badge.plus",
+                    keywords: ["copy", "spiti", "url", "deep link"],
+                    category: .command,
+                    acceptsTypedTitle: false,
+                    footerVerb: "copy",
+                    footerTarget: "Spiti Link"
+                )
+            ) { _ in
+                showingQuickOpen = false
+                UIPasteboard.general.string = spitiLink
+                showCommandPaletteToast("Copied Spiti link")
+            })
+        }
+
+        return actions
     }
 
     @ViewBuilder
@@ -1613,9 +1900,10 @@ struct WorkspaceRootView: View {
 
     private func executeAndOpenQuickAction(
         _ resolved: ResolvedPathQuickAction,
+        initialTitle: String? = nil,
         sourcePaneID: UUID? = nil
     ) {
-        let draft = store.prepareQuickActionDraft(resolved)
+        let draft = store.prepareQuickActionDraft(resolved, initialTitle: initialTitle)
         let target: WorkspaceSidebarSelection = .newDraft(draft)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {

@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+struct QuickOpenScopedAction {
+    let descriptor: QuickOpenActionDescriptor
+    let perform: (_ typedTitle: String?) -> Void
+}
+
 struct QuickOpenView: View {
     @ObservedObject var store: WorkspaceStore
     let historyStore: QuickOpenHistoryStore
@@ -8,12 +13,14 @@ struct QuickOpenView: View {
     let onOpenNote: (String) -> Void
     let onCreateNote: (String) -> Void
     let onTogglePin: (String, Bool) -> Void
+    let scopedActionsProvider: (_ scopeDirectory: String, _ scopeNotePath: String?) -> [QuickOpenScopedAction]
     let onDismiss: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var hotkeys = HotkeysStore.shared
     @State private var query = ""
     @State private var scope: QuickOpenScope?
+    @State private var scopedActions: [QuickOpenScopedAction] = []
     @State private var rankedItems: [QuickOpenItem]
     @State private var selectedItemID: String?
     @State private var historySnapshot: [String: QuickOpenHistoryEntry]
@@ -26,6 +33,7 @@ struct QuickOpenView: View {
         onOpenNote: @escaping (String) -> Void,
         onCreateNote: @escaping (String) -> Void,
         onTogglePin: @escaping (String, Bool) -> Void,
+        scopedActionsProvider: @escaping (_ scopeDirectory: String, _ scopeNotePath: String?) -> [QuickOpenScopedAction] = { _, _ in [] },
         onDismiss: @escaping () -> Void
     ) {
         self.store = store
@@ -34,6 +42,7 @@ struct QuickOpenView: View {
         self.onOpenNote = onOpenNote
         self.onCreateNote = onCreateNote
         self.onTogglePin = onTogglePin
+        self.scopedActionsProvider = scopedActionsProvider
         self.onDismiss = onDismiss
 
         let initialShowHidden = store.showHiddenPaths
@@ -102,12 +111,23 @@ struct QuickOpenView: View {
     }
 
     private func refreshRankedItems(resetSelection: Bool) {
+        let activeEntries = store.index.entries.filter { !$0.isArchived }
+        let resolvedActions: [QuickOpenScopedAction]
+        if let scopeDir = scope?.directoryPath {
+            let notePath = store.index.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDir)")
+            resolvedActions = scopedActionsProvider(scopeDir, notePath)
+        } else {
+            resolvedActions = []
+        }
+        scopedActions = resolvedActions
+
         let updated = QuickOpenRanker.rank(
             query: query,
-            entries: store.index.entries.filter { !$0.isArchived },
+            entries: activeEntries,
             history: historySnapshot,
             activeFolder: activeFolder,
             scopeDirectory: scope?.directoryPath,
+            scopedActions: resolvedActions.map(\.descriptor),
             limit: 50,
             includeHidden: showHiddenPaths,
             isHiddenFolder: { dir in
@@ -338,6 +358,7 @@ struct QuickOpenView: View {
 
     private func completeSelectedItem() {
         guard let item = selectedItem else { return }
+        if item.isAction { return }
         if let nextScope = QuickOpenRanker.scopeForTab(
             item: item,
             entries: store.index.entries.filter { !$0.isArchived }
@@ -389,7 +410,8 @@ struct QuickOpenView: View {
     }
 
     private func resolvedBreadcrumbs(for item: QuickOpenItem) -> [QuickOpenResolvedBreadcrumb] {
-        resolvedBreadcrumbs(from: item.breadcrumbs)
+        let relative = QuickOpenRanker.relativeBreadcrumbs(for: item, in: scope)
+        return resolvedBreadcrumbs(from: relative)
     }
 
     private func resolvedBreadcrumbs(from breadcrumbs: [QuickOpenBreadcrumb]) -> [QuickOpenResolvedBreadcrumb] {
@@ -437,6 +459,8 @@ struct QuickOpenView: View {
             return nil
         case .create:
             return nil
+        case .action(let descriptor, _):
+            return .system(descriptor.systemImage)
         }
     }
 
@@ -454,6 +478,10 @@ struct QuickOpenView: View {
             }
         case .create(let path):
             onCreateNote(path)
+        case .action(let descriptor, let typedTitle):
+            if let action = scopedActions.first(where: { $0.descriptor.id == descriptor.id }) {
+                action.perform(typedTitle)
+            }
         }
     }
 }
@@ -523,10 +551,38 @@ private struct QuickOpenRowView: View {
                         }
                     }
 
-                    if !breadcrumbs.isEmpty || item.isCreate || item.isFolder {
+                    if let action = item.actionDescriptor {
+                        let typedTitle = item.actionTypedTitle
+                        let detailText: String? = {
+                            if let typedTitle, !typedTitle.isEmpty {
+                                return "Create “\(typedTitle)”"
+                            }
+                            return action.subtitle
+                        }()
+                        if let detailText, !detailText.isEmpty {
+                            HStack(spacing: 4) {
+                                Text(detailText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if !breadcrumbs.isEmpty {
+                                    Text("in")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                        .fixedSize()
+                                    breadcrumbRowView
+                                }
+                            }
+                        } else if !breadcrumbs.isEmpty {
+                            HStack(spacing: 4) {
+                                breadcrumbRowView
+                            }
+                        }
+                    } else if !breadcrumbs.isEmpty || item.isCreate || item.isFolder {
                         HStack(spacing: 4) {
                             if item.isCreate {
-                                Text(breadcrumbs.isEmpty ? "Create" : "Create in")
+                                Text(breadcrumbs.isEmpty ? "Create note" : "Create in")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -570,6 +626,17 @@ private struct QuickOpenRowView: View {
                     .font(.subheadline)
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+            } else if let action = item.actionDescriptor {
+                Text(action.category.badgeLabel)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color(.tertiarySystemFill))
+                    )
                     .accessibilityHidden(true)
             } else {
                 Image(systemName: "folder")

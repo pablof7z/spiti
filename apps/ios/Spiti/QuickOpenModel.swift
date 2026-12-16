@@ -337,11 +337,38 @@ struct QuickOpenScope: Equatable, Hashable {
     }
 }
 
+enum QuickOpenActionCategory: String, Equatable, Hashable {
+    case quickAction
+    case create
+    case command
+
+    var badgeLabel: String {
+        switch self {
+        case .quickAction: return "Quick Action"
+        case .create: return "Create"
+        case .command: return "Command"
+        }
+    }
+}
+
+struct QuickOpenActionDescriptor: Equatable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String?
+    let systemImage: String
+    let keywords: [String]
+    let category: QuickOpenActionCategory
+    let acceptsTypedTitle: Bool
+    let footerVerb: String
+    let footerTarget: String
+}
+
 struct QuickOpenItem: Identifiable, Equatable {
     enum Kind: Equatable {
         case note(path: String, title: String, icon: String?, isPinned: Bool, openCount: Int)
         case folder(path: String)
         case create(path: String)
+        case action(descriptor: QuickOpenActionDescriptor, typedTitle: String?)
     }
 
     let kind: Kind
@@ -378,6 +405,7 @@ struct QuickOpenItem: Identifiable, Equatable {
         case .note(let path, _, _, _, _): return "note:\(path)"
         case .folder(let path): return "folder:\(path)"
         case .create(let path): return "create:\(path)"
+        case .action(let descriptor, _): return "action:\(descriptor.id)"
         }
     }
 
@@ -399,6 +427,8 @@ struct QuickOpenItem: Identifiable, Equatable {
             return trimmed.isEmpty ? "/" : trimmed
         case .create(let path):
             return QuickOpenPathFormatting.initialTitle(forNotePath: path)
+        case .action(let descriptor, _):
+            return descriptor.title
         }
     }
 
@@ -420,6 +450,21 @@ struct QuickOpenItem: Identifiable, Equatable {
     var isFolder: Bool {
         if case .folder = kind { return true }
         return false
+    }
+
+    var isAction: Bool {
+        if case .action = kind { return true }
+        return false
+    }
+
+    var actionDescriptor: QuickOpenActionDescriptor? {
+        if case .action(let descriptor, _) = kind { return descriptor }
+        return nil
+    }
+
+    var actionTypedTitle: String? {
+        if case .action(_, let typedTitle) = kind { return typedTitle }
+        return nil
     }
 
     /// Text inserted into the input field when pressing `Tab`.
@@ -444,6 +489,8 @@ struct QuickOpenItem: Identifiable, Equatable {
                 return dir.isEmpty ? "" : "\(dir)/"
             }
             return QuickOpenPathFormatting.stripMarkdownExtension(path)
+        case .action(let descriptor, _):
+            return descriptor.title
         }
     }
 
@@ -469,11 +516,20 @@ struct QuickOpenItem: Identifiable, Equatable {
                 return dir.isEmpty ? "/" : dir
             }
             return QuickOpenPathFormatting.stripMarkdownExtension(path)
+        case .action(let descriptor, let typedTitle):
+            if let typedTitle, !typedTitle.isEmpty {
+                return "\(descriptor.title) “\(typedTitle)”"
+            }
+            return descriptor.footerTarget
         }
     }
 
     var footerVerb: String {
-        isCreate ? "create" : "open"
+        switch kind {
+        case .create: return "create"
+        case .action(let descriptor, _): return descriptor.footerVerb
+        case .note, .folder: return "open"
+        }
     }
 }
 
@@ -496,6 +552,23 @@ enum QuickOpenSelection {
 }
 
 enum QuickOpenRanker {
+    /// Strips the leading active-scope breadcrumb prefix from an item's breadcrumbs
+    /// so rows inside a scoped Quick Open never repeat the already-shown scope pill.
+    static func relativeBreadcrumbs(
+        for item: QuickOpenItem,
+        in scope: QuickOpenScope?
+    ) -> [QuickOpenBreadcrumb] {
+        guard let scope, !scope.breadcrumbs.isEmpty else { return item.breadcrumbs }
+        let prefixCount = scope.breadcrumbs.count
+        guard item.breadcrumbs.count >= prefixCount else { return item.breadcrumbs }
+        for index in 0..<prefixCount {
+            if item.breadcrumbs[index].directoryPath.caseInsensitiveCompare(scope.breadcrumbs[index].directoryPath) != .orderedSame {
+                return item.breadcrumbs
+            }
+        }
+        return Array(item.breadcrumbs.dropFirst(prefixCount))
+    }
+
     static func scopeForTab(
         item: QuickOpenItem,
         entries: [WorkspaceEntrySummary]
@@ -510,26 +583,20 @@ enum QuickOpenRanker {
                 breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
             )
         case .note(let path, _, _, _, _):
+            let dir: String
             if item.isFolderReadme || WorkspacePath.isReadme(path) {
-                let dir = WorkspacePath.parentDirectory(of: path)
-                guard !dir.isEmpty else { return nil }
-                return QuickOpenScope(
-                    directoryPath: dir,
-                    breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
-                )
+                dir = WorkspacePath.parentDirectory(of: path)
+            } else if let logical = item.logicalPath, logical != "/" {
+                dir = String(logical.dropFirst())
+            } else {
+                dir = QuickOpenPathFormatting.stripMarkdownExtension(path)
             }
-            if let logical = item.logicalPath, logical != "/" {
-                let dir = String(logical.dropFirst())
-                let prefix = dir.lowercased() + "/"
-                if entries.contains(where: { $0.path.lowercased().hasPrefix(prefix) }) {
-                    return QuickOpenScope(
-                        directoryPath: dir,
-                        breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
-                    )
-                }
-            }
-            return nil
-        case .create:
+            guard !dir.isEmpty else { return nil }
+            return QuickOpenScope(
+                directoryPath: dir,
+                breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
+            )
+        case .create, .action:
             return nil
         }
     }
@@ -540,6 +607,7 @@ enum QuickOpenRanker {
         history: [String: QuickOpenHistoryEntry],
         activeFolder: String? = nil,
         scopeDirectory: String? = nil,
+        scopedActions: [QuickOpenActionDescriptor] = [],
         limit: Int = 50,
         includeHidden: Bool = false,
         isHiddenFolder: ((String) -> Bool)? = nil
@@ -560,6 +628,7 @@ enum QuickOpenRanker {
                     scopedEntries: visibleEntries,
                     allEntries: entries,
                     history: history,
+                    scopedActions: scopedActions,
                     limit: limit
                 )
             }
@@ -862,6 +931,67 @@ enum QuickOpenRanker {
             ))
         }
 
+        // Also match path-scoped actions & commands when scoped to a directory/note.
+        var matchedActionIDs = Set<String>()
+        if !normalizedScopeDir.isEmpty && !scopedActions.isEmpty {
+            let actionScopeBreadcrumbs = makeBreadcrumbs(forDirectory: normalizedScopeDir, readmeByDir: readmeByDir)
+            for action in scopedActions {
+                let foldedActionTitle = action.title.lowercased()
+                let titleMatch = QuickOpenFuzzyMatcher.match(query: query, candidate: action.title)
+                let keywordMatch = action.keywords
+                    .compactMap { QuickOpenFuzzyMatcher.match(query: query, candidate: $0) }
+                    .max(by: { $0.score < $1.score })
+                guard titleMatch != nil || keywordMatch != nil else { continue }
+
+                let tier: Int
+                let score: Int
+                let titleIndices: Set<Int>
+                if foldedActionTitle == foldedQuery {
+                    tier = 2
+                    score = 9_100
+                    titleIndices = Set(0..<action.title.count)
+                } else if foldedActionTitle.hasPrefix(foldedQuery) {
+                    tier = 3
+                    score = 8_000
+                    titleIndices = Set(0..<min(query.count, action.title.count))
+                } else if let range = action.title.range(of: query, options: .caseInsensitive) {
+                    tier = 5
+                    score = 6_200
+                    let start = action.title.distance(from: action.title.startIndex, to: range.lowerBound)
+                    let length = action.title.distance(from: range.lowerBound, to: range.upperBound)
+                    titleIndices = Set(start..<(start + length))
+                } else if let titleMatch {
+                    tier = 6
+                    score = titleMatch.score
+                    titleIndices = Set(titleMatch.matchedIndices)
+                } else {
+                    tier = 6
+                    score = (keywordMatch?.score ?? 0) - 40
+                    titleIndices = []
+                }
+
+                matchedActionIDs.insert(action.id)
+                let item = QuickOpenItem(
+                    kind: .action(descriptor: action, typedTitle: nil),
+                    splitPath: QuickOpenPathFormatting.SplitPath(parentPrefix: "", leafFolder: "", filename: ""),
+                    breadcrumbs: actionScopeBreadcrumbs,
+                    matchedPathIndices: [],
+                    matchedTitleIndices: titleIndices
+                )
+                scored.append(ScoredCandidate(
+                    item: item,
+                    tier: tier,
+                    fuzzyScore: score,
+                    isPinned: false,
+                    openCount: 0,
+                    lastOpenedAt: .distantPast,
+                    isInActiveFolder: false,
+                    updatedAt: .distantPast,
+                    sortPath: "action:\(action.title)"
+                ))
+            }
+        }
+
         scored.sort { lhs, rhs in
             if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
             if lhs.fuzzyScore != rhs.fuzzyScore { return lhs.fuzzyScore > rhs.fuzzyScore }
@@ -885,20 +1015,39 @@ enum QuickOpenRanker {
            !existingLowerPaths.contains(createPath.lowercased()),
            pathCatalog.resolveStoragePath(forLogical: "/" + QuickOpenPathFormatting.stripMarkdownExtension(createPath)) == nil {
             let createDir = WorkspacePath.parentDirectory(of: createPath)
+            let createBreadcrumbs = makeBreadcrumbs(forDirectory: createDir, readmeByDir: readmeByDir)
             let createItem = QuickOpenItem(
                 kind: .create(path: createPath),
                 splitPath: QuickOpenPathFormatting.split(notePath: createPath),
-                breadcrumbs: makeBreadcrumbs(forDirectory: createDir, readmeByDir: readmeByDir),
+                breadcrumbs: createBreadcrumbs,
                 matchedPathIndices: []
             )
-            let hasNoteMatch = results.contains { !$0.isFolder }
-            if !hasNoteMatch {
-                results.insert(createItem, at: 0)
-            } else {
-                if results.count >= limit {
-                    results.removeLast()
+
+            // When scoped, also offer creation-capable Quick Actions, New View, and New Contact
+            // pre-bound to the typed title.
+            var creationGroup: [QuickOpenItem] = [createItem]
+            if !normalizedScopeDir.isEmpty && !scopedActions.isEmpty {
+                let typedTitle = QuickOpenPathFormatting.initialTitle(forNotePath: createPath)
+                let creationActions = scopedActions.filter { $0.acceptsTypedTitle && !matchedActionIDs.contains($0.id) }
+                for action in creationActions {
+                    creationGroup.append(QuickOpenItem(
+                        kind: .action(descriptor: action, typedTitle: typedTitle.isEmpty ? nil : typedTitle),
+                        splitPath: QuickOpenPathFormatting.SplitPath(parentPrefix: "", leafFolder: "", filename: ""),
+                        breadcrumbs: createBreadcrumbs,
+                        matchedPathIndices: []
+                    ))
                 }
-                results.append(createItem)
+            }
+
+            let hasNoteOrActionMatch = results.contains { !$0.isFolder }
+            if !hasNoteOrActionMatch {
+                results.insert(contentsOf: creationGroup, at: 0)
+            } else {
+                let overflow = max(0, (results.count + creationGroup.count) - limit)
+                if overflow > 0 {
+                    results.removeLast(min(overflow, results.count))
+                }
+                results.append(contentsOf: creationGroup)
             }
         }
 
@@ -910,12 +1059,14 @@ enum QuickOpenRanker {
         scopedEntries: [WorkspaceEntrySummary],
         allEntries: [WorkspaceEntrySummary],
         history: [String: QuickOpenHistoryEntry],
+        scopedActions: [QuickOpenActionDescriptor],
         limit: Int
     ) -> [QuickOpenItem] {
         let readmeByDir = makeReadmeDirectoryMap(from: allEntries)
         let pathCatalog = LogicalPathCatalog(storagePaths: allEntries.map(\.path))
         let readmeTargetLower = "\(scopeDirectory.lowercased())/readme.md"
         let siblingNoteTargetLower = "\(scopeDirectory.lowercased()).md"
+        let scopeBreadcrumbs = makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir)
 
         var results: [QuickOpenItem] = []
         var excludedLowerPath: String?
@@ -931,7 +1082,7 @@ enum QuickOpenRanker {
                     openCount: history[readmeEntry.path.lowercased()]?.openCount ?? 0
                 ),
                 splitPath: QuickOpenPathFormatting.split(notePath: readmeEntry.path),
-                breadcrumbs: makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir),
+                breadcrumbs: scopeBreadcrumbs,
                 matchedPathIndices: [],
                 logicalPath: pathCatalog.logicalPath(forStorage: readmeEntry.path),
                 isFolderReadme: true,
@@ -948,7 +1099,7 @@ enum QuickOpenRanker {
                     openCount: history[siblingEntry.path.lowercased()]?.openCount ?? 0
                 ),
                 splitPath: QuickOpenPathFormatting.split(notePath: siblingEntry.path),
-                breadcrumbs: makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir),
+                breadcrumbs: scopeBreadcrumbs,
                 matchedPathIndices: [],
                 logicalPath: pathCatalog.logicalPath(forStorage: siblingEntry.path),
                 isFolderReadme: false,
@@ -959,7 +1110,7 @@ enum QuickOpenRanker {
             results.append(QuickOpenItem(
                 kind: .folder(path: folderPath),
                 splitPath: QuickOpenPathFormatting.split(folderPath: folderPath),
-                breadcrumbs: makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir),
+                breadcrumbs: scopeBreadcrumbs,
                 matchedPathIndices: []
             ))
         }
@@ -975,6 +1126,18 @@ enum QuickOpenRanker {
                 limit: remainingLimit
             ))
         }
+
+        // Append scoped Quick Actions, creation options, and path-aware commands below child notes.
+        for action in scopedActions {
+            guard results.count < limit else { break }
+            results.append(QuickOpenItem(
+                kind: .action(descriptor: action, typedTitle: nil),
+                splitPath: QuickOpenPathFormatting.SplitPath(parentPrefix: "", leafFolder: "", filename: ""),
+                breadcrumbs: scopeBreadcrumbs,
+                matchedPathIndices: []
+            ))
+        }
+
         return results
     }
 

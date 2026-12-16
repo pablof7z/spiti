@@ -2509,10 +2509,20 @@ struct NewViewSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isTitleFocused: Bool
-    @State private var title: String = ""
+    @State private var title: String
     @State private var viewAs: SavedViewPresentation = .notes
     @State private var scopeToDirectory: Bool = true
     @State private var pinToSidebar: Bool = false
+
+    init(
+        directory: String,
+        initialTitle: String = "",
+        onCreate: @escaping (_ view: SavedView, _ pinToSidebar: Bool) -> Void
+    ) {
+        self.directory = directory
+        self.onCreate = onCreate
+        _title = State(initialValue: initialTitle)
+    }
 
     private var cleanDirectory: String {
         directory.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))

@@ -772,11 +772,21 @@ struct NewContactSheet: View {
     let onCreate: (String, String, String, String, String) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    @State private var name = ""
+    @State private var name: String
     @State private var phone = ""
     @State private var email = ""
     @State private var role = ""
     @State private var notes = ""
+
+    init(
+        initialName: String = "",
+        onImportFromContacts: @escaping () -> Void,
+        onCreate: @escaping (String, String, String, String, String) -> Void
+    ) {
+        self.onImportFromContacts = onImportFromContacts
+        self.onCreate = onCreate
+        _name = State(initialValue: initialName)
+    }
 
     private var canSave: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

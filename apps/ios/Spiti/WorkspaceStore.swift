@@ -517,7 +517,10 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
-    func prepareQuickActionDraft(_ resolved: ResolvedPathQuickAction) -> NewNoteDraft {
+    func prepareQuickActionDraft(
+        _ resolved: ResolvedPathQuickAction,
+        initialTitle: String? = nil
+    ) -> NewNoteDraft {
         let templateMarkdown: String? = {
             guard let rawTemplate = resolved.action.templatePath else { return nil }
             let candidates = PathQuickActionResolver.candidateTemplatePaths(
@@ -560,7 +563,8 @@ final class WorkspaceStore: ObservableObject {
         let rendered = PathQuickActionResolver.renderNote(
             resolved: resolved,
             templateMarkdown: templateMarkdown,
-            context: context
+            context: context,
+            titleOverride: initialTitle
         )
         let trimmedActionName = resolved.action.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = !rendered.title.isEmpty
