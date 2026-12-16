@@ -104,7 +104,22 @@ fun CalendarEventCreationSheet(
     onDismiss: () -> Unit,
     onSave: suspend (CalendarEventDraft) -> String?,
 ) {
+    val scope = rememberCoroutineScope()
     var saving by remember(initialDraft.id) { mutableStateOf(false) }
+    var saveErrorMessage by remember(initialDraft.id) { mutableStateOf<String?>(null) }
+    fun save(draft: CalendarEventDraft) {
+        if (!draft.canSave || saving) return
+        saving = true
+        saveErrorMessage = null
+        scope.launch {
+            try {
+                val error = onSave(draft)
+                if (error == null) onDismiss() else saveErrorMessage = error
+            } finally {
+                saving = false
+            }
+        }
+    }
     val dismissIfIdle = { if (!saving) onDismiss() }
     if (isExpandedLayout) {
         Dialog(
@@ -123,10 +138,11 @@ fun CalendarEventCreationSheet(
                 CalendarEventCreationBody(
                     initialDraft = initialDraft,
                     sidebarNodes = sidebarNodes,
-                    onDismiss = onDismiss,
-                    onSave = onSave,
+                    onDismiss = dismissIfIdle,
+                    onSave = ::save,
                     saving = saving,
-                    onSavingChange = { saving = it },
+                    saveErrorMessage = saveErrorMessage,
+                    onEditTitle = { saveErrorMessage = null },
                 )
             }
         }
@@ -139,10 +155,11 @@ fun CalendarEventCreationSheet(
             CalendarEventCreationBody(
                 initialDraft = initialDraft,
                 sidebarNodes = sidebarNodes,
-                onDismiss = onDismiss,
-                onSave = onSave,
+                onDismiss = dismissIfIdle,
+                onSave = ::save,
                 saving = saving,
-                onSavingChange = { saving = it },
+                saveErrorMessage = saveErrorMessage,
+                onEditTitle = { saveErrorMessage = null },
                 modifier = Modifier.imePadding(),
             )
         }
@@ -155,17 +172,16 @@ private fun CalendarEventCreationBody(
     initialDraft: CalendarEventDraft,
     sidebarNodes: List<WorkspaceSidebarNode>,
     onDismiss: () -> Unit,
-    onSave: suspend (CalendarEventDraft) -> String?,
+    onSave: (CalendarEventDraft) -> Unit,
     saving: Boolean,
-    onSavingChange: (Boolean) -> Unit,
+    saveErrorMessage: String?,
+    onEditTitle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
     var draft by remember(initialDraft.id) { mutableStateOf(initialDraft) }
     var isEditingDates by remember(initialDraft.id) { mutableStateOf(true) }
     var isPickingDestination by remember(initialDraft.id) { mutableStateOf(false) }
     var destinationQuery by remember(initialDraft.id) { mutableStateOf("") }
-    var saveErrorMessage by remember(initialDraft.id) { mutableStateOf<String?>(null) }
     var activeModal by remember { mutableStateOf<ActiveDateTimeModal?>(null) }
 
     val treeOptions = remember(sidebarNodes) {
@@ -178,20 +194,6 @@ private fun CalendarEventCreationBody(
         CalendarDestinationPickerModel.filterOptions(treeOptions, destinationQuery)
     }
 
-    val attemptSave = {
-        if (draft.canSave && !saving) {
-            val submitted = draft
-            onSavingChange(true)
-            scope.launch {
-                try {
-                    val error = onSave(submitted)
-                    if (error == null) onDismiss() else saveErrorMessage = error
-                } finally {
-                    onSavingChange(false)
-                }
-            }
-        }
-    }
 
     val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault()) }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()) }
@@ -255,7 +257,7 @@ private fun CalendarEventCreationBody(
                 enabled = !saving,
                 onValueChange = {
                     draft = draft.copy(title = it)
-                    saveErrorMessage = null
+                    onEditTitle()
                 },
                 placeholder = {
                     Text(if (draft.kind == CalendarEventCreationKind.DUE) "Title" else "New Event")
@@ -265,7 +267,7 @@ private fun CalendarEventCreationBody(
                 keyboardActions = KeyboardActions(
                     onDone = {
                         if (draft.canSave && !isPickingDestination) {
-                            attemptSave()
+                            onSave(draft)
                         }
                     },
                 ),
@@ -518,7 +520,7 @@ private fun CalendarEventCreationBody(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = saveErrorMessage!!,
+                    text = saveErrorMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -541,7 +543,7 @@ private fun CalendarEventCreationBody(
             }
             Button(
                 colors = spitiPrimaryActionColors(),
-                onClick = attemptSave,
+                onClick = { onSave(draft) },
                 enabled = draft.canSave && !saving,
                 modifier = Modifier.testTag("calendar-event-save-button"),
             ) {
