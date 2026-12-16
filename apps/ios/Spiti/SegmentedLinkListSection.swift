@@ -334,11 +334,16 @@ final class SegmentedLinkListController {
     enum ActiveField: Equatable {
         case newItem
         case editTitle(UUID)
+        case editShortDescription(UUID)
         case editTarget(UUID)
     }
 
     var editingItemID: UUID? = nil
     var editTitleDraft: String = ""
+    var editShortDescriptionDraft: String = ""
+    var editShortDescriptionInitial: String = ""
+    var editShortDescriptionTargetPath: String? = nil
+    var isEditingTargetPath: Bool = false
     var editTargetDraft: String = ""
     var pendingTapPoint: CGPoint? = nil
     var isComposingNew: Bool = false
@@ -407,7 +412,20 @@ final class SegmentedLinkListController {
         return item.label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: item.target)) : item.label
     }
 
-    func beginInlineEdit(for item: SegmentedLinkListItem, currentTitle: String, tapPoint: CGPoint?) {
+    private static func normalizedShortDescription(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func beginInlineEdit(
+        for item: SegmentedLinkListItem,
+        currentTitle: String,
+        tapPoint: CGPoint?,
+        editingTargetPath: Bool = false
+    ) {
         guard allowsEditing else { return }
         focusTransitionGeneration += 1
         commitInlineEditIfNeeded()
@@ -416,8 +434,31 @@ final class SegmentedLinkListController {
         editingItemID = item.id
         editTitleDraft = item.usesWikilink ? (item.alias ?? currentTitle) : item.label
         editTargetDraft = item.target
+        let isExternal = WorkspacePath.isExternalURL(item.target)
+        let resolved = isExternal ? nil : store?.index.checklistLinkedNote(item.target, from: parentPath)
+        if let resolved, let store {
+            let doc = NoteDocument(store.text(for: resolved.path))
+            if !doc.isLocked && doc.canEditProperties {
+                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
+                let initialSubtitle = descriptions.short ?? descriptions.long ?? ""
+                editShortDescriptionDraft = initialSubtitle
+                editShortDescriptionInitial = initialSubtitle
+                editShortDescriptionTargetPath = resolved.path
+                isEditingTargetPath = editingTargetPath
+            } else {
+                editShortDescriptionDraft = ""
+                editShortDescriptionInitial = ""
+                editShortDescriptionTargetPath = nil
+                isEditingTargetPath = true
+            }
+        } else {
+            editShortDescriptionDraft = ""
+            editShortDescriptionInitial = ""
+            editShortDescriptionTargetPath = nil
+            isEditingTargetPath = true
+        }
         pendingTapPoint = tapPoint
-        activeField = .editTitle(item.id)
+        activeField = (editingTargetPath && isEditingTargetPath) ? .editTarget(item.id) : .editTitle(item.id)
         focusToken += 1
         notifyFocusIfChanged(true)
         onLayoutInvalidationNeeded?()
@@ -452,12 +493,56 @@ final class SegmentedLinkListController {
         focusToken += 1
     }
 
+    func focusEditShortDescription(for itemID: UUID) {
+        guard editingItemID == itemID else { return }
+        focusTransitionGeneration += 1
+        pendingTapPoint = nil
+        activeField = .editShortDescription(itemID)
+        focusToken += 1
+    }
+
     func focusEditTarget(for itemID: UUID) {
         guard editingItemID == itemID else { return }
         focusTransitionGeneration += 1
         pendingTapPoint = nil
+        isEditingTargetPath = true
         activeField = .editTarget(itemID)
         focusToken += 1
+        onLayoutInvalidationNeeded?()
+    }
+
+    func toggleEditTargetPath(for itemID: UUID) {
+        guard editingItemID == itemID, editShortDescriptionTargetPath != nil else { return }
+        focusTransitionGeneration += 1
+        pendingTapPoint = nil
+        isEditingTargetPath.toggle()
+        activeField = isEditingTargetPath ? .editTarget(itemID) : .editTitle(itemID)
+        focusToken += 1
+        onLayoutInvalidationNeeded?()
+    }
+
+    func applyTargetSuggestion(_ entry: WorkspaceEntrySummary) {
+        editTargetDraft = WorkspacePath.relativeLink(from: parentPath, to: entry.path)
+        if editTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            editTitleDraft = entry.title
+        }
+        let unchanged = Self.normalizedShortDescription(editShortDescriptionDraft)
+            == Self.normalizedShortDescription(editShortDescriptionInitial)
+        if unchanged, let store {
+            let doc = NoteDocument(store.text(for: entry.path))
+            if !doc.isLocked && doc.canEditProperties {
+                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+                let seeded = descriptions.short ?? descriptions.long ?? ""
+                editShortDescriptionDraft = seeded
+                editShortDescriptionInitial = seeded
+                editShortDescriptionTargetPath = entry.path
+            } else {
+                editShortDescriptionDraft = ""
+                editShortDescriptionInitial = ""
+                editShortDescriptionTargetPath = nil
+            }
+        }
+        onLayoutInvalidationNeeded?()
     }
 
     func handleFieldDidBeginEditing(_ field: ActiveField) {
@@ -500,6 +585,10 @@ final class SegmentedLinkListController {
         guard let id = editingItemID,
               let original = items.first(where: { $0.id == id }) else {
             editingItemID = nil
+            editShortDescriptionDraft = ""
+            editShortDescriptionInitial = ""
+            editShortDescriptionTargetPath = nil
+            isEditingTargetPath = false
             return
         }
         let trimmedTarget = editTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -521,8 +610,22 @@ final class SegmentedLinkListController {
                 onUpdateItem(updated)
             }
         }
+        if let shortDescPath = editShortDescriptionTargetPath {
+            let normalizedDraft = Self.normalizedShortDescription(editShortDescriptionDraft)
+            let normalizedInitial = Self.normalizedShortDescription(editShortDescriptionInitial)
+            if normalizedDraft != normalizedInitial {
+                store?.updateShortDescription(
+                    forPath: shortDescPath,
+                    value: normalizedDraft.isEmpty ? nil : normalizedDraft
+                )
+            }
+        }
         editingItemID = nil
         pendingTapPoint = nil
+        editShortDescriptionDraft = ""
+        editShortDescriptionInitial = ""
+        editShortDescriptionTargetPath = nil
+        isEditingTargetPath = false
         onLayoutInvalidationNeeded?()
     }
 
@@ -1135,6 +1238,11 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                             self.controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: nil)
                         }
                     ]
+                    if resolved != nil {
+                        editActions.append(UIAction(title: "Edit Link Target", image: UIImage(systemName: "link")) { _ in
+                            self.controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: nil, editingTargetPath: true)
+                        })
+                    }
                     if index > 0 {
                         editActions.append(UIAction(title: "Move Up", image: UIImage(systemName: "arrow.up")) { _ in
                             self.controller.onMoveItem(item.id, -1)
@@ -1256,6 +1364,8 @@ private struct SegmentedLinkListEditCellView: View {
     let appearance: AppearanceSettings
     let hasAnyIcon: Bool
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
         let store = controller.store
         let resolved = store?.index.checklistLinkedNote(item.target, from: controller.parentPath)
@@ -1288,22 +1398,31 @@ private struct SegmentedLinkListEditCellView: View {
     ) -> some View {
         let suggestions = controller.matchingNotes(for: controller.editTargetDraft)
         let isEditingTitle = controller.activeField == .editTitle(item.id)
+        let isEditingShortDescription = controller.activeField == .editShortDescription(item.id)
         let isEditingTarget = controller.activeField == .editTarget(item.id)
+        let canEditShortDescription = controller.editingItemID == item.id && controller.editShortDescriptionTargetPath != nil
+        let showsTargetField = !canEditShortDescription || controller.isEditingTargetPath
+        let iconPointSize = LinkListDisplayCell.iconPointSize(isAccessibilitySize: dynamicTypeSize.isAccessibilitySize)
 
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: LinkListDisplayCell.imageToTextPadding) {
                 if hasAnyIcon {
-                    iconSlot(iconImage: iconImage, emojiIcon: emojiIcon, isExternal: isExternal)
+                    iconSlot(iconImage: iconImage, emojiIcon: emojiIcon, isExternal: isExternal, pointSize: iconPointSize)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     LinkListInlineTextField(
                         text: Binding(
                             get: { controller.editTitleDraft },
                             set: { controller.editTitleDraft = $0 }
                         ),
                         placeholder: "Display title",
-                        font: AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize),
+                        font: AppearanceTypography.uiFont(
+                            for: appearance.bodyFont,
+                            textStyle: .body,
+                            weight: .medium,
+                            fontSize: appearance.fontSize
+                        ),
                         textColor: .label,
                         isAutocapitalized: true,
                         returnKeyType: .next,
@@ -1331,31 +1450,29 @@ private struct SegmentedLinkListEditCellView: View {
                         }
                     )
 
-                    HStack(spacing: 5) {
-                        Image(systemName: "link")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    if canEditShortDescription {
                         LinkListInlineTextField(
                             text: Binding(
-                                get: { controller.editTargetDraft },
-                                set: {
-                                    controller.editTargetDraft = $0
-                                    controller.onLayoutInvalidationNeeded?()
-                                }
+                                get: { controller.editShortDescriptionDraft },
+                                set: { controller.editShortDescriptionDraft = $0 }
                             ),
-                            placeholder: "Note path or URL",
-                            font: UIFont.preferredFont(forTextStyle: .caption1),
+                            placeholder: "Short description",
+                            font: AppearanceTypography.uiFont(
+                                for: appearance.bodyFont,
+                                textStyle: .subheadline,
+                                fontSize: appearance.fontSize
+                            ),
                             textColor: .secondaryLabel,
-                            isAutocapitalized: false,
+                            isAutocapitalized: true,
                             returnKeyType: .done,
-                            focusToken: isEditingTarget ? controller.focusToken : 0,
+                            focusToken: isEditingShortDescription ? controller.focusToken : 0,
                             pendingTapPoint: nil,
-                            accessibilityID: "link-list-edit-target",
+                            accessibilityID: "link-list-edit-short-description",
                             onBeginEditing: {
-                                controller.handleFieldDidBeginEditing(.editTarget(item.id))
+                                controller.handleFieldDidBeginEditing(.editShortDescription(item.id))
                             },
                             onEndEditing: {
-                                controller.handleFieldDidEndEditing(.editTarget(item.id))
+                                controller.handleFieldDidEndEditing(.editShortDescription(item.id))
                             },
                             onReturn: {
                                 controller.handleEditItemMoveDownOrReturn(itemID: item.id)
@@ -1371,11 +1488,73 @@ private struct SegmentedLinkListEditCellView: View {
                             }
                         )
                     }
+
+                    if showsTargetField {
+                        HStack(spacing: 5) {
+                            Image(systemName: "link")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            LinkListInlineTextField(
+                                text: Binding(
+                                    get: { controller.editTargetDraft },
+                                    set: {
+                                        controller.editTargetDraft = $0
+                                        controller.onLayoutInvalidationNeeded?()
+                                    }
+                                ),
+                                placeholder: "Note path or URL",
+                                font: UIFont.preferredFont(forTextStyle: .caption1),
+                                textColor: .secondaryLabel,
+                                isAutocapitalized: false,
+                                returnKeyType: .done,
+                                focusToken: isEditingTarget ? controller.focusToken : 0,
+                                pendingTapPoint: nil,
+                                accessibilityID: "link-list-edit-target",
+                                onBeginEditing: {
+                                    controller.handleFieldDidBeginEditing(.editTarget(item.id))
+                                },
+                                onEndEditing: {
+                                    controller.handleFieldDidEndEditing(.editTarget(item.id))
+                                },
+                                onReturn: {
+                                    controller.handleEditItemMoveDownOrReturn(itemID: item.id)
+                                },
+                                onMoveUp: {
+                                    if canEditShortDescription {
+                                        controller.focusEditShortDescription(for: item.id)
+                                    } else {
+                                        controller.focusEditTitle(for: item.id)
+                                    }
+                                },
+                                onMoveDown: {
+                                    controller.handleEditItemMoveDownOrReturn(itemID: item.id)
+                                },
+                                onEscape: {
+                                    controller.handleEditItemEscape()
+                                }
+                            )
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if let statusBadge, !statusBadge.isEmpty {
                     statusBadgeView(statusBadge)
+                }
+
+                if canEditShortDescription {
+                    Button {
+                        controller.toggleEditTargetPath(for: item.id)
+                    } label: {
+                        Image(systemName: "link")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(controller.isEditingTargetPath ? .primary : .secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(controller.isEditingTargetPath ? "Hide link target" : "Edit link target")
+                    .accessibilityIdentifier("link-list-toggle-target-button")
                 }
 
                 Button {
@@ -1391,15 +1570,12 @@ private struct SegmentedLinkListEditCellView: View {
                 .accessibilityLabel("Open link")
             }
 
-            if !suggestions.isEmpty && isEditingTarget {
+            if !suggestions.isEmpty && isEditingTarget && showsTargetField {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(suggestions) { entry in
                             Button {
-                                controller.editTargetDraft = WorkspacePath.relativeLink(from: controller.parentPath, to: entry.path)
-                                if controller.editTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    controller.editTitleDraft = entry.title
-                                }
+                                controller.applyTargetSuggestion(entry)
                             } label: {
                                 Text(entry.title)
                                     .font(.caption.weight(.medium))
@@ -1411,12 +1587,12 @@ private struct SegmentedLinkListEditCellView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.leading, hasAnyIcon ? 36 : 0)
+                    .padding(.leading, hasAnyIcon ? (iconPointSize + LinkListDisplayCell.imageToTextPadding) : 0)
                 }
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 10)
+        .padding(.vertical, LinkListDisplayCell.verticalRowPadding)
         .id("link-list-row-\(item.id.uuidString)")
     }
 
@@ -1435,24 +1611,24 @@ private struct SegmentedLinkListEditCellView: View {
     }
 
     @ViewBuilder
-    private func iconSlot(iconImage: UIImage?, emojiIcon: String?, isExternal: Bool) -> some View {
+    private func iconSlot(iconImage: UIImage?, emojiIcon: String?, isExternal: Bool, pointSize: CGFloat) -> some View {
         ZStack {
             if let iconImage {
                 Image(uiImage: iconImage)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 24, height: 24)
+                    .frame(width: pointSize, height: pointSize)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else if let emojiIcon {
                 Text(emojiIcon)
-                    .font(.system(size: 18))
+                    .font(.system(size: pointSize * 0.72))
             } else {
                 Image(systemName: isExternal ? "link" : "doc.text")
-                    .font(.system(size: 15))
+                    .font(.system(size: pointSize * 0.56))
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(width: 24, height: 24)
+        .frame(width: pointSize, height: pointSize)
     }
 }
 

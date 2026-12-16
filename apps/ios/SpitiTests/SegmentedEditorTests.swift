@@ -1996,4 +1996,281 @@ final class SegmentedEditorTests: XCTestCase {
         )
         window.isHidden = true
     }
+
+    @MainActor
+    func testLinkListInlineEditPersistsLinkedShortDescriptionAndPreservesFrontmatter() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-link-list-short-desc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = try WorkspaceStore(rootDirectory: tmp)
+        let alphaOriginal = """
+        ---
+        status: in-progress
+        short-description: Original summary
+        owner: Pablo
+        ---
+
+        # Alpha
+
+        Body text stays intact.
+        """
+        let betaOriginal = """
+        ---
+        description: Long fallback description
+        ---
+
+        # Beta
+        """
+        store.edit("projects/README.md", text: "# Projects\n\n- [Alpha](alpha/README.md)\n- [Beta](beta/README.md)\n")
+        store.edit("projects/alpha/README.md", text: alphaOriginal)
+        store.edit("projects/beta/README.md", text: betaOriginal)
+
+        let alphaItem = SegmentedLinkListItem(target: "alpha/README.md", label: "Alpha", alias: nil, usesWikilink: false)
+        let betaItem = SegmentedLinkListItem(target: "beta/README.md", label: "Beta", alias: nil, usesWikilink: false)
+        let controller = SegmentedLinkListController()
+        controller.store = store
+        controller.parentPath = "projects/README.md"
+        controller.items = [alphaItem, betaItem]
+        controller.visibleItems = [alphaItem, betaItem]
+        controller.allowsEditing = true
+
+        var saveCallCount = 0
+        store.didSave = { saveCallCount += 1 }
+
+        // 1. Unchanged short-description is a no-op (does not rewrite linked note)
+        controller.beginInlineEdit(for: alphaItem, currentTitle: "Alpha", tapPoint: nil)
+        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/alpha/README.md")
+        XCTAssertEqual(controller.editShortDescriptionDraft, "Original summary")
+        XCTAssertFalse(controller.isEditingTargetPath)
+        XCTAssertEqual(controller.activeField, .editTitle(alphaItem.id))
+        controller.commitInlineEditIfNeeded()
+        XCTAssertEqual(saveCallCount, 0, "Unchanged short-description must not rewrite linked note")
+        XCTAssertEqual(store.text(for: "projects/alpha/README.md"), alphaOriginal)
+
+        // 2. Editing line 2 persists short-description, preserves other frontmatter & body, and bumps linkMetadataTick
+        let tickBeforeEdit = store.linkMetadataTick
+        controller.beginInlineEdit(for: alphaItem, currentTitle: "Alpha", tapPoint: nil)
+        controller.editShortDescriptionDraft = "Updated summary"
+        controller.commitInlineEditIfNeeded()
+        XCTAssertEqual(saveCallCount, 1)
+        XCTAssertGreaterThan(store.linkMetadataTick, tickBeforeEdit)
+        let alphaAfterEdit = store.text(for: "projects/alpha/README.md")
+        XCTAssertEqual(NoteDocument(alphaAfterEdit).linkedDescriptions.short, "Updated summary")
+        XCTAssertTrue(alphaAfterEdit.contains("status: in-progress"))
+        XCTAssertTrue(alphaAfterEdit.contains("owner: Pablo"))
+        XCTAssertTrue(alphaAfterEdit.contains("Body text stays intact."))
+        XCTAssertEqual(
+            store.index.checklistLinkedNote("alpha/README.md", from: "projects/README.md")?.shortDescription,
+            "Updated summary"
+        )
+
+        // 3. Clearing line 2 removes short-description while preserving other keys and body
+        controller.beginInlineEdit(for: alphaItem, currentTitle: "Alpha", tapPoint: nil)
+        XCTAssertEqual(controller.editShortDescriptionDraft, "Updated summary")
+        controller.editShortDescriptionDraft = "   "
+        controller.commitInlineEditIfNeeded()
+        XCTAssertEqual(saveCallCount, 2)
+        let alphaAfterClear = store.text(for: "projects/alpha/README.md")
+        XCTAssertFalse(alphaAfterClear.contains("short-description"))
+        XCTAssertTrue(alphaAfterClear.contains("status: in-progress"))
+        XCTAssertTrue(alphaAfterClear.contains("owner: Pablo"))
+        XCTAssertTrue(alphaAfterClear.contains("Body text stays intact."))
+        XCTAssertNil(store.index.checklistLinkedNote("alpha/README.md", from: "projects/README.md")?.shortDescription)
+
+        // 4. Seeded from `description` fallback: unchanged is a no-op; editing writes `short-description` without clobbering `description`
+        controller.beginInlineEdit(for: betaItem, currentTitle: "Beta", tapPoint: nil)
+        XCTAssertEqual(controller.editShortDescriptionDraft, "Long fallback description")
+        controller.commitInlineEditIfNeeded()
+        XCTAssertEqual(saveCallCount, 2, "Unchanged fallback description must not rewrite linked note")
+        XCTAssertEqual(store.text(for: "projects/beta/README.md"), betaOriginal)
+
+        controller.beginInlineEdit(for: betaItem, currentTitle: "Beta", tapPoint: nil)
+        controller.editShortDescriptionDraft = "Concise beta"
+        controller.commitInlineEditIfNeeded()
+        XCTAssertEqual(saveCallCount, 3)
+        let betaAfterEdit = store.text(for: "projects/beta/README.md")
+        let betaDescriptions = NoteDocument(betaAfterEdit).linkedDescriptions
+        XCTAssertEqual(betaDescriptions.short, "Concise beta")
+        XCTAssertEqual(betaDescriptions.long, "Long fallback description")
+        XCTAssertTrue(betaAfterEdit.contains("description: Long fallback description"))
+        XCTAssertTrue(betaAfterEdit.contains("# Beta"))
+    }
+
+    @MainActor
+    func testLinkListInlineEditExternalUnresolvedAndOnDemandTargetEditing() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-link-list-target-edit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = try WorkspaceStore(rootDirectory: tmp)
+        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects/alpha/README.md", text: "---\nshort-description: Alpha note\n---\n\n# Alpha\n")
+        store.edit("projects/beta/README.md", text: "---\nshort-description: Beta note\n---\n\n# Beta\n")
+
+        let externalItem = SegmentedLinkListItem(target: "https://example.com", label: "Example", alias: nil, usesWikilink: false)
+        let unresolvedItem = SegmentedLinkListItem(target: "missing/note.md", label: "Missing", alias: nil, usesWikilink: false)
+        let resolvedItem = SegmentedLinkListItem(target: "alpha/README.md", label: "Alpha", alias: nil, usesWikilink: false)
+
+        let controller = SegmentedLinkListController()
+        controller.store = store
+        controller.parentPath = "projects/README.md"
+        controller.items = [externalItem, unresolvedItem, resolvedItem]
+        controller.visibleItems = controller.items
+        controller.allowsEditing = true
+
+        var updatedItems: [SegmentedLinkListItem] = []
+        controller.onUpdateItem = { updatedItems.append($0) }
+
+        // 1. External URL edits target directly
+        controller.beginInlineEdit(for: externalItem, currentTitle: "Example", tapPoint: nil)
+        XCTAssertNil(controller.editShortDescriptionTargetPath)
+        XCTAssertTrue(controller.isEditingTargetPath)
+        controller.editTargetDraft = "https://spiti.app"
+        controller.commitInlineEditIfNeeded()
+        XCTAssertEqual(updatedItems.last?.target, "https://spiti.app")
+
+        // 2. Unresolved link edits target directly
+        controller.beginInlineEdit(for: unresolvedItem, currentTitle: "Missing", tapPoint: nil)
+        XCTAssertNil(controller.editShortDescriptionTargetPath)
+        XCTAssertTrue(controller.isEditingTargetPath)
+        controller.editTargetDraft = "alpha/README.md"
+        controller.commitInlineEditIfNeeded()
+        XCTAssertEqual(updatedItems.last?.target, "alpha/README.md")
+
+        // 3. Resolved internal link toggles link target editing on demand
+        controller.beginInlineEdit(for: resolvedItem, currentTitle: "Alpha", tapPoint: nil)
+        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/alpha/README.md")
+        XCTAssertFalse(controller.isEditingTargetPath)
+        XCTAssertEqual(controller.activeField, .editTitle(resolvedItem.id))
+
+        controller.toggleEditTargetPath(for: resolvedItem.id)
+        XCTAssertTrue(controller.isEditingTargetPath)
+        XCTAssertEqual(controller.activeField, .editTarget(resolvedItem.id))
+
+        let betaEntry = try XCTUnwrap(store.index.checklistLinkedNote("beta/README.md", from: "projects/README.md"))
+        controller.applyTargetSuggestion(betaEntry)
+        XCTAssertEqual(controller.editTargetDraft, "beta/README.md")
+        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/beta/README.md")
+        XCTAssertEqual(controller.editShortDescriptionDraft, "Beta note")
+        controller.commitInlineEditIfNeeded()
+        XCTAssertEqual(updatedItems.last?.target, "beta/README.md")
+        XCTAssertEqual(
+            store.index.checklistLinkedNote("alpha/README.md", from: "projects/README.md")?.shortDescription,
+            "Alpha note"
+        )
+
+        // 4. Context menu "Edit Link Target" entry point focuses target field immediately
+        controller.beginInlineEdit(for: resolvedItem, currentTitle: "Alpha", tapPoint: nil, editingTargetPath: true)
+        XCTAssertEqual(controller.editShortDescriptionTargetPath, "projects/alpha/README.md")
+        XCTAssertTrue(controller.isEditingTargetPath)
+        XCTAssertEqual(controller.activeField, .editTarget(resolvedItem.id))
+        controller.commitInlineEditIfNeeded()
+    }
+
+    @MainActor
+    func testSegmentedLinkListEditRowRendersShortDescriptionForResolvedAndTargetForExternal() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-link-list-edit-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = try WorkspaceStore(rootDirectory: tmp)
+        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects/alpha/README.md", text: "---\nshort-description: Alpha summary\n---\n\n# Alpha\n")
+
+        let resolvedItem = SegmentedLinkListItem(target: "alpha/README.md", label: "Alpha", alias: nil, usesWikilink: false)
+        let externalItem = SegmentedLinkListItem(target: "https://example.com", label: "Example", alias: nil, usesWikilink: false)
+        let items = [resolvedItem, externalItem]
+        let blockID = UUID()
+
+        func makeView() -> some View {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    SegmentedLinkListSection(
+                        items: items,
+                        store: store,
+                        parentPath: "projects/README.md",
+                        appearance: .default,
+                        allowsEditing: true,
+                        isNoteActivelyEditing: true,
+                        onOpenLink: { _ in },
+                        onAddItem: { _ in },
+                        onCreateNoteForTitle: { _ in nil },
+                        onUpdateItem: { _ in },
+                        onRemoveItem: { _ in },
+                        onReorder: { _, _ in },
+                        onMoveItem: { _, _ in },
+                        onEditRawMarkdown: {},
+                        blockID: blockID
+                    )
+                }
+            }
+        }
+
+        func findCollectionView(in root: UIView) -> SelfSizingLinkListCollectionView? {
+            if let cv = root as? SelfSizingLinkListCollectionView { return cv }
+            for subview in root.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func findView(withAccessibilityID id: String, in root: UIView) -> UIView? {
+            if root.accessibilityIdentifier == id { return root }
+            for subview in root.subviews {
+                if let found = findView(withAccessibilityID: id, in: subview) { return found }
+            }
+            return nil
+        }
+
+        func pump(_ host: UIViewController) {
+            for _ in 0..<5 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+        }
+
+        let host = UIHostingController(rootView: makeView())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        pump(host)
+
+        let cv = try XCTUnwrap(findCollectionView(in: host.view))
+
+        // Tap resolved row 0 -> shows title + short-description field (seeded), hides target field, keeps row 1 pure UIKit
+        cv.delegate?.collectionView?(cv, didSelectItemAt: IndexPath(item: 0, section: 0))
+        pump(host)
+
+        let row0 = try XCTUnwrap(cv.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let row1 = try XCTUnwrap(cv.cellForItem(at: IndexPath(item: 1, section: 0)))
+        XCTAssertFalse(row0 is LinkListDisplayCell)
+        XCTAssertTrue(row1 is LinkListDisplayCell)
+
+        let titleField = try XCTUnwrap(findView(withAccessibilityID: "link-list-edit-title", in: row0) as? UITextField)
+        XCTAssertEqual(titleField.text, "Alpha")
+        let shortDescField = try XCTUnwrap(findView(withAccessibilityID: "link-list-edit-short-description", in: row0) as? UITextField)
+        XCTAssertEqual(shortDescField.text, "Alpha summary")
+        XCTAssertNil(findView(withAccessibilityID: "link-list-edit-target", in: row0))
+
+        // Tap external row 1 -> shows title + target field, no short-description field, row 0 returns to pure UIKit
+        cv.delegate?.collectionView?(cv, didSelectItemAt: IndexPath(item: 1, section: 0))
+        pump(host)
+
+        let row0After = try XCTUnwrap(cv.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let row1After = try XCTUnwrap(cv.cellForItem(at: IndexPath(item: 1, section: 0)))
+        XCTAssertTrue(row0After is LinkListDisplayCell)
+        XCTAssertFalse(row1After is LinkListDisplayCell)
+
+        let targetField = try XCTUnwrap(findView(withAccessibilityID: "link-list-edit-target", in: row1After) as? UITextField)
+        XCTAssertEqual(targetField.text, "https://example.com")
+        XCTAssertNil(findView(withAccessibilityID: "link-list-edit-short-description", in: row1After))
+
+        window.isHidden = true
+    }
 }

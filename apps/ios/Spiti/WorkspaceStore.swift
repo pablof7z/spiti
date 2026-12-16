@@ -1491,6 +1491,7 @@ final class WorkspaceStore: ObservableObject {
         // reloads do not see spurious sub-millisecond timestamp diffs.
         let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 * 1000.0) / 1000.0)
         var sidebarChanged = false
+        var frontmatterChanged = false
         var todosChanged = false
         var viewsMetadataChanged = false
         for (path, text) in updates {
@@ -1520,28 +1521,33 @@ final class WorkspaceStore: ObservableObject {
                     todosChanged = true
                 }
             }
-            if !viewsMetadataChanged && !sidebarChanged && !todosChanged {
+            if !sidebarChanged && (!frontmatterChanged || (!viewsMetadataChanged && !todosChanged)) {
                 if let previousText {
                     let prevDoc = NoteDocument(previousText)
                     let nextDoc = NoteDocument(text)
-                    if prevDoc.propertiesSource != nextDoc.propertiesSource
-                        || WorkspaceHashtags.extract(from: prevDoc.body) != WorkspaceHashtags.extract(from: nextDoc.body) {
+                    if prevDoc.propertiesSource != nextDoc.propertiesSource {
+                        frontmatterChanged = true
                         viewsMetadataChanged = true
-                    } else if roster != nil,
-                              (prevDoc.body.contains("@") || nextDoc.body.contains("@")) {
-                        let placeholder = WorkspaceEntrySummary(
-                            path: path, title: "", preview: "", updatedAt: now,
-                            dueDateString: nil, dueDate: nil, tags: [],
-                            isContact: false, isView: false, phone: nil, email: nil, role: nil,
-                            directoryLabel: "", icon: nil, isPinned: false
-                        )
-                        let prevMentions = WorkspacePageFilterMetadata.extract(summary: placeholder, document: prevDoc, roster: roster).allMentionedMemberIDs
-                        let nextMentions = WorkspacePageFilterMetadata.extract(summary: placeholder, document: nextDoc, roster: roster).allMentionedMemberIDs
-                        if prevMentions != nextMentions {
+                    } else if !viewsMetadataChanged && !todosChanged {
+                        if WorkspaceHashtags.extract(from: prevDoc.body) != WorkspaceHashtags.extract(from: nextDoc.body) {
                             viewsMetadataChanged = true
+                        } else if roster != nil,
+                                  (prevDoc.body.contains("@") || nextDoc.body.contains("@")) {
+                            let placeholder = WorkspaceEntrySummary(
+                                path: path, title: "", preview: "", updatedAt: now,
+                                dueDateString: nil, dueDate: nil, tags: [],
+                                isContact: false, isView: false, phone: nil, email: nil, role: nil,
+                                directoryLabel: "", icon: nil, isPinned: false
+                            )
+                            let prevMentions = WorkspacePageFilterMetadata.extract(summary: placeholder, document: prevDoc, roster: roster).allMentionedMemberIDs
+                            let nextMentions = WorkspacePageFilterMetadata.extract(summary: placeholder, document: nextDoc, roster: roster).allMentionedMemberIDs
+                            if prevMentions != nextMentions {
+                                viewsMetadataChanged = true
+                            }
                         }
                     }
                 } else {
+                    frontmatterChanged = true
                     viewsMetadataChanged = true
                 }
             }
@@ -1567,6 +1573,8 @@ final class WorkspaceStore: ObservableObject {
         }
         if sidebarChanged {
             sidebarRevisionTick += 1
+        }
+        if sidebarChanged || frontmatterChanged {
             linkMetadataTick += 1
         }
         if todosChanged {
@@ -2572,6 +2580,41 @@ final class WorkspaceStore: ObservableObject {
             updatedDoc = NoteDocument(workingText)
         }
         return workingText
+    }
+
+    @discardableResult
+    func updateShortDescription(forPath rawPath: String, value: String?) -> Bool {
+        guard let path = notePath(rawPath), exists(path) else { return false }
+        let original = text(for: path)
+        let doc = NoteDocument(original)
+        guard !doc.isLocked, doc.canEditProperties else { return false }
+
+        let normalized = (value ?? "")
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let existingKey = existingPropertyKey(matching: "short-description", in: doc)
+        let updated: String
+        do {
+            if normalized.isEmpty {
+                guard let existingKey else { return false }
+                updated = try doc.removingProperty(key: existingKey)
+            } else {
+                updated = try doc.settingProperty(
+                    key: existingKey ?? "short-description",
+                    value: normalized,
+                    renaming: existingKey
+                )
+            }
+        } catch {
+            return false
+        }
+
+        guard updated != original else { return false }
+        edit(path, text: updated)
+        return true
     }
 
     private func existingPropertyKey(matching key: String, in doc: NoteDocument) -> String? {
