@@ -55,7 +55,20 @@ The original request was a completely compatible app with full feature parity an
 | `7ba5e8c` | Pixel 8 and iPhone 17 Pro on iOS 26.5, hosted Android and Swift bridge tests | Both peers asserted exact Unicode Markdown, path settings and asset bytes after updates in both directions. The three compact filter serialization failures in the separate JVM run were fixed in `f924591`. |
 | `9a412e4` | Native ARM64 build, JVM and Pixel 8 suites | Build, JVM, native peer and 21 app tests passed, including cold link routing, member visibility and main note editor surfaces. The four Swift fixture tests and live exchange also passed. |
 | `215c9b8` | Native ARM64 build, JVM and Pixel 8 suites | Compiled. Android ICU rejected the Quick Actions placeholder expression when the shell opened. `c113819` escapes its closing braces. |
+| `6ccccad` | Native ARM64 build, JVM and Pixel 8 Android 15/API 35 suites | All 36 app tests passed, including remote-draft recovery, concurrent saved-view drafts, inline editing, Kanban and Calendar Provider reconciliation. The shared Swift fixtures passed. |
+| `abec87f` → `3615d6e` | In-place Pixel 8 Android 15/API 35 update with the same M1 debug signer | The upgraded app reopened the original household’s note and displayed its existing pinned personal view. The runner replaced the installed APK without clearing data. |
+| `d9d8c8e` | Pixel 8 Android 15/API 35, iPhone 17 Pro iOS 26.5, and host Rust | All 37 Android app tests, the native peer suite, five Swift fixture tests, and all 17 Rust test targets passed. The live exchange verified exact shared data, two-way pairing and revocation. |
 
 Five shared Swift fixture tests passed on M1 at `2f3b021`, including the Markdown Kanban and attached view definitions now read by both clients. The bidirectional pairing run at the same revision was interrupted before either test finished, although the shell originally printed its final line. `29b6b09` prevents a premature pass and validates the completion of both peers.
 
+A phase-independent Iroh probe reproduced the ID-only endpoint lookup failure without an address service. A configured public relay restored the connection. `d9d8c8e` makes that relay optional in existing version-1 offers and rejects unconfigured hints.
+
 The initial exchange logs and XCTest result are on M1 under `/private/tmp/spiti-parity-7ba5e8c-exchange`. This exchange checks interoperating peers via the mobile bindings. The app UI, bidirectional pairing and upgrade scenarios have their own acceptance rows.
+
+The `d9d8c8e` run on M1 is recorded under `/private/tmp/spiti-parity-d9d8c8e`, including the revision manifest, Gradle and XCTest logs, and the exchange completion marker. The upgrade evidence is under `/private/tmp/spiti-parity-upgrade-abec87f-to-3615d6e`. With the Pixel emulator configured to tablet width, Ctrl+P opened the Command Palette in light mode and in dark mode with system type at 1.3×. A separate handset run archived a linked page from its row menu, restored it, and confirmed the original link reappeared. Both checks used the installed `d9d8c8e` APK and synthetic notes.
+
+## Delivery
+
+- `d9d8c8e` landed on `master`. The signed build installed and ran on Pablo’s iPhone 17 Pro Max on iOS 27.3.
+- Kind2 restarted Spiti with `/opt/spiti/releases/d9d8c8e/bin/spiti` and logged live peer activity. The release includes the web handoff files and the scoped Caddy routes. Public `/invite`, `/pair`, `/invite.js` and the Apple association returned HTTP 200 after activation.
+- The signed Mac Catalyst app is staged for replacement when the Mac is idle. M1 did not enumerate a physical Daylight. Production Android HTTPS App Links still need an association for the release signer. The verified Android APK is a Debug artifact.
