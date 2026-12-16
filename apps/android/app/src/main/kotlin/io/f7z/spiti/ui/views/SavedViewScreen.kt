@@ -363,7 +363,19 @@ internal fun BrokenSavedViewContent(
 }
 
 @Composable
-fun SavedViewScreen(
+private fun SavedViewSaveStatus(conflict: Boolean, error: String?, reload: () -> Unit) {
+    if (conflict) {
+        Column {
+            Text("This view changed. Your draft is still open.", color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = reload) { Text("Discard draft and reload") }
+        }
+    } else if (error != null) {
+        Text(error, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+internal fun SavedViewScreen(
     view: SavedView,
     index: WorkspaceIndex,
     notesMap: Map<String, String>,
@@ -374,7 +386,8 @@ fun SavedViewScreen(
     groupId: String? = null,
     canMutateHouseholdViews: Boolean = true,
     isReadOnly: Boolean = false,
-    onSaveView: (SavedView) -> Unit,
+    onSaveView: suspend (draft: SavedView, baseline: SavedView, expectedSource: String?) -> String?,
+    sourceMarkdown: String? = null,
     onDeleteView: ((SavedView) -> Unit)? = null,
     onOpenPage: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
@@ -382,10 +395,8 @@ fun SavedViewScreen(
     onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
     onOpenTagSearch: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
-    onSaveKanbanConfig: (KanbanBoardConfig) -> Unit = { config -> onSaveView(view.copy(kanbanConfig = config)) },
     resolveForEvaluation: (SavedView) -> SavedViewResolution = { SavedViewResolution.Resolved(it) },
     baseViewCandidates: List<SavedView> = emptyList(),
-    onReplaceBase: (String?) -> Unit = { onSaveView(view.copy(extendsPath = it)) },
     canPin: Boolean = true,
     onMoveKanbanNote: (path: String, previousMarkdown: String, markdown: String) -> Unit =
         { path, _, markdown -> onSaveNote(path, markdown) },
@@ -396,36 +407,43 @@ fun SavedViewScreen(
     val calendarMirrorKey = groupId?.let { CalendarMirrorKey(it, view.id) }
     var showCalendarMirrorSettings by remember(calendarMirrorKey) { mutableStateOf(false) }
 
-    var draftTitle by remember(view.id) { mutableStateOf(view.title) }
-    var draftIcon by remember(view.id) { mutableStateOf(view.icon) }
-    var draftScope by remember(view.id) { mutableStateOf(view.scope) }
-    var draftFilter by remember(view.id) { mutableStateOf(view.filter) }
-    var draftSort by remember(view.id) { mutableStateOf(view.sort) }
-    var draftViewAs by remember(view.id) { mutableStateOf(view.viewAs) }
-    var draftKanbanConfig by remember(view.id) { mutableStateOf(view.kanbanConfig) }
-    var previousSource by remember(view.id) { mutableStateOf(view) }
-    var showKanbanColumns by remember(view.id) { mutableStateOf(false) }
-    var kanbanMessage by remember(view.id) { mutableStateOf<String?>(null) }
-    var draftNotesLayout by remember(view.id) { mutableStateOf(view.notesLayout) }
-    var draftTodoLayout by remember(view.id) { mutableStateOf(view.todoLayout) }
-    var draftCalendarLayout by remember(view.id) { mutableStateOf(view.calendarLayout) }
-    var draftShowCount by remember(view.id) { mutableStateOf(view.showMatchingCount) }
-    var draftShowUnread by remember(view.id) { mutableStateOf(view.showUnreadIndicator) }
+    var draftTitle by remember(groupId, view.id) { mutableStateOf(view.title) }
+    var draftIcon by remember(groupId, view.id) { mutableStateOf(view.icon) }
+    var draftScope by remember(groupId, view.id) { mutableStateOf(view.scope) }
+    var draftFilter by remember(groupId, view.id) { mutableStateOf(view.filter) }
+    var draftSort by remember(groupId, view.id) { mutableStateOf(view.sort) }
+    var draftViewAs by remember(groupId, view.id) { mutableStateOf(view.viewAs) }
+    var draftKanbanConfig by remember(groupId, view.id) { mutableStateOf(view.kanbanConfig) }
+    var draftExtendsPath by remember(groupId, view.id) { mutableStateOf(view.extendsPath) }
+    var draftPinned by remember(groupId, view.id) { mutableStateOf(view.isPinned) }
+    var baseline by remember(groupId, view.id) { mutableStateOf(view) }
+    var baselineSource by remember(groupId, view.id) { mutableStateOf(sourceMarkdown) }
+    var saving by remember(groupId, view.id) { mutableStateOf(false) }
+    var saveError by remember(groupId, view.id) { mutableStateOf<String?>(null) }
+    var showKanbanColumns by remember(groupId, view.id) { mutableStateOf(false) }
+    var kanbanMessage by remember(groupId, view.id) { mutableStateOf<String?>(null) }
+    var draftNotesLayout by remember(groupId, view.id) { mutableStateOf(view.notesLayout) }
+    var draftTodoLayout by remember(groupId, view.id) { mutableStateOf(view.todoLayout) }
+    var draftCalendarLayout by remember(groupId, view.id) { mutableStateOf(view.calendarLayout) }
+    var draftShowCount by remember(groupId, view.id) { mutableStateOf(view.showMatchingCount) }
+    var draftShowUnread by remember(groupId, view.id) { mutableStateOf(view.showUnreadIndicator) }
 
-    var inlineSearchQuery by remember(view.id) { mutableStateOf("") }
+    var inlineSearchQuery by remember(groupId, view.id) { mutableStateOf("") }
     var showFilterSheet by remember { mutableStateOf(false) }
     var activeEditingRule by remember { mutableStateOf<FilterRule?>(null) }
     var showMetadataSheet by remember { mutableStateOf(false) }
     var showIconPicker by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
-    var renameInput by remember(view.id) { mutableStateOf(view.title) }
+    var renameInput by remember(groupId, view.id) { mutableStateOf(view.title) }
     var calendarNewEventTrigger by remember { mutableIntStateOf(0) }
-    var showFilterPills by remember(view.id) { mutableStateOf(false) }
+    var showFilterPills by remember(groupId, view.id) { mutableStateOf(false) }
 
-    val stickyRetention = remember(view.id) { SavedViewStickyRetention() }
+    val stickyRetention = remember(groupId, view.id) { SavedViewStickyRetention() }
 
     val liveDraftView = remember(
-        view,
+        baseline,
+        draftExtendsPath,
+        draftPinned,
         draftTitle,
         draftIcon,
         draftScope,
@@ -439,9 +457,10 @@ fun SavedViewScreen(
         draftShowCount,
         draftShowUnread,
     ) {
-        val cleanTitle = draftTitle.trim().ifEmpty { view.title }
-        view.copy(
-            title = cleanTitle,
+        baseline.copy(
+            title = draftTitle.trim().ifEmpty { baseline.title },
+            extendsPath = draftExtendsPath,
+            isPinned = draftPinned,
             icon = draftIcon,
             scope = draftScope,
             filter = draftFilter,
@@ -456,39 +475,67 @@ fun SavedViewScreen(
         )
     }
 
-    val resolution = resolveForEvaluation(liveDraftView)
-    val effectiveView = resolution.resolvedView
-    if (effectiveView == null) {
-        BrokenSavedViewContent(
-            resolution = resolution,
-            candidates = baseViewCandidates,
-            canRepair = !isReadOnly && (view.scope == SavedViewScope.PERSONAL || canMutateHouseholdViews),
-            onReplaceBase = onReplaceBase,
-            modifier = modifier,
-        )
-        return
-    }
-    val isDirty = remember(view, liveDraftView) {
-        liveDraftView != view
-    }
+    val isDirty = liveDraftView != baseline
+    val hasConflict = isDirty && (view != baseline || sourceMarkdown != baselineSource)
+    val canWrite = !isReadOnly && (view.scope == SavedViewScope.PERSONAL || canMutateHouseholdViews)
 
-    // Sync non-dirty fields when view updates externally
-    LaunchedEffect(view) {
-        val configOnly = view == previousSource.copy(kanbanConfig = view.kanbanConfig)
-        previousSource = view
-        draftKanbanConfig = view.kanbanConfig
-        if (configOnly) return@LaunchedEffect
+    fun loadLatest() {
+        baseline = view
+        baselineSource = sourceMarkdown
         draftTitle = view.title
         draftIcon = view.icon
         draftScope = view.scope
         draftFilter = view.filter
         draftSort = view.sort
         draftViewAs = view.viewAs
+        draftKanbanConfig = view.kanbanConfig
         draftNotesLayout = view.notesLayout
         draftTodoLayout = view.todoLayout
         draftCalendarLayout = view.calendarLayout
         draftShowCount = view.showMatchingCount
         draftShowUnread = view.showUnreadIndicator
+        draftExtendsPath = view.extendsPath
+        draftPinned = view.isPinned
+        saveError = null
+    }
+
+    LaunchedEffect(view, sourceMarkdown, saving, isDirty) {
+        if (!saving && !isDirty && (view != baseline || sourceMarkdown != baselineSource)) loadLatest()
+    }
+
+    fun persist(draft: SavedView) {
+        if (!canWrite || saving || hasConflict) return
+        val expected = baseline
+        val expectedSource = baselineSource
+        saving = true
+        saveError = null
+        scope.launch {
+            try {
+                saveError = onSaveView(draft, expected, expectedSource)
+                if (saveError == null) baseline = draft
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    val resolution = resolveForEvaluation(liveDraftView)
+    val effectiveView = resolution.resolvedView
+    if (effectiveView == null) {
+        Column(modifier.fillMaxSize()) {
+            SavedViewSaveStatus(hasConflict && !saving, saveError, ::loadLatest)
+            BrokenSavedViewContent(
+                resolution = resolution,
+                candidates = baseViewCandidates,
+                canRepair = canWrite && !saving && !hasConflict,
+                onReplaceBase = { path ->
+                    draftExtendsPath = path
+                    persist(liveDraftView.copy(extendsPath = path))
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        return
     }
 
     val kanbanIdentity = remember(roster) {
@@ -499,7 +546,6 @@ fun SavedViewScreen(
             reference = member?.let { roster?.let(it::reference) },
         )
     }
-    val canPersistKanban = !isReadOnly && (view.scope == SavedViewScope.PERSONAL || canMutateHouseholdViews)
     val boardConfig = effectiveView.effectiveKanbanConfig
     val kanbanIssues = remember(boardConfig, effectiveView.filter, kanbanIdentity) {
         boardConfig.columns.mapNotNull { column ->
@@ -509,8 +555,8 @@ fun SavedViewScreen(
     val updateBoardConfig: (KanbanBoardConfig) -> Unit = { config ->
         if (config != boardConfig) {
             draftKanbanConfig = config
-            if (canPersistKanban && view.viewAs == SavedViewPresentation.KANBAN) {
-                onSaveKanbanConfig(config)
+            if (!isDirty && baseline.viewAs == SavedViewPresentation.KANBAN) {
+                persist(liveDraftView.copy(kanbanConfig = config))
             }
         }
     }
@@ -697,7 +743,7 @@ fun SavedViewScreen(
                         onShowUnreadIndicatorChange = { draftShowUnread = it },
                         showViewSettings = !isReadOnly,
                         kanbanAvailable = true,
-                        onEditKanbanColumns = if (draftViewAs == SavedViewPresentation.KANBAN && canPersistKanban) {
+                        onEditKanbanColumns = if (draftViewAs == SavedViewPresentation.KANBAN && canWrite) {
                             { showKanbanColumns = true }
                         } else null,
                         onOpenViewSettings = { showMetadataSheet = true },
@@ -732,9 +778,10 @@ fun SavedViewScreen(
                         },
                     )
 
-                    if (isDirty && !isReadOnly) {
+                    if (isDirty && canWrite) {
                         Button(
-                            onClick = { onSaveView(liveDraftView) },
+                            onClick = { persist(liveDraftView) },
+                            enabled = !saving && !hasConflict,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("saved-view-save-button"),
                         ) {
@@ -742,6 +789,8 @@ fun SavedViewScreen(
                         }
                     }
                 }
+
+                SavedViewSaveStatus(hasConflict && !saving, saveError, ::loadLatest)
 
                 // Inline filter search field
                 OutlinedTextField(
@@ -897,7 +946,7 @@ fun SavedViewScreen(
             onDismiss = { showCalendarMirrorSettings = false },
         )
     }
-    if (showKanbanColumns && canPersistKanban) {
+    if (showKanbanColumns && canWrite) {
         KanbanColumnsDialog(
             initial = boardConfig,
             onSave = { config ->
@@ -937,19 +986,20 @@ fun SavedViewScreen(
         SaveSavedViewSheet(
             initialTitle = liveDraftView.title,
             initialIcon = draftIcon,
-            initialPinned = view.isPinned,
+            initialPinned = draftPinned,
             initialShowCount = draftShowCount,
             initialShowUnread = draftShowUnread,
             isShared = view.scope == SavedViewScope.HOUSEHOLD,
             showPin = canPin,
-            canSave = canMutateHouseholdViews || view.scope == SavedViewScope.PERSONAL,
+            canSave = canWrite && !saving && !hasConflict,
             confirmLabel = "Apply",
             onConfirm = { title, icon, pinToSidebar, showCount, showUnread ->
                 draftTitle = title
                 draftIcon = icon
                 draftShowCount = showCount
                 draftShowUnread = showUnread
-                onSaveView(
+                draftPinned = pinToSidebar
+                persist(
                     liveDraftView.copy(
                         title = title,
                         icon = icon,

@@ -113,7 +113,7 @@ class ViewsAndSearchUiTest {
                     index = index,
                     notesMap = notes,
                     roster = testRoster(),
-                    onSaveView = { updated ->
+                    onSaveView = { updated, _, _ ->
                         activeView = upsertSavedViewToStores(
                             view = updated,
                             currentSharedSettings = sharedSettings,
@@ -123,6 +123,7 @@ class ViewsAndSearchUiTest {
                             },
                         )
                         savedViewCaptured = activeView
+                        null
                     },
                     onOpenPage = {},
                     onSaveNote = { p, m -> notes[p] = m },
@@ -256,7 +257,7 @@ class ViewsAndSearchUiTest {
                     index = index,
                     notesMap = notes,
                     sidebarNodes = sidebar,
-                    onSaveView = {},
+                    onSaveView = { _, _, _ -> null },
                     onOpenPage = {},
                     onSaveNote = { path, markdown -> notes[path] = markdown },
                     onCreateCalendarNote = { path, markdown ->

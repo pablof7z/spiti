@@ -2679,60 +2679,118 @@ class WorkspaceStore(
     }
 
     fun upsertSavedView(view: SavedView) {
-        val groupId = _uiState.value.activeGroupId ?: return
+        val state = _uiState.value
+        val groupId = state.activeGroupId ?: return
+        val expected = state.allSavedViews.firstOrNull { it.id == view.id }
+        val expectedSource = expected?.let { state.notesMap[it.id] }
         scope.launch {
-            try {
-                storeMutex.withLock {
-                    val notes = activeNotes ?: return@withLock
-                    val state = _uiState.value
-                    if (state.activeGroupId != groupId) return@withLock
-                    withContext(Dispatchers.IO) {
-                        if (view.scope == SavedViewScope.PERSONAL) {
-                            personalViewsStore?.upsert(view)
-                        } else {
-                            val existingView = state.fileViews[view.id.lowercase(Locale.ROOT)]
-                            val path = existingView?.id ?: availablePath(
-                                "views",
-                                WorkspacePath.slugify(view.title),
-                                state.notesMap.keys,
-                            )
-                            val source = state.notesMap[path]
-                            val markdown = SavedViewDocument.serialize(view.copy(id = path), source)
-                            if (source == null) {
-                                check(notes.createNoteIfAbsent(path, markdown))
-                            } else if (source != markdown) {
-                                check(!NoteDocument(source).isLocked && notes.saveNoteIfUnchanged(path, source, markdown))
-                            }
-                            if (view.isPinned != state.isPinned(path)) {
-                                notes.setNotePinned(path, view.isPinned, state.pinnedPaths)
-                            }
-                            notes.nudgeSync()
-                        }
-                    }
-                    reloadActiveStateLocked(notes, groupId, state.activeGroupName)
-                }
-            } catch (_: Throwable) {
-                setError("Couldn't save view.")
-            }
+            saveSavedView(groupId, view, expected, expectedSource)?.let(::setError)
         }
     }
 
+    suspend fun saveSavedView(
+        groupId: String?,
+        view: SavedView,
+        expected: SavedView?,
+        expectedSource: String?,
+    ): String? = try {
+        storeMutex.withLock {
+            val state = _uiState.value
+            val notes = activeNotes
+            if (groupId == null || state.activeGroupId != groupId || notes == null || !state.canMutateGroupSettings) {
+                return@withLock "This household is read-only."
+            }
+            val current = state.allSavedViews.firstOrNull { it.id == view.id }
+            if (current != expected || state.notesMap[view.id] != expectedSource) {
+                return@withLock "This view changed. Your draft is still open."
+            }
+            val saved = withContext(Dispatchers.IO) {
+                if (view.scope == SavedViewScope.PERSONAL) {
+                    checkNotNull(personalViewsStore).upsert(view)
+                    true
+                } else {
+                    val path = if (expectedSource != null) view.id else availablePath(
+                        "views", WorkspacePath.slugify(view.title), state.notesMap.keys,
+                    )
+                    val markdown = SavedViewDocument.serialize(view.copy(id = path), expectedSource)
+                    val accepted = when {
+                        expectedSource == null -> notes.createNoteIfAbsent(path, markdown)
+                        NoteDocument(expectedSource).isLocked -> false
+                        expectedSource == markdown -> true
+                        else -> notes.saveNoteIfUnchanged(path, expectedSource, markdown)
+                    }
+                    if (accepted) {
+                        if (view.isPinned != state.isPinned(path)) notes.setNotePinned(path, view.isPinned, state.pinnedPaths)
+                        runCatching { notes.nudgeSync() }
+                    }
+                    accepted
+                }
+            }
+            reloadActiveStateLocked(notes, groupId, state.activeGroupName)
+            if (saved) null else "This view changed. Your draft is still open."
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        "Couldn’t save the view. Your draft is still open."
+    }
+
+    suspend fun saveAttachedViews(
+        groupId: String?,
+        hostPath: String,
+        expectedSource: String?,
+        attachments: List<AttachedViewSpec>,
+    ): String? = try {
+        storeMutex.withLock {
+            val state = _uiState.value
+            val notes = activeNotes
+            if (groupId == null || state.activeGroupId != groupId || notes == null || !state.canMutateGroupSettings) {
+                return@withLock "This household is read-only."
+            }
+            if (expectedSource == null || state.notesMap[hostPath] != expectedSource || NoteDocument(expectedSource).isLocked) {
+                return@withLock "This page changed. Your view draft is still open."
+            }
+            val markdown = SavedViewDocument.settingAttachedViews(expectedSource, attachments)
+            if (markdown == expectedSource) return@withLock null
+            val saved = withContext(Dispatchers.IO) {
+                notes.saveNoteIfUnchanged(hostPath, expectedSource, markdown).also { accepted ->
+                    if (accepted) runCatching { notes.nudgeSync() }
+                }
+            }
+            reloadActiveStateLocked(notes, groupId, state.activeGroupName)
+            if (saved) null else "This page changed. Your view draft is still open."
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        "Couldn’t save the view. Your draft is still open."
+    }
+
     fun deleteSavedView(view: SavedView) {
+        val origin = _uiState.value
+        val groupId = origin.activeGroupId ?: return
+        val expectedSource = origin.notesMap[view.id]
+        if (origin.allSavedViews.none { it == view }) return
         scope.launch {
             try {
                 storeMutex.withLock {
+                    val state = _uiState.value
                     val notes = activeNotes ?: return@withLock
-                    val gid = _uiState.value.activeGroupId ?: return@withLock
-                    val pStore = personalViewsStore ?: return@withLock
-                    val currentShared = _uiState.value.sharedPathSettings
-                    withContext(Dispatchers.IO) {
-                        if (_uiState.value.fileViews.containsKey(view.id.lowercase(Locale.ROOT))) {
-                            val state = _uiState.value
-                            val source = state.notesMap[view.id] ?: return@withContext
-                            check(!NoteDocument(source).isLocked)
+                    if (state.activeGroupId != groupId || !state.canMutateGroupSettings) return@withLock
+                    val current = state.allSavedViews.firstOrNull { it.id == view.id }
+                    if (current != view || state.notesMap[view.id] != expectedSource) {
+                        setError("This view changed. Open the latest copy and try again.")
+                        return@withLock
+                    }
+                    val currentShared = state.sharedPathSettings
+                    val deleted = withContext(Dispatchers.IO) {
+                        if (expectedSource != null) {
+                            if (state.fileViews[view.id.lowercase(Locale.ROOT)]?.id != view.id ||
+                                NoteDocument(expectedSource).isLocked ||
+                                !notes.deleteNoteIfUnchanged(view.id, expectedSource)
+                            ) return@withContext false
                             if (state.isPinned(view.id)) notes.setNotePinned(view.id, false, state.pinnedPaths)
-                            notes.applyWorkspaceChanges(emptyList(), listOf(view.id))
-                            notes.nudgeSync()
+                            runCatching { notes.nudgeSync() }
                         } else if (view.scope == SavedViewScope.HOUSEHOLD) {
                             val remaining = LayeredSettingsResolver.resolvedHouseholdSavedViews(currentShared)
                                 .filterNot { it.id == view.id }
@@ -2743,16 +2801,24 @@ class WorkspaceStore(
                             notes.setPathSettings(rootKey, rootNode.toJsonString())
                             notes.nudgeSync()
                         } else {
-                            pStore.delete(view.id)
+                            checkNotNull(personalViewsStore).delete(view.id)
                         }
+                        true
+                    }
+                    if (!deleted) {
+                        reloadActiveStateLocked(notes, groupId, state.activeGroupName)
+                        setError("This view changed. Open the latest copy and try again.")
+                        return@withLock
                     }
                     val activeDest = _uiState.value.destination
                     if (activeDest is WorkspaceDestination.SavedViewDest && activeDest.viewId == view.id) {
                         _uiState.update { it.copy(destination = WorkspaceDestination.Home, isEditingNote = false) }
                     }
-                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                    reloadActiveStateLocked(notes, groupId, state.activeGroupName)
                 }
-            } catch (_: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 setError("Couldn't delete view.")
             }
         }

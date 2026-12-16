@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.FilterField
@@ -73,7 +74,11 @@ class KanbanBoardUiTest {
                     view = view,
                     index = index,
                     notesMap = snapshot,
-                    onSaveView = { view = it },
+                    onSaveView = { updated, _, _ ->
+                        savedConfig = updated.effectiveKanbanConfig
+                        view = updated
+                        null
+                    },
                     onOpenPage = {},
                     onSaveNote = { path, markdown -> notes[path] = markdown },
                     onCreateCalendarNote = { path, markdown ->
@@ -85,10 +90,6 @@ class KanbanBoardUiTest {
                         }
                     },
                     resolveForEvaluation = { draft -> SavedViewDocument.resolve(draft) { base } },
-                    onSaveKanbanConfig = { config ->
-                        savedConfig = config
-                        view = view.copy(kanbanConfig = config)
-                    },
                     onMoveKanbanNote = { path, previous, markdown ->
                         assertEquals(notes[path], previous)
                         notes[path] = markdown
@@ -144,9 +145,10 @@ class KanbanBoardUiTest {
                     view = view,
                     index = WorkspaceIndex.build(emptyList(), { "" }),
                     notesMap = emptyMap(),
-                    onSaveView = { updated ->
+                    onSaveView = { updated, _, _ ->
                         storedBase = updated.extendsPath
                         view = updated
+                        null
                     },
                     onOpenPage = {},
                     onSaveNote = { _, _ -> },
@@ -164,6 +166,38 @@ class KanbanBoardUiTest {
         composeRule.onNodeWithText("Work base").performClick()
         composeRule.onNodeWithTag("kanban-board").assertIsDisplayed()
         composeRule.runOnIdle { assertEquals(replacement.id, storedBase) }
+    }
+
+    @Test
+    fun remoteEditPreservesTheLocalDraftUntilReloadIsChosen() {
+        var published by mutableStateOf(SavedView(id = "views/work.md", title = "Work"))
+        var source by mutableStateOf("# Work\n")
+        var saves = 0
+        composeRule.setContent {
+            SpitiTheme {
+                SavedViewScreen(
+                    view = published,
+                    sourceMarkdown = source,
+                    index = WorkspaceIndex.build(emptyList(), { "" }),
+                    notesMap = emptyMap(),
+                    onSaveView = { _, _, _ -> saves += 1; null },
+                    onOpenPage = {},
+                    onSaveNote = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("saved-view-title-button").performClick()
+        composeRule.onNodeWithTag("saved-view-rename-input").performTextReplacement("My draft")
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.runOnIdle {
+            published = published.copy(title = "Peer update")
+            source = "# Peer update\n"
+        }
+        composeRule.onNodeWithText("My draft").assertIsDisplayed()
+        composeRule.onNodeWithTag("saved-view-save-button").assertIsNotEnabled()
+        composeRule.onNodeWithText("Discard draft and reload").performClick()
+        composeRule.onNodeWithText("Peer update").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(0, saves) }
     }
 
     @Test

@@ -841,14 +841,18 @@ private fun ShellMainContent(
                                 readOnly = parsedDoc.isLocked,
                                 canPin = overlay == null,
                                 onOpenTag = onOpenSearchTag,
-                                onSave = { draft ->
+                                sourceMarkdown = if (overlay == null) state.notesMap[definition.id] else persistedMarkdown,
+                                onSave = { draft, baseline, expectedSource ->
                                     if (overlay == null) {
-                                        store.upsertSavedView(draft)
+                                        store.saveSavedView(state.activeGroupId, draft, baseline, expectedSource)
+                                    } else if (baseline != definition) {
+                                        "This view changed. Your draft is still open."
                                     } else {
                                         val updated = updateAttachment(draft)
-                                        store.updateAttachedViews(
+                                        store.saveAttachedViews(
+                                            state.activeGroupId,
                                             currentPath,
-                                            persistedMarkdown,
+                                            expectedSource,
                                             attachments.map { if (it.id == updated.id) updated else it },
                                         )
                                     }
@@ -939,7 +943,6 @@ private fun ShellMainContent(
                             store = store,
                             readOnly = state.notesMap[activeView.id]?.let { NoteDocument(it).isLocked } == true,
                             onOpenTag = onOpenSearchTag,
-                            onSave = store::upsertSavedView,
                             onDelete = store::deleteSavedView,
                         )
                     } else {
@@ -1097,8 +1100,11 @@ private fun WorkspaceViewContent(
     readOnly: Boolean,
     canPin: Boolean = true,
     onOpenTag: (String) -> Unit,
-    onSave: (SavedView) -> Unit,
     onDelete: ((SavedView) -> Unit)? = null,
+    sourceMarkdown: String? = state.notesMap[definition.id],
+    onSave: suspend (SavedView, SavedView, String?) -> String? = { draft, baseline, expectedSource ->
+        store.saveSavedView(state.activeGroupId, draft, baseline, expectedSource)
+    },
     resolve: (SavedView) -> SavedViewResolution = { draft ->
         SavedViewDocument.resolve(draft, state::viewDefinition)
     },
@@ -1114,13 +1120,13 @@ private fun WorkspaceViewContent(
         canMutateHouseholdViews = !readOnly && state.canMutateGroupSettings,
         isReadOnly = readOnly || state.syncStatus == SyncStatus.APPROVAL_REQUIRED,
         onSaveView = onSave,
+        sourceMarkdown = sourceMarkdown,
         onDeleteView = onDelete,
         onOpenPage = { store.openNote(it) },
         onSaveNote = store::saveNote,
         onCreateContactNote = { path, markdown -> store.createNoteAtPath(path, markdown) },
         onCreateCalendarNote = { path, markdown -> store.createViewNote(state.activeGroupId, path, markdown) },
         onOpenTagSearch = onOpenTag,
-        onSaveKanbanConfig = { onSave(definition.copy(kanbanConfig = it)) },
         onMoveKanbanNote = store::saveNoteIfUnchanged,
         resolveForEvaluation = resolve,
         baseViewCandidates = state.baseViewCandidates(definition.id),
