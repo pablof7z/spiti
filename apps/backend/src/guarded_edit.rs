@@ -18,11 +18,8 @@ use crate::{
     },
     force::{ForceFlags, ForceOption},
     frontmatter::{Frontmatter, Property, normalized_key},
-    live_edit::{
-        EditSession, MAX_NOTE_BYTES, PathLocks, ProjectionChanged, has_frontmatter_lock,
-        save_live_note, sha256_hex,
-    },
     workspace_peer::FolderWorkspace,
+    write_tx::{EditSession, MAX_NOTE_BYTES, ProjectionChanged, save_live_note, sha256_hex},
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -179,10 +176,11 @@ fn validate_hash(hash: &str) -> Result<()> {
 pub(crate) async fn execute(
     workspace: &FolderWorkspace,
     peer: &LocalNotes,
-    path_locks: &PathLocks,
+    edit_lock: &tokio::sync::Mutex<()>,
     group_id: &str,
     request: GuardedRequest,
 ) -> Result<Value> {
+    let _edit_guard = edit_lock.lock().await;
     match request {
         GuardedRequest::Batch {
             version,
@@ -220,8 +218,6 @@ pub(crate) async fn execute(
             let message = commit_message(session.as_ref());
             let mut results = Vec::with_capacity(entries.len());
             for ((path, display_path), entry) in resolved_entries.iter().zip(entries) {
-                let lock = path_locks.for_path(&path.comparison_key());
-                let _guard = lock.lock().await;
                 let result = workspace
                     .with_checkpoint(|store, files| {
                         apply_page(
@@ -263,8 +259,6 @@ pub(crate) async fn execute(
                 .logical_for_storage(&storage_path)
                 .as_str()
                 .to_owned();
-            let lock = path_locks.for_path(&storage_path.comparison_key());
-            let _guard = lock.lock().await;
             let message = commit_message(session.as_ref());
             let result = workspace
                 .with_checkpoint(|store, files| {
@@ -318,9 +312,6 @@ fn apply_page(
     if let Some(note) = observed {
         if note.text == entry.text {
             return Ok(Receipt::new(display_path, "already_current").observed(observed));
-        }
-        if has_frontmatter_lock(&note.text) {
-            return Ok(Receipt::new(display_path, "locked").observed(observed));
         }
         if !entry
             .base_sha256
@@ -389,10 +380,6 @@ fn apply_property(
     let Some(note) = current.as_ref() else {
         return Ok(Receipt::new(display_path, "not_found"));
     };
-    let read = matches!(operation, PropertyAction::List | PropertyAction::Get { .. });
-    if !read && has_frontmatter_lock(&note.text) {
-        return Ok(Receipt::new(display_path, "locked").observed(current.as_ref()));
-    }
     let frontmatter = Frontmatter::parse(&note.text)?;
     let mut properties = frontmatter.properties()?;
     let (key, value, base, create, status) = match &operation {
@@ -428,10 +415,6 @@ fn apply_property(
     ensure!(
         !key_id.is_empty() && !key.chars().any(|c| c.is_control()),
         "invalid property key"
-    );
-    ensure!(
-        !matches!(key_id.as_str(), "lock" | "locked_by" | "locked by"),
-        "use the note lock workflow for {key}"
     );
     let target = properties
         .iter()

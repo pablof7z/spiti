@@ -1,6 +1,6 @@
 use std::{collections::HashSet, env, path::Path, process::Command};
 
-use crate::live_edit::{EditSession, sha256_hex};
+use crate::write_tx::{EditSession, sha256_hex};
 
 /// Maximum `session_id` length preserved verbatim by `notes_peer::history::format_agent_session_message`.
 const MAX_ATTRIBUTED_SESSION_ID_CHARS: usize = 64;

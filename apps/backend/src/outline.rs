@@ -632,7 +632,7 @@ impl DocumentOutline {
     }
 
     /// Renders this outline into the hashless JSON object returned by `spiti read --json`.
-    pub fn to_read_json<F>(&self, locked: bool, depth: u32, read_child: &F) -> Result<Value>
+    pub fn to_read_json<F>(&self, depth: u32, read_child: &F) -> Result<Value>
     where
         F: Fn(&WorkspacePath) -> Result<Option<String>>,
     {
@@ -645,7 +645,6 @@ impl DocumentOutline {
         if let Some(title) = &self.title {
             obj.insert("title".into(), Value::String(title.clone()));
         }
-        obj.insert("locked".into(), Value::Bool(locked));
         for (k, v) in &self.properties {
             if !RESERVED_KEYS.contains(&k.as_str()) {
                 obj.insert(k.clone(), v.clone());
@@ -715,7 +714,7 @@ where
             }
             child_props = child_outline.properties.clone();
             if depth > 0 {
-                let nested = child_outline.to_read_json(false, depth - 1, read_child)?;
+                let nested = child_outline.to_read_json(depth - 1, read_child)?;
                 if let Some(c) = nested.get("content") {
                     child_content = Some(c.clone());
                 }

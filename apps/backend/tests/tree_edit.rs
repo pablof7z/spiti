@@ -462,36 +462,35 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
 }
 
 #[test]
-fn atomic_locked_tree_rollback_and_session_baseline_survives_daemon_restart() {
+fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
     let mut d = TestDaemon::start();
 
-    // Create a locked child note first.
-    let locked_child = json!({
+    // Create a note first.
+    let existing_child = json!({
         "proj/secret": {
             "title": "Secret",
-            "lock": true,
             "content": "Do not touch."
         }
     });
     assert_eq!(
         d.run_spiti(
             &["edit", "--json"],
-            Some(&locked_child.to_string()),
+            Some(&existing_child.to_string()),
             Some("s1")
         )
         .0,
         0
     );
 
-    // Attempt a multi-note batch creating `proj/ok` AND modifying locked `proj/secret`:
+    // Attempt a multi-note batch creating `proj/ok` AND a conflicting replace on `proj/secret`:
     // the entire batch must abort atomically so `proj/ok` is NOT created!
     let mixed = json!({
         "proj/ok": { "title": "OK", "content": "Should be rolled back." },
-        "proj/secret": { "replace": { "old": "Do not touch.", "new": "Hacked." } }
+        "proj/secret": { "replace": { "old": "Text that does not exist.", "new": "Hacked." } }
     });
     let (code, stdout, _) = d.run_spiti(&["edit", "--json"], Some(&mixed.to_string()), Some("s1"));
-    assert_eq!(code, 3, "expected exit 3 on locked note: {stdout}");
-    assert!(stdout.contains("\"locked\""), "got: {stdout}");
+    assert_eq!(code, 3, "expected exit 3 on replace conflict: {stdout}");
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
     assert!(
         d.read_disk("proj/ok.md").is_none(),
         "atomic rollback failed: orphan proj/ok.md created"
@@ -988,4 +987,91 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     let (code, stdout, stderr) = d.run_spiti_with_env(&["edit", "human", "--delete"], None, pi_env);
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     assert!(d.read_disk("human.md").is_none());
+}
+
+#[test]
+fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
+    let d = TestDaemon::start();
+
+    // 1. Seed a note with an inline item.
+    let seed = json!({
+        "tasks": {
+            "title": "Tasks",
+            "content": [
+                { "checkboxes": "Todo", "items": ["Pack bags", "Book flights"] }
+            ]
+        }
+    });
+    let (code, stdout, stderr) =
+        d.run_spiti(&["edit", "--json"], Some(&seed.to_string()), Some("s1"));
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+
+    // 2. Inline item promotion with `replace` must fail cleanly (no body yet).
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "tasks/todo/book-flights", "--replace", "old", "new"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 3,
+        "replace on inline item must fail cleanly: {stdout}"
+    );
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
+
+    // 3. Inline item promotion with `--add` promotes to a child note and appends the item.
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "tasks/todo/pack-bags", "--add", "Passport"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    let child_text = d
+        .read_disk("tasks/pack-bags.md")
+        .expect("inline item should promote to tasks/pack-bags.md");
+    assert!(
+        child_text.contains("- [ ] Passport"),
+        "promoted child should contain added item: {child_text}"
+    );
+
+    // 4. Linked child item `--add` appends to the existing linked child note.
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "tasks/todo/pack-bags", "--add", "Charger"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    let child_text = d.read_disk("tasks/pack-bags.md").unwrap();
+    assert!(
+        child_text.contains("- [ ] Passport") && child_text.contains("- [ ] Charger"),
+        "linked child should contain both items: {child_text}"
+    );
+
+    // 5. Linked child `content` overwrite must enforce session read baseline for a new session.
+    let overwrite_child = json!({
+        "tasks/todo/pack-bags": { "content": "Overwritten without reading." }
+    });
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&overwrite_child.to_string()),
+        Some("s-unread"),
+    );
+    assert_eq!(
+        code, 3,
+        "unread linked-child content overwrite must conflict: {stdout}"
+    );
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
+
+    // 6. Deleting a managed file on disk before reconciliation must block edit with conflict.
+    let disk_path = d.markdown_dir.join("tasks/pack-bags.md");
+    std::fs::remove_file(&disk_path).expect("remove projected markdown file");
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "tasks/pack-bags", "--prop", "status=done"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 3,
+        "edit against disk-deleted managed file must conflict: {stdout}"
+    );
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
 }
