@@ -1,11 +1,13 @@
 use std::{
     fs,
+    io::Write,
     path::Path,
-    process::{Child, Command, Output},
+    process::{Child, Command, Output, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
-use notes_peer::{LocalNotes, inspect_invite};
+use notes_peer::{DevicePairingHost, LocalNotes, inspect_invite};
 
 fn command(state: &Path, sock: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spiti"));
@@ -35,6 +37,129 @@ impl Drop for DaemonGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+#[tokio::test]
+async fn spiti_pair_enrolls_and_syncs_as_an_existing_member() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let sock = temp.path().join("spiti.sock");
+    assert!(success(run(&state, &sock, &["pair", "--help"])).contains("Add a Device"));
+    assert!(
+        !run(
+            &state,
+            &sock,
+            &["pair", "https://notes.f7z.io/invite#peer.fake"]
+        )
+        .status
+        .success()
+    );
+    assert!(!state.exists());
+
+    let _daemon = DaemonGuard(command(&state, &sock).arg("daemon").spawn().unwrap());
+    for _ in 0..50 {
+        if sock.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(sock.exists());
+
+    let home_path = temp.path().join("home.sqlite");
+    let cabin_path = temp.path().join("cabin.sqlite");
+    let home = Arc::new(LocalNotes::open(home_path.to_str().unwrap().into()).unwrap());
+    let cabin = LocalNotes::open(cabin_path.to_str().unwrap().into()).unwrap();
+    home.create_group("Home".into(), "Alice".into(), true)
+        .unwrap();
+    cabin
+        .create_group("Cabin".into(), "Alice".into(), true)
+        .unwrap();
+    home.save_note("plan.md".into(), "Written on the source device".into())
+        .unwrap();
+    home.start_sync().await.unwrap();
+    let memberships = [(&*home, "home"), (&cabin, "cabin")].map(|(peer, slug)| {
+        (
+            peer.group_id().unwrap().unwrap(),
+            peer.current_person_id().unwrap(),
+            slug,
+        )
+    });
+
+    for is_retry in [false, true] {
+        let host = DevicePairingHost::start(
+            Some(home.clone()),
+            vec![cabin_path.to_str().unwrap().into()],
+            "Alice".into(),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let token = host.pairing_token();
+        let wait = tokio::spawn(async move { host.wait_for_pairing().await.unwrap() });
+        let mut child = command(&state, &sock)
+            .env("SPITI_ALLOW_LOOPBACK", "1")
+            .args(["pair", "--name", "Test daemon", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            child.stdin.take().unwrap(),
+            "https://notes.f7z.io/pair#pair.{token}"
+        )
+        .unwrap();
+        let result =
+            tokio::task::spawn_blocking(move || success(child.wait_with_output().unwrap()))
+                .await
+                .unwrap();
+        assert_eq!(wait.await.unwrap(), "Test daemon");
+        if is_retry {
+            assert!(result.contains("Kept 2 existing group"));
+        } else {
+            assert_eq!(
+                result
+                    .lines()
+                    .filter(|line| line.starts_with("Paired "))
+                    .count(),
+                2
+            );
+        }
+    }
+
+    let device_id = fs::read_to_string(state.join("device-id")).unwrap();
+    for (group_id, person_id, slug) in memberships {
+        let path = state
+            .join("groups")
+            .join(&group_id)
+            .join("workspace.sqlite");
+        let peer = LocalNotes::open(path.to_str().unwrap().into()).unwrap();
+        assert_eq!(peer.current_person_id().unwrap(), person_id);
+        assert_eq!(peer.roster().unwrap().unwrap().members.len(), 1);
+        let devices = peer.linked_devices().unwrap();
+        assert_eq!(devices.len(), 2);
+        let device = devices
+            .iter()
+            .find(|item| item.is_current_endpoint)
+            .unwrap();
+        assert_eq!(device.device_id.as_deref(), Some(device_id.trim()));
+        assert_eq!(device.device_name.as_deref(), Some("Test daemon"));
+        let listed = run(&state, &sock, &["--group", slug, "list", "--json"]);
+        assert!(success(listed).contains(&group_id));
+    }
+
+    let mut last_error = String::new();
+    for _ in 0..100 {
+        let note = run(&state, &sock, &["--group", "home", "read", "/plan"]);
+        if note.status.success() {
+            assert!(success(note).contains("Written on the source device"));
+            return;
+        }
+        last_error = String::from_utf8_lossy(&note.stderr).into_owned();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the paired daemon did not sync the source note: {last_error}");
 }
 
 #[test]

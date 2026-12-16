@@ -1,4 +1,5 @@
 mod spiti_commands;
+mod spiti_pair;
 
 use std::{
     env, fs,
@@ -45,6 +46,7 @@ pub(crate) const MAX_STDIN_BYTES: u64 = 4 * 1024 * 1024;
 const USAGE: &str = "Usage:
   spiti [--config PATH] [--state-dir PATH] [--socket PATH] daemon
   spiti [--config PATH] [--state-dir PATH] [--socket PATH] join [INVITE|-]
+  spiti [--config PATH] [--state-dir PATH] [--socket PATH] pair [--name NAME] [LINK|-]
   spiti [--config PATH] [--state-dir PATH] [--socket PATH] groups [--json]
   spiti [--config PATH] [--state-dir PATH] [--socket PATH] leave GROUP
   spiti [--config PATH] [--state-dir PATH] group create NAME --display-name CREATOR
@@ -136,6 +138,7 @@ async fn run() -> Result<()> {
         let usage = match args[0].as_str() {
             "properties" => spiti_commands::PROPERTY_USAGE,
             "search" => spiti_commands::SEARCH_USAGE,
+            "pair" => spiti_pair::USAGE,
             _ => USAGE,
         };
         println!("{usage}");
@@ -198,6 +201,7 @@ async fn run() -> Result<()> {
             run_daemon(&cfg).await
         }
         "join" => run_join(&cfg, &args[1..]).await,
+        "pair" => spiti_pair::run(&cfg, &args[1..]).await,
         "groups" => run_groups(&cfg, &args[1..]).await,
         "leave" => run_leave(&cfg, &args[1..]).await,
         "group" => run_group(&cfg, &args[1..]).await,
@@ -268,8 +272,7 @@ async fn run_join(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
     let group_id = parsed.group.id;
     let group_name = parsed.group.name.clone();
 
-    fs::create_dir_all(&cfg.groups_dir)
-        .with_context(|| format!("create groups dir {}", cfg.groups_dir.display()))?;
+    let _lock = lock_group_changes(&cfg.groups_dir)?;
     let final_dir = cfg.groups_dir.join(group_id.to_string());
     ensure!(
         !final_dir.join("workspace.sqlite").exists(),
@@ -449,6 +452,7 @@ async fn run_leave(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
     let [selector] = args else {
         bail!("{USAGE}");
     };
+    let _lock = lock_group_changes(&cfg.groups_dir)?;
     let group_id = resolve_disk_group_id(&cfg.groups_dir, selector)?;
     if cfg.socket_path.exists() {
         match UnixStream::connect(&cfg.socket_path).await {
@@ -480,7 +484,7 @@ async fn run_group(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
         [action, name, flag, display_name] if action == "create" && flag == "--display-name" => {
             let name = label(name)?;
             let display_name = label(display_name)?;
-            fs::create_dir_all(&cfg.groups_dir)?;
+            let _lock = lock_group_changes(&cfg.groups_dir)?;
             let staging = cfg
                 .groups_dir
                 .join(format!(".create-{}", std::process::id()));
@@ -941,6 +945,20 @@ fn run_hooks_log(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn lock_group_changes(groups_dir: &Path) -> Result<fs::File> {
+    fs::create_dir_all(groups_dir)
+        .with_context(|| format!("create groups directory {}", groups_dir.display()))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(groups_dir.join(".membership.lock"))?;
+    lock.try_lock().context(
+        "another Spiti command is changing group membership; try again when it finishes",
+    )?;
+    Ok(lock)
 }
 
 fn scan_disk_groups(groups_dir: &Path) -> Result<Vec<(Uuid, Option<String>)>> {
