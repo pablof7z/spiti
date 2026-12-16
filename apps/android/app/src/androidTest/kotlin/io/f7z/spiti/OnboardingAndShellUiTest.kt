@@ -163,16 +163,18 @@ class OnboardingAndShellUiTest {
         composeRule.waitUntil(10_000) { parent in store.uiState.value.notesMap }
         store.openNote(parent)
         composeRule.waitUntil(10_000) {
-            composeRule.onAllNodesWithTag("markdown-add-linked-row").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("markdown-link-row-0").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("markdown-add-linked-row").assertDoesNotExist()
+        composeRule.onNodeWithText("existing").performClick()
         composeRule.onNodeWithTag("markdown-add-linked-row").performClick()
         composeRule.onNodeWithTag("markdown-link-draft").performTextInput("Kitchen Plan")
-        composeRule.onNodeWithText("Create page").performClick()
+        composeRule.onNodeWithContentDescription("Create page").performClick()
         val child = "projects/plan/kitchen-plan.md"
         composeRule.waitUntil(10_000) { child in store.uiState.value.notesMap }
         assertEquals("# Kitchen Plan\n", store.uiState.value.notesMap[child])
         assertTrue(store.uiState.value.notesMap.getValue(parent).contains("- [[plan/kitchen-plan.md]]"))
-        composeRule.onNodeWithText("Kitchen Plan").performClick()
+        composeRule.onNodeWithTag("markdown-link-row-1").performClick()
         composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == child }
     }
 

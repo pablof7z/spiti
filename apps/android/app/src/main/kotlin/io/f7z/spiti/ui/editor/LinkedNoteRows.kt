@@ -1,12 +1,23 @@
 package io.f7z.spiti.ui.editor
 
+import android.net.Uri
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -14,30 +25,43 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.ItemLink
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
@@ -45,7 +69,42 @@ import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-internal data class LinkedRow(val raw: String, val item: ItemLink)
+internal data class LinkedRow(val raw: String, val item: ItemLink) {
+    private val source = raw.trim().drop(1).trimStart()
+    private val wikilink = source.startsWith("[[")
+    val target = when {
+        wikilink -> source.removeSurrounding("[[", "]]").substringBefore('|')
+        source.contains("](") -> source.substringAfter("](").removeSuffix(")").removeSurrounding("<", ">")
+        else -> item.target.orEmpty()
+    }
+
+    fun displayTitle(linked: NoteDocument?): String = if (wikilink && '|' !in source) {
+        linked?.title ?: item.label
+    } else item.label
+
+    fun editing(title: String, changedTarget: String, displayedTitle: String): String? {
+        if (target == changedTarget && title == displayedTitle) return raw
+        val bullet = raw.trimStart().first()
+        val external = WorkspacePath.isExternalURL(changedTarget)
+        val defaultTitle = if (external) Uri.parse(changedTarget).host ?: changedTarget else WorkspacePath.displayName(changedTarget)
+        val label = title.ifBlank { defaultTitle }
+        val code = if (wikilink && !external) {
+            val alias = if (title.isBlank() || (target == changedTarget && title == displayedTitle)) "" else "|$label"
+            "[[$changedTarget$alias]]"
+        } else "[$label](<$changedTarget>)"
+        return if (MarkdownBlocks.parseItemLink(code).target == null) null else "$bullet $code"
+    }
+}
+
+private const val ADD_LINK = -1
+
+private data class InlineLinkEdit(
+    val index: Int,
+    val primary: TextFieldValue,
+    val target: String = "",
+    val original: LinkedRow? = null,
+    val displayedTitle: String = "",
+)
 
 @Composable
 internal fun LinkedNoteRows(
@@ -63,11 +122,14 @@ internal fun LinkedNoteRows(
     onFocusConsumed: () -> Unit = {},
     onMoveOutside: ((Int) -> Boolean)? = null,
 ) {
-    var editIndex by remember { mutableStateOf<Int?>(null) }
-    var draft by remember { mutableStateOf("") }
+    val canEdit = onReplace != null
+    var editor by remember { mutableStateOf<InlineLinkEdit?>(null) }
+    var targetFocused by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<LinkedRow?>(null) }
     var saving by remember { mutableStateOf(false) }
-    var creationError by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
 
     fun editRows(edit: MutableList<String>.() -> Unit) {
         val lines = rows.map { it.raw }.toMutableList()
@@ -80,24 +142,146 @@ internal fun LinkedNoteRows(
         if (linkedPath != null && isArchivedNote(linkedPath)) null else Triple(index, row, linkedPath)
     }
     val visibleIndices = visibleRows.map { it.first }
-    val rowFocus = remember(visibleIndices) { visibleIndices.map { FocusRequester() } }
-    LaunchedEffect(focusDirection) {
-        if (focusDirection != null && onReplace != null) {
-            onFocusConsumed()
-            val target = if (focusDirection > 0) rowFocus.firstOrNull() else rowFocus.lastOrNull()
-            if (target == null) onMoveOutside?.invoke(focusDirection) else target.requestFocus()
+    fun moveRow(index: Int, neighbor: Int) = editRows {
+        val held = this[index]
+        this[index] = this[neighbor]
+        this[neighbor] = held
+    }
+
+    fun begin(index: Int, offset: Int? = null) {
+        val row = rows.getOrNull(index)
+        val path = row?.item?.target?.let(resolveNote)
+        val linked = path?.let(notesMap::get)?.let(::NoteDocument)
+        val title = row?.displayTitle(linked).orEmpty()
+        editor = InlineLinkEdit(
+            index,
+            TextFieldValue(title, TextRange(offset?.coerceIn(0, title.length) ?: title.length)),
+            target = row?.target.orEmpty(),
+            original = row,
+            displayedTitle = title,
+        )
+        targetFocused = false
+        error = null
+    }
+
+    fun commitExisting(): Boolean {
+        val change = editor ?: return true
+        val row = change.original ?: return true
+        val target = change.target.singleLineValue()
+        val next = row.editing(change.primary.text.singleLineValue(), target, change.displayedTitle)
+        if (target.isBlank() || next == null || rows.getOrNull(change.index) != row) {
+            error = "Check the note path or URL. Your changes are still here."
+            return false
+        }
+        if (next != row.raw) editRows { this[change.index] = next }
+        editor = null
+        return true
+    }
+
+    fun switchTo(index: Int, offset: Int? = null) {
+        if (!saving && commitExisting()) begin(index, offset)
+    }
+
+    val linkQuery = editor?.let { if (it.index == ADD_LINK) it.primary.text else it.target }?.singleLineValue().orEmpty()
+    val pages = remember(notesMap, sourcePath, editor != null) {
+        if (editor == null) emptyList() else notesMap.entries.asSequence()
+            .filter { it.key != sourcePath && !isArchivedNote(it.key) }
+            .map { (path, markdown) -> path to NoteDocument(markdown) }
+            .filterNot { it.second.isView }
+            .map { (path, doc) -> path to (doc.title ?: WorkspacePath.displayName(path)) }
+            .toList()
+    }
+    val suggestions = remember(pages, linkQuery) {
+        if (linkQuery.isBlank() || WorkspacePath.isExternalURL(linkQuery)) emptyList() else pages.filter { (path, title) ->
+            title.contains(linkQuery, ignoreCase = true) || path.contains(linkQuery, ignoreCase = true)
+        }.take(8)
+    }
+    val exact = suggestions.firstOrNull { (path, title) ->
+        title.equals(linkQuery, ignoreCase = true) || path.equals(linkQuery, ignoreCase = true)
+    }
+    fun link(path: String) = "[[${WorkspacePath.relativeLink(sourcePath, path)}]]"
+
+    fun finishAdd(keepAdding: Boolean, after: () -> Unit = {}) {
+        if (keepAdding) begin(ADD_LINK) else editor = null
+        after()
+    }
+
+    fun addLink(markdown: String, keepAdding: Boolean, after: () -> Unit = {}) {
+        editRows { add("- $markdown") }
+        finishAdd(keepAdding, after)
+    }
+
+    fun commitAdd(keepAdding: Boolean, after: () -> Unit = {}) {
+        if (saving) return
+        val text = editor?.primary?.text?.singleLineValue().orEmpty()
+        when {
+            text.isBlank() -> finishAdd(false, after)
+            WorkspacePath.isExternalURL(text) -> addLink("[${Uri.parse(text).host ?: text}](<$text>)", keepAdding, after)
+            exact != null -> addLink(link(exact.first), keepAdding, after)
+            MarkdownBlocks.parseItemLink(text).target != null -> addLink(text, keepAdding, after)
+            onCreateCompanion != null -> {
+                saving = true
+                scope.launch {
+                    try {
+                        val created = onCreateCompanion(text) { relativePath ->
+                            (rows.map { it.raw } + "- [[$relativePath]]").joinToString(newline)
+                        }
+                        if (created) finishAdd(keepAdding, after)
+                        else error = "Couldn’t create the linked page. Your title is still here."
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        error = "Couldn’t create the linked page. Your title is still here."
+                    } finally {
+                        saving = false
+                    }
+                }
+            }
         }
     }
 
-    Column(Modifier.fillMaxWidth().testTag("markdown-link-list")) {
-        visibleRows.forEachIndexed { position, (index, row, linkedPath) ->
+    fun moveFromEdit(index: Int, delta: Int) {
+        if (saving) return
+        val position = visibleIndices.indexOf(index)
+        val neighbor = visibleIndices.getOrNull(position + delta)
+        if (neighbor != null) switchTo(neighbor)
+        else if (delta > 0) switchTo(ADD_LINK)
+        else if (commitExisting() && onMoveOutside?.invoke(-1) != true) focusManager.clearFocus()
+    }
+
+    fun moveFromAdd(delta: Int) {
+        commitAdd(keepAdding = false) {
+            val last = visibleIndices.lastOrNull()
+            if (delta < 0 && last != null) begin(last)
+            else if (onMoveOutside?.invoke(delta) != true) focusManager.clearFocus()
+        }
+    }
+
+    LaunchedEffect(focusDirection, canEdit) {
+        if (!canEdit) editor = null
+        else if (focusDirection != null) {
+            onFocusConsumed()
+            val index = if (focusDirection > 0) visibleIndices.firstOrNull() else visibleIndices.lastOrNull()
+            begin(index ?: ADD_LINK)
+        }
+    }
+
+    val latestBlur by rememberUpdatedState {
+        if (editor?.index == ADD_LINK) commitAdd(keepAdding = false) else commitExisting()
+        Unit
+    }
+    var hadFocus by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().testTag("markdown-link-list")
+            .onFocusChanged {
+                if (hadFocus && !it.hasFocus) latestBlur()
+                hadFocus = it.hasFocus
+            }.focusGroup(),
+    ) {
+        visibleRows.forEachIndexed { position, (index, row, linkedPath) -> key(index) {
             val linkedSource = linkedPath?.let(notesMap::get)
             val linked = remember(linkedSource) { linkedSource?.let(::NoteDocument) }
-            val title = if (row.item.label == WorkspacePath.displayName(row.item.target.orEmpty())) {
-                linked?.title ?: row.item.label
-            } else {
-                row.item.label
-            }
+            val title = row.displayTitle(linked)
             val subtitle = linked?.propertyValue("short-description") ?: linked?.propertyValue("description")
             val activate: (() -> Unit)? = when {
                 row.item.isExternal -> { { row.item.target?.let(onOpenExternalUrl) } }
@@ -105,138 +289,205 @@ internal fun LinkedNoteRows(
                 else -> null
             }
             val icon = linked?.icon?.takeUnless(WorkspacePath::isSupportedImagePath)
-            var focused by remember(index) { mutableStateOf(false) }
-            val keyboardNavigation = if (onReplace == null) Modifier else Modifier
-                .focusRequester(rowFocus[position])
-                .onFocusChanged { focused = it.isFocused }
-                .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown || event.isShiftPressed) return@onPreviewKeyEvent false
-                    val direction = when (event.key) {
-                        Key.DirectionUp -> -1
-                        Key.DirectionDown -> 1
-                        else -> return@onPreviewKeyEvent false
-                    }
-                    val target = rowFocus.getOrNull(position + direction)
-                    if (target == null) {
-                        onMoveOutside?.invoke(direction) == true
-                    } else {
-                        target.requestFocus()
-                        true
-                    }
-                }
-            ListItem(
-                headlineContent = { Text(title) },
-                supportingContent = if (subtitle != null) {
-                    { Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                } else null,
-                leadingContent = if (icon != null) { { Text(icon) } } else null,
-                trailingContent = if (onReplace == null) null else {
-                    {
-                        LinkRowActions(
-                            canMoveUp = index > 0,
-                            canMoveDown = index < rows.lastIndex,
-                            edit = {
-                                draft = row.raw.trim().drop(2).trim()
-                                editIndex = index
-                            },
-                            move = { delta -> editRows { add(index + delta, removeAt(index)) } },
-                            remove = { editRows { removeAt(index) } },
+            val active = editor?.takeIf { it.index == index }
+            if (active == null) {
+                var titleLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                val beginEditing by rememberUpdatedState<(Int?) -> Unit> { switchTo(index, it) }
+                val editTitle = if (!canEdit) Modifier else Modifier
+                    .pointerInput(Unit) {
+                        detectTapGestures { point -> beginEditing(titleLayout?.getOffsetForPosition(point)) }
+                    }.semantics { onClick(label = "Edit link title") { beginEditing(null); true } }
+                ListItem(
+                    headlineContent = { Text(title, modifier = editTitle, onTextLayout = { titleLayout = it }) },
+                    supportingContent = if (subtitle == null) null else {
+                        { Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    },
+                    leadingContent = if (icon == null) null else { { Text(icon) } },
+                    trailingContent = if (canEdit) {
+                        {
+                            LinkRowActions(
+                                canMoveUp = position > 0,
+                                canMoveDown = position < visibleRows.lastIndex,
+                                edit = { switchTo(index) },
+                                move = { delta -> visibleIndices.getOrNull(position + delta)?.let { moveRow(index, it) } },
+                                remove = { removing = row },
+                            )
+                        }
+                    } else null,
+                    modifier = (activate?.let { Modifier.clickable(onClick = it) } ?: Modifier)
+                        .testTag("markdown-link-row-$index"),
+                )
+            } else {
+                val titleFocus = remember { FocusRequester() }
+                val targetFocus = remember { FocusRequester() }
+                val keyboard = LocalSoftwareKeyboardController.current
+                LaunchedEffect(Unit) { titleFocus.requestFocus(); keyboard?.show() }
+                ListItem(
+                    headlineContent = {
+                        LinkInput(
+                            value = active.primary, onValueChange = { editor = active.copy(primary = it); error = null },
+                            label = "Display title", tag = "markdown-link-edit-title-$index",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.focusRequester(titleFocus),
+                            onMove = { moveFromEdit(index, it) },
+                            onEscape = { if (commitExisting()) focusManager.clearFocus() },
+                            onTab = { backwards -> if (backwards) moveFromEdit(index, -1) else targetFocus.requestFocus() },
                         )
-                    }
-                },
-                colors = if (focused) ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-                    else ListItemDefaults.colors(),
-                modifier = keyboardNavigation.then(when {
-                    activate != null -> Modifier.clickable(onClick = activate)
-                    onReplace != null -> Modifier.focusable()
-                    else -> Modifier
-                }).testTag("markdown-link-row-$index"),
-            )
-        }
-        if (onReplace != null) {
-            IconButton(onClick = {
-                editIndex = rows.size
-                draft = ""
-                creationError = false
-            }, modifier = Modifier.testTag("markdown-add-linked-row")) {
+                    },
+                    supportingContent = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            InlineLinkField(
+                                label = "Note path or URL", tag = "markdown-link-target-$index",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.focusRequester(targetFocus).onFocusChanged { targetFocused = it.isFocused },
+                                onMove = { delta -> if (delta < 0) titleFocus.requestFocus() else moveFromEdit(index, 1) },
+                                onEscape = { if (commitExisting()) focusManager.clearFocus() },
+                                onTab = { backwards -> if (backwards) titleFocus.requestFocus() else moveFromEdit(index, 1) },
+                            ) { style, input, decoration ->
+                                BasicTextField(
+                                    value = active.target, onValueChange = { editor = active.copy(target = it); error = null },
+                                    modifier = input, textStyle = style, singleLine = true,
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                    keyboardActions = KeyboardActions(onNext = { moveFromEdit(index, 1) }),
+                                    decorationBox = { inner -> decoration(active.target.isBlank(), inner) },
+                                )
+                            }
+                            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                            if (targetFocused) LinkSuggestions(suggestions) { path ->
+                                editor = active.copy(target = WorkspacePath.relativeLink(sourcePath, path))
+                                titleFocus.requestFocus()
+                            }
+                        }
+                    },
+                    leadingContent = if (icon == null) null else { { Text(icon) } },
+                    trailingContent = if (activate == null) null else {
+                        { IconButton(onClick = { if (commitExisting()) activate() }) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open link")
+                        } }
+                    },
+                    modifier = Modifier.testTag("markdown-link-row-$index"),
+                )
+            }
+        } }
+        val add = editor?.takeIf { it.index == ADD_LINK }
+        if (canEdit && add == null && (hadFocus || editor != null)) {
+            IconButton(onClick = { switchTo(ADD_LINK) }, modifier = Modifier.testTag("markdown-add-linked-row")) {
                 Icon(Icons.Default.Add, contentDescription = "Add link")
             }
+        } else if (canEdit && add != null) {
+            val addFocus = remember { FocusRequester() }
+            val keyboard = LocalSoftwareKeyboardController.current
+            LaunchedEffect(Unit) { addFocus.requestFocus(); keyboard?.show() }
+            ListItem(
+                headlineContent = {
+                    LinkInput(
+                        value = add.primary, onValueChange = { editor = add.copy(primary = it); error = null },
+                        label = "New page, existing page, or URL", tag = "markdown-link-draft",
+                        style = MaterialTheme.typography.bodyLarge,
+                        enabled = !saving,
+                        modifier = Modifier.focusRequester(addFocus),
+                        onMove = { moveFromAdd(it) },
+                        onSubmit = { commitAdd(keepAdding = true) },
+                        onEscape = { if (!saving) { editor = null; focusManager.clearFocus() } },
+                    )
+                },
+                supportingContent = {
+                    Column {
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        LinkSuggestions(suggestions) { addLink(link(it), keepAdding = true) }
+                    }
+                },
+                trailingContent = if (add.primary.text.isNotBlank()) {
+                    { IconButton(enabled = !saving, onClick = { commitAdd(keepAdding = false) }) {
+                        Icon(Icons.Default.ArrowUpward, contentDescription = if (exact == null &&
+                            !WorkspacePath.isExternalURL(linkQuery) && MarkdownBlocks.parseItemLink(linkQuery).target == null
+                        ) "Create page" else "Add link")
+                    } }
+                } else null,
+            )
         }
     }
 
-    val index = editIndex
-    if (index != null && onReplace != null) {
-        val adding = index >= rows.size
-        val text = draft.trim().replace('\n', ' ').replace('\r', ' ')
-        val isTypedTitle = adding && text.isNotEmpty() && !WorkspacePath.isExternalURL(text) &&
-            MarkdownBlocks.parseItemLink(text).target == null
-        val pages = remember(notesMap, sourcePath, adding) {
-            if (adding) notesMap.entries.asSequence()
-                .filter { it.key != sourcePath && !isArchivedNote(it.key) }
-                .map { (path, markdown) -> path to (NoteDocument(markdown).title ?: WorkspacePath.displayName(path)) }
-                .sortedBy { it.second.lowercase() }
-                .toList()
-            else emptyList()
-        }
-        val suggestions = if (isTypedTitle) pages.filter { it.second.contains(text, ignoreCase = true) }.take(5) else emptyList()
-        val exact = if (isTypedTitle) pages.firstOrNull { it.second.equals(text, ignoreCase = true) } else null
-        fun link(path: String) = "[[${WorkspacePath.relativeLink(sourcePath, path)}]]"
-        fun saveLink(markdown: String) {
-            editRows {
-                if (index < size) this[index] = "- $markdown" else add("- $markdown")
+    val candidate = removing
+    if (candidate != null) AlertDialog(
+        onDismissRequest = { removing = null },
+        title = { Text("Remove link?") },
+        confirmButton = {
+            TextButton(onClick = { editRows { remove(candidate.raw) }; removing = null }) { Text("Remove") }
+        },
+        dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+    )
+}
+
+private fun String.singleLineValue(): String = trim().replace('\n', ' ').replace('\r', ' ')
+
+@Composable
+private fun LinkInput(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    label: String,
+    tag: String,
+    style: TextStyle,
+    onMove: (Int) -> Unit,
+    onEscape: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onSubmit: () -> Unit = { onMove(1) },
+    onTab: (Boolean) -> Unit = {},
+) = InlineLinkField(label, tag, style, onMove, onEscape, onTab, modifier, onSubmit) { display, input, decoration ->
+    BasicTextField(
+        value = value, onValueChange = onValueChange,
+        singleLine = true, enabled = enabled, modifier = input, textStyle = display,
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+        keyboardActions = KeyboardActions(onNext = { onSubmit() }),
+        decorationBox = { inner -> decoration(value.text.isEmpty(), inner) },
+    )
+}
+
+@Composable
+private fun InlineLinkField(
+    label: String,
+    tag: String,
+    style: TextStyle,
+    onMove: (Int) -> Unit,
+    onEscape: () -> Unit,
+    onTab: (Boolean) -> Unit,
+    modifier: Modifier,
+    onSubmit: () -> Unit = { onMove(1) },
+    content: @Composable (TextStyle, Modifier, @Composable (Boolean, @Composable () -> Unit) -> Unit) -> Unit,
+) {
+    val display = style.copy(color = MaterialTheme.colorScheme.onSurface)
+    val input = modifier.fillMaxWidth().testTag(tag).semantics { contentDescription = label }
+        .onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            if (event.key == Key.Tab) { onTab(event.isShiftPressed); return@onPreviewKeyEvent true }
+            if (event.isShiftPressed) return@onPreviewKeyEvent false
+            when (event.key) {
+                Key.DirectionDown -> onMove(1)
+                Key.DirectionUp -> onMove(-1)
+                Key.Enter -> onSubmit()
+                Key.Escape -> onEscape()
+                else -> return@onPreviewKeyEvent false
             }
-            editIndex = null
+            true
         }
-        AlertDialog(
-            onDismissRequest = { if (!saving) editIndex = null },
-            title = { Text(if (adding) "Add link" else "Edit link") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it; creationError = false },
-                        enabled = !saving,
-                        label = { Text(if (adding) "Page title or URL" else "Link") },
-                        singleLine = true,
-                        modifier = Modifier.testTag("markdown-link-draft"),
-                        isError = creationError,
-                        supportingText = if (creationError) {
-                            { Text("Couldn’t create the linked page. Your title is still here.") }
-                        } else null,
-                    )
-                    for ((path, title) in suggestions) {
-                        TextButton(enabled = !saving, onClick = { saveLink(link(path)) }) { Text(title) }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = text.isNotEmpty() && !saving, onClick = {
-                    when {
-                        WorkspacePath.isExternalURL(text) -> saveLink("[$text](<$text>)")
-                        exact != null -> saveLink(link(exact.first))
-                        isTypedTitle && onCreateCompanion != null -> {
-                            saving = true
-                            scope.launch {
-                                try {
-                                    val created = onCreateCompanion(text) { relativePath ->
-                                        (rows.map { it.raw } + "- [[$relativePath]]").joinToString(newline)
-                                    }
-                                    if (created) editIndex = null else creationError = true
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    creationError = true
-                                } finally {
-                                    saving = false
-                                }
-                            }
-                        }
-                        else -> saveLink(text)
-                    }
-                }) { Text(if (isTypedTitle && exact == null && onCreateCompanion != null) "Create page" else "Save") }
-            },
-            dismissButton = { TextButton(enabled = !saving, onClick = { editIndex = null }) { Text("Cancel") } },
-        )
+    content(display, input) { isEmpty, inner ->
+        Box {
+            if (isEmpty) Text(label, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            inner()
+        }
+    }
+}
+
+@Composable
+private fun LinkSuggestions(suggestions: List<Pair<String, String>>, onSelect: (String) -> Unit) {
+    if (suggestions.isEmpty()) return
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        for ((path, title) in suggestions) {
+            TextButton(onClick = { onSelect(path) }) { Text(title, maxLines = 1) }
+        }
     }
 }
 

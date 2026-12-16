@@ -332,8 +332,9 @@ class EditorAndHistoryUiTest {
         prose.assertIsFocused().assertTextContains("Between table and links").performKeyInput { pressKey(Key.DirectionUp) }
         cell.assertIsFocused().assertTextContains("2").performKeyInput { pressKey(Key.DirectionDown) }
         prose.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
-        composeRule.onNodeWithTag("markdown-link-row-0").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
-        composeRule.onNodeWithTag("markdown-link-row-1").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        composeRule.onNodeWithTag("markdown-link-edit-title-0").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        composeRule.onNodeWithTag("markdown-link-edit-title-1").assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        composeRule.onNodeWithTag("markdown-link-draft").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
         prose.assertIsFocused().assertTextContains("After links")
     }
 
