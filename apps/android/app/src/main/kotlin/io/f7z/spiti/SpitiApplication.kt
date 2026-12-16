@@ -1,6 +1,7 @@
 package io.f7z.spiti
 
 import android.app.Application
+import io.f7z.spiti.calendar.DeviceCalendarMirror
 import io.f7z.spiti.peer.AndroidDnsInit
 import io.f7z.spiti.peer.LocalStorageLayout
 import io.f7z.spiti.state.AgentStore
@@ -13,6 +14,9 @@ class SpitiApplication : Application() {
         private set
 
     lateinit var workspaceStore: WorkspaceStore
+        private set
+
+    lateinit var deviceCalendarMirror: DeviceCalendarMirror
         private set
 
     lateinit var agentStore: AgentStore
@@ -28,6 +32,7 @@ class SpitiApplication : Application() {
             storageLayout = storageLayout,
             onGroupRemoved = agentStore::removeGroup,
         )
+        deviceCalendarMirror = DeviceCalendarMirror(this, workspaceStore.uiState)
     }
 
     /**
