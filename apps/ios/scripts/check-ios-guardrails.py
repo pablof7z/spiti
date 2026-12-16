@@ -15,6 +15,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   11. no-notesummary-in-sidebar-signature: do not construct NoteSummary(...) in WorkspaceSidebarTree.swift; use NoteSummary.explicitTitle(from:).
   12. no-raw-revisiontick-in-read-or-todos: pass store.linkMetadataTick to MarkdownReadView and key TodosView on store.todosRevisionTick instead of store.revisionTick.
   13. neutral-global-accent-color: keep AccentColor.colorset neutral monochrome so native chrome (dropdowns, labels, icons, carets) never inherits saturated blue; reserve Color.spitiAccent for primary actions only.
+  14. no-hosting-layoutifneeded-in-sizethatfits: do not call .layoutIfNeeded() inside UIViewRepresentable.sizeThatFits in files hosting UIHostingConfiguration cells; synchronous layout re-enters _UIHostingView.layoutSubviews() inside AG::Graph::with_update and aborts in AG::Graph::value_set.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -350,6 +351,43 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
                     today,
                     errors,
                 )
+
+    # 14. no-hosting-layoutifneeded-in-sizethatfits
+    stf_sig_re = re.compile(r"\bfunc\s+sizeThatFits\b")
+    layout_if_needed_re = re.compile(r"\.layoutIfNeeded\s*\(")
+    hosting_layout_guidance = (
+        "Do not call .layoutIfNeeded() inside UIViewRepresentable.sizeThatFits when the view hosts "
+        "UIHostingConfiguration cells; synchronous layout re-enters _UIHostingView.layoutSubviews() "
+        "inside AG::Graph::with_update and aborts in AG::Graph::value_set. Return measured/estimated "
+        "content height and schedule async invalidateIntrinsicContentSize() from layoutSubviews()."
+    )
+    if spiti_dir.is_dir():
+        for swift_file in sorted(spiti_dir.rglob("*.swift")):
+            text = swift_file.read_text(encoding="utf-8", errors="replace")
+            if "UIHostingConfiguration" not in text:
+                continue
+            rel = swift_file.relative_to(root)
+            in_stf = False
+            brace_depth = 0
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                code = strip_line_comment(line)
+                if not in_stf and stf_sig_re.search(code):
+                    in_stf = True
+                    brace_depth = code.count("{") - code.count("}")
+                elif in_stf:
+                    brace_depth += code.count("{") - code.count("}")
+                    if brace_depth <= 0:
+                        in_stf = False
+                if in_stf and layout_if_needed_re.search(code):
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        line,
+                        "no-hosting-layoutifneeded-in-sizethatfits",
+                        hosting_layout_guidance,
+                        today,
+                        errors,
+                    )
 
     return errors
 

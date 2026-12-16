@@ -1332,17 +1332,47 @@ struct MarkdownLinkListContainer: View {
 }
 
 final class SelfSizingLinkListCollectionView: UICollectionView {
+    private var pendingIntrinsicInvalidation = false
+    private(set) var lastMeasuredHeight: CGFloat = 0
+    private var lastInvalidatedHeight: CGFloat?
+    private var lastInvalidatedWidth: CGFloat?
+
+    func resetMeasuredHeightTracking(clearCached: Bool = false) {
+        lastInvalidatedHeight = nil
+        lastInvalidatedWidth = nil
+        if clearCached {
+            lastMeasuredHeight = 0
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard bounds.width > 0 else { return }
         let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
-        if contentHeight > 0, abs(bounds.height - contentHeight) > 0.5 {
-            invalidateIntrinsicContentSize()
+        guard contentHeight > 0 else { return }
+        lastMeasuredHeight = contentHeight
+        if abs(bounds.height - contentHeight) > 0.5,
+           lastInvalidatedHeight != contentHeight || abs((lastInvalidatedWidth ?? -1) - bounds.width) > 0.5 {
+            lastInvalidatedHeight = contentHeight
+            lastInvalidatedWidth = bounds.width
+            scheduleIntrinsicContentSizeInvalidation()
+        }
+    }
+
+    func scheduleIntrinsicContentSizeInvalidation() {
+        guard !pendingIntrinsicInvalidation else { return }
+        pendingIntrinsicInvalidation = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingIntrinsicInvalidation = false
+            self.invalidateIntrinsicContentSize()
         }
     }
 
     override var intrinsicContentSize: CGSize {
         let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
-        return CGSize(width: UIView.noIntrinsicMetric, height: max(1, contentHeight))
+        let resolvedHeight = contentHeight > 0 ? contentHeight : lastMeasuredHeight
+        return CGSize(width: UIView.noIntrinsicMetric, height: max(1, resolvedHeight))
     }
 }
 

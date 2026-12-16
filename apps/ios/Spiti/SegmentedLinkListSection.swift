@@ -767,8 +767,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         controller.onLayoutInvalidationNeeded = { [weak collectionView] in
             DispatchQueue.main.async {
                 guard let collectionView else { return }
+                collectionView.resetMeasuredHeightTracking()
                 collectionView.collectionViewLayout.invalidateLayout()
-                collectionView.invalidateIntrinsicContentSize()
+                collectionView.setNeedsLayout()
             }
         }
         context.coordinator.apply(
@@ -789,8 +790,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         controller.onLayoutInvalidationNeeded = { [weak collectionView] in
             DispatchQueue.main.async {
                 guard let collectionView else { return }
+                collectionView.resetMeasuredHeightTracking()
                 collectionView.collectionViewLayout.invalidateLayout()
-                collectionView.invalidateIntrinsicContentSize()
+                collectionView.setNeedsLayout()
             }
         }
         context.coordinator.apply(
@@ -811,17 +813,20 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     ) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
         guard !visibleItems.isEmpty else { return CGSize(width: width, height: 0) }
-        let estimatedFloor = CGFloat(visibleItems.count) * (isAccessibilitySize ? 160 : 88)
-        if abs(collectionView.bounds.width - width) > 0.5 || collectionView.bounds.height < estimatedFloor {
-            collectionView.bounds = CGRect(
-                origin: .zero,
-                size: CGSize(width: width, height: max(collectionView.bounds.height, estimatedFloor))
-            )
-            collectionView.collectionViewLayout.invalidateLayout()
-        }
-        collectionView.layoutIfNeeded()
+        // Never force synchronous layoutIfNeeded() here: cells use UIHostingConfiguration,
+        // so synchronous collectionView layout inside SwiftUI's AG::Graph::with_update
+        // re-enters _UIHostingView.layoutSubviews() and aborts in AG::Graph::value_set.
+        // Instead, return the latest measured content height (or an initial estimate before
+        // UIKit's first layout pass) and let SelfSizingLinkListCollectionView.layoutSubviews()
+        // schedule an async invalidateIntrinsicContentSize() once settled.
         let contentHeight = ceil(collectionView.collectionViewLayout.collectionViewContentSize.height)
-        return CGSize(width: width, height: max(1, contentHeight))
+        let measuredHeight = contentHeight > 0 ? contentHeight : collectionView.lastMeasuredHeight
+        if measuredHeight > 0, collectionView.bounds.width > 0 {
+            return CGSize(width: width, height: max(1, measuredHeight))
+        }
+        let estimatedRowHeight: CGFloat = isAccessibilitySize ? 120 : 68
+        let estimatedHeight = CGFloat(visibleItems.count) * estimatedRowHeight
+        return CGSize(width: width, height: max(1, estimatedHeight))
     }
 
     @MainActor
@@ -921,8 +926,12 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             }
 
             if metadataChanged || separatorChanged || oldIDs != newIDs {
+                collectionView.resetMeasuredHeightTracking(clearCached: newIDs.isEmpty)
                 collectionView.collectionViewLayout.invalidateLayout()
-                collectionView.invalidateIntrinsicContentSize()
+                collectionView.setNeedsLayout()
+                if oldIDs.count != newIDs.count {
+                    collectionView.scheduleIntrinsicContentSizeInvalidation()
+                }
             }
         }
 
