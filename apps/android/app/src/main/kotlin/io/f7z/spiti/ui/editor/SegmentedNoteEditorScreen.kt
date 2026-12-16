@@ -789,6 +789,22 @@ private fun LiveDocumentContent(
                                     } else {
                                         null
                                     },
+                                    onReplaceTable = if (!isLocked && segmentRange != null) {
+                                        { tableRange, replacement ->
+                                            val start = segmentRange.start + tableRange.start
+                                            val end = segmentRange.start + tableRange.endExclusive
+                                            editBody(doc.body.replaceRange(start, end, replacement))
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onWidgetFocus = { focused ->
+                                        widgetFocused = focused
+                                        if (focused) {
+                                            focusedItemId = null
+                                            onEditingModeChange(true)
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -816,22 +832,6 @@ private fun LiveDocumentContent(
                                 onSaveLinkedNote = onSaveLinkedNote,
                                 onOpenNote = onOpenNote,
                                 onOpenPendingSubNote = onOpenPendingSubNote,
-                                onReplaceTable = if (!isLocked && segmentRange != null) {
-                                    { tableRange, replacement ->
-                                        val start = segmentRange.start + tableRange.start
-                                        val end = segmentRange.start + tableRange.endExclusive
-                                        editBody(doc.body.replaceRange(start, end, replacement))
-                                    }
-                                } else {
-                                    null
-                                },
-                                onWidgetFocus = { focused ->
-                                    widgetFocused = focused
-                                    if (focused) {
-                                        focusedItemId = null
-                                        onEditingModeChange(true)
-                                    }
-                                },
                             )
                         }
                         is StandaloneImageSegment -> {
