@@ -89,6 +89,24 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         baseline_session_id: Option<String>,
     },
+    Move {
+        #[serde(default)]
+        group: Option<String>,
+        from: String,
+        to: String,
+        #[serde(default)]
+        add_to: Vec<String>,
+        #[serde(default)]
+        remove_from: Vec<String>,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default)]
+        force: Vec<ForceOption>,
+        #[serde(default)]
+        session: Option<EditSession>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        baseline_session_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -538,6 +556,54 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 &entry.peer,
                 &entry.edit_lock,
                 patches,
+                dry_run,
+                &force_flags,
+                session.as_ref(),
+                baseline_session_id.as_deref(),
+            )
+            .await
+            {
+                Ok(response) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::to_value(response).unwrap_or_default(),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "invalid_request".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        ControlRequest::Move {
+            group,
+            from,
+            to,
+            add_to,
+            remove_from,
+            dry_run,
+            force,
+            session,
+            baseline_session_id,
+        } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let force_flags = ForceFlags::from_slice(&force);
+            match tree_edit::apply_move(
+                &entry.workspace,
+                &entry.peer,
+                &entry.edit_lock,
+                &from,
+                &to,
+                &add_to,
+                &remove_from,
                 dry_run,
                 &force_flags,
                 session.as_ref(),

@@ -7,6 +7,7 @@ pub mod force;
 mod frontmatter;
 pub mod guarded_edit;
 pub mod hooks;
+pub mod link_rewrite;
 pub mod outline;
 pub mod tree_edit;
 pub mod workspace_peer;

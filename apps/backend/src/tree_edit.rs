@@ -12,9 +12,10 @@ use notes_peer::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cli_path::{missing_note_error, resolve_for_write_checked},
+    cli_path::{missing_note_error, resolve_existing_with_hint, resolve_for_write_checked},
     force::{ForceFlags, ForceOption},
     frontmatter::Frontmatter,
+    link_rewrite::rewrite_links_for_move,
     outline::{
         DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
         canonical_tree_path, canonical_tree_path_with_resolver, format_list_item_line,
@@ -48,14 +49,47 @@ impl TreeEditResponse {
         self.results.iter().any(|r| {
             !matches!(
                 r.status.as_str(),
-                "created" | "applied" | "deleted" | "would_create" | "would_apply" | "would_delete"
+                "created"
+                    | "applied"
+                    | "deleted"
+                    | "moved"
+                    | "would_create"
+                    | "would_apply"
+                    | "would_delete"
+                    | "would_move"
             )
         })
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct MovedEntry {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct MoveResponse {
+    pub dry_run: bool,
+    pub moved: Vec<MovedEntry>,
+    pub rewritten_links: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_from: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<TreeEditResult>,
+}
+
+impl MoveResponse {
+    pub fn has_blocked(&self) -> bool {
+        !self.blocked.is_empty()
+    }
+}
+
 #[derive(Clone, Debug)]
 struct StagedNote {
+    original_path: Option<WorkspacePath>,
     path: WorkspacePath,
     original: Option<String>,
     current: Option<String>,
@@ -112,6 +146,7 @@ fn join_tree_path(note_path: &WorkspacePath, suffix: &str) -> String {
 
 fn is_note_creation_patch(patch: &NodePatch) -> bool {
     patch.delete != Some(true)
+        && patch.move_to.is_none()
         && patch.checked.is_none()
         && patch.replace.is_none()
         && patch.add.is_none()
@@ -127,6 +162,8 @@ fn strip_md_suffix(segment: &str) -> &str {
 
 struct WorkspaceOverlay {
     notes: HashMap<String, StagedNote>,
+    moved_destinations: HashSet<String>,
+    moved_from_original: HashMap<String, (WorkspacePath, String)>,
 }
 
 impl WorkspaceOverlay {
@@ -144,6 +181,7 @@ impl WorkspaceOverlay {
                 notes.insert(
                     key,
                     StagedNote {
+                        original_path: Some(entry.path.clone()),
                         path: entry.path.clone(),
                         original: Some(text.clone()),
                         current: Some(text),
@@ -152,7 +190,11 @@ impl WorkspaceOverlay {
                 );
             }
         }
-        Ok(Self { notes })
+        Ok(Self {
+            notes,
+            moved_destinations: HashSet::new(),
+            moved_from_original: HashMap::new(),
+        })
     }
 
     fn path_resolver(&self) -> PathResolver {
@@ -199,6 +241,7 @@ impl WorkspaceOverlay {
         let key = path.comparison_key();
         match self.notes.get_mut(&key) {
             Some(entry) => {
+                entry.path = path;
                 entry.current = Some(text);
                 entry.dirty = true;
             }
@@ -206,6 +249,7 @@ impl WorkspaceOverlay {
                 self.notes.insert(
                     key,
                     StagedNote {
+                        original_path: None,
                         path,
                         original: None,
                         current: Some(text),
@@ -301,6 +345,14 @@ impl WorkspaceOverlay {
             && self.get_text(&direct_storage).is_some()
         {
             return ResolvedTarget::ExistingNote(direct_storage);
+        }
+        if let Some(moved_storage) = resolver.resolve_existing(&logical)
+            && self
+                .moved_destinations
+                .contains(&moved_storage.comparison_key())
+            && self.get_text(&moved_storage).is_some()
+        {
+            return ResolvedTarget::ExistingNote(moved_storage);
         }
 
         // Workspace root (`/`): create `README.md` if missing.
@@ -813,6 +865,18 @@ pub async fn apply_tree_edit(
                         .context("resolved existing note missing")?
                         .to_owned();
                     if patch.delete == Some(true) {
+                        if patch.move_to.is_some() {
+                            blocked.push(TreeEditResult {
+                                path: overlay.display_path(&note_path),
+                                status: "conflict".into(),
+                                change_id: None,
+                                message: Some(
+                                    "move_to cannot be combined with delete: true".into(),
+                                ),
+                                candidates: None,
+                            });
+                            continue;
+                        }
                         touched_for_baseline_check.push((
                             note_path.clone(),
                             "delete",
@@ -821,21 +885,55 @@ pub async fn apply_tree_edit(
                         overlay.mark_deleted(&note_path);
                         continue;
                     }
-                    apply_note_patch(
-                        &mut overlay,
-                        &note_path,
-                        current_text,
-                        None,
-                        patch,
-                        skip_read_check,
-                        &mut touched_for_baseline_check,
-                        &mut blocked,
-                    )?;
+                    let has_note_edits = patch.title.is_some()
+                        || patch.content.is_some()
+                        || patch.add.is_some()
+                        || patch.replace.is_some()
+                        || !patch.properties.is_empty();
+                    let blocked_before = blocked.len();
+                    if has_note_edits || patch.move_to.is_none() {
+                        apply_note_patch(
+                            &mut overlay,
+                            &note_path,
+                            current_text,
+                            None,
+                            patch,
+                            skip_read_check,
+                            &mut touched_for_baseline_check,
+                            &mut blocked,
+                        )?;
+                    }
+                    if blocked.len() == blocked_before
+                        && let Some(dst_raw) = &patch.move_to
+                    {
+                        if let Err(err_result) = stage_move(
+                            &mut overlay,
+                            &note_path,
+                            dst_raw,
+                            &patch_force,
+                            &[],
+                            &[],
+                        )? {
+                            blocked.push(err_result);
+                        }
+                    }
                 }
                 ResolvedTarget::Section {
                     note: note_path,
                     section_index,
                 } => {
+                    if patch.move_to.is_some() {
+                        blocked.push(TreeEditResult {
+                            path: raw_path.to_owned(),
+                            status: "conflict".into(),
+                            change_id: None,
+                            message: Some(
+                                "move_to must target an existing note path, not a section".into(),
+                            ),
+                            candidates: None,
+                        });
+                        continue;
+                    }
                     let current_text = overlay
                         .get_text(&note_path)
                         .context("resolved section note missing")?
@@ -876,6 +974,18 @@ pub async fn apply_tree_edit(
                     item,
                     kind,
                 } => {
+                    if patch.move_to.is_some() {
+                        blocked.push(TreeEditResult {
+                            path: raw_path.to_owned(),
+                            status: "conflict".into(),
+                            change_id: None,
+                            message: Some(
+                                "move_to must target an existing note path, not a list item".into(),
+                            ),
+                            candidates: None,
+                        });
+                        continue;
+                    }
                     let parent_text = overlay
                         .get_text(&parent_path)
                         .context("parent note missing")?
@@ -1070,18 +1180,17 @@ pub async fn apply_tree_edit(
         let mut dirty_notes: Vec<StagedNote> = overlay
             .notes
             .into_values()
-            .filter(|n| n.dirty && n.original != n.current)
+            .filter(|n| {
+                n.dirty
+                    && (n.original != n.current
+                        || n.original_path
+                            .as_ref()
+                            .is_some_and(|orig| orig != &n.path))
+            })
             .collect();
         dirty_notes.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
 
-        let staged: Vec<StagedWrite<'_>> = dirty_notes
-            .iter()
-            .map(|n| StagedWrite {
-                path: &n.path,
-                original: n.original.as_deref(),
-                current: n.current.as_deref(),
-            })
-            .collect();
+        let staged = build_staged_writes(&dirty_notes);
 
         if let Some(violation) = validate_staged_writes(store, files, &staged)? {
             let resolver = if violation.is_existing {
@@ -1219,13 +1328,18 @@ fn apply_note_patch(
         updated = updated.replacen(&replace.old, &replace.new, 1);
     }
     if let Some(new_content) = &patch.content {
-        let is_existing = overlay
-            .notes
-            .get(&note_path.comparison_key())
-            .and_then(|n| n.original.as_ref())
-            .is_some();
-        if is_existing {
-            touched_for_baseline_check.push((note_path.clone(), "overwrite", skip_read_check));
+        let note_key = note_path.comparison_key();
+        if let Some((orig_path, _)) = overlay.moved_from_original.get(&note_key).cloned() {
+            touched_for_baseline_check.push((orig_path, "overwrite", skip_read_check));
+        } else {
+            let is_existing = overlay
+                .notes
+                .get(&note_key)
+                .and_then(|n| n.original.as_ref())
+                .is_some();
+            if is_existing {
+                touched_for_baseline_check.push((note_path.clone(), "overwrite", skip_read_check));
+            }
         }
         let existing_fm = Frontmatter::parse(&updated)?;
         let mut merged_props = existing_fm.properties_map()?;
@@ -1326,4 +1440,785 @@ enum PlanResult {
         results: Vec<TreeEditResult>,
         primary_path: Option<String>,
     },
+}
+
+fn build_staged_writes<'a>(dirty_notes: &'a [StagedNote]) -> Vec<StagedWrite<'a>> {
+    let mut staged = Vec::with_capacity(dirty_notes.len());
+    for n in dirty_notes {
+        if let Some(orig_path) = n.original_path.as_ref()
+            && orig_path != &n.path
+        {
+            // Case-only rename in a single comparison_key slot: emit explicit delete of old
+            // casing followed by create of new casing.
+            staged.push(StagedWrite {
+                path: orig_path,
+                original: n.original.as_deref(),
+                current: None,
+            });
+            if let Some(curr) = n.current.as_deref() {
+                staged.push(StagedWrite {
+                    path: &n.path,
+                    original: None,
+                    current: Some(curr),
+                });
+            }
+        } else {
+            staged.push(StagedWrite {
+                path: &n.path,
+                original: n.original.as_deref(),
+                current: n.current.as_deref(),
+            });
+        }
+    }
+    staged
+}
+
+struct StagedMoveOutcome {
+    moved_pairs: Vec<(WorkspacePath, WorkspacePath)>,
+    rewritten_notes: Vec<WorkspacePath>,
+    added_to: Vec<String>,
+    removed_from: Vec<String>,
+}
+
+fn is_under_dir_prefix(path: &WorkspacePath, dir_prefix_lower: &str) -> bool {
+    if dir_prefix_lower.is_empty() {
+        return false;
+    }
+    let lower = path.as_str().to_ascii_lowercase();
+    lower.starts_with(dir_prefix_lower)
+}
+
+fn remove_links_to_target(
+    overlay: &mut WorkspaceOverlay,
+    raw_parent: &str,
+    src_key: &str,
+    pre_move_resolver: &PathResolver,
+) -> Result<std::result::Result<bool, TreeEditResult>> {
+    let logical = match LogicalPath::parse(raw_parent) {
+        Ok(lp) => lp,
+        Err(err) => {
+            return Ok(Err(TreeEditResult {
+                path: raw_parent.trim().to_owned(),
+                status: "forbidden_path".into(),
+                change_id: None,
+                message: Some(format!("invalid --remove-from path: {raw_parent} ({err})")),
+                candidates: None,
+            }));
+        }
+    };
+    let noop = NodePatch::default();
+    let force = ForceFlags::default();
+    let target = overlay.resolve_target(logical.as_str(), &noop, &force, pre_move_resolver);
+    let (parent_path, section_filter) = match target {
+        ResolvedTarget::ExistingNote(p) => (p, None),
+        ResolvedTarget::Section {
+            note,
+            section_index,
+        } => (note, Some(section_index)),
+        ResolvedTarget::Blocked {
+            path,
+            status,
+            message,
+            candidates,
+        } => {
+            return Ok(Err(TreeEditResult {
+                path,
+                status: status.into(),
+                change_id: None,
+                message: Some(message),
+                candidates,
+            }));
+        }
+        _ => {
+            return Ok(Err(TreeEditResult {
+                path: logical.as_str().to_owned(),
+                status: "not_found".into(),
+                change_id: None,
+                message: Some(format!(
+                    "--remove-from target must be an existing note or section: {}",
+                    logical.as_str()
+                )),
+                candidates: None,
+            }));
+        }
+    };
+
+    let Some(parent_text) = overlay.get_text(&parent_path).map(str::to_owned) else {
+        return Ok(Ok(false));
+    };
+    let outline =
+        DocumentOutline::parse_with_resolver(&parent_path, &parent_text, Some(pre_move_resolver))?;
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (idx, sec) in outline.sections.iter().enumerate() {
+        if let Some(wanted) = section_filter
+            && idx != wanted
+        {
+            continue;
+        }
+        collect_matching_item_ranges(&sec.items, src_key, overlay, &mut ranges);
+    }
+    if ranges.is_empty() {
+        return Ok(Ok(false));
+    }
+    // Sort descending so draining earlier ranges doesn't shift later indices.
+    ranges.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut lines: Vec<String> = parent_text.lines().map(str::to_owned).collect();
+    for (start, end) in ranges {
+        if start < lines.len() {
+            let clamped_end = end.min(lines.len());
+            lines.drain(start..clamped_end);
+        }
+    }
+    overlay.set_text(parent_path, join_lines_with_trailing_nl(&lines));
+    Ok(Ok(true))
+}
+
+fn collect_matching_item_ranges(
+    items: &[ParsedItem],
+    target_key: &str,
+    overlay: &WorkspaceOverlay,
+    out: &mut Vec<(usize, usize)>,
+) {
+    for item in items {
+        let matched = item
+            .resolved_path
+            .as_ref()
+            .map(|p| overlay.resolve_linked_child(p).comparison_key() == target_key)
+            .unwrap_or(false);
+        if matched {
+            out.push((item.line_index, item.branch_end));
+        } else {
+            collect_matching_item_ranges(&item.children, target_key, overlay, out);
+        }
+    }
+}
+
+fn add_link_to_target(
+    overlay: &mut WorkspaceOverlay,
+    raw_parent: &str,
+    dst_storage: &WorkspacePath,
+    dst_title: &str,
+    post_move_resolver: &PathResolver,
+) -> Result<std::result::Result<bool, TreeEditResult>> {
+    let logical = match LogicalPath::parse(raw_parent) {
+        Ok(lp) => lp,
+        Err(err) => {
+            return Ok(Err(TreeEditResult {
+                path: raw_parent.trim().to_owned(),
+                status: "forbidden_path".into(),
+                change_id: None,
+                message: Some(format!("invalid --add-to path: {raw_parent} ({err})")),
+                candidates: None,
+            }));
+        }
+    };
+    let noop = NodePatch::default();
+    let force = ForceFlags::default();
+    let target = overlay.resolve_target(logical.as_str(), &noop, &force, post_move_resolver);
+    let (parent_path, section_filter) = match target {
+        ResolvedTarget::ExistingNote(p) => (p, None),
+        ResolvedTarget::Section {
+            note,
+            section_index,
+        } => (note, Some(section_index)),
+        ResolvedTarget::Blocked {
+            path,
+            status,
+            message,
+            candidates,
+        } => {
+            return Ok(Err(TreeEditResult {
+                path,
+                status: status.into(),
+                change_id: None,
+                message: Some(message),
+                candidates,
+            }));
+        }
+        _ => {
+            return Ok(Err(TreeEditResult {
+                path: logical.as_str().to_owned(),
+                status: "not_found".into(),
+                change_id: None,
+                message: Some(format!(
+                    "--add-to target must be an existing note or section: {}",
+                    logical.as_str()
+                )),
+                candidates: None,
+            }));
+        }
+    };
+
+    let Some(parent_text) = overlay.get_text(&parent_path).map(str::to_owned) else {
+        return Ok(Ok(false));
+    };
+    let outline =
+        DocumentOutline::parse_with_resolver(&parent_path, &parent_text, Some(post_move_resolver))?;
+    let dst_key = dst_storage.comparison_key();
+
+    // Idempotent check: skip if the target section (or note) already links to dst.
+    let already_linked = match section_filter {
+        Some(idx) => items_link_to(&outline.sections[idx].items, &dst_key),
+        None => outline
+            .sections
+            .iter()
+            .any(|s| items_link_to(&s.items, &dst_key)),
+    };
+    if already_linked {
+        return Ok(Ok(false));
+    }
+
+    let rel = relative_link_path(&parent_path, dst_storage);
+    let link_text = if rel.contains(' ') {
+        format!("[{dst_title}](<{rel}>)")
+    } else {
+        format!("[{dst_title}]({rel})")
+    };
+    let mut lines = outline.lines.clone();
+    let (kind, insert_at) = match section_filter {
+        Some(idx) => (outline.sections[idx].kind, outline.sections[idx].end_line),
+        None => {
+            if let Some(root) = outline.sections.iter().find(|s| s.id == "root") {
+                (root.kind, root.end_line)
+            } else if let Some(first) = outline.sections.first() {
+                (first.kind, first.end_line)
+            } else {
+                (ListKind::Bullets, lines.len())
+            }
+        }
+    };
+    let new_line = match kind {
+        ListKind::Checkboxes => format!("- [ ] {link_text}"),
+        ListKind::Bullets => format!("- {link_text}"),
+    };
+    lines.insert(insert_at, new_line);
+    overlay.set_text(parent_path, join_lines_with_trailing_nl(&lines));
+    Ok(Ok(true))
+}
+
+fn stage_move(
+    overlay: &mut WorkspaceOverlay,
+    src_storage: &WorkspacePath,
+    dst_raw: &str,
+    force: &ForceFlags,
+    remove_from: &[String],
+    add_to: &[String],
+) -> Result<std::result::Result<StagedMoveOutcome, TreeEditResult>> {
+    let pre_move_resolver = overlay.path_resolver();
+    if src_storage.as_str().eq_ignore_ascii_case("README.md") {
+        return Ok(Err(TreeEditResult {
+            path: "/".into(),
+            status: "forbidden_path".into(),
+            change_id: None,
+            message: Some("cannot move the workspace root note".into()),
+            candidates: None,
+        }));
+    }
+
+    let (dst_logical, _dst_resolved) =
+        match resolve_for_write_checked(dst_raw, &pre_move_resolver, force) {
+            Ok(r) => r,
+            Err(err) => {
+                return Ok(Err(TreeEditResult {
+                    path: dst_raw.trim().to_owned(),
+                    status: "forbidden_path".into(),
+                    change_id: None,
+                    message: Some(err.to_string()),
+                    candidates: None,
+                }));
+            }
+        };
+    if dst_logical.is_root() {
+        return Ok(Err(TreeEditResult {
+            path: "/".into(),
+            status: "forbidden_path".into(),
+            change_id: None,
+            message: Some("cannot move a note onto the workspace root".into()),
+            candidates: None,
+        }));
+    }
+    let dst_storage = match dst_logical.storage_path_for_create() {
+        Ok(p) => p,
+        Err(err) => {
+            return Ok(Err(TreeEditResult {
+                path: dst_logical.as_str().to_owned(),
+                status: "forbidden_path".into(),
+                change_id: None,
+                message: Some(err.to_string()),
+                candidates: None,
+            }));
+        }
+    };
+
+    if *src_storage == dst_storage {
+        return Ok(Err(TreeEditResult {
+            path: dst_logical.as_str().to_owned(),
+            status: "conflict".into(),
+            change_id: None,
+            message: Some("source and destination are the same path".into()),
+            candidates: None,
+        }));
+    }
+
+    let is_case_only_rename = src_storage.comparison_key() == dst_storage.comparison_key();
+    if !is_case_only_rename && overlay.get_text(&dst_storage).is_some() {
+        return Ok(Err(TreeEditResult {
+            path: dst_logical.as_str().to_owned(),
+            status: "conflict".into(),
+            change_id: None,
+            message: Some(format!(
+                "destination already exists: {}",
+                dst_logical.as_str()
+            )),
+            candidates: None,
+        }));
+    }
+    if !is_case_only_rename
+        && let Some(existing) = pre_move_resolver.resolve_existing(&dst_logical)
+        && existing.comparison_key() != src_storage.comparison_key()
+        && overlay.get_text(&existing).is_some()
+    {
+        return Ok(Err(TreeEditResult {
+            path: dst_logical.as_str().to_owned(),
+            status: "conflict".into(),
+            change_id: None,
+            message: Some(format!(
+                "destination already exists: {}",
+                dst_logical.as_str()
+            )),
+            candidates: None,
+        }));
+    }
+
+    // Discover companion-dir children using PathResolver (handles coexisting foo.md + foo/README.md).
+    let old_companion = pre_move_resolver.companion_dir_for_storage(src_storage);
+    let old_companion_prefix = if old_companion.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", old_companion.to_ascii_lowercase())
+    };
+    let new_companion = dst_storage.companion_dir();
+
+    if !is_case_only_rename && is_under_dir_prefix(&dst_storage, &old_companion_prefix) {
+        return Ok(Err(TreeEditResult {
+            path: dst_logical.as_str().to_owned(),
+            status: "conflict".into(),
+            change_id: None,
+            message: Some(format!(
+                "cannot move {} into its own subtree {}",
+                pre_move_resolver.logical_for_storage(src_storage).as_str(),
+                dst_logical.as_str()
+            )),
+            candidates: None,
+        }));
+    }
+
+    let mut moved_pairs: Vec<(WorkspacePath, WorkspacePath)> =
+        vec![(src_storage.clone(), dst_storage.clone())];
+    if !old_companion_prefix.is_empty() {
+        let mut children: Vec<WorkspacePath> = overlay
+            .notes
+            .values()
+            .filter(|n| {
+                n.current.is_some()
+                    && n.path.comparison_key() != src_storage.comparison_key()
+                    && is_under_dir_prefix(&n.path, &old_companion_prefix)
+            })
+            .map(|n| n.path.clone())
+            .collect();
+        children.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        for child in children {
+            let suffix = &child.as_str()[old_companion.len() + 1..];
+            let new_child_str = format!("{new_companion}/{suffix}");
+            let new_child = WorkspacePath::parse(&new_child_str)?;
+            let child_case_only = child.comparison_key() == new_child.comparison_key();
+            if !child_case_only && overlay.get_text(&new_child).is_some() {
+                return Ok(Err(TreeEditResult {
+                    path: format!("/{}", new_child.as_str()),
+                    status: "conflict".into(),
+                    change_id: None,
+                    message: Some(format!(
+                        "moving companion child {} would overwrite existing note {}",
+                        child.as_str(),
+                        new_child.as_str()
+                    )),
+                    candidates: None,
+                }));
+            }
+            // Also guard against logical-path collisions (e.g. moving `a/sub.md` onto `b/sub.md`
+            // when `b/sub/README.md` already claims `/b/sub`).
+            if !child_case_only {
+                let candidate_logical_str = if let Some(dir) = new_child
+                    .as_str()
+                    .strip_suffix("/README.md")
+                    .or_else(|| new_child.as_str().strip_suffix("/readme.md"))
+                {
+                    format!("/{dir}")
+                } else {
+                    format!(
+                        "/{}",
+                        new_child
+                            .as_str()
+                            .strip_suffix(".md")
+                            .or_else(|| new_child.as_str().strip_suffix(".MD"))
+                            .unwrap_or(new_child.as_str())
+                    )
+                };
+                if let Ok(candidate_logical) = LogicalPath::parse(&candidate_logical_str)
+                    && let Some(existing) = pre_move_resolver.resolve_existing(&candidate_logical)
+                    && !is_under_dir_prefix(&existing, &old_companion_prefix)
+                    && existing.comparison_key() != src_storage.comparison_key()
+                    && overlay.get_text(&existing).is_some()
+                {
+                    return Ok(Err(TreeEditResult {
+                        path: candidate_logical.as_str().to_owned(),
+                        status: "conflict".into(),
+                        change_id: None,
+                        message: Some(format!(
+                            "moving companion child {} would collide with existing logical path {}",
+                            child.as_str(),
+                            candidate_logical.as_str()
+                        )),
+                        candidates: None,
+                    }));
+                }
+            }
+            moved_pairs.push((child, new_child));
+        }
+    }
+
+    // 1. Run --remove-from BEFORE moving/rewriting so we match links to SRC cleanly.
+    let mut removed_from_applied = Vec::new();
+    let src_key = src_storage.comparison_key();
+    for raw_parent in remove_from {
+        match remove_links_to_target(overlay, raw_parent, &src_key, &pre_move_resolver)? {
+            Ok(true) => removed_from_applied.push(
+                LogicalPath::parse(raw_parent)
+                    .map(|l| l.as_str().to_owned())
+                    .unwrap_or_else(|_| raw_parent.clone()),
+            ),
+            Ok(false) => {}
+            Err(blocked) => return Ok(Err(blocked)),
+        }
+    }
+
+    // 2. Capture moved contents and apply moves in overlay.
+    let mut moved_paths: HashMap<String, WorkspacePath> = HashMap::with_capacity(moved_pairs.len());
+    let mut moved_contents: Vec<(WorkspacePath, WorkspacePath, String)> =
+        Vec::with_capacity(moved_pairs.len());
+    for (old_p, new_p) in &moved_pairs {
+        let text = overlay
+            .get_text(old_p)
+            .context("source note disappeared during move")?
+            .to_owned();
+        moved_paths.insert(old_p.comparison_key(), new_p.clone());
+        moved_contents.push((old_p.clone(), new_p.clone(), text));
+    }
+
+    for (old_p, new_p, text) in &moved_contents {
+        let orig_origin = overlay.notes.get(&old_p.comparison_key()).and_then(|n| {
+            n.original
+                .as_ref()
+                .map(|orig| (old_p.clone(), orig.clone()))
+        });
+        if old_p.comparison_key() == new_p.comparison_key() {
+            // Case-only rename: keep original_path pointing at old_p, update path to new_p.
+            if let Some(entry) = overlay.notes.get_mut(&old_p.comparison_key()) {
+                entry.path = new_p.clone();
+                entry.current = Some(text.clone());
+                entry.dirty = true;
+            }
+        } else {
+            overlay.mark_deleted(old_p);
+            overlay.set_text(new_p.clone(), text.clone());
+            if let Some(origin) = orig_origin {
+                overlay
+                    .moved_from_original
+                    .insert(new_p.comparison_key(), origin);
+            }
+        }
+        overlay.moved_destinations.insert(new_p.comparison_key());
+    }
+
+    // 3. Rewrite links inside moved notes AND all remaining unmoved notes.
+    let post_move_resolver = overlay.path_resolver();
+    for (old_p, new_p, text) in &moved_contents {
+        let rewritten = rewrite_links_for_move(
+            text,
+            old_p,
+            new_p,
+            &moved_paths,
+            &pre_move_resolver,
+            &post_move_resolver,
+        );
+        if rewritten != *text {
+            overlay.set_text(new_p.clone(), rewritten);
+        }
+    }
+
+    let moved_new_keys: HashSet<String> = moved_pairs
+        .iter()
+        .map(|(_, new_p)| new_p.comparison_key())
+        .collect();
+    let other_notes: Vec<(WorkspacePath, String)> = overlay
+        .notes
+        .values()
+        .filter(|n| n.current.is_some() && !moved_new_keys.contains(&n.path.comparison_key()))
+        .map(|n| (n.path.clone(), n.current.clone().unwrap_or_default()))
+        .collect();
+
+    let mut rewritten_notes = Vec::new();
+    for (other_path, other_text) in other_notes {
+        let rewritten = rewrite_links_for_move(
+            &other_text,
+            &other_path,
+            &other_path,
+            &moved_paths,
+            &pre_move_resolver,
+            &post_move_resolver,
+        );
+        if rewritten != other_text {
+            overlay.set_text(other_path.clone(), rewritten);
+            rewritten_notes.push(other_path);
+        }
+    }
+    rewritten_notes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+
+    // 4. Run --add-to AFTER move so relative links and H1 title resolve cleanly against DST.
+    let dst_text = overlay.get_text(&dst_storage).unwrap_or("");
+    let dst_title = DocumentOutline::parse(&dst_storage, dst_text)
+        .ok()
+        .and_then(|o| o.title)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| {
+            dst_logical
+                .as_str()
+                .rsplit('/')
+                .next()
+                .unwrap_or(dst_logical.as_str())
+                .to_owned()
+        });
+    let mut added_to_applied = Vec::new();
+    for raw_parent in add_to {
+        match add_link_to_target(
+            overlay,
+            raw_parent,
+            &dst_storage,
+            &dst_title,
+            &post_move_resolver,
+        )? {
+            Ok(true) => added_to_applied.push(
+                LogicalPath::parse(raw_parent)
+                    .map(|l| l.as_str().to_owned())
+                    .unwrap_or_else(|_| raw_parent.clone()),
+            ),
+            Ok(false) => {}
+            Err(blocked) => return Ok(Err(blocked)),
+        }
+    }
+
+    Ok(Ok(StagedMoveOutcome {
+        moved_pairs,
+        rewritten_notes,
+        added_to: added_to_applied,
+        removed_from: removed_from_applied,
+    }))
+}
+
+/// Moves a note (and any companion-directory children) atomically, rewriting incoming links
+/// across the workspace and optionally updating parent lists via `remove_from` / `add_to`.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_move(
+    workspace: &FolderWorkspace,
+    peer: &LocalNotes,
+    edit_lock: &tokio::sync::Mutex<()>,
+    from_raw: &str,
+    to_raw: &str,
+    add_to: &[String],
+    remove_from: &[String],
+    dry_run: bool,
+    force: &ForceFlags,
+    session: Option<&EditSession>,
+    baseline_session_id: Option<&str>,
+) -> Result<MoveResponse> {
+    let _edit_guard = edit_lock.lock().await;
+
+    let display_name = presence_display_name(session);
+    let commit_message = session.map(|s| format_agent_session_message(&s.id, s.title.as_deref()));
+    let effective_baseline_session_id = baseline_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| session.map(|s| s.id.trim()).filter(|s| !s.is_empty()));
+
+    let outcome =
+        workspace.with_checkpoint(|store, files| -> Result<(MoveResponse, Option<String>)> {
+            let mut overlay = WorkspaceOverlay::load(store)?;
+            let initial_resolver = overlay.path_resolver();
+
+            let src_storage = match resolve_existing_with_hint(from_raw, &initial_resolver) {
+                Ok((_, Some(storage), _)) if overlay.get_text(&storage).is_some() => storage,
+                Ok((logical, _, hint)) => {
+                    let msg = missing_note_error(&logical, hint.as_ref());
+                    return Ok((
+                        MoveResponse {
+                            dry_run,
+                            moved: Vec::new(),
+                            rewritten_links: Vec::new(),
+                            added_to: Vec::new(),
+                            removed_from: Vec::new(),
+                            blocked: vec![TreeEditResult {
+                                path: logical.as_str().to_owned(),
+                                status: "not_found".into(),
+                                change_id: None,
+                                message: Some(msg),
+                                candidates: None,
+                            }],
+                        },
+                        None,
+                    ));
+                }
+                Err(err) => {
+                    return Ok((
+                        MoveResponse {
+                            dry_run,
+                            moved: Vec::new(),
+                            rewritten_links: Vec::new(),
+                            added_to: Vec::new(),
+                            removed_from: Vec::new(),
+                            blocked: vec![TreeEditResult {
+                                path: from_raw.trim().to_owned(),
+                                status: "not_found".into(),
+                                change_id: None,
+                                message: Some(err.to_string()),
+                                candidates: None,
+                            }],
+                        },
+                        None,
+                    ));
+                }
+            };
+
+            let staged_outcome = match stage_move(
+                &mut overlay,
+                &src_storage,
+                to_raw,
+                force,
+                remove_from,
+                add_to,
+            )? {
+                Ok(outcome) => outcome,
+                Err(blocked) => {
+                    return Ok((
+                        MoveResponse {
+                            dry_run,
+                            moved: Vec::new(),
+                            rewritten_links: Vec::new(),
+                            added_to: Vec::new(),
+                            removed_from: Vec::new(),
+                            blocked: vec![blocked],
+                        },
+                        None,
+                    ));
+                }
+            };
+
+            let final_resolver = overlay.path_resolver();
+            let moved_entries: Vec<MovedEntry> = staged_outcome
+                .moved_pairs
+                .iter()
+                .map(|(old_p, new_p)| MovedEntry {
+                    from: canonical_tree_path_with_resolver(old_p, &initial_resolver),
+                    to: canonical_tree_path_with_resolver(new_p, &final_resolver),
+                })
+                .collect();
+            let rewritten_links: Vec<String> = staged_outcome
+                .rewritten_notes
+                .iter()
+                .map(|p| canonical_tree_path_with_resolver(p, &final_resolver))
+                .collect();
+
+            let mut dirty_notes: Vec<StagedNote> = overlay
+                .notes
+                .into_values()
+                .filter(|n| {
+                    n.dirty
+                        && (n.original != n.current
+                            || n.original_path.as_ref().is_some_and(|orig| orig != &n.path))
+                })
+                .collect();
+            dirty_notes.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+            let staged = build_staged_writes(&dirty_notes);
+
+            if let Some(violation) = validate_staged_writes(store, files, &staged)? {
+                let resolver = if violation.is_existing {
+                    &initial_resolver
+                } else {
+                    &final_resolver
+                };
+                return Ok((
+                    MoveResponse {
+                        dry_run,
+                        moved: Vec::new(),
+                        rewritten_links: Vec::new(),
+                        added_to: Vec::new(),
+                        removed_from: Vec::new(),
+                        blocked: vec![TreeEditResult {
+                            path: canonical_tree_path_with_resolver(&violation.path, resolver),
+                            status: "conflict".into(),
+                            change_id: None,
+                            message: Some(violation.message),
+                            candidates: None,
+                        }],
+                    },
+                    None,
+                ));
+            }
+
+            if dry_run {
+                return Ok((
+                    MoveResponse {
+                        dry_run: true,
+                        moved: moved_entries,
+                        rewritten_links,
+                        added_to: staged_outcome.added_to,
+                        removed_from: staged_outcome.removed_from,
+                        blocked: Vec::new(),
+                    },
+                    None,
+                ));
+            }
+
+            let _ = commit_staged_writes(
+                store,
+                files,
+                &staged,
+                commit_message.as_deref(),
+                effective_baseline_session_id,
+            )?;
+            let primary = staged_outcome
+                .moved_pairs
+                .first()
+                .map(|(_, new_p)| new_p.as_str().to_owned());
+            Ok((
+                MoveResponse {
+                    dry_run: false,
+                    moved: moved_entries,
+                    rewritten_links,
+                    added_to: staged_outcome.added_to,
+                    removed_from: staged_outcome.removed_from,
+                    blocked: Vec::new(),
+                },
+                primary,
+            ))
+        })?;
+
+    let (response, primary_path) = outcome;
+    if !dry_run && !response.has_blocked() {
+        if let Some(p) = primary_path {
+            peer.set_open_note(Some(p), display_name, true, Some(0), Some(0));
+            peer.set_open_note(None, String::new(), false, None, None);
+        }
+        peer.nudge_sync();
+    }
+    Ok(response)
 }

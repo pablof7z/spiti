@@ -57,6 +57,7 @@ const USAGE: &str = "Usage:
   spiti [--socket PATH] [--group GROUP] edit --json [--dry-run] [--force OPTION]
   spiti [--socket PATH] [--group GROUP] edit --manifest FILE [--dry-run] [--force OPTION]
   spiti [--socket PATH] [--group GROUP] edit TREE_PATH [--check | --uncheck | --delete | --add TEXT | --title TEXT | --prop KEY=VALUE | --unset-prop KEY | --replace OLD NEW | --dry-run | --force OPTION]
+  spiti [--socket PATH] [--group GROUP] mv SRC DST [--add-to TARGET] [--remove-from SOURCE] [--dry-run] [--force OPTION]
   spiti [--socket PATH] --group GROUP search ...
   spiti --force-help
 
@@ -144,7 +145,7 @@ async fn run() -> Result<()> {
     // Socket-only commands do not need state_dir or config.json when --socket / SPITI_PEER_SOCKET is given.
     if matches!(
         args[0].as_str(),
-        "list" | "read" | "edit" | "properties" | "search"
+        "list" | "read" | "edit" | "mv" | "properties" | "search"
     ) {
         let socket_path = if let Some(p) = socket_override.as_deref() {
             spiti::config::expand_tilde(&p.to_string_lossy())?
@@ -180,6 +181,7 @@ async fn run() -> Result<()> {
                 spiti_commands::guarded(&socket_path, group, "edit", &args[1..]).await
             }
             "edit" => run_edit(&socket_path, group_override, &args[1..]).await,
+            "mv" => run_move(&socket_path, group_override, &args[1..]).await,
             _ => unreachable!(),
         };
     }
@@ -1139,13 +1141,89 @@ fn has_blocked_tree_result(resp: &serde_json::Value) -> bool {
                         "created"
                             | "applied"
                             | "deleted"
+                            | "moved"
                             | "would_create"
                             | "would_apply"
                             | "would_delete"
+                            | "would_move"
                     )
                 )
             })
         })
+}
+
+async fn run_move(socket: &Path, group: Option<String>, args: &[String]) -> Result<()> {
+    let resolved = resolved_cli_session();
+    let session = resolved.as_ref().and_then(|s| s.attribution.clone());
+    let baseline_session_id = resolved.map(|s| s.baseline_session_id);
+
+    let mut positionals: Vec<String> = Vec::new();
+    let mut add_to = Vec::new();
+    let mut remove_from = Vec::new();
+    let mut dry_run = false;
+    let mut force = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--add-to" => {
+                let target = args
+                    .get(i + 1)
+                    .context("--add-to requires a note or section path")?
+                    .clone();
+                add_to.push(target);
+                i += 2;
+            }
+            "--remove-from" => {
+                let source = args
+                    .get(i + 1)
+                    .context("--remove-from requires a note or section path")?
+                    .clone();
+                remove_from.push(source);
+                i += 2;
+            }
+            "--dry-run" => {
+                dry_run = true;
+                i += 1;
+            }
+            arg if arg == "--force" || arg.starts_with("--force=") => {
+                force.extend(consume_cli_force_arg(args, &mut i)?);
+            }
+            arg if arg.starts_with('-') => bail!("{USAGE}"),
+            other => {
+                positionals.push(other.to_owned());
+                i += 1;
+            }
+        }
+    }
+    ensure!(positionals.len() == 2, "{USAGE}");
+    let from = positionals.remove(0);
+    let to = positionals.remove(0);
+
+    let resp = rpc_call(
+        socket,
+        &ControlRequest::Move {
+            group,
+            from,
+            to,
+            add_to,
+            remove_from,
+            dry_run,
+            force,
+            session,
+            baseline_session_id,
+        },
+    )
+    .await?;
+    println!("{}", serde_json::to_string_pretty(&resp)?);
+    let has_blocked = resp
+        .get("blocked")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| !arr.is_empty());
+    if has_blocked {
+        std::process::exit(3);
+    }
+    Ok(())
 }
 
 async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Result<()> {
@@ -1311,9 +1389,10 @@ fn has_standalone_force_help(args: &[String]) -> bool {
             "--replace" => i += 3,
             // Flags taking 1 value:
             "--config" | "--state-dir" | "--socket" | "--group" | "--path" | "--event"
-            | "--limit" | "--depth" | "--title" | "--add" | "--prop" | "--unset-prop"
-            | "--content-file" | "--manifest" | "--force" | "--view" | "--text" | "--as-member"
-            | "--time-zone" | "--value" | "--base-sha256" | "--display-name" | "--name" => {
+            | "--limit" | "--depth" | "--title" | "--add" | "--add-to" | "--remove-from"
+            | "--prop" | "--unset-prop" | "--content-file" | "--manifest" | "--force"
+            | "--view" | "--text" | "--as-member" | "--time-zone" | "--value" | "--base-sha256"
+            | "--display-name" | "--name" => {
                 i += 2;
             }
             _ => i += 1,

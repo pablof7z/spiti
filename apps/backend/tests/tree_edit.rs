@@ -1177,3 +1177,272 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
         Some("# External draft\n")
     );
 }
+
+#[test]
+fn cli_mv_preserves_content_rewrites_links_reparents_and_moves_children() {
+    let d = TestDaemon::start();
+
+    let setup = json!({
+        "projects/spiti/work": {
+            "title": "Work",
+            "content": "## Active\n\n- [ ] [Templates](work/item-2.md)\n- [ ] Keep me\n"
+        },
+        "projects/spiti/work/item-2": {
+            "title": "Templates",
+            "created_at": "2026-12-16T12:16:08Z",
+            "content": "Idea body with ![shot](img.png) and [child](item-2/detail.md).\n\n```md\n[code](item-2.md)\n```"
+        },
+        "projects/spiti/work/item-2/detail": {
+            "title": "Detail",
+            "content": "Back to [parent](../item-2.md)."
+        },
+        "projects/spiti/ideas": {
+            "title": "Ideas",
+            "content": "- [Existing](ideas/existing.md)\n"
+        },
+        "projects/spiti/overview": {
+            "title": "Overview",
+            "content": "See [Templates](work/item-2.md), [[work/item-2|T]], and `/projects/spiti/work/item-2` inline vs [root](/projects/spiti/work/item-2)."
+        }
+    });
+    let (code, stdout, stderr) =
+        d.run_spiti(&["edit", "--json"], Some(&setup.to_string()), Some("s1"));
+    assert_eq!(code, 0, "setup failed: stderr={stderr}, stdout={stdout}");
+
+    // 1. Dry-run previews move + rewritten links + reparenting without mutating disk.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "mv",
+            "/projects/spiti/work/item-2",
+            "/projects/spiti/ideas/templates",
+            "--remove-from",
+            "/projects/spiti/work",
+            "--add-to",
+            "/projects/spiti/ideas",
+            "--dry-run",
+        ],
+        None,
+        Some("s2"),
+    );
+    assert_eq!(
+        code, 0,
+        "dry-run mv failed: stderr={stderr}, stdout={stdout}"
+    );
+    let dry: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["moved"].as_array().unwrap().len(), 2);
+    assert!(d.read_disk("projects/spiti/work/item-2.md").is_some());
+    assert!(d.read_disk("projects/spiti/ideas/templates.md").is_none());
+
+    // 2. Real move (note: session "s2" never called `spiti read` on item-2 — pure mv needs no baseline!).
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "mv",
+            "/projects/spiti/work/item-2",
+            "/projects/spiti/ideas/templates",
+            "--remove-from",
+            "/projects/spiti/work",
+            "--add-to",
+            "/projects/spiti/ideas",
+        ],
+        None,
+        Some("s2"),
+    );
+    assert_eq!(code, 0, "mv failed: stderr={stderr}, stdout={stdout}");
+    let res: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["dry_run"], false);
+    assert_eq!(res["moved"][0]["from"], "/projects/spiti/work/item-2");
+    assert_eq!(res["moved"][0]["to"], "/projects/spiti/ideas/templates");
+    assert_eq!(
+        res["moved"][1]["from"],
+        "/projects/spiti/work/item-2/detail"
+    );
+    assert_eq!(
+        res["moved"][1]["to"],
+        "/projects/spiti/ideas/templates/detail"
+    );
+
+    // Old files deleted, new files created with exact frontmatter and rewritten relative links.
+    assert!(d.read_disk("projects/spiti/work/item-2.md").is_none());
+    assert!(
+        d.read_disk("projects/spiti/work/item-2/detail.md")
+            .is_none()
+    );
+    let moved_md = d.read_disk("projects/spiti/ideas/templates.md").unwrap();
+    assert!(
+        moved_md.contains("created_at: 2026-12-16T12:16:08Z"),
+        "frontmatter lost: {moved_md}"
+    );
+    assert!(
+        moved_md.contains("![shot](../work/img.png)"),
+        "asset link not re-relativized: {moved_md}"
+    );
+    assert!(
+        moved_md.contains("[child](templates/detail.md)"),
+        "child link not rewritten: {moved_md}"
+    );
+    assert!(
+        moved_md.contains("```md\n[code](item-2.md)\n```"),
+        "fenced code altered: {moved_md}"
+    );
+
+    let moved_child = d
+        .read_disk("projects/spiti/ideas/templates/detail.md")
+        .unwrap();
+    assert!(
+        moved_child.contains("[parent](../templates.md)"),
+        "child back-link not rewritten: {moved_child}"
+    );
+
+    // Old parent had item removed; new parent had bullet link added.
+    let work_md = d.read_disk("projects/spiti/work.md").unwrap();
+    assert!(
+        !work_md.contains("item-2"),
+        "old link not removed: {work_md}"
+    );
+    assert!(
+        work_md.contains("- [ ] Keep me"),
+        "sibling item lost: {work_md}"
+    );
+    let ideas_md = d.read_disk("projects/spiti/ideas.md").unwrap();
+    assert!(
+        ideas_md.contains("- [Templates](ideas/templates.md)"),
+        "new link not added: {ideas_md}"
+    );
+
+    // Unrelated note backlinks rewritten (markdown, wikilink, root-relative) while inline code untouched.
+    let overview_md = d.read_disk("projects/spiti/overview.md").unwrap();
+    assert!(
+        overview_md.contains("[Templates](ideas/templates.md)"),
+        "md link: {overview_md}"
+    );
+    assert!(
+        overview_md.contains("[[ideas/templates|T]]"),
+        "wikilink: {overview_md}"
+    );
+    assert!(
+        overview_md.contains("`/projects/spiti/work/item-2`"),
+        "inline code altered: {overview_md}"
+    );
+    assert!(
+        overview_md.contains("[root](/projects/spiti/ideas/templates)"),
+        "root link: {overview_md}"
+    );
+
+    // 3. Case-only rename works safely on case-insensitive APFS without deleting the file.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "mv",
+            "/projects/spiti/ideas/templates",
+            "/projects/spiti/ideas/Templates",
+        ],
+        None,
+        Some("s2"),
+    );
+    assert_eq!(
+        code, 0,
+        "case-only mv failed: stderr={stderr}, stdout={stdout}"
+    );
+    let case_md = d.read_disk("projects/spiti/ideas/Templates.md").unwrap();
+    assert!(
+        case_md.contains("created_at: 2026-12-16T12:16:08Z"),
+        "case-only rename lost content: {case_md}"
+    );
+
+    // 4. Guardrails: moving root, moving into own subtree, moving onto existing destination, .md destination.
+    let (code, stdout, _) = d.run_spiti(&["mv", "/", "/elsewhere"], None, Some("s2"));
+    assert_eq!(code, 3, "moving root must block: {stdout}");
+    let (code, stdout, _) = d.run_spiti(
+        &[
+            "mv",
+            "/projects/spiti/ideas/Templates",
+            "/projects/spiti/ideas/Templates/sub",
+        ],
+        None,
+        Some("s2"),
+    );
+    assert_eq!(code, 3, "moving into own subtree must block: {stdout}");
+    let (code, stdout, _) = d.run_spiti(
+        &[
+            "mv",
+            "/projects/spiti/ideas/Templates",
+            "/projects/spiti/overview",
+        ],
+        None,
+        Some("s2"),
+    );
+    assert_eq!(code, 3, "moving onto existing note must block: {stdout}");
+    let (code, stdout, _) = d.run_spiti(
+        &[
+            "mv",
+            "/projects/spiti/ideas/Templates",
+            "/projects/spiti/ideas/final.md",
+        ],
+        None,
+        Some("s2"),
+    );
+    assert_eq!(
+        code, 3,
+        ".md destination must block without --force: {stdout}"
+    );
+}
+
+#[test]
+fn edit_json_move_to_combines_edits_and_move_atomically() {
+    let d = TestDaemon::start();
+    let setup = json!({
+        "work/cm": {
+            "title": "",
+            "content": "Allow hiding paths like /Views."
+        },
+        "work/index": {
+            "title": "Work",
+            "content": "- [Cm](cm.md)\n"
+        }
+    });
+    let (code, stdout, stderr) =
+        d.run_spiti(&["edit", "--json"], Some(&setup.to_string()), Some("s1"));
+    assert_eq!(code, 0, "setup failed: stderr={stderr}, stdout={stdout}");
+
+    // Combine title + frontmatter property + move_to in a single atomic transaction.
+    let batch = json!({
+        "work/cm": {
+            "title": "Hidden Paths",
+            "short-description": "Hide paths from Quick Open and sidebar",
+            "move_to": "/ideas/hidden-paths"
+        }
+    });
+    let (code, stdout, stderr) =
+        d.run_spiti(&["edit", "--json"], Some(&batch.to_string()), Some("s2"));
+    assert_eq!(
+        code, 0,
+        "edit --json move_to failed: stderr={stderr}, stdout={stdout}"
+    );
+    assert!(d.read_disk("work/cm.md").is_none());
+    let dst = d.read_disk("ideas/hidden-paths.md").unwrap();
+    assert!(
+        dst.contains("short-description: Hide paths from Quick Open and sidebar"),
+        "dst: {dst}"
+    );
+    assert!(dst.contains("# Hidden Paths"), "dst: {dst}");
+    assert!(
+        dst.contains("Allow hiding paths like /Views."),
+        "dst: {dst}"
+    );
+    let idx = d.read_disk("work/index.md").unwrap();
+    assert!(
+        idx.contains("- [Cm](../ideas/hidden-paths.md)"),
+        "backlink not rewritten: {idx}"
+    );
+
+    // move_to + delete: true must be blocked.
+    let bad = json!({
+        "ideas/hidden-paths": {
+            "delete": true,
+            "move_to": "/ideas/other"
+        }
+    });
+    let (code, stdout, _) = d.run_spiti(&["edit", "--json"], Some(&bad.to_string()), Some("s2"));
+    assert_eq!(code, 3, "move_to + delete must block: {stdout}");
+}

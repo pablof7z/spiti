@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
@@ -74,6 +75,12 @@ pub(crate) fn validate_staged_writes(
     files: &MarkdownRoot,
     writes: &[StagedWrite<'_>],
 ) -> Result<Option<WriteViolation>> {
+    let deleted_keys: HashSet<String> = writes
+        .iter()
+        .filter(|w| w.current.is_none())
+        .map(|w| w.path.comparison_key())
+        .collect();
+
     for write in writes {
         if let Some(text) = write.current
             && text.len() > MAX_NOTE_BYTES
@@ -84,7 +91,10 @@ pub(crate) fn validate_staged_writes(
                 message: "note exceeds 8 MiB size limit".into(),
             }));
         }
-        if write.original.is_none() && write.current.is_some() && files.read(write.path)?.is_some()
+        if write.original.is_none()
+            && write.current.is_some()
+            && !deleted_keys.contains(&write.path.comparison_key())
+            && files.read(write.path)?.is_some()
         {
             return Ok(Some(WriteViolation {
                 path: write.path.clone(),
@@ -162,98 +172,127 @@ pub(crate) fn commit_staged_writes(
     let mut owned_checkpoints: Vec<(String, RoomCheckpoint)> = Vec::new();
     let mut projections: Vec<FileProjection> = Vec::new();
     let mut results: Vec<CommittedWrite> = Vec::new();
-    let mut disk_writes: Vec<(WorkspacePath, Uuid, Option<blake3::Hash>, Option<String>)> =
-        Vec::new();
+    let mut disk_deletes: Vec<(WorkspacePath, Option<blake3::Hash>)> = Vec::new();
+    let mut disk_writes: Vec<(WorkspacePath, Uuid, Option<blake3::Hash>, String)> = Vec::new();
+    let mut tombstoned_docs: HashSet<Uuid> = HashSet::new();
 
-    for write in writes {
+    // Process deletes before creates/updates so case-only renames (same comparison_key,
+    // different casing) tombstone the old UUID before inserting the new UUID.
+    for write in writes.iter().filter(|w| w.current.is_none()) {
         let existing_doc_id = claims
             .get(&write.path.comparison_key())
             .and_then(|entries| entries.first())
             .map(|e| e.document);
+        if let Some(doc_id) = existing_doc_id {
+            catalog.delete(&catalog_doc.document, doc_id)?;
+            tombstoned_docs.insert(doc_id);
+            let room = format!("note/{doc_id}");
+            let prev_expected = store
+                .projection(&room)?
+                .and_then(|p| p.expected)
+                .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
+            let job_id = Uuid::new_v4();
+            projections.push(FileProjection {
+                room,
+                path: write.path.as_str().to_owned(),
+                job: job_id,
+                expected: None,
+                expected_version: Vec::new(),
+                pending: false,
+            });
+            disk_deletes.push((write.path.clone(), prev_expected));
+            results.push(CommittedWrite {
+                path: write.path.clone(),
+                status: "deleted",
+                change_id: None,
+            });
+        }
+    }
 
-        match write.current {
-            Some(new_text) => {
-                let (doc_id, is_create) = match existing_doc_id {
-                    Some(id) => (id, false),
-                    None => {
-                        let id = Uuid::new_v4();
-                        catalog.insert(&catalog_doc.document, id, write.path)?;
-                        (id, true)
-                    }
-                };
-                let room = format!("note/{doc_id}");
-                let prev_expected = store
-                    .projection(&room)?
+    for write in writes.iter().filter(|w| w.current.is_some()) {
+        let new_text = write.current.expect("filtered to Some");
+        let existing_entry = claims
+            .get(&write.path.comparison_key())
+            .and_then(|entries| entries.first())
+            .filter(|e| !tombstoned_docs.contains(&e.document));
+
+        let (doc_id, is_create) = match existing_entry {
+            Some(entry) if entry.path == *write.path => (entry.document, false),
+            Some(entry) => {
+                // Case-only path change without an explicit delete entry: tombstone old UUID
+                // so Catalog::validate_successor is preserved.
+                catalog.delete(&catalog_doc.document, entry.document)?;
+                tombstoned_docs.insert(entry.document);
+                let old_room = format!("note/{}", entry.document);
+                let old_expected = store
+                    .projection(&old_room)?
                     .and_then(|p| p.expected)
                     .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
-                let note_cp = store.load(&room)?;
-                let text_container = note_cp.document.get_text("content");
-                let existing_text = text_container.to_string();
-                if existing_text != new_text {
-                    text_container.update(new_text, Default::default())?;
-                }
-                let meta = note_cp.document.get_map("note");
-                meta.insert("updated_at_ms", LoroValue::I64(ts))?;
-                if let Some(msg) = commit_message {
-                    note_cp.document.set_next_commit_message(msg);
-                }
-                note_cp.document.commit();
-                let change_id = note_cp
-                    .document
-                    .oplog_frontiers()
-                    .iter()
-                    .next()
-                    .map(|id| format!("{}:{}", id.peer, id.counter));
-
-                let job_id = Uuid::new_v4();
-                let expected_hash = blake3::hash(new_text.as_bytes()).to_hex().to_string();
                 projections.push(FileProjection {
-                    room: room.clone(),
-                    path: write.path.as_str().to_owned(),
-                    job: job_id,
-                    expected: Some(expected_hash),
-                    expected_version: note_cp.document.oplog_vv().encode(),
+                    room: old_room,
+                    path: entry.path.as_str().to_owned(),
+                    job: Uuid::new_v4(),
+                    expected: None,
+                    expected_version: Vec::new(),
                     pending: false,
                 });
-                owned_checkpoints.push((room, note_cp));
-                disk_writes.push((
-                    write.path.clone(),
-                    job_id,
-                    prev_expected,
-                    Some(new_text.to_owned()),
-                ));
-                results.push(CommittedWrite {
-                    path: write.path.clone(),
-                    status: if is_create { "created" } else { "applied" },
-                    change_id,
-                });
+                disk_deletes.push((entry.path.clone(), old_expected));
+                let id = Uuid::new_v4();
+                catalog.insert(&catalog_doc.document, id, write.path)?;
+                (id, true)
             }
             None => {
-                if let Some(doc_id) = existing_doc_id {
-                    catalog.delete(&catalog_doc.document, doc_id)?;
-                    let room = format!("note/{doc_id}");
-                    let prev_expected = store
-                        .projection(&room)?
-                        .and_then(|p| p.expected)
-                        .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
-                    let job_id = Uuid::new_v4();
-                    projections.push(FileProjection {
-                        room,
-                        path: write.path.as_str().to_owned(),
-                        job: job_id,
-                        expected: None,
-                        expected_version: Vec::new(),
-                        pending: false,
-                    });
-                    disk_writes.push((write.path.clone(), job_id, prev_expected, None));
-                    results.push(CommittedWrite {
-                        path: write.path.clone(),
-                        status: "deleted",
-                        change_id: None,
-                    });
-                }
+                let id = Uuid::new_v4();
+                catalog.insert(&catalog_doc.document, id, write.path)?;
+                (id, true)
             }
+        };
+        let room = format!("note/{doc_id}");
+        let prev_expected = store
+            .projection(&room)?
+            .and_then(|p| p.expected)
+            .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
+        let note_cp = store.load(&room)?;
+        let text_container = note_cp.document.get_text("content");
+        let existing_text = text_container.to_string();
+        if existing_text != new_text {
+            text_container.update(new_text, Default::default())?;
         }
+        let meta = note_cp.document.get_map("note");
+        meta.insert("updated_at_ms", LoroValue::I64(ts))?;
+        if let Some(msg) = commit_message {
+            note_cp.document.set_next_commit_message(msg);
+        }
+        note_cp.document.commit();
+        let change_id = note_cp
+            .document
+            .oplog_frontiers()
+            .iter()
+            .next()
+            .map(|id| format!("{}:{}", id.peer, id.counter));
+
+        let job_id = Uuid::new_v4();
+        let expected_hash = blake3::hash(new_text.as_bytes()).to_hex().to_string();
+        projections.push(FileProjection {
+            room: room.clone(),
+            path: write.path.as_str().to_owned(),
+            job: job_id,
+            expected: Some(expected_hash),
+            expected_version: note_cp.document.oplog_vv().encode(),
+            pending: false,
+        });
+        owned_checkpoints.push((room, note_cp));
+        disk_writes.push((
+            write.path.clone(),
+            job_id,
+            prev_expected,
+            new_text.to_owned(),
+        ));
+        results.push(CommittedWrite {
+            path: write.path.clone(),
+            status: if is_create { "created" } else { "applied" },
+            change_id,
+        });
     }
 
     if let Some(msg) = commit_message {
@@ -268,34 +307,29 @@ pub(crate) fn commit_staged_writes(
     }
     store.save_with_projections(&cp_refs, &projections)?;
 
-    for (path, job_id, prev_expected, content) in &disk_writes {
-        match content {
-            Some(text) => {
-                let _ = files.project(*job_id, path, *prev_expected, text);
-            }
-            None => {
-                if let Some(expected) = prev_expected {
-                    let _ = files.remove_if_unmodified(path, *expected);
-                }
-            }
+    // Always project deletes before writes so case-only renames on case-insensitive filesystems
+    // (macOS APFS) unlink the old casing before writing the new casing.
+    for (path, prev_expected) in &disk_deletes {
+        if let Some(expected) = prev_expected {
+            let _ = files.remove_if_unmodified(path, *expected);
         }
+    }
+    for (path, job_id, prev_expected, text) in &disk_writes {
+        let _ = files.project(*job_id, path, *prev_expected, text);
     }
 
     if let Some(sid) = session_id {
-        for write in writes {
-            match write.current {
-                Some(text) => {
-                    let _ = store.record_session_baseline(
-                        sid,
-                        &write.path.comparison_key(),
-                        &sha256_hex(text),
-                        ts,
-                    );
-                }
-                None => {
-                    let _ = store.delete_session_baseline(sid, &write.path.comparison_key());
-                }
-            }
+        for write in writes.iter().filter(|w| w.current.is_none()) {
+            let _ = store.delete_session_baseline(sid, &write.path.comparison_key());
+        }
+        for write in writes.iter().filter(|w| w.current.is_some()) {
+            let text = write.current.expect("filtered to Some");
+            let _ = store.record_session_baseline(
+                sid,
+                &write.path.comparison_key(),
+                &sha256_hex(text),
+                ts,
+            );
         }
     }
 

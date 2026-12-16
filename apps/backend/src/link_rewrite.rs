@@ -1,0 +1,796 @@
+use std::collections::HashMap;
+
+use notes_peer::{logical_path::PathResolver, workspace_path::WorkspacePath};
+
+use crate::outline::relative_posix_path;
+
+/// Splits a raw Markdown document into `(frontmatter_prefix, body)` without re-serializing YAML.
+/// Preserves exact bytes of frontmatter so moves never alter frontmatter formatting.
+fn split_verbatim_frontmatter(source: &str) -> (&str, &str) {
+    let bytes = source.as_bytes();
+    let start = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let rest = &source[start..];
+    let first_line_end = rest.find('\n').map(|i| i + 1).unwrap_or(rest.len());
+    let first_line = rest[..first_line_end].trim_end_matches(['\r', '\n']);
+    if first_line != "---" {
+        return ("", source);
+    }
+    let mut offset = start + first_line_end;
+    while offset < bytes.len() {
+        let line_end = source[offset..]
+            .find('\n')
+            .map(|i| offset + i + 1)
+            .unwrap_or(bytes.len());
+        let line = source[offset..line_end].trim_end_matches(['\r', '\n']);
+        if line == "---" || line == "..." {
+            return (&source[..line_end], &source[line_end..]);
+        }
+        offset = line_end;
+    }
+    ("", source)
+}
+
+fn is_external_or_special_target(target: &str) -> bool {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('?') {
+        return true;
+    }
+    if let Some(colon) = trimmed.find(':') {
+        let scheme = &trimmed[..colon];
+        if !scheme.is_empty()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_target_suffix(raw: &str) -> (&str, &str) {
+    let idx = raw.find(['#', '?']).unwrap_or(raw.len());
+    (&raw[..idx], &raw[idx..])
+}
+
+/// True if `path` has an explicit file extension other than `.md` (e.g. `.png`, `.pdf`, `.webp`).
+fn has_non_markdown_extension(path: &str) -> bool {
+    let filename = path.rsplit('/').next().unwrap_or(path);
+    if let Some((_, ext)) = filename.rsplit_once('.') {
+        !ext.is_empty() && !ext.eq_ignore_ascii_case("md")
+    } else {
+        false
+    }
+}
+
+/// Resolves a relative POSIX path from `from_file`'s parent directory, returning `None` if it
+/// escapes the workspace root.
+fn resolve_relative_posix(from_file: &str, raw_target: &str) -> Option<String> {
+    let trimmed = raw_target.trim();
+    let mut parts: Vec<&str> = if let Some(root_rel) = trimmed.strip_prefix('/') {
+        let mut v = Vec::new();
+        for seg in root_rel.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    v.pop()?;
+                }
+                other => v.push(other),
+            }
+        }
+        return if v.is_empty() {
+            None
+        } else {
+            Some(v.join("/"))
+        };
+    } else {
+        from_file
+            .rsplit_once('/')
+            .map(|(dir, _)| dir.split('/').filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default()
+    };
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+/// Splits an inline Markdown link destination `( ... )` into `(dest_part, trailing_title_part)`
+/// where `trailing_title_part` preserves any leading whitespace and optional `"title"` / `'title'` /
+/// `(title)`.
+fn split_destination_and_title(raw: &str) -> (&str, &str) {
+    let trimmed_start = raw.trim_start();
+    if trimmed_start.starts_with('<') {
+        if let Some(close) = trimmed_start.find('>') {
+            let leading = raw.len() - trimmed_start.len();
+            let end_of_angle = leading + close + 1;
+            return (&raw[..end_of_angle], &raw[end_of_angle..]);
+        }
+        return (raw, "");
+    }
+    // Check for whitespace followed by a CommonMark title delimiter (`"`, `'`, or `(`).
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            let rest = raw[i..].trim_start();
+            if (rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2)
+                || (rest.starts_with('\'') && rest.ends_with('\'') && rest.len() >= 2)
+                || (rest.starts_with('(') && rest.ends_with(')') && rest.len() >= 2)
+            {
+                return (&raw[..i], &raw[i..]);
+            }
+        }
+    }
+    (raw, "")
+}
+
+fn strip_md_for_extensionless(rel: &str, is_folder_readme: bool) -> String {
+    let lower = rel.to_ascii_lowercase();
+    if is_folder_readme && lower.ends_with("/readme.md") {
+        rel[..rel.len() - "/readme.md".len()].to_owned()
+    } else if is_folder_readme && lower == "readme.md" {
+        rel.to_owned()
+    } else if lower.ends_with(".md") {
+        rel[..rel.len() - 3].to_owned()
+    } else {
+        rel.to_owned()
+    }
+}
+
+fn format_target(path_part: &str, suffix: &str, angle_wrapped: bool) -> String {
+    let needs_angles = angle_wrapped || path_part.contains(' ');
+    if needs_angles {
+        format!("<{path_part}{suffix}>")
+    } else {
+        format!("{path_part}{suffix}")
+    }
+}
+
+fn rewrite_resolved_note_path(
+    path_part: &str,
+    resolved: &WorkspacePath,
+    final_target: &WorkspacePath,
+    new_source: &WorkspacePath,
+    pre_move_resolver: &PathResolver,
+    post_move_resolver: &PathResolver,
+) -> String {
+    // Distinguish an explicit storage `.md` suffix (e.g. `item-2.md`) from a literal `.md`
+    // logical note (e.g. `/projects/workout.md` stored at `projects/workout.md.md`).
+    let pre_logical = pre_move_resolver.logical_for_storage(resolved);
+    let logical_ends_with_md = pre_logical.as_str().to_ascii_lowercase().ends_with(".md");
+    let explicit_storage_md = if logical_ends_with_md {
+        path_part.to_ascii_lowercase().ends_with(".md.md")
+    } else {
+        path_part.to_ascii_lowercase().ends_with(".md")
+    };
+
+    if path_part.starts_with('/') {
+        let logical = post_move_resolver.logical_for_storage(final_target);
+        if explicit_storage_md {
+            format!("/{}", final_target.as_str())
+        } else {
+            logical.as_str().to_owned()
+        }
+    } else {
+        let rel = relative_posix_path(new_source.as_str(), final_target.as_str());
+        if explicit_storage_md {
+            rel
+        } else {
+            let is_folder_readme = post_move_resolver.is_folder_readme(final_target);
+            strip_md_for_extensionless(&rel, is_folder_readme)
+        }
+    }
+}
+
+fn rewrite_note_target(
+    raw_target: &str,
+    is_image: bool,
+    old_source: &WorkspacePath,
+    new_source: &WorkspacePath,
+    moved_paths: &HashMap<String, WorkspacePath>,
+    pre_move_resolver: &PathResolver,
+    post_move_resolver: &PathResolver,
+) -> Option<String> {
+    let (dest_part, title_part) = split_destination_and_title(raw_target);
+    let trimmed = dest_part.trim();
+    let (angle_wrapped, inner) =
+        if let Some(stripped) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+            (true, stripped)
+        } else {
+            (false, trimmed)
+        };
+    if is_external_or_special_target(inner) {
+        return None;
+    }
+    let (path_part, suffix) = split_target_suffix(inner);
+    if path_part.is_empty() {
+        return None;
+    }
+
+    let moved_self = old_source != new_source;
+
+    // For non-image links, resolve against the pre-move note catalog FIRST so notes whose
+    // logical name contains a dot (e.g. `/projects/v1.0`, `/docs/config.json`) are rewritten
+    // as notes rather than misclassified as non-.md assets.
+    if !is_image
+        && let Some(resolved) = pre_move_resolver.resolve_markdown_link(path_part, old_source)
+    {
+        let is_known_note = moved_paths.contains_key(&resolved.comparison_key())
+            || pre_move_resolver
+                .resolve_existing(&pre_move_resolver.logical_for_storage(&resolved))
+                .as_ref()
+                .is_some_and(|p| p.comparison_key() == resolved.comparison_key());
+        if is_known_note || !has_non_markdown_extension(path_part) {
+            let mapped = moved_paths.get(&resolved.comparison_key());
+            if mapped.is_none() && !moved_self {
+                return None;
+            }
+            let final_target = mapped.unwrap_or(&resolved);
+            let new_path_part = rewrite_resolved_note_path(
+                path_part,
+                &resolved,
+                final_target,
+                new_source,
+                pre_move_resolver,
+                post_move_resolver,
+            );
+            if new_path_part == path_part {
+                return None;
+            }
+            return Some(format!(
+                "{}{title_part}",
+                format_target(&new_path_part, suffix, angle_wrapped)
+            ));
+        }
+    }
+
+    // Images and non-.md asset links stay at their original asset path; only re-relativize when
+    // the note itself changed directory depth.
+    if is_image || has_non_markdown_extension(path_part) {
+        if !moved_self || path_part.starts_with('/') {
+            return None;
+        }
+        let resolved_asset = resolve_relative_posix(old_source.as_str(), path_part)?;
+        let new_rel = relative_posix_path(new_source.as_str(), &resolved_asset);
+        if new_rel == path_part {
+            return None;
+        }
+        return Some(format!(
+            "{}{title_part}",
+            format_target(&new_rel, suffix, angle_wrapped)
+        ));
+    }
+
+    None
+}
+
+fn rewrite_wikilink_inner(
+    inner: &str,
+    old_source: &WorkspacePath,
+    new_source: &WorkspacePath,
+    moved_paths: &HashMap<String, WorkspacePath>,
+    pre_move_resolver: &PathResolver,
+    post_move_resolver: &PathResolver,
+) -> Option<String> {
+    let (target_part, alias_part) = match inner.split_once('|') {
+        Some((t, a)) => (t, Some(a)),
+        None => (inner, None),
+    };
+    let trimmed = target_part.trim();
+    if is_external_or_special_target(trimmed) {
+        return None;
+    }
+    let (path_part, suffix) = split_target_suffix(trimmed);
+    if path_part.is_empty() {
+        return None;
+    }
+    let resolved = pre_move_resolver.resolve_markdown_link(path_part, old_source)?;
+    let mapped = moved_paths.get(&resolved.comparison_key());
+    let moved_self = old_source != new_source;
+    if mapped.is_none() && !moved_self {
+        return None;
+    }
+    let final_target = mapped.unwrap_or(&resolved);
+
+    let new_path_part = rewrite_resolved_note_path(
+        path_part,
+        &resolved,
+        final_target,
+        new_source,
+        pre_move_resolver,
+        post_move_resolver,
+    );
+
+    if new_path_part == path_part {
+        return None;
+    }
+    match alias_part {
+        Some(alias) => Some(format!("{new_path_part}{suffix}|{alias}")),
+        None => Some(format!("{new_path_part}{suffix}")),
+    }
+}
+
+fn fence_marker(line: &str) -> Option<(u8, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    let ch = bytes[i];
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let mut len = 0;
+    while i + len < bytes.len() && bytes[i + len] == ch {
+        len += 1;
+    }
+    if len < 3 {
+        return None;
+    }
+    // CommonMark §4.5: backtick code fence info strings cannot contain backticks
+    // (so single-line ```` ```foo``` ```` is inline code, not an opening fence).
+    if ch == b'`' && bytes[i + len..].contains(&b'`') {
+        return None;
+    }
+    Some((ch, len))
+}
+
+/// Finds the matching closing `]` for an opening `[` at `open_idx`, handling balanced nested
+/// brackets (such as linked images `[![alt](img.png)](target)`) and inline code spans.
+fn find_matching_bracket(line: &str, open_idx: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => i += 2,
+            b'`' => {
+                let mut ticks = 0;
+                while i < bytes.len() && bytes[i] == b'`' {
+                    ticks += 1;
+                    i += 1;
+                }
+                while i < bytes.len() {
+                    if bytes[i] == b'`' {
+                        let mut close = 0;
+                        while i < bytes.len() && bytes[i] == b'`' {
+                            close += 1;
+                            i += 1;
+                        }
+                        if close == ticks {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            b'\n' | b'\r' => return None,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Finds the matching closing `)` for an inline Markdown link destination starting at `open_paren`,
+/// handling `<angle-wrapped>` targets, balanced parentheses (e.g. `notes (2026).md`), and quoted
+/// optional titles.
+fn find_matching_paren(line: &str, open_paren: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = open_paren + 1;
+    let mut paren_depth = 1usize;
+    let mut in_angle = false;
+    let mut in_quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if in_angle {
+            if b == b'>' {
+                in_angle = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'<' if i == open_paren + 1
+                || bytes[open_paren + 1..i]
+                    .iter()
+                    .all(|c| c.is_ascii_whitespace()) =>
+            {
+                in_angle = true;
+            }
+            b'"' | b'\'' => in_quote = Some(b),
+            b'(' => paren_depth += 1,
+            b')' => {
+                paren_depth -= 1;
+                if paren_depth == 0 {
+                    return Some(i);
+                }
+            }
+            b'\n' | b'\r' => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn rewrite_inline_line(
+    line: &str,
+    old_source: &WorkspacePath,
+    new_source: &WorkspacePath,
+    moved_paths: &HashMap<String, WorkspacePath>,
+    pre_move_resolver: &PathResolver,
+    post_move_resolver: &PathResolver,
+) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        // Skip inline code spans (`...`, ``...``, etc.).
+        if bytes[i] == b'`' {
+            let start = i;
+            let mut ticks = 0;
+            while i < bytes.len() && bytes[i] == b'`' {
+                ticks += 1;
+                i += 1;
+            }
+            let mut found_close = None;
+            let mut j = i;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let mut close_ticks = 0;
+                    while j < bytes.len() && bytes[j] == b'`' {
+                        close_ticks += 1;
+                        j += 1;
+                    }
+                    if close_ticks == ticks {
+                        found_close = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(end) = found_close {
+                out.push_str(&line[start..end]);
+                i = end;
+            } else {
+                out.push_str(&line[start..i]);
+            }
+            continue;
+        }
+
+        // Wikilink: [[target]] or [[target|alias]]
+        if i + 1 < bytes.len() && bytes[i] == b'[' && bytes[i + 1] == b'[' {
+            if let Some(rel_close) = line[i + 2..].find("]]") {
+                let inner = &line[i + 2..i + 2 + rel_close];
+                if !inner.contains('\n') && !inner.contains('\r') && !inner.contains('[') {
+                    if let Some(rewritten) = rewrite_wikilink_inner(
+                        inner,
+                        old_source,
+                        new_source,
+                        moved_paths,
+                        pre_move_resolver,
+                        post_move_resolver,
+                    ) {
+                        out.push_str("[[");
+                        out.push_str(&rewritten);
+                        out.push_str("]]");
+                    } else {
+                        out.push_str(&line[i..i + 2 + rel_close + 2]);
+                    }
+                    i += 2 + rel_close + 2;
+                    continue;
+                }
+            }
+        }
+
+        // Standard Markdown link/image: ![alt](target) or [label](target), or bare [file.md]
+        let is_image = i + 1 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[';
+        if is_image || bytes[i] == b'[' {
+            let bracket_start = if is_image { i + 1 } else { i };
+            if let Some(close_bracket) = find_matching_bracket(line, bracket_start) {
+                let label = &line[bracket_start + 1..close_bracket];
+                if close_bracket + 1 < bytes.len() && bytes[close_bracket + 1] == b'(' {
+                    if let Some(close_paren) = find_matching_paren(line, close_bracket + 1) {
+                        let target = &line[close_bracket + 2..close_paren];
+                        // Recursively rewrite inner label when it contains nested brackets
+                        // (e.g. linked image `[![alt](img.png)](note.md)`).
+                        let rewritten_label = if label.contains('[') {
+                            rewrite_inline_line(
+                                label,
+                                old_source,
+                                new_source,
+                                moved_paths,
+                                pre_move_resolver,
+                                post_move_resolver,
+                            )
+                        } else {
+                            label.to_owned()
+                        };
+                        let rewritten_target = rewrite_note_target(
+                            target,
+                            is_image,
+                            old_source,
+                            new_source,
+                            moved_paths,
+                            pre_move_resolver,
+                            post_move_resolver,
+                        );
+                        if rewritten_target.is_some() || rewritten_label != label {
+                            if is_image {
+                                out.push('!');
+                            }
+                            out.push('[');
+                            out.push_str(&rewritten_label);
+                            out.push_str("](");
+                            out.push_str(rewritten_target.as_deref().unwrap_or(target));
+                            out.push(')');
+                        } else {
+                            out.push_str(&line[i..=close_paren]);
+                        }
+                        i = close_paren + 1;
+                        continue;
+                    }
+                } else if !is_image
+                    && !label.contains('[')
+                    && label.to_ascii_lowercase().ends_with(".md")
+                    && !label.contains(']')
+                    && (close_bracket + 1 >= bytes.len()
+                        || !matches!(bytes[close_bracket + 1], b'(' | b'[' | b':'))
+                {
+                    // Bare title-less file link: [path/to/file.md] (skip `[ref.md]: url`)
+                    if let Some(rewritten) = rewrite_note_target(
+                        label,
+                        false,
+                        old_source,
+                        new_source,
+                        moved_paths,
+                        pre_move_resolver,
+                        post_move_resolver,
+                    ) {
+                        out.push('[');
+                        out.push_str(&rewritten);
+                        out.push(']');
+                        i = close_bracket + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+/// Rewrites note and relative asset links in `markdown` when notes in `moved_paths` are moved
+/// (and/or when this note itself moved from `old_source` to `new_source`).
+/// Skips YAML frontmatter, fenced code blocks, and inline code spans.
+pub fn rewrite_links_for_move(
+    markdown: &str,
+    old_source: &WorkspacePath,
+    new_source: &WorkspacePath,
+    moved_paths: &HashMap<String, WorkspacePath>,
+    pre_move_resolver: &PathResolver,
+    post_move_resolver: &PathResolver,
+) -> String {
+    let (frontmatter, body) = split_verbatim_frontmatter(markdown);
+    let mut out = String::with_capacity(markdown.len());
+    out.push_str(frontmatter);
+
+    let mut open_fence: Option<(u8, usize)> = None;
+    let mut offset = 0;
+    while offset < body.len() {
+        let line_end = body[offset..]
+            .find('\n')
+            .map(|idx| offset + idx + 1)
+            .unwrap_or(body.len());
+        let raw_line = &body[offset..line_end];
+        let trimmed_eol = raw_line.trim_end_matches(['\r', '\n']);
+        let eol = &raw_line[trimmed_eol.len()..];
+
+        if let Some((f_ch, f_len)) = open_fence {
+            if let Some((c_ch, c_len)) = fence_marker(trimmed_eol)
+                && c_ch == f_ch
+                && c_len >= f_len
+                && trimmed_eol.trim().bytes().all(|b| b == f_ch)
+            {
+                open_fence = None;
+            }
+            out.push_str(raw_line);
+        } else if let Some(fence) = fence_marker(trimmed_eol) {
+            open_fence = Some(fence);
+            out.push_str(raw_line);
+        } else {
+            let rewritten = rewrite_inline_line(
+                trimmed_eol,
+                old_source,
+                new_source,
+                moved_paths,
+                pre_move_resolver,
+                post_move_resolver,
+            );
+            out.push_str(&rewritten);
+            out.push_str(eol);
+        }
+
+        offset = line_end;
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wp(s: &str) -> WorkspacePath {
+        WorkspacePath::parse(s).unwrap()
+    }
+
+    #[test]
+    fn rewrites_markdown_wikilink_and_bare_links_across_directories() {
+        let src = wp("projects/spiti/work/item-2.md");
+        let dst = wp("projects/spiti/ideas/templates.md");
+        let work = wp("projects/spiti/work/README.md");
+        let other = wp("projects/spiti/notes.md");
+
+        let pre = PathResolver::new([&src, &work, &other]);
+        let post = PathResolver::new([&dst, &work, &other]);
+        let mut moved = HashMap::new();
+        moved.insert(src.comparison_key(), dst.clone());
+
+        let md = "---\nlink: item-2.md\n---\n# Work\n\n- [Templates](item-2.md)\n- [Templates#sec](item-2.md#sec)\n- [[item-2|T]]\n- [item-2.md]\n- `code [Templates](item-2.md)`\n```md\n[Templates](item-2.md)\n```\n";
+        let got = rewrite_links_for_move(md, &work, &work, &moved, &pre, &post);
+        assert!(got.starts_with("---\nlink: item-2.md\n---\n"));
+        assert!(got.contains("- [Templates](../ideas/templates.md)\n"));
+        assert!(got.contains("- [Templates#sec](../ideas/templates.md#sec)\n"));
+        assert!(got.contains("- [[../ideas/templates|T]]\n"));
+        assert!(got.contains("- [../ideas/templates.md]\n"));
+        assert!(got.contains("- `code [Templates](item-2.md)`\n"));
+        assert!(got.contains("```md\n[Templates](item-2.md)\n```\n"));
+    }
+
+    #[test]
+    fn rewrites_relative_asset_and_sibling_links_inside_moved_note() {
+        let src = wp("projects/spiti/work/item-2.md");
+        let dst = wp("projects/spiti/ideas/sub/templates.md");
+        let sibling = wp("projects/spiti/work/other.md");
+
+        let pre = PathResolver::new([&src, &sibling]);
+        let post = PathResolver::new([&dst, &sibling]);
+        let mut moved = HashMap::new();
+        moved.insert(src.comparison_key(), dst.clone());
+
+        let md = "# Templates\n\n![shot](img.png)\nSee [other](other.md) and [site](https://example.com).\n";
+        let got = rewrite_links_for_move(md, &src, &dst, &moved, &pre, &post);
+        assert!(got.contains("![shot](../../work/img.png)\n"));
+        assert!(
+            got.contains("See [other](../../work/other.md) and [site](https://example.com).\n")
+        );
+    }
+
+    #[test]
+    fn rewrites_root_relative_logical_links() {
+        let src = wp("projects/spiti/work/item-2.md");
+        let dst = wp("projects/spiti/ideas/templates.md");
+        let other = wp("inbox/note.md");
+
+        let pre = PathResolver::new([&src, &other]);
+        let post = PathResolver::new([&dst, &other]);
+        let mut moved = HashMap::new();
+        moved.insert(src.comparison_key(), dst.clone());
+
+        let md = "See [t](/projects/spiti/work/item-2) and [[/projects/spiti/work/item-2]].\n";
+        let got = rewrite_links_for_move(md, &other, &other, &moved, &pre, &post);
+        assert_eq!(
+            got,
+            "See [t](/projects/spiti/ideas/templates) and [[/projects/spiti/ideas/templates]].\n"
+        );
+    }
+
+    #[test]
+    fn handles_dotted_note_names_parens_titles_nested_images_inline_triple_ticks_and_ref_defs() {
+        let dotted = wp("projects/v1.0.md");
+        let dotted_dst = wp("archive/v1.0.md");
+        let paren_note = wp("projects/notes (2026).md");
+        let paren_dst = wp("archive/notes (2026).md");
+        let coexisting_flat = wp("projects/spiti.md");
+        let coexisting_readme = wp("projects/spiti/README.md");
+        let index = wp("projects/index.md");
+        let index_dst = wp("inbox/index.md");
+
+        let pre = PathResolver::new([
+            &dotted,
+            &paren_note,
+            &coexisting_flat,
+            &coexisting_readme,
+            &index,
+        ]);
+        let post = PathResolver::new([
+            &dotted_dst,
+            &paren_dst,
+            &coexisting_flat,
+            &coexisting_readme,
+            &index_dst,
+        ]);
+        let mut moved = HashMap::new();
+        moved.insert(dotted.comparison_key(), dotted_dst.clone());
+        moved.insert(paren_note.comparison_key(), paren_dst.clone());
+        moved.insert(index.comparison_key(), index_dst.clone());
+
+        let md = concat!(
+            "```foo``` and [Release](v1.0) and [Root](/projects/v1.0)\n",
+            "Paren: [N](notes (2026).md \"2026 Notes\")\n",
+            "Nested: [![img](pic.png)](v1.0)\n",
+            "Coexisting: [Readme](spiti/README)\n",
+            "[v1.0.md]: https://example.com\n",
+        );
+        let got = rewrite_links_for_move(md, &index, &index_dst, &moved, &pre, &post);
+        assert!(
+            got.contains("```foo``` and [Release](../archive/v1.0) and [Root](/archive/v1.0)\n"),
+            "dotted note or triple-backtick inline code failed: {got}"
+        );
+        assert!(
+            got.contains("Paren: [N](<../archive/notes (2026).md> \"2026 Notes\")\n"),
+            "parens or title failed: {got}"
+        );
+        assert!(
+            got.contains("Nested: [![img](../projects/pic.png)](../archive/v1.0)\n"),
+            "nested linked image failed: {got}"
+        );
+        assert!(
+            got.contains("Coexisting: [Readme](../projects/spiti/README)\n"),
+            "coexisting README hijacked: {got}"
+        );
+        assert!(
+            got.contains("[v1.0.md]: https://example.com\n"),
+            "reference link definition corrupted: {got}"
+        );
+    }
+}

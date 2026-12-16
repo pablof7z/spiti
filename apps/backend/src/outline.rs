@@ -11,7 +11,7 @@ use crate::frontmatter::{Frontmatter, render_frontmatter};
 
 /// Reserved structural keys in a `NodePatch`; all other keys map to YAML frontmatter.
 pub const RESERVED_KEYS: &[&str] = &[
-    "title", "checked", "content", "add", "replace", "delete", "force",
+    "title", "checked", "content", "add", "replace", "delete", "move_to", "force",
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -81,6 +81,8 @@ pub struct NodePatch {
     pub replace: Option<ReplaceSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub force: Vec<ForceOption>,
     #[serde(flatten)]
@@ -123,6 +125,11 @@ impl<'de> Deserialize<'de> for NodePatch {
             .map(serde_json::from_value)
             .transpose()
             .map_err(serde::de::Error::custom)?;
+        let move_to = map
+            .remove("move_to")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
         let force: Vec<ForceOption> = map
             .remove("force")
             .map(serde_json::from_value)
@@ -140,6 +147,7 @@ impl<'de> Deserialize<'de> for NodePatch {
             add,
             replace,
             delete,
+            move_to,
             force,
             properties,
         })
@@ -249,20 +257,35 @@ pub struct DocumentOutline {
     pub blocks: Vec<ParsedBlock>,
 }
 
-/// Computes the relative link string from `parent` to `child` (e.g. `buy-olive-oil/identify-distributors.md`).
-pub fn relative_link_path(parent: &WorkspacePath, child: &WorkspacePath) -> String {
-    let parent_dir = parent
-        .as_str()
+/// Computes a POSIX relative path from `from_file` (e.g. `projects/spiti/work/README.md`) to
+/// `to_file` (e.g. `projects/spiti/ideas/templates.md` -> `../ideas/templates.md`).
+pub fn relative_posix_path(from_file: &str, to_file: &str) -> String {
+    let from_dir: Vec<&str> = from_file
         .rsplit_once('/')
-        .map(|(dir, _)| dir)
-        .unwrap_or("");
-    if parent_dir.is_empty() {
-        child.as_str().to_owned()
-    } else if let Some(rest) = child.as_str().strip_prefix(&format!("{parent_dir}/")) {
-        rest.to_owned()
-    } else {
-        child.as_str().to_owned()
+        .map(|(dir, _)| dir.split('/').filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let to_parts: Vec<&str> = to_file.split('/').filter(|s| !s.is_empty()).collect();
+    if to_parts.is_empty() {
+        return to_file.to_owned();
     }
+    let to_dir = &to_parts[..to_parts.len() - 1];
+    let common = from_dir
+        .iter()
+        .zip(to_dir.iter())
+        .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+        .count();
+    let mut rel = Vec::with_capacity((from_dir.len() - common) + (to_parts.len() - common));
+    for _ in common..from_dir.len() {
+        rel.push("..");
+    }
+    rel.extend_from_slice(&to_parts[common..]);
+    rel.join("/")
+}
+
+/// Computes the relative link string from `parent` to `child` (e.g. `buy-olive-oil/identify-distributors.md`
+/// or `../ideas/templates.md`).
+pub fn relative_link_path(parent: &WorkspacePath, child: &WorkspacePath) -> String {
+    relative_posix_path(parent.as_str(), child.as_str())
 }
 
 /// Resolves a link target (`groceries/buy-cheese.md`, `/projects/workout.md`, `../other.md`, etc.)
