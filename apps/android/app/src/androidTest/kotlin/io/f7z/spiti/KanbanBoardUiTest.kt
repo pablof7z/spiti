@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -42,6 +43,7 @@ import io.f7z.spiti.domain.views.KanbanBoardResult
 import io.f7z.spiti.domain.views.KanbanBucket
 import io.f7z.spiti.domain.views.KanbanCardItem
 import io.f7z.spiti.domain.views.KanbanChildCard
+import io.f7z.spiti.domain.views.KanbanChildNotesMode
 import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewDocument
@@ -339,9 +341,14 @@ class KanbanBoardUiTest {
         composeRule.onNodeWithTag("kanban-drag-column-$fallbackId", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kanban-order-actions-$fallbackId").performClick()
         composeRule.onNodeWithText("Move column up").performClick()
+        composeRule.onNodeWithText("Grouped").performClick().assertIsSelected()
+        composeRule.onNodeWithTag("kanban-order-column-$fallbackId").performClick()
+        composeRule.onNodeWithTag("kanban-child-property").performTextReplacement(" Phase ")
+        composeRule.onNodeWithTag("kanban-save-columns").performClick()
         composeRule.onNodeWithTag("kanban-save-columns").performClick()
         composeRule.runOnIdle {
-            assertEquals(initial.columns[1], saved?.columns?.first())
+            assertEquals(KanbanChildNotesMode.GROUPED, saved?.childNotes)
+            assertEquals(initial.columns[1].copy(childPropertyKey = "Phase"), saved?.columns?.first())
             assertEquals(listOf(fallbackId, "not-now", "done"), saved?.columns?.map { it.id })
         }
     }
