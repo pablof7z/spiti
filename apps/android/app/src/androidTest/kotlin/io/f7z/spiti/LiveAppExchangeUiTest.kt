@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertNull
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -39,6 +40,8 @@ class LiveAppExchangeUiTest {
 
     @Test
     fun joinIphoneGroupAndExchangeNotes() {
+        val app = InstrumentationRegistry.getInstrumentation()
+            .targetContext.applicationContext as SpitiApplication
         composeRule.waitUntil(20_000) {
             composeRule.onAllNodesWithTag("onboarding-join-group").fetchSemanticsNodes().isNotEmpty()
         }
@@ -46,8 +49,10 @@ class LiveAppExchangeUiTest {
         composeRule.onNodeWithTag("join-link-input").performTextReplacement(invite)
         composeRule.onNodeWithTag("join-submit").performClick()
         composeRule.waitUntil(90_000) {
-            composeRule.onAllNodesWithTag("shell-new-note-button").fetchSemanticsNodes().isNotEmpty()
+            app.workspaceStore.uiState.value.errorMessage != null ||
+                composeRule.onAllNodesWithTag("shell-new-note-button").fetchSemanticsNodes().isNotEmpty()
         }
+        assertNull("Android could not join the synthetic iPhone group", app.workspaceStore.uiState.value.errorMessage)
         composeRule.waitUntil(40_000) {
             composeRule.onAllNodesWithText("iPhone live exchange marker", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()

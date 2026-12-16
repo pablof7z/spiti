@@ -9,7 +9,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             throw XCTSkip("Requires the Android exchange runner on the same host")
         }
         continueAfterFailure = false
-        let inviteFile = URL(fileURLWithPath: directory).appendingPathComponent("iphone-invite")
+        let exchange = URL(fileURLWithPath: directory, isDirectory: true)
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "onboarding"
@@ -50,8 +50,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(copy.waitForExistence(timeout: 15))
         if !copy.isHittable { app.swipeUp() }
         copy.tap()
-        let link = try XCTUnwrap(UIPasteboard.general.url?.absoluteString ?? UIPasteboard.general.string)
-        try link.write(to: inviteFile, atomically: true, encoding: .utf8)
+        XCTAssertTrue(app.buttons["Invite Link Copied"].firstMatch.exists || copy.label == "Invite Link Copied")
+        try Data().write(to: exchange.appendingPathComponent("iphone-invite-copied"))
 
         for title in ["Invite Member", "Members", "Mobile Exchange Review", "Groups"] {
             let bar = app.navigationBars[title]
@@ -68,7 +68,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         received.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Android live exchange marker"))
             .firstMatch.waitForExistence(timeout: 15), "The Android note body did not appear on iPhone")
-        try Data().write(to: inviteFile.deletingLastPathComponent().appendingPathComponent("iphone-received"))
+        try Data().write(to: exchange.appendingPathComponent("iphone-received"))
     }
     #endif
 

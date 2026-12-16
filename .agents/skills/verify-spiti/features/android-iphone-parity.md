@@ -4,9 +4,10 @@ The mobile apps share Markdown, settings, assets and household membership. The p
 
 ## Sub-features
 
-- `android-app` exercises navigation, editor and widget input, views, household settings, Quick Actions and the Calendar Provider on a disposable Android emulator. It covers card context moves on compact and wide layouts, native Kanban drag on wide layouts, grouped child rows and independent child navigation, editor focus after a Quick Action, and exact HTTPS invite and pairing intent resolution.
+- `android-app` exercises navigation, editor and widget input, views, household settings, Quick Actions and the Calendar Provider on a disposable Android emulator. It covers grouped Kanban children, untouched and edited note drafts from Quick Open and Quick Actions, editor focus, and exact HTTPS invite and pairing intent resolution.
 - `view-wire` reads the same saved view definitions and attachments in Swift and Kotlin.
 - `mobile-peer-exchange` compares exact notes, settings and assets after updates in both directions. Each client pairs a fresh companion and checks memberships, synchronized edits and revocation.
+- `mobile-app-exchange` opens the actual apps. iPhone creates a group and invites Android, Android reads the iPhone edit and creates an edited note, and the iPhone opens and reads the new note.
 
 ## How to get to it (user POV)
 
@@ -21,11 +22,11 @@ Preconditions:
 - Fetch the pushed commit into a disposable worktree on `M1-laptop.local` and obtain the UUID of a disposable iPhone simulator there.
 - Run `verify-spiti.sh doctor` after building the mobile peer package if the worktree has no package yet.
 
-- Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive android-iphone-parity --simulator-id <UUID>` on M1. Check `revision.txt`, the Android log, the iPhone fixture results and both exchange logs in the evidence directory.
+- Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive android-iphone-parity --simulator-id <UUID>` on M1. Check `revision.txt`, the Android log, iPhone fixtures, `exchange-passed`, and `app-exchange-passed` in the evidence directory.
 - For Daylight, run `scripts/verify-cross-platform-sync.sh --daylight <USB-serial>` on M1. Record the model and Android API from the verified USB device, then observe launch and the flows relevant to the commit.
 
 ## Gotchas
 
 - Android builds and tests run only on M1. The emulator and iPhone exchange use synthetic data and separate peer identities.
-- The ordinary Android instrumentation task skips the live exchange test. The exchange step runs it with a real iPhone peer and asserts data on each side.
+- The ordinary Android instrumentation task skips exchange tests that require an invitation. The two exchange steps supply separate synthetic invitations and check what each device receives.
 - An emulator or debug intent does not establish a production HTTPS App Links association. Report it separately from launch and data exchange.
