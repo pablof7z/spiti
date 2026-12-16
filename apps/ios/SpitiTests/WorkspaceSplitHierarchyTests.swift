@@ -499,5 +499,107 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
             )
         }
     }
+
+    func testSplitPanesContributeOnlyActivePaneToolbarItems() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-split-toolbar-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        store.edit("left.md", text: "# Left Note\n\nLeft body.")
+        let rightView = SavedView(id: "views/board.md", title: "Work Board", viewAs: .kanban)
+        try store.saveViewNote(rightView, at: rightView.id)
+
+        final class ActiveDriver: ObservableObject {
+            @Published var leftIsActive: Bool = true
+        }
+        struct SplitToolbarHarness: View {
+            @ObservedObject var driver: ActiveDriver
+            let store: WorkspaceStore
+            let sync: WorkspaceSyncCoordinator
+            let rightPath: String
+
+            var body: some View {
+                HStack(spacing: 0) {
+                    NavigationStack {
+                        WorkspaceDocumentScreen(
+                            path: "left.md",
+                            isRoot: false,
+                            autoFocus: false,
+                            showsBackButton: false,
+                            store: store,
+                            sync: sync,
+                            onNavigate: { _ in },
+                            onNavigateBack: {},
+                            onJumpToHierarchy: { _ in },
+                            onOpenTagSearch: { _ in },
+                            isActivePane: driver.leftIsActive
+                        )
+                    }
+                    .environment(\.isActiveWorkspacePane, driver.leftIsActive)
+
+                    NavigationStack {
+                        WorkspaceDocumentScreen(
+                            path: rightPath,
+                            isRoot: false,
+                            autoFocus: false,
+                            showsBackButton: false,
+                            store: store,
+                            sync: sync,
+                            onNavigate: { _ in },
+                            onNavigateBack: {},
+                            onJumpToHierarchy: { _ in },
+                            onOpenTagSearch: { _ in },
+                            isActivePane: !driver.leftIsActive
+                        )
+                    }
+                    .environment(\.isActiveWorkspacePane, !driver.leftIsActive)
+                }
+            }
+        }
+
+        let driver = ActiveDriver()
+        let (window, _) = hostView(
+            SplitToolbarHarness(driver: driver, store: store, sync: sync, rightPath: rightView.id),
+            size: CGSize(width: 1100, height: 700)
+        )
+        defer { window.isHidden = true }
+
+        func toolbarBarButtonItems(in root: UIView) -> [UIBarButtonItem] {
+            collectSubviews(of: UINavigationBar.self, in: root).flatMap { navBar in
+                let top = navBar.topItem
+                let grouped = (top?.leadingItemGroups ?? [])
+                    + (top?.centerItemGroups ?? [])
+                    + (top?.trailingItemGroups ?? [])
+                    + (top?.pinnedTrailingGroup.map { [$0] } ?? [])
+                return grouped.flatMap(\.barButtonItems)
+                    + (top?.leftBarButtonItems ?? [])
+                    + (top?.rightBarButtonItems ?? [])
+            }
+        }
+
+        // Left note is active: note-actions present once, saved-view-filter-button absent.
+        let leftActiveIDs = collectAccessibilityIdentifiers(in: window)
+        XCTAssertTrue(leftActiveIDs.contains("note-actions"), "Active note pane must populate note-actions in toolbar")
+        XCTAssertFalse(leftActiveIDs.contains("saved-view-filter-button"), "Inactive saved-view pane must not populate filter button in toolbar")
+
+        let leftActiveBoldItems = toolbarBarButtonItems(in: window).filter { $0.accessibilityLabel == SegmentedEditorToolbarSpec.boldAccessibilityLabel }
+        XCTAssertLessThanOrEqual(leftActiveBoldItems.count, 1, "Editor formatting toolbar must never duplicate across panes")
+
+        // Switch focus to right Saved View pane: saved-view-filter-button appears, note-actions and editor formatting disappear.
+        driver.leftIsActive = false
+        for _ in 0..<3 {
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        let rightActiveIDs = collectAccessibilityIdentifiers(in: window)
+        XCTAssertTrue(rightActiveIDs.contains("saved-view-filter-button"), "Newly active saved-view pane must populate filter button in toolbar")
+        XCTAssertFalse(rightActiveIDs.contains("note-actions"), "Inactive note pane must not populate note-actions in toolbar")
+        let rightActiveBoldItems = toolbarBarButtonItems(in: window).filter { $0.accessibilityLabel == SegmentedEditorToolbarSpec.boldAccessibilityLabel }
+        XCTAssertEqual(rightActiveBoldItems.count, 0, "Inactive note pane must not contribute editor formatting items to toolbar")
+    }
     #endif
 }

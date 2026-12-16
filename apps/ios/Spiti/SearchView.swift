@@ -30,6 +30,7 @@ struct WorkspaceSearchView: View {
     @State private var stickyRetention = SavedViewStickyRetention()
     @State private var saveErrorMessage: String?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
 
     init(
         store: WorkspaceStore,
@@ -141,6 +142,7 @@ struct WorkspaceSearchView: View {
             recordCurrentSearchIfMeaningful()
         }
         .toolbar {
+            if isActiveWorkspacePane {
             if let onOpenTreeSheet {
                 ToolbarItem(placement: .topBarLeading) {
                     WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
@@ -194,6 +196,7 @@ struct WorkspaceSearchView: View {
                     .fontWeight(.semibold)
                     .accessibilityIdentifier("search-save-view-button")
                 }
+            }
             }
         }
         .compactFilterSheet(

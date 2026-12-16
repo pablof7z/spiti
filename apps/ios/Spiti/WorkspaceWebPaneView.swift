@@ -960,7 +960,7 @@ final class WebPaneToolbarContainerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let reservedWidth: CGFloat = (lastIsMultiPane == true) ? 276 : 242
+        let reservedWidth: CGFloat = (lastIsMultiPane == true) ? 200 : 160
         let targetWidth = max(110, bounds.width - reservedWidth)
         if abs(locationFieldWidthConstraint.constant - targetWidth) > 1 {
             locationFieldWidthConstraint.constant = targetWidth
@@ -1031,12 +1031,8 @@ final class WebPaneToolbarContainerView: UIView {
             var items: [UIBarButtonItem] = [
                 backItem,
                 forwardItem,
-                reloadItem,
                 locationItem,
                 UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
-                copyItem,
-                openBrowserItem,
-                moreItem,
             ]
             if isMultiPane {
                 items.append(closeItem)
@@ -1273,7 +1269,7 @@ struct WorkspaceWebPaneView: View {
             }
         }
         .toolbar {
-            if !isMultiPane {
+            if isActive {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         onFocusPane()

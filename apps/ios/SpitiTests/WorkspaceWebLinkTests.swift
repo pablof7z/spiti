@@ -272,10 +272,10 @@ final class WorkspaceWebLinkTests: XCTestCase {
         let webViews = descendants(of: host.view, matching: WKWebView.self)
         XCTAssertEqual(webViews.count, 1, "WorkspaceWebPaneView must host a live native WKWebView")
 
-        // 2. Positive runtime proof: native UIToolbar with UIBarButtonItems and editable location UITextField
+        // 2. Positive runtime proof: native UIToolbar with navigation, location field, and close button
         let toolbars = descendants(of: host.view, matching: UIToolbar.self)
         XCTAssertEqual(toolbars.count, 1, "WorkspaceWebPaneView must host a live native UIToolbar")
-        XCTAssertGreaterThanOrEqual(toolbars.first?.items?.count ?? 0, 8)
+        XCTAssertEqual(toolbars.first?.items?.count, 5, "Multi-pane web header should only contain back, forward, location, spacer, and close")
         let locationFields = descendants(of: host.view, matching: WebLocationTextField.self)
         XCTAssertEqual(locationFields.count, 1, "Multi-pane web toolbar must host a live editable WebLocationTextField")
         XCTAssertEqual(locationFields.first?.text, session.effectiveURL.absoluteString)

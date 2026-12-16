@@ -15,6 +15,7 @@ struct CalendarView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
     @ObservedObject private var hotkeys = HotkeysStore.shared
 
     @State private var selectedDate = Calendar.current.startOfDay(for: Date())
@@ -85,13 +86,15 @@ struct CalendarView: View {
             presentDefaultEventDraft(calendar: calendar)
         }
         .toolbar {
-            ToolbarItem(placement: .bottomBar) {
-                Button("Today") {
-                    jumpToDate(Date(), calendar: calendar)
-                    todayRequest += 1
+            if isActiveWorkspacePane {
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Today") {
+                        jumpToDate(Date(), calendar: calendar)
+                        todayRequest += 1
+                    }
+                    .hotkeyShortcut(hotkeys.activeShortcut(for: .calendarToday))
+                    .accessibilityIdentifier("calendar-today-button")
                 }
-                .hotkeyShortcut(hotkeys.activeShortcut(for: .calendarToday))
-                .accessibilityIdentifier("calendar-today-button")
             }
         }
     }

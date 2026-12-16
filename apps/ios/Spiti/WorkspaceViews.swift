@@ -1908,10 +1908,6 @@ struct WorkspaceDocumentScreen: View {
     let onOpenTreeSheet: (() -> Void)?
     let onOpenSearch: (() -> Void)?
     let isActivePane: Bool
-    let embedsToolbarInPaneHeader: Bool
-    let paneDragID: String?
-    let paneHeaderLeading: AnyView?
-    let onClosePane: (() -> Void)?
     let onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)?
     let onUnregisterFlush: ((UUID) -> Void)?
     let shouldKeepPresenceOpen: ((String) -> Bool)?
@@ -1983,10 +1979,6 @@ struct WorkspaceDocumentScreen: View {
         onOpenTreeSheet: (() -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
         isActivePane: Bool = true,
-        embedsToolbarInPaneHeader: Bool = false,
-        paneDragID: String? = nil,
-        paneHeaderLeading: AnyView? = nil,
-        onClosePane: (() -> Void)? = nil,
         onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)? = nil,
         onUnregisterFlush: ((UUID) -> Void)? = nil,
         shouldKeepPresenceOpen: ((String) -> Bool)? = nil,
@@ -2011,10 +2003,6 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenTreeSheet = onOpenTreeSheet
         self.onOpenSearch = onOpenSearch
         self.isActivePane = isActivePane
-        self.embedsToolbarInPaneHeader = embedsToolbarInPaneHeader
-        self.paneDragID = paneDragID
-        self.paneHeaderLeading = paneHeaderLeading
-        self.onClosePane = onClosePane
         self.onRegisterFlush = onRegisterFlush
         self.onUnregisterFlush = onUnregisterFlush
         self.shouldKeepPresenceOpen = shouldKeepPresenceOpen
@@ -2375,7 +2363,7 @@ struct WorkspaceDocumentScreen: View {
                     },
                     onOpenTagSearch: onOpenTagSearch,
                     onOpenTreeSheet: onOpenTreeSheet,
-                    hostViewSwitcher: embedsToolbarInPaneHeader ? nil : viewSwitcher
+                    hostViewSwitcher: viewSwitcher
                 )
             } else if showsContactRenderer {
                 ContactDetailView(
@@ -2461,126 +2449,8 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         #endif
-        .safeAreaBar(edge: .top, spacing: 0) {
-            if embedsToolbarInPaneHeader {
-                VStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        if let paneHeaderLeading {
-                            paneHeaderLeading
-                        }
-                        Spacer(minLength: 8)
-                        if !pageQuickActions.isEmpty, let runQuickAction {
-                            QuickActionsToolbarControl(
-                                actions: pageQuickActions,
-                                compactStyle: true,
-                                onRun: runQuickAction
-                            )
-                            .buttonStyle(.plain)
-                        }
-                        if let viewSwitcher {
-                            HostNoteViewSwitcherMenu(switcher: viewSwitcher)
-                                .menuStyle(.button)
-                                .controlSize(.small)
-                        }
-                        if !isDraft && !isLocked && !sync.collaborators.isEmpty {
-                            peopleMenu
-                        }
-                        if !isLocked && !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
-                            Button("Done") {
-                                editorFlushHandle.flush?()
-                                if let activePath {
-                                    markExplicitSave(for: activePath, force: true)
-                                }
-                                editorFlushHandle.dismissEditing?()
-                                isEditing = false
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Color.spitiAccent)
-                            .controlSize(.small)
-                            .accessibilityIdentifier("note-edit-toggle")
-                        }
-                        if let path = activePath {
-                            Menu {
-                                if documentIsContact && !isLocked && !isDraft && !isEditing {
-                                    Button {
-                                        isEditing = true
-                                        focusEditorTrigger += 1
-                                    } label: {
-                                        Label("Edit", systemImage: "pencil")
-                                    }
-                                    .accessibilityIdentifier("note-edit-toggle")
-                                }
-                                if !pageQuickActions.isEmpty, let runQuickAction {
-                                    ForEach(pageQuickActions) { resolved in
-                                        Button {
-                                            runQuickAction(resolved)
-                                        } label: {
-                                            Label(resolved.action.name, systemImage: resolved.action.icon)
-                                        }
-                                    }
-                                    Divider()
-                                }
-                                let pinned = store.isPinned(path: path)
-                                Button {
-                                    performNoteAction {
-                                        try sync.setPinned(!pinned, path: path)
-                                    }
-                                } label: {
-                                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
-                                }
-                                archiveMenuItem(for: path, isLocked: isLocked, hasSavedDocument: hasSavedDocument)
-                                Button { showsPageSettings = true } label: {
-                                    Label("Settings", systemImage: "gearshape")
-                                }
-                                .accessibilityIdentifier("note-settings-action")
-                                Button {
-                                    NotificationCenter.default.post(name: .spitiOpenCommandPalette, object: nil)
-                                } label: {
-                                    Label("Command Palette…", systemImage: "command")
-                                }
-                                .accessibilityIdentifier("note-command-palette-action")
-                                if hasSavedDocument && !isLocked {
-                                    Divider()
-                                    Button(role: .destructive) { confirmsDelete = true } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 24, height: 24)
-                            }
-                            .menuStyle(.button)
-                            .menuIndicator(.hidden)
-                            .buttonStyle(.plain)
-                            .tint(.primary)
-                            .accessibilityLabel("Note Actions")
-                            .accessibilityValue(isLocked ? "Locked" : "")
-                            .accessibilityIdentifier("note-actions")
-                        }
-                        if let onClosePane {
-                            Button(action: onClosePane) {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 24, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Close Pane")
-                            .accessibilityLabel("Close Pane")
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(isActivePane ? Color(.secondarySystemBackground) : Color(.systemBackground))
-                    .draggable(paneDragID ?? "")
-                    Divider()
-                }
-            }
-        }
         .toolbar {
-            if !embedsToolbarInPaneHeader {
+            if isActivePane {
             if usesNativeLargeTitle, (pageIconImage != nil || inlinePageIconText != nil || hasCustomLargeTitleTypography) {
                 ToolbarItem(placement: .largeTitle) {
                     HStack(alignment: .center, spacing: 10) {
