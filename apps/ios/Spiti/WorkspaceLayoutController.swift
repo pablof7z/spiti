@@ -88,7 +88,7 @@ final class WorkspaceLayoutController: ObservableObject {
     }
 
     var canClosePaneOrTab: Bool {
-        !isSingleTabSinglePane || activeSelection.isWeb
+        !isSingleTabSinglePane || activeSelection.isWeb || activeSelection.isTransientWhatsNew
     }
 
     // MARK: - Flush Registration
@@ -688,7 +688,7 @@ final class WorkspaceLayoutController: ObservableObject {
                         updated.navigate(to: .home, recordHistory: false)
                         changed = true
                     }
-                case .home, .search:
+                case .home, .search, .whatsNew:
                     break
                 }
                 return updated
@@ -702,9 +702,16 @@ final class WorkspaceLayoutController: ObservableObject {
     // MARK: - Persistence
 
     func currentSnapshot() -> WorkspaceLayoutSnapshot {
-        WorkspaceLayoutSnapshot(
-            activeTabID: activeTabID,
-            tabs: tabs.map { PersistedWorkspaceTab(from: $0) }
+        let persistentTabs = tabs.filter { tab in
+            !(tab.paneCount == 1 && tab.activePane.selection.isTransientWhatsNew)
+        }
+        let resolvedTabs = persistentTabs.isEmpty ? tabs : persistentTabs
+        let resolvedActiveID = resolvedTabs.contains(where: { $0.id == activeTabID })
+            ? activeTabID
+            : (resolvedTabs.first?.id ?? activeTabID)
+        return WorkspaceLayoutSnapshot(
+            activeTabID: resolvedActiveID,
+            tabs: resolvedTabs.map { PersistedWorkspaceTab(from: $0) }
         )
     }
 

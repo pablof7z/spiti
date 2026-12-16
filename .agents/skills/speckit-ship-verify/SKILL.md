@@ -28,6 +28,6 @@ Never stop at the end of implementation to ask "when you say the word", "want me
 3. **Deploy everywhere except TestFlight.**
    - Follow `.agents/skills/deploy/SKILL.md` for `mac`, `iphone`, and `kind2`.
    - **Skip `testflight`** (and skip the `CURRENT_PROJECT_VERSION` build-number bump) unless the user explicitly requested TestFlight in this task.
-   - Verify each target independently (installed + launched on Mac and Pablo's iPhone; active systemd service + live sync on Kind2).
+   - Verify each target independently (installed + launched or `staged-pending-restart` via `apps/ios/scripts/deploy-mac-restart.sh` on Mac; installed + launched on Pablo's iPhone; active systemd service + live sync on Kind2).
 4. **Report.**
    - State the landed `master` commit, any post-impl interrogate findings fixed, and each target's verified deployment status.

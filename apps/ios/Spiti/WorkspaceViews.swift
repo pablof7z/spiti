@@ -248,7 +248,7 @@ struct WorkspaceRootView: View {
             return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
         case .newDraft(let draft):
             return draft.directory
-        case .home, .agent, .search, .web:
+        case .home, .agent, .search, .web, .whatsNew:
             return ""
         }
     }
@@ -443,7 +443,17 @@ struct WorkspaceRootView: View {
             if phase != .active {
                 layoutController.flushAllPanes()
                 layoutController.persistImmediately()
+            } else {
+                openPendingWhatsNewTabIfNeeded()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiFlushBeforeRestart)) { _ in
+            layoutController.flushAllPanes()
+            layoutController.persistImmediately()
+        }
+        .onReceive(MacRestartCoordinator.shared.$pendingWhatsNewMarkdown) { markdown in
+            guard markdown != nil, scenePhase == .active else { return }
+            openPendingWhatsNewTabIfNeeded()
         }
         #endif
         .onChange(of: usesSidebarNavigation) { _, isSidebar in
@@ -494,6 +504,9 @@ struct WorkspaceRootView: View {
                 && store.groupID.map { AgentPreferences.isEnabled(for: $0, in: store.localSettings) } == true
             layoutController.sanitizeAgainstStore(store, agentEnabled: initialAgentEnabled || agentStore.isEnabled)
             sidebarSelection = layoutController.activeSelection
+            if scenePhase == .active {
+                openPendingWhatsNewTabIfNeeded()
+            }
             #endif
             consumePendingDeepLink()
         }
@@ -783,10 +796,18 @@ struct WorkspaceRootView: View {
                 onOpenSearch: { openSearch(tag: nil, focusField: true) }
             )
             .id("compact-draft-\(draft.id.uuidString)")
-        case .web:
+        case .web, .whatsNew:
             EmptyView()
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private func openPendingWhatsNewTabIfNeeded() {
+        guard let markdown = MacRestartCoordinator.shared.takePendingWhatsNew() else { return }
+        layoutController.createTab(opening: .whatsNew(markdown: markdown))
+        sidebarSelection = layoutController.activeSelection
+    }
+    #endif
 
     private func openSearch(tag: String?, focusField: Bool) {
         if let tag {
@@ -1158,7 +1179,7 @@ struct WorkspaceRootView: View {
                 return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .newDraft, .search, .agent, .web:
+            case .newDraft, .search, .agent, .web, .whatsNew:
                 return nil
             }
         }
@@ -1184,7 +1205,7 @@ struct WorkspaceRootView: View {
             return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .newDraft, .search, .agent, .web:
+        case .newDraft, .search, .agent, .web, .whatsNew:
             return nil
         }
     }
@@ -2740,6 +2761,10 @@ struct WorkspaceDocumentScreen: View {
         #endif
         .fullScreenCover(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiFlushBeforeRestart)) { _ in
+            editorFlushHandle.flush?()
+            if isDraft { commitDraftIfReady(force: true) }
         }
         .onAppear {
             onRegisterFlush?(flushRegistrationToken) {

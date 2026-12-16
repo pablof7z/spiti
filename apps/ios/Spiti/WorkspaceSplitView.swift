@@ -7,6 +7,7 @@ enum WorkspaceSidebarSelection: Hashable {
     case note(path: String)
     case newDraft(NewNoteDraft)
     case web(url: String)
+    case whatsNew(markdown: String)
 
     var activeNotePath: String? {
         switch self {
@@ -14,13 +15,18 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootReadme
         case .note(let path):
             return path
-        case .agent, .search, .newDraft, .web:
+        case .agent, .search, .newDraft, .web, .whatsNew:
             return nil
         }
     }
 
     var isWeb: Bool {
         if case .web = self { return true }
+        return false
+    }
+
+    var isTransientWhatsNew: Bool {
+        if case .whatsNew = self { return true }
         return false
     }
 
@@ -818,6 +824,13 @@ struct WorkspaceSplitView: View {
             #else
             EmptyView()
             #endif
+
+        case .whatsNew(let markdown):
+            #if targetEnvironment(macCatalyst)
+            MacWhatsNewTabView(markdown: markdown, store: store)
+            #else
+            EmptyView()
+            #endif
         }
     }
 
@@ -1078,6 +1091,8 @@ struct WorkspaceSplitView: View {
             return ("doc.text", nil, nil, nil)
         case .web:
             return ("globe", nil, nil, nil)
+        case .whatsNew:
+            return ("sparkles", nil, nil, nil)
         }
     }
 
@@ -1779,6 +1794,9 @@ struct WorkspaceSplitView: View {
             } else {
                 EmptyView()
             }
+
+        case .whatsNew(let markdown):
+            MacWhatsNewTabView(markdown: markdown, store: store)
         }
     }
 
