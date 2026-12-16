@@ -714,7 +714,7 @@ private fun MaterialCalendarDateDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) {
+            TextButton(onClick = onDismiss) {
                 Text("Cancel")
             }
         },
@@ -748,7 +748,7 @@ private fun MaterialCalendarTimeDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) {
+            TextButton(onClick = onDismiss) {
                 Text("Cancel")
             }
         },
