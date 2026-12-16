@@ -97,6 +97,7 @@ import io.f7z.spiti.ui.editor.NotePropertiesSheet
 import io.f7z.spiti.ui.editor.PageSettingsSheet
 import io.f7z.spiti.ui.editor.PendingSubNote
 import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
+import io.f7z.spiti.ui.editor.LocalLinkRowArchive
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
 import io.f7z.spiti.ui.views.BrokenSavedViewContent
 import io.f7z.spiti.ui.views.ContactDetailScreen
@@ -883,7 +884,13 @@ private fun ShellMainContent(
                             onEdit = { editingContact = true },
                         )
                     } else {
-                        CompositionLocalProvider(LocalQuickActionPropertyChoices provides propertyChoices) {
+                        val archiveLinkedNote: ((String) -> Unit)? = if (state.canMutateGroupSettings) {
+                            { path -> store.setArchived(path, archived = true) }
+                        } else null
+                        CompositionLocalProvider(
+                            LocalQuickActionPropertyChoices provides propertyChoices,
+                            LocalLinkRowArchive provides archiveLinkedNote,
+                        ) {
                             SegmentedNoteEditorScreen(
                                 notePath = currentPath,
                                 state = state,
