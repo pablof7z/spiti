@@ -1218,6 +1218,96 @@ final class MarkdownNativeEditorTests: XCTestCase {
             }
         }
     }
+
+    func testMacCatalystTitleFocusStaysFocusedOnClickAndArrowUpFromProse() throws {
+        let scratchDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-title-focus-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratchDir) }
+
+        let store = try WorkspaceStore(rootDirectory: scratchDir)
+        let path = store.createNote(inDirectory: "", title: "", body: "First body line\n")
+        let body = NoteDocument(store.text(for: path)).body
+
+        struct HostContainer: View {
+            let store: WorkspaceStore
+            let path: String
+            let bodyText: String
+            @State var showsProperties = false
+
+            var body: some View {
+                SegmentedNoteEditor(
+                    store: store,
+                    path: path,
+                    bodyText: bodyText,
+                    allowsEditing: true,
+                    autoFocus: false,
+                    focusTitleTrigger: 0,
+                    focusEditorTrigger: 0,
+                    liveMarkers: [],
+                    liveHighlights: [],
+                    pendingInsertToken: 0,
+                    pendingInsertText: nil,
+                    showsProperties: showsProperties,
+                    canShowProperties: true,
+                    propertiesSource: "---\ncreated_by: Pablo\n---\n\nFirst body line\n",
+                    workspacePropertyKeys: [],
+                    roster: nil,
+                    isContact: false,
+                    pageIcon: nil,
+                    onTapIcon: {},
+                    onShowProperties: { showsProperties = true },
+                    onHideProperties: { showsProperties = false },
+                    onPropertyChange: { _ in },
+                    imageProvider: { _ in nil },
+                    onEdit: { _, _ in true },
+                    onOpenLinkedTarget: { _, _ in },
+                    onOpenCreatedPage: { _ in },
+                    onOpenPendingSubNote: { _ in },
+                    onOpenTag: { _ in },
+                    onTapImage: { _, _ in },
+                    onInsertPhoto: {},
+                    onDismissKeyboard: {},
+                    onFocusChange: { _ in },
+                    onSelectionChange: { _ in }
+                )
+            }
+        }
+
+        let host = UIHostingController(rootView: HostContainer(store: store, path: path, bodyText: body))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 760, height: 900)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+
+        func findTextViews(in root: UIView) -> [UITextView] {
+            var result: [UITextView] = []
+            if let tv = root as? UITextView { result.append(tv) }
+            for sub in root.subviews { result.append(contentsOf: findTextViews(in: sub)) }
+            return result
+        }
+
+        let textViews = findTextViews(in: host.view)
+        let titleView = try XCTUnwrap(textViews.first(where: { $0.accessibilityIdentifier == "segmented-note-title" }))
+        let proseView = try XCTUnwrap(textViews.first(where: { $0 is MarkdownInputTextView }) as? MarkdownInputTextView)
+
+        // 1. Direct click/focus on Title must stay first responder across SwiftUI update cycles.
+        XCTAssertTrue(titleView.becomeFirstResponder())
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertTrue(titleView.isFirstResponder, "Mac Catalyst Title view should remain focused after user clicks it")
+
+        // 2. Focus prose first line and press Up arrow -> focus must move back to Title.
+        XCTAssertTrue(proseView.becomeFirstResponder())
+        proseView.selectedRange = NSRange(location: 0, length: 0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(proseView.isFirstResponder)
+        XCTAssertTrue(proseView.onArrowUpAtStart?() ?? false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertTrue(titleView.isFirstResponder, "Pressing Up at the start of the first prose line should focus Title on Mac Catalyst")
+    }
     #endif
 
     func testPreFocusTapOnLinkOrHashtagPreventsKeyboardFocus() throws {

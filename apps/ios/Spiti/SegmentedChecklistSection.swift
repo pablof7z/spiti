@@ -13,7 +13,11 @@ struct SegmentedChecklistSection: View {
     let allowsDocumentEditing: Bool
     let focusedItemID: UUID?
     let itemFocusTokens: [UUID: Int]
+    #if targetEnvironment(macCatalyst)
+    @Binding var activeField: SegmentedNoteEditor.ActiveField?
+    #else
     @FocusState.Binding var activeField: SegmentedNoteEditor.ActiveField?
+    #endif
     @Binding var quickNoteDraft: String
     @Binding var revealedSwipeRow: UUID?
     @State private var confirmsRemoval: UUID?
@@ -234,7 +238,11 @@ private struct SegmentedChecklistRow: View {
     let allowsDocumentEditing: Bool
     let isFocused: Bool
     let focusToken: Int
+    #if targetEnvironment(macCatalyst)
+    @Binding var activeField: SegmentedNoteEditor.ActiveField?
+    #else
     @FocusState.Binding var activeField: SegmentedNoteEditor.ActiveField?
+    #endif
     @Binding var quickNoteDraft: String
     @Binding var isShowingDuePicker: Bool
     @Binding var duePickerDate: Date

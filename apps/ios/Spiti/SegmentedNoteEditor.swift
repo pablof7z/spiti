@@ -60,7 +60,11 @@ struct SegmentedNoteEditor: View {
     @State private var initialLoadTracker = InitialLoadTracker()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
+    #if targetEnvironment(macCatalyst)
+    @State private var activeField: ActiveField?
+    #else
     @FocusState private var activeField: ActiveField?
+    #endif
 
     enum ActiveField: Hashable {
         case title
