@@ -1060,9 +1060,38 @@ final class WorkspaceStore: ObservableObject {
         return loaded
     }
 
+    func resolveAssetPath(_ rawTarget: String, relativeTo sourcePath: String) -> String? {
+        if let relative = WorkspacePath.resolveAssetLink(rawTarget, from: sourcePath) {
+            if image(forNormalizedAssetPath: relative) != nil {
+                return relative
+            }
+            if let direct = WorkspacePath.normalizeAsset(rawTarget),
+               direct != relative,
+               image(forNormalizedAssetPath: direct) != nil {
+                return direct
+            }
+            return relative
+        }
+        return WorkspacePath.normalizeAsset(rawTarget)
+    }
+
     func image(for rawPath: String) -> UIImage? {
         guard let path = WorkspacePath.normalizeAsset(rawPath) else { return nil }
         return image(forNormalizedAssetPath: path)
+    }
+
+    func image(for rawTarget: String, relativeTo sourcePath: String) -> UIImage? {
+        if let relative = WorkspacePath.resolveAssetLink(rawTarget, from: sourcePath) {
+            if let img = image(forNormalizedAssetPath: relative) {
+                return img
+            }
+            if let direct = WorkspacePath.normalizeAsset(rawTarget), direct != relative {
+                return image(forNormalizedAssetPath: direct)
+            }
+            return nil
+        }
+        guard let direct = WorkspacePath.normalizeAsset(rawTarget) else { return nil }
+        return image(forNormalizedAssetPath: direct)
     }
 
     private func image(forNormalizedAssetPath path: String) -> UIImage? {

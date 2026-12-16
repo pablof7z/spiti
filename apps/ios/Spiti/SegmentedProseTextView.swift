@@ -524,7 +524,7 @@ final class MarkdownInputTextView: UITextView {
         let count = pasteboard.changeCount
         if count != cachedPasteboardChangeCount {
             cachedPasteboardChangeCount = count
-            cachedPasteboardHasImages = pasteboard.hasImages
+            cachedPasteboardHasImages = WorkspaceMedia.pasteboardHasImage(in: pasteboard)
         }
         return cachedPasteboardHasImages
     }
@@ -548,7 +548,7 @@ final class MarkdownInputTextView: UITextView {
     }
 
     override func paste(_ sender: Any?) {
-        if isEditable, let image = UIPasteboard.general.image {
+        if isEditable, let image = WorkspaceMedia.pasteboardImage() {
             onPasteImage?(image)
             return
         }
@@ -575,7 +575,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var onOpenCreatedPage: (String) -> Void = { _ in }
     let onSpawnChecklist: (String, String, String) -> Void
     let onInsertPhoto: () -> Void
-    let onPasteImage: (UIImage) -> Void
+    let onInsertImages: ([UIImage], String, String) -> Void
     let onBackspaceAtStart: () -> Bool
     var onForwardDeleteWhenEmpty: () -> Bool = { false }
     var onArrowUpAtStart: () -> Bool = { false }
@@ -618,6 +618,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let tv = MarkdownInputTextView()
         tv.delegate = context.coordinator
+        tv.textDropDelegate = context.coordinator
         tv.isScrollEnabled = false
         tv.isEditable = isEditable
         tv.backgroundColor = .clear
@@ -662,7 +663,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             coord?.handleCodeExitDown()
         }
         tv.onPasteImage = { [weak coord = context.coordinator] image in
-            coord?.parent.onPasteImage(image)
+            coord?.insertPastedImage(image)
         }
         tv.onPasteText = { [weak coordinator = context.coordinator] text in
             coordinator?.pasteURL(text) ?? false
@@ -782,7 +783,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         return CGSize(width: width, height: max(30, height))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate, UIGestureRecognizerDelegate {
         var parent: SegmentedProseTextView
         weak var textView: MarkdownInputTextView?
         weak var markerOverlay: CollaboratorMarkerOverlay?
@@ -1306,6 +1307,69 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         // MARK: - Source edits and Undo
+
+        func insertPastedImage(_ image: UIImage) {
+            guard parent.isEditable else { return }
+            let split = SegmentedDocumentCodec.splitProseForBlockInsertion(
+                projection.source,
+                atUTF16Offset: sourceSelection.location
+            )
+            parent.onInsertImages([image], split.before, split.after)
+        }
+
+        // MARK: - UITextDropDelegate (Image Drag & Drop)
+
+        func textDroppableView(
+            _ textDroppableView: UIView & UITextDroppable,
+            willBecomeEditableForDrop drop: any UITextDropRequest
+        ) -> UITextDropEditability {
+            parent.isEditable ? .yes : .no
+        }
+
+        func textDroppableView(
+            _ textDroppableView: UIView & UITextDroppable,
+            proposalForDrop drop: any UITextDropRequest
+        ) -> UITextDropProposal {
+            guard parent.isEditable else {
+                return UITextDropProposal(operation: .forbidden)
+            }
+            let providers = drop.dropSession.items.map(\.itemProvider)
+            if WorkspaceMedia.canAcceptImageDrop(providers) {
+                let proposal = UITextDropProposal(operation: .copy)
+                proposal.dropAction = .insert
+                proposal.dropPerformer = .delegate
+                proposal.dropProgressMode = .custom
+                return proposal
+            }
+            return drop.suggestedProposal
+        }
+
+        func textDroppableView(
+            _ textDroppableView: UIView & UITextDroppable,
+            willPerformDrop drop: any UITextDropRequest
+        ) {
+            guard parent.isEditable else { return }
+            let providers = drop.dropSession.items.map(\.itemProvider)
+            guard WorkspaceMedia.canAcceptImageDrop(providers) else { return }
+            let displayOffset: Int
+            if let tv = textView {
+                let raw = tv.offset(from: tv.beginningOfDocument, to: drop.dropPosition)
+                displayOffset = max(0, min(raw, tv.textStorage.length))
+            } else {
+                displayOffset = 0
+            }
+            let sourceOffset = projection.sourceRange(
+                forDisplayRange: NSRange(location: displayOffset, length: 0)
+            ).location
+            let split = SegmentedDocumentCodec.splitProseForBlockInsertion(
+                projection.source,
+                atUTF16Offset: sourceOffset
+            )
+            WorkspaceMedia.loadImages(from: providers) { [weak self] images in
+                guard let self, !images.isEmpty else { return }
+                self.parent.onInsertImages(images, split.before, split.after)
+            }
+        }
 
         func pasteURL(_ text: String) -> Bool {
             guard let tv = textView, !tv.isComposing else { return false }
@@ -3176,7 +3240,7 @@ extension SegmentedProseTextView {
         self.onPromoteLine = { _ in nil }
         self.onSpawnChecklist = { _, _, _ in }
         self.onInsertPhoto = {}
-        self.onPasteImage = { _ in }
+        self.onInsertImages = { _, _, _ in }
         self.onBackspaceAtStart = { false }
         self.liveMarkers = liveMarkers
         self.liveHighlights = liveHighlights

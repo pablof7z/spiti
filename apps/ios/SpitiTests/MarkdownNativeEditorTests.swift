@@ -1512,7 +1512,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 onPromoteLine: { _ in nil },
                 onSpawnChecklist: onSpawnChecklist,
                 onInsertPhoto: {},
-                onPasteImage: { _ in },
+                onInsertImages: { _, _, _ in },
                 onBackspaceAtStart: { false }
             )
         }

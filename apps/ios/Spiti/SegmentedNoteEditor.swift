@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import UIKit
 
 final class EditorFlushHandle {
@@ -60,6 +61,8 @@ struct SegmentedNoteEditor: View {
     @State private var initialLoadTracker = InitialLoadTracker()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
+    @State private var imageDropInsertionIndex: Int?
+    @State private var blockHeights: [UUID: CGFloat] = [:]
     #if targetEnvironment(macCatalyst)
     @State private var activeField: ActiveField?
     #else
@@ -74,6 +77,14 @@ struct SegmentedNoteEditor: View {
 
     private var accent: Color {
         Color.spitiAccent
+    }
+
+    private var imageDropIndicator: some View {
+        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+            .fill(accent)
+            .frame(height: 3)
+            .padding(.horizontal, 20)
+            .transition(.opacity)
     }
 
     private func isDraftPromotion(from previousPath: String?, to newPath: String) -> Bool {
@@ -131,6 +142,7 @@ struct SegmentedNoteEditor: View {
 
     var body: some View {
         let _ = syncSessionContext()
+        let _ = store.assetRevisionTick
         GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -195,6 +207,17 @@ struct SegmentedNoteEditor: View {
                             }
                             .padding(.horizontal, 20)
                             .padding(.top, 8)
+                            .onDrop(
+                                of: [.image, .fileURL],
+                                delegate: EditorImageSlotDropDelegate(
+                                    allowsEditing: allowsEditing,
+                                    targetIndex: 0,
+                                    insertionIndex: $imageDropInsertionIndex,
+                                    onDropImages: { images, targetIndex in
+                                        session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                    }
+                                )
+                            )
                         }
 
                         // Inline contact properties stay below the title while editing a Contact;
@@ -220,6 +243,9 @@ struct SegmentedNoteEditor: View {
 
                         // Alternating Rich Prose, Native Checklist, and Image Blocks
                         ForEach(Array(session.parsed.blocks.enumerated()), id: \.element.id) { blockIndex, block in
+                            if imageDropInsertionIndex == blockIndex {
+                                imageDropIndicator
+                            }
                             switch block {
                             case .prose(let blockID, let text):
                                 SegmentedProseTextView(
@@ -293,8 +319,11 @@ struct SegmentedNoteEditor: View {
                                         )
                                     },
                                     onInsertPhoto: onInsertPhoto,
-                                    onPasteImage: { image in
-                                        session.pasteImage(image, afterBlockIndex: blockIndex)
+                                    onInsertImages: { images, before, after in
+                                        session.insertImages(
+                                            images,
+                                            at: .splittingProse(blockID: blockID, before: before, after: after)
+                                        )
                                     },
                                     onBackspaceAtStart: {
                                         session.handleProseBackspaceAtStart(blockID: blockID)
@@ -382,6 +411,19 @@ struct SegmentedNoteEditor: View {
                                     blockID: blockID
                                 )
                                 .id(blockID)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
+                                .onDrop(
+                                    of: [.image, .fileURL],
+                                    delegate: EditorImageBlockDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        blockIndex: blockIndex,
+                                        blockHeight: blockHeights[blockID] ?? 60,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropImages: { images, targetIndex in
+                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        }
+                                    )
+                                )
 
                             case .table(let blockID, let table):
                                 SegmentedTableSection(
@@ -427,6 +469,19 @@ struct SegmentedNoteEditor: View {
                                     }
                                 )
                                 .id(blockID)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
+                                .onDrop(
+                                    of: [.image, .fileURL],
+                                    delegate: EditorImageBlockDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        blockIndex: blockIndex,
+                                        blockHeight: blockHeights[blockID] ?? 120,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropImages: { images, targetIndex in
+                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        }
+                                    )
+                                )
 
                             case .cards(let blockID, let rawCode, _):
                                 SegmentedCardsSection(
@@ -444,6 +499,19 @@ struct SegmentedNoteEditor: View {
                                     }
                                 )
                                 .id(blockID)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
+                                .onDrop(
+                                    of: [.image, .fileURL],
+                                    delegate: EditorImageBlockDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        blockIndex: blockIndex,
+                                        blockHeight: blockHeights[blockID] ?? 120,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropImages: { images, targetIndex in
+                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        }
+                                    )
+                                )
 
                             case .checklist(let blockID, let items):
                                 SegmentedChecklistSection(
@@ -490,43 +558,76 @@ struct SegmentedNoteEditor: View {
                                     onOpenItemPage: { session.openOrCreateItemPage(blockIndex: blockIndex, itemID: $0) }
                                 )
                                 .id(blockID)
-
-                            case .image(_, let alt, let target):
-                                if let uiImage = imageProvider(target) {
-                                    Button {
-                                        onTapImage(target, alt)
-                                    } label: {
-                                        Image(uiImage: uiImage)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                            .frame(maxHeight: 360)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 4)
-                                } else {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "photo")
-                                            .foregroundStyle(.secondary)
-                                        Text(alt.isEmpty ? "Image unavailable" : alt)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                        Spacer(minLength: 0)
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 12)
-                                    .background(
-                                        Color(uiColor: .secondarySystemGroupedBackground),
-                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
+                                .onDrop(
+                                    of: [.image, .fileURL],
+                                    delegate: EditorImageBlockDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        blockIndex: blockIndex,
+                                        blockHeight: blockHeights[blockID] ?? 60,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropImages: { images, targetIndex in
+                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        }
                                     )
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 4)
-                                    .accessibilityElement(children: .combine)
-                                    .accessibilityLabel(alt.isEmpty ? "Image unavailable" : alt)
+                                )
+
+                            case .image(let blockID, let alt, let target):
+                                Group {
+                                    if let uiImage = imageProvider(target) {
+                                        Button {
+                                            onTapImage(target, alt)
+                                        } label: {
+                                            Image(uiImage: uiImage)
+                                                .resizable()
+                                                .scaledToFit()
+                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                                .frame(maxHeight: 360)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 4)
+                                    } else {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "photo")
+                                                .foregroundStyle(.secondary)
+                                            Text(alt.isEmpty ? "Image unavailable" : alt)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(2)
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 12)
+                                        .background(
+                                            Color(uiColor: .secondarySystemGroupedBackground),
+                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        )
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 4)
+                                        .accessibilityElement(children: .combine)
+                                        .accessibilityLabel(alt.isEmpty ? "Image unavailable" : alt)
+                                    }
                                 }
+                                .id(blockID)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
+                                .onDrop(
+                                    of: [.image, .fileURL],
+                                    delegate: EditorImageBlockDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        blockIndex: blockIndex,
+                                        blockHeight: blockHeights[blockID] ?? 120,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropImages: { images, targetIndex in
+                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        }
+                                    )
+                                )
                             }
+                        }
+
+                        if imageDropInsertionIndex == session.parsed.blocks.count {
+                            imageDropIndicator
                         }
 
                         // Full-screen tappable empty canvas below content so tapping anywhere opens/focuses editor
@@ -537,6 +638,17 @@ struct SegmentedNoteEditor: View {
                             .onTapGesture {
                                 session.handleBottomCanvasTap()
                             }
+                            .onDrop(
+                                of: [.image, .fileURL],
+                                delegate: EditorImageSlotDropDelegate(
+                                    allowsEditing: allowsEditing,
+                                    targetIndex: session.parsed.blocks.count,
+                                    insertionIndex: $imageDropInsertionIndex,
+                                    onDropImages: { images, targetIndex in
+                                        session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                    }
+                                )
+                            )
                     }
                     .frame(maxWidth: 760, minHeight: geo.size.height, alignment: .topLeading)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -899,3 +1011,89 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
     }
 }
 #endif
+
+private struct EditorImageSlotDropDelegate: DropDelegate {
+    let allowsEditing: Bool
+    let targetIndex: Int
+    @Binding var insertionIndex: Int?
+    let onDropImages: ([UIImage], Int) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        allowsEditing && WorkspaceMedia.canAcceptImageDrop(info.itemProviders(for: [.image, .fileURL]))
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard validateDrop(info: info) else { return }
+        insertionIndex = targetIndex
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard validateDrop(info: info) else { return DropProposal(operation: .forbidden) }
+        insertionIndex = targetIndex
+        return DropProposal(operation: .copy)
+    }
+
+    func dropExited(info: DropInfo) {
+        if insertionIndex == targetIndex {
+            insertionIndex = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        insertionIndex = nil
+        let providers = info.itemProviders(for: [.image, .fileURL])
+        guard allowsEditing, WorkspaceMedia.canAcceptImageDrop(providers) else { return false }
+        let slot = targetIndex
+        WorkspaceMedia.loadImages(from: providers) { images in
+            guard !images.isEmpty else { return }
+            onDropImages(images, slot)
+        }
+        return true
+    }
+}
+
+private struct EditorImageBlockDropDelegate: DropDelegate {
+    let allowsEditing: Bool
+    let blockIndex: Int
+    let blockHeight: CGFloat
+    @Binding var insertionIndex: Int?
+    let onDropImages: ([UIImage], Int) -> Void
+
+    private func resolvedTargetIndex(for info: DropInfo) -> Int {
+        let midpoint = max(1, blockHeight) * 0.5
+        return info.location.y < midpoint ? blockIndex : blockIndex + 1
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        allowsEditing && WorkspaceMedia.canAcceptImageDrop(info.itemProviders(for: [.image, .fileURL]))
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard validateDrop(info: info) else { return }
+        insertionIndex = resolvedTargetIndex(for: info)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard validateDrop(info: info) else { return DropProposal(operation: .forbidden) }
+        insertionIndex = resolvedTargetIndex(for: info)
+        return DropProposal(operation: .copy)
+    }
+
+    func dropExited(info: DropInfo) {
+        if insertionIndex == blockIndex || insertionIndex == blockIndex + 1 {
+            insertionIndex = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let slot = resolvedTargetIndex(for: info)
+        insertionIndex = nil
+        let providers = info.itemProviders(for: [.image, .fileURL])
+        guard allowsEditing, WorkspaceMedia.canAcceptImageDrop(providers) else { return false }
+        WorkspaceMedia.loadImages(from: providers) { images in
+            guard !images.isEmpty else { return }
+            onDropImages(images, slot)
+        }
+        return true
+    }
+}

@@ -1341,4 +1341,49 @@ enum SegmentedDocumentCodec {
         }
         return nil
     }
+
+    /// Splits a prose block cleanly at a line boundary around a UTF-16 source offset so an inserted
+    /// block (such as a pasted or dropped image) lands at the intended spot without splitting a word
+    /// or breaking a fenced code block.
+    static func splitProseForBlockInsertion(
+        _ source: String,
+        atUTF16Offset rawOffset: Int
+    ) -> (before: String, after: String) {
+        let ns = source as NSString
+        guard ns.length > 0, !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return ("", "")
+        }
+        let offset = max(0, min(rawOffset, ns.length))
+        if offset == 0 {
+            return ("", source.trimmingCharacters(in: .newlines))
+        }
+        if offset == ns.length {
+            return (source.trimmingCharacters(in: .newlines), "")
+        }
+
+        // Never split inside a fenced code block; snap after its closing fence.
+        var splitIndex = offset
+        for codeBlock in fencedCodeBlocks(in: source) {
+            let blockStart = codeBlock.fullRange.location
+            let blockEnd = NSMaxRange(codeBlock.fullRange)
+            if blockStart < offset && offset < blockEnd {
+                splitIndex = blockEnd
+                break
+            }
+        }
+
+        if splitIndex == offset {
+            let lineRange = ns.lineRange(for: NSRange(location: offset, length: 0))
+            if offset == lineRange.location {
+                splitIndex = lineRange.location
+            } else {
+                splitIndex = NSMaxRange(lineRange)
+            }
+        }
+
+        let clamped = max(0, min(splitIndex, ns.length))
+        let before = ns.substring(to: clamped).trimmingCharacters(in: .newlines)
+        let after = ns.substring(from: clamped).trimmingCharacters(in: .newlines)
+        return (before, after)
+    }
 }

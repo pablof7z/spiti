@@ -162,7 +162,7 @@ final class SegmentedEditorTests: XCTestCase {
             onPromoteLine: { _ in nil },
             onSpawnChecklist: onSpawnChecklist,
             onInsertPhoto: {},
-            onPasteImage: { _ in },
+            onInsertImages: { _, _, _ in },
             onBackspaceAtStart: { false }
         )
         let coord = view.makeCoordinator()
@@ -948,7 +948,7 @@ final class SegmentedEditorTests: XCTestCase {
             onPromoteLine: { _ in nil },
             onSpawnChecklist: { _, _, _ in },
             onInsertPhoto: {},
-            onPasteImage: { _ in },
+            onInsertImages: { _, _, _ in },
             onBackspaceAtStart: { false }
         )
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
@@ -2321,5 +2321,159 @@ final class SegmentedEditorTests: XCTestCase {
             "CollectionView bounds height must shrink when surviving row labels shrink at same IDs/count"
         )
         window.isHidden = true
+    }
+
+    @MainActor
+    func testNestedNoteImageResolvesFromRelativeMarkdownTarget() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-nested-image-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let notePath = "projects/spiti/restart-ux-thing-sucks.md"
+        store.edit(notePath, text: "# Restart UX thing sucks\n\nThe restart thing idea is nice\n")
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30))
+        let sampleImage = renderer.image { ctx in
+            UIColor.systemOrange.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        }
+
+        let markdown = try XCTUnwrap(store.savePhoto(sampleImage, forNotePath: notePath))
+        XCTAssertTrue(
+            markdown.hasPrefix("![Photo](../../assets/"),
+            "Nested note should save relative asset link, got: \(markdown)"
+        )
+
+        let parsed = SegmentedDocumentCodec.parse(markdown)
+        guard case .image(_, let alt, let target) = parsed.blocks.first else {
+            return XCTFail("Expected parsed .image block from \(markdown)")
+        }
+        XCTAssertEqual(alt, "Photo")
+        XCTAssertTrue(target.hasPrefix("../../assets/"))
+
+        // Relative target resolves to normalized asset path and loads the UIImage.
+        let resolvedAsset = store.resolveAssetPath(target, relativeTo: notePath)
+        XCTAssertNotNil(resolvedAsset)
+        XCTAssertTrue(resolvedAsset?.hasPrefix("assets/") == true)
+        XCTAssertNotNil(
+            store.image(for: target, relativeTo: notePath),
+            "Relative image target in nested note must load the saved image"
+        )
+        // Direct normalized asset path also continues to work.
+        if let resolvedAsset {
+            XCTAssertNotNil(store.image(for: resolvedAsset, relativeTo: notePath))
+        }
+    }
+
+    func testSplitProseForBlockInsertionCoversBoundariesAndCodeBlocks() {
+        let prose = "Line one\nLine two\nLine three"
+        let ns = prose as NSString
+
+        // Start of prose -> insert before all lines
+        let atStart = SegmentedDocumentCodec.splitProseForBlockInsertion(prose, atUTF16Offset: 0)
+        XCTAssertEqual(atStart.before, "")
+        XCTAssertEqual(atStart.after, prose)
+
+        // End of prose -> insert after all lines
+        let atEnd = SegmentedDocumentCodec.splitProseForBlockInsertion(prose, atUTF16Offset: ns.length)
+        XCTAssertEqual(atEnd.before, prose)
+        XCTAssertEqual(atEnd.after, "")
+
+        // Start of "Line two" -> insert between Line one and Line two
+        let lineTwoStart = ns.range(of: "Line two").location
+        let beforeLineTwo = SegmentedDocumentCodec.splitProseForBlockInsertion(prose, atUTF16Offset: lineTwoStart)
+        XCTAssertEqual(beforeLineTwo.before, "Line one")
+        XCTAssertEqual(beforeLineTwo.after, "Line two\nLine three")
+
+        // Middle of "Line two" -> snaps cleanly after Line two without splitting the word
+        let midLineTwo = SegmentedDocumentCodec.splitProseForBlockInsertion(prose, atUTF16Offset: lineTwoStart + 3)
+        XCTAssertEqual(midLineTwo.before, "Line one\nLine two")
+        XCTAssertEqual(midLineTwo.after, "Line three")
+
+        // Inside a fenced code block -> never breaks the code block in half
+        let withCode = "Intro\n```swift\nlet a = 1\nlet b = 2\n```\nOutro"
+        let insideCode = (withCode as NSString).range(of: "let a").location + 2
+        let splitCode = SegmentedDocumentCodec.splitProseForBlockInsertion(withCode, atUTF16Offset: insideCode)
+        XCTAssertEqual(splitCode.before, "Intro\n```swift\nlet a = 1\nlet b = 2\n```")
+        XCTAssertEqual(splitCode.after, "Outro")
+    }
+
+    @MainActor
+    func testInsertImagesSplittingProseAndAtBlockIndexPersistsAtTargetPositions() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-insert-images-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let notePath = "projects/spiti/dnd-test.md"
+        let initialBody = "# DnD Test\n\nFirst paragraph\nSecond paragraph\n"
+        store.edit(notePath, text: initialBody)
+
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = notePath
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 0
+        var persisted = initialBody
+        session.onEdit = { _, updated in
+            persisted = updated
+            store.edit(notePath, text: updated)
+            return true
+        }
+        session.loadFromBody(initialBody)
+
+        guard case .prose(let proseID, _) = session.parsed.blocks.first else {
+            return XCTFail("Expected initial prose block")
+        }
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
+        let img1 = renderer.image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let img2 = renderer.image { ctx in
+            UIColor.systemGreen.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+
+        // 1. Insert by splitting prose between First and Second paragraph.
+        session.insertImages(
+            [img1],
+            at: .splittingProse(blockID: proseID, before: "First paragraph", after: "Second paragraph")
+        )
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+        if case .prose(_, let firstText) = session.parsed.blocks[0],
+           case .image(_, _, let midTarget) = session.parsed.blocks[1],
+           case .prose(_, let secondText) = session.parsed.blocks[2] {
+            XCTAssertEqual(firstText, "First paragraph")
+            XCTAssertEqual(secondText, "Second paragraph")
+            XCTAssertNotNil(store.image(for: midTarget, relativeTo: notePath))
+        } else {
+            XCTFail("Expected [prose, image, prose] after splitting prose, got: \(session.parsed.blocks)")
+        }
+
+        // 2. Insert at block index 0 (e.g. dropped at top of document).
+        session.insertImages([img2], at: .atBlockIndex(0))
+        XCTAssertEqual(session.parsed.blocks.count, 4)
+        if case .image(_, _, let topTarget) = session.parsed.blocks[0] {
+            XCTAssertNotNil(store.image(for: topTarget, relativeTo: notePath))
+        } else {
+            XCTFail("Expected image at block index 0")
+        }
+        XCTAssertTrue(persisted.contains("![Photo](../../assets/"))
+    }
+
+    func testCanAcceptImageDropFiltersPlainText() {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10))
+        let image = renderer.image { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 10, height: 10))
+        }
+        let imageProvider = NSItemProvider(object: image)
+        let textProvider = NSItemProvider(object: "checklist-item-id" as NSString)
+
+        XCTAssertTrue(WorkspaceMedia.canAcceptImageDrop([imageProvider]))
+        XCTAssertFalse(WorkspaceMedia.canAcceptImageDrop([textProvider]))
     }
 }

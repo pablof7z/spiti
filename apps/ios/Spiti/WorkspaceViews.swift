@@ -3149,7 +3149,7 @@ struct WorkspaceDocumentScreen: View {
             },
             onHideProperties: {},
             onPropertyChange: handlePropertyChange,
-            imageProvider: { store.image(for: $0) },
+            imageProvider: { store.image(for: $0, relativeTo: effectivePath) },
             onEdit: { original, body in
                 let latest = NoteDocument(currentSource)
                 guard !latest.isLocked, !hasSavedDocument || store.exists(effectivePath) else { return false }
@@ -3173,8 +3173,9 @@ struct WorkspaceDocumentScreen: View {
                     try sync.setArchived(true, path: targetPath)
                 }
             },
-            onTapImage: { assetPath, alt in
-                lightboxItem = PhotoLightboxItem(assetPath: assetPath, alt: alt)
+            onTapImage: { target, alt in
+                let resolved = store.resolveAssetPath(target, relativeTo: effectivePath) ?? target
+                lightboxItem = PhotoLightboxItem(assetPath: resolved, alt: alt)
             },
             onInsertPhoto: {
                 guard !isLocked else { return }

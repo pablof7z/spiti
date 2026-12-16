@@ -247,15 +247,47 @@ final class SegmentedEditorSession {
         persist(scope: .document)
     }
 
+    enum ImageInsertionTarget {
+        case atBlockIndex(Int)
+        case splittingProse(blockID: UUID, before: String, after: String)
+    }
+
     func pasteImage(_ image: UIImage, afterBlockIndex blockIndex: Int) {
-        guard allowsEditing,
-              let store,
-              let markdown = store.savePhoto(image, forNotePath: path) else { return }
-        let imageBlocks = SegmentedDocumentCodec.parse(markdown).blocks
+        insertImages([image], at: .atBlockIndex(min(blockIndex + 1, parsed.blocks.count)))
+    }
+
+    func insertImages(_ images: [UIImage], at target: ImageInsertionTarget) {
+        guard allowsEditing, let store, !images.isEmpty else { return }
+        flushPendingPersist()
+        var imageBlocks: [SegmentedBlock] = []
+        for image in images {
+            guard let markdown = store.savePhoto(image, forNotePath: path) else { continue }
+            imageBlocks.append(contentsOf: SegmentedDocumentCodec.parse(markdown).blocks)
+        }
         guard !imageBlocks.isEmpty else { return }
-        let insertIdx = min(blockIndex + 1, parsed.blocks.count)
+
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-            parsed.blocks.insert(contentsOf: imageBlocks, at: insertIdx)
+            switch target {
+            case .atBlockIndex(let rawIndex):
+                let insertIdx = max(0, min(rawIndex, parsed.blocks.count))
+                parsed.blocks.insert(contentsOf: imageBlocks, at: insertIdx)
+            case .splittingProse(let blockID, let before, let after):
+                let cleanBefore = before.trimmingCharacters(in: .newlines)
+                let cleanAfter = after.trimmingCharacters(in: .newlines)
+                var replacement: [SegmentedBlock] = []
+                if !cleanBefore.isEmpty {
+                    replacement.append(.prose(id: blockID, text: cleanBefore))
+                }
+                replacement.append(contentsOf: imageBlocks)
+                if !cleanAfter.isEmpty {
+                    replacement.append(.prose(text: cleanAfter))
+                }
+                if let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) {
+                    parsed.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
+                } else {
+                    parsed.blocks.append(contentsOf: imageBlocks)
+                }
+            }
         }
         persist(scope: .document)
     }
