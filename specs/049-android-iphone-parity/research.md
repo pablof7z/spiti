@@ -90,4 +90,9 @@ No distribution signer was configured in the Android Gradle project, release his
 
 On M1, the signed `10b4a1b` APK installed on the Android 15/API 35 Pixel 8 emulator. Android reported the domain `verified`. Package-independent HTTPS intents for `/invite` and `/pair` both opened the app and reached the expected screens for deliberately invalid synthetic tokens. A neighboring URL resolved to the browser. Direct custom-scheme intents also reached both screens.
 
-The final signed `59199d5` APK passed the same Android checks. The browser’s **Open Spiti+** button also reached the expected Spiti screen on both public pages. M1 evidence is in `/private/tmp/spiti-parity-59199d5-release`. The physical Daylight install and launch remain open.
+The final signed `59199d5` APK passed the same Android checks. The browser’s **Open Spiti+** button also reached the expected Spiti screen on both public pages. M1 evidence is in `/private/tmp/spiti-parity-59199d5-release`.
+
+## New note drafts and the physical Daylight update
+
+- `54718/transcript^0,^205,^206` and iPhone `f744b0e` establish that leaving an untouched editor or template creates no file. An edited title, body, attachment or property makes the draft eligible for persistence. Android `43c2ddf` applies this behavior to New Note, Quick Open and Quick Actions without changing creation from structured views.
+- Android `bd16bcc` passed 41 app tests on M1’s Pixel 8 emulator, Android 15/API 35. A Daylight DC-1 on Android 13/API 33 accepted an in-place update signed with its existing debug certificate. The app retained its UID and first-install time, cold-launched to onboarding, displayed QR and manual entry under Join a Group, and returned to onboarding on system Back. The direct-distribution release uses its dedicated certificate. M1 evidence is in `/private/tmp/spiti-parity-bd16bcc-daylight`.
