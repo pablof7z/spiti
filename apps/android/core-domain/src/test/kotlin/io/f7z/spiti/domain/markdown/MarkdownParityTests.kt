@@ -121,6 +121,19 @@ class MarkdownParityTests {
         )
     }
 
+    @Test
+    fun codeTabPreservesSelectedTextAndDownEscapesTheTrailingFence() {
+        val source = "```text\nalpha\nbeta\n```"
+        val selection = Utf16Range(source.indexOf("alpha"), source.indexOf("beta") + 4)
+        val indent = requireNotNull(CodeFenceInput.tab(source, selection, outdent = false))
+        val indented = "```text\n    alpha\n    beta\n```"
+        assertEquals(indented, indent.applyTo(source))
+        val undoIndent = requireNotNull(CodeFenceInput.tab(indented, indent.selection, outdent = true))
+        assertEquals(source, undoIndent.applyTo(indented))
+        val exit = requireNotNull(CodeFenceInput.exitBottom(source, Utf16Range.ofLength(source.length, 0)))
+        assertEquals(source + "\n", exit.applyTo(source))
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun fixturesRoot(): File {

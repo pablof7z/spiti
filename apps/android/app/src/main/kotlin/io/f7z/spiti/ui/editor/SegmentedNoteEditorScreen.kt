@@ -866,7 +866,22 @@ private fun LiveDocumentContent(
                                             }
                                         }
                                     },
-                                    onMove = { direction -> moveFocus(index, direction) },
+                                    onMove = { direction ->
+                                        val range = Utf16Range(fieldValue.selection.min, fieldValue.selection.max)
+                                        val edit = if (direction > 0) CodeFenceInput.exitBottom(fieldValue.text, range) else null
+                                        if (edit != null) {
+                                            editProse(MarkdownFormattingActions.applyMarkdownEdit(fieldValue, edit))
+                                            true
+                                        } else {
+                                            moveFocus(index, direction)
+                                        }
+                                    },
+                                    onDeleteIndent = {
+                                        val range = Utf16Range(fieldValue.selection.min, fieldValue.selection.max)
+                                        val edit = CodeFenceInput.eraseSoftIndent(fieldValue.text, range)
+                                        edit?.let { editProse(MarkdownFormattingActions.applyMarkdownEdit(fieldValue, it)) }
+                                        edit != null
+                                    },
                                     onTab = { outdent ->
                                         val range = Utf16Range(fieldValue.selection.min, fieldValue.selection.max)
                                         val edit = CodeFenceInput.tab(fieldValue.text, range, outdent)
@@ -1034,6 +1049,7 @@ private fun LiveProseField(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     onMove: (direction: Int) -> Boolean,
+    onDeleteIndent: () -> Boolean,
     onTab: (outdent: Boolean) -> Boolean,
     collaborators: List<PresenceInput>,
     onBlur: () -> Unit,
@@ -1075,7 +1091,7 @@ private fun LiveProseField(
                 when (event.key) {
                     Key.DirectionUp -> line == 0 && onMove(-1)
                     Key.DirectionDown -> line != null && line == (textLayout?.lineCount ?: 0) - 1 && onMove(1)
-                    Key.Backspace -> caret == 0 && onMove(-1)
+                    Key.Backspace -> onDeleteIndent() || (caret == 0 && onMove(-1))
                     else -> false
                 }
             }
