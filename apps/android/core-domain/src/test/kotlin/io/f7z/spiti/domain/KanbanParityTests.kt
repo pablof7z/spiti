@@ -1,6 +1,7 @@
 package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.KanbanBoard
 import io.f7z.spiti.domain.views.KanbanBoardConfig
 import io.f7z.spiti.domain.views.KanbanChildNotesMode
@@ -90,6 +91,17 @@ class KanbanParityTests {
         assertEquals(setOf("readme.md", "foo.md", "invisible/child.md"),
             SavedViewEvaluator.evaluate(hidden, context = context).matchingNotePaths)
         assertEquals(setOf("foo/bar.md"), SavedViewEvaluator.evaluate(view, "Bar task", context).matchingNotePaths)
+        val archivedNotes = notes + ("foo/bar.md" to NoteDocument(notes.getValue("foo/bar.md")).settingArchived(true))
+        val archiveIndex = WorkspaceIndex.build(archivedNotes.keys.toList(), archivedNotes::getValue)
+        val archiveView = view.copy(
+            archived = ArchiveFilterMode.INCLUDE,
+            kanbanConfig = view.effectiveKanbanConfig.copy(columns = listOf(todo.copy(childPropertyKey = "archived"), done)),
+        )
+        val archivedBoard = checkNotNull(SavedViewEvaluator.evaluate(archiveView,
+            context = SavedViewEvaluator.Context(archiveIndex, archivedNotes::getValue, memberId),
+        ).kanbanBoard)
+        assertEquals("true", archivedBoard.buckets.flatMap { it.cards }.single { it.entry.path == "foo.md" }
+            .children.single { it.entry.path == "foo/bar.md" }.propertyValue)
         val saved = checkNotNull(SavedViewDocument.parse(view.id, SavedViewDocument.serialize(view)))
         assertEquals(KanbanChildNotesMode.GROUPED, saved.effectiveKanbanConfig.childNotes)
         assertEquals("Status", saved.effectiveKanbanConfig.columns.first().childPropertyKey)
