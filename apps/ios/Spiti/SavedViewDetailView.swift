@@ -632,6 +632,7 @@ struct SavedViewDetailView: View {
             } actions: {
                 Button("Open Home", action: onJumpToHome)
                     .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
             }
             .navigationTitle("View")
         }
@@ -656,6 +657,7 @@ struct SavedViewDetailView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(Color.spitiAccent)
             }
             Button("Detach from Base View") {
                 try? replaceExtendsBase(with: nil)

@@ -468,7 +468,7 @@ struct PageSettingsSheet: View {
                         }
                     } label: {
                         HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "clock.arrow.circlepath", color: .blue, size: 24)
+                            SettingsIconBadge(systemImage: "clock.arrow.circlepath", color: Color(.secondaryLabel), size: 24)
                             Text("Changes")
                                 .foregroundStyle(.primary)
                         }

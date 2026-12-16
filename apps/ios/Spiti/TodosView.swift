@@ -390,6 +390,7 @@ struct TodosView: View {
                             }
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(Color.spitiAccent)
                         .controlSize(.small)
                         .accessibilityIdentifier("todos-retry-save-button")
                     }
@@ -405,6 +406,7 @@ struct TodosView: View {
                     } actions: {
                         Button("Open Notes", action: onJumpToNotes)
                             .buttonStyle(.borderedProminent)
+                            .tint(Color.spitiAccent)
                             .accessibilityIdentifier("todos-empty-open-notes")
                     }
                 }
@@ -1398,7 +1400,7 @@ private struct TodoFlatItemRow: View {
                         SegmentedDueDatePicker(
                             selectedDate: $duePickerDate,
                             hasExistingDue: itemDueDate != nil,
-                            accent: Color.spitiAccent,
+                            accent: .primary,
                             isPopover: horizontalSizeClass == .regular,
                             onSelectDate: { picked in
                                 onSetDueDate(picked)

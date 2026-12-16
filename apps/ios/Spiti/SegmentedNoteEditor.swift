@@ -85,7 +85,7 @@ struct SegmentedNoteEditor: View {
     }
 
     private var accent: Color {
-        Color.accentColor
+        Color.spitiAccent
     }
 
     private func syncSessionContext() {

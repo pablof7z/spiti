@@ -309,7 +309,7 @@ struct CalendarView: View {
         } label: {
             Image(systemName: delta < 0 ? "chevron.backward" : "chevron.forward")
                 .font(.body.weight(.medium))
-                .foregroundStyle(HighContrastTint.accent)
+                .foregroundStyle(.primary)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }

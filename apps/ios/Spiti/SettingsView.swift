@@ -109,7 +109,7 @@ struct SettingsView: View {
                     if sync.sharingEnabled {
                         NavigationLink(value: SettingsDestination.groups) {
                             HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: "house.fill", color: .blue, size: 24)
+                                SettingsIconBadge(systemImage: "house.fill", color: Color(.secondaryLabel), size: 24)
                                 Text("Groups")
                                     .foregroundStyle(.primary)
                                 Spacer(minLength: 8)
@@ -271,7 +271,7 @@ struct SettingsView: View {
                             )
                         } label: {
                             HStack(spacing: 12) {
-                                SettingsIconBadge(systemImage: "house.fill", color: .blue)
+                                SettingsIconBadge(systemImage: "house.fill", color: Color(.secondaryLabel))
                                 if dynamicTypeSize.isAccessibilitySize {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("Groups")
@@ -555,7 +555,7 @@ struct GroupsListView: View {
 
     private func groupRowContent(name: String, subtitle: String?, isActive: Bool, isBusy: Bool) -> some View {
         HStack(spacing: 12) {
-            SettingsIconBadge(systemImage: "house.fill", color: isActive ? .blue : Color(.systemGray))
+            SettingsIconBadge(systemImage: "house.fill", color: isActive ? Color(.secondaryLabel) : Color(.systemGray))
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
                     .font(.body.weight(isActive ? .semibold : .regular))
@@ -1270,7 +1270,7 @@ struct GroupMembersView: View {
                                 Button(member.hidden ? "Unhide" : "Hide") {
                                     toggleHidden(member)
                                 }
-                                .tint(member.hidden ? .blue : .indigo)
+                                .tint(member.hidden ? .secondary : .indigo)
                             }
                         }
                         .contextMenu {

@@ -418,7 +418,7 @@ struct CalendarAccessibleDayStepper: View {
             onStepDay(delta)
         } label: {
             Image(systemName: delta < 0 ? "chevron.backward" : "chevron.forward")
-                .foregroundStyle(HighContrastTint.accent)
+                .foregroundStyle(.primary)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }

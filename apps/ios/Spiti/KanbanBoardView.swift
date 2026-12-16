@@ -96,6 +96,7 @@ struct KanbanBoardView<FilterBar: View>: View {
             if let onEditColumns {
                 Button("Add Column", action: onEditColumns)
                     .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
             }
         }
         .accessibilityIdentifier("kanban-empty-no-columns")
@@ -112,6 +113,7 @@ struct KanbanBoardView<FilterBar: View>: View {
             if let onEditFilters {
                 Button("Adjust Filters", action: onEditFilters)
                     .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
             }
             if let onEditColumns {
                 Button("Edit Columns", action: onEditColumns)

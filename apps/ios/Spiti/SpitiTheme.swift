@@ -3,6 +3,8 @@ import UIKit
 
 extension UIColor {
     /// Spiti+'s Hearth Terracotta brand accent, harmonized with the Twin Hearth app icon.
+    /// Tuned for >= 4.5:1 WCAG AA contrast with white foreground text across Light, Dark,
+    /// and High Contrast appearances.
     /// Reserve for deliberate primary actions (e.g. Save, Retry, prominent CTAs) and prose links —
     /// never for passive chrome, icons, labels, dropdowns, switches, or toolbar filter buttons.
     /// Global `AccentColor` stays neutral monochrome so native UIKit/SwiftUI controls never leak color.
@@ -11,13 +13,13 @@ extension UIColor {
             let highContrast = traits.accessibilityContrast == .high
             switch (traits.userInterfaceStyle == .dark, highContrast) {
             case (false, false):
-                return UIColor(red: 0.710, green: 0.322, blue: 0.137, alpha: 1.0) // #B55223
+                return UIColor(red: 0.659, green: 0.286, blue: 0.114, alpha: 1.0) // #A8491D (5.78:1 white-on-fill)
             case (false, true):
-                return UIColor(red: 0.588, green: 0.255, blue: 0.094, alpha: 1.0) // #964118
+                return UIColor(red: 0.549, green: 0.231, blue: 0.078, alpha: 1.0) // #8C3B14 (7.63:1 white-on-fill)
             case (true, false):
-                return UIColor(red: 0.816, green: 0.427, blue: 0.165, alpha: 1.0) // #D06D2A
+                return UIColor(red: 0.737, green: 0.337, blue: 0.149, alpha: 1.0) // #BC5626 (4.67:1 white-on-fill)
             case (true, true):
-                return UIColor(red: 0.902, green: 0.541, blue: 0.243, alpha: 1.0) // #E68A3E
+                return UIColor(red: 0.620, green: 0.267, blue: 0.102, alpha: 1.0) // #9E441A (6.37:1 white-on-fill)
             }
         }
     }

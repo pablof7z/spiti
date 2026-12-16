@@ -77,10 +77,10 @@ struct CalendarDayInspectorView: View {
                         if isToday {
                             Text("Today")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(Color(.label))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
-                                .background(Capsule().fill(Color.spitiAccent))
+                                .background(Capsule().fill(Color(.secondarySystemFill)))
                         }
                     }
                     Text(dayKey.formatted(.dateTime.month(.wide).day().year()))
@@ -146,7 +146,7 @@ struct CalendarDayInspectorView: View {
                     Button(action: onOpenWeek) {
                         Label("Open Week", systemImage: "calendar.day.timeline.left")
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(HighContrastTint.accent)
+                            .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("calendar-inspector-open-week")
