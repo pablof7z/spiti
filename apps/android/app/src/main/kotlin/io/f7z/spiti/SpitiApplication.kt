@@ -22,11 +22,12 @@ class SpitiApplication : Application() {
         super.onCreate()
         AndroidDnsInit.init(this)
         storageLayout = LocalStorageLayout(this)
+        agentStore = AgentStore(context = this)
         workspaceStore = WorkspaceStore(
             context = this,
             storageLayout = storageLayout,
+            onGroupRemoved = agentStore::removeGroup,
         )
-        agentStore = AgentStore(context = this)
     }
 
     /**

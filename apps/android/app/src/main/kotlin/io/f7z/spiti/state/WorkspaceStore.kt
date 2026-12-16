@@ -291,6 +291,7 @@ data class WorkspaceUiState(
 class WorkspaceStore(
     private val context: Context,
     private val storageLayout: LocalStorageLayout,
+    private val onGroupRemoved: suspend (String) -> Unit = {},
 ) : DefaultLifecycleObserver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -1139,7 +1140,11 @@ class WorkspaceStore(
                         }
                         val identity = _uiState.value.deviceIdentity
                             ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
-                        openGroupLocked(existing, identity)
+                        openGroupLocked(existing, identity, keepPreviousWarm = true)
+                        withContext(Dispatchers.IO) {
+                            val registry = storageLayout.loadGroupRegistry()
+                            storageLayout.saveGroupRegistry(registry.copy(activeGroupId = existing.id))
+                        }
                         return@withLock
                     }
 
@@ -1395,6 +1400,7 @@ class WorkspaceStore(
                         closeActiveSessionLocked()
                     }
                     warmGroups.remove(groupId)?.let { closePeer(it.notes, it.coordinator) }
+                    onGroupRemoved(groupId)
                     withContext(Dispatchers.IO) {
                         storageLayout.saveGroupRegistry(nextRegistry)
                         storageLayout.groupDir(target.dir).deleteRecursively()
@@ -1410,8 +1416,8 @@ class WorkspaceStore(
                         it.copy(
                             joinedGroups = nextRegistry.groups,
                             groupMemberCounts = it.groupMemberCounts - groupId,
-                            destination = WorkspaceDestination.Home,
-                            isEditingNote = false,
+                            destination = if (wasActive) WorkspaceDestination.Home else it.destination,
+                            isEditingNote = !wasActive && it.isEditingNote,
                         )
                     }
 

@@ -80,6 +80,7 @@ import io.f7z.spiti.ui.editor.PageSettingsSheet
 import io.f7z.spiti.ui.editor.PendingSubNote
 import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
+import io.f7z.spiti.ui.views.ContactDetailScreen
 import io.f7z.spiti.ui.views.PageViewsSettingsSheet
 import io.f7z.spiti.ui.views.SavedViewScreen
 import kotlinx.coroutines.launch
@@ -292,6 +293,7 @@ private fun ShellMainContent(
     var loadedChanges by remember { mutableStateOf<List<NoteChangeEntry>>(emptyList()) }
     var isLoadingChanges by remember { mutableStateOf(false) }
     var pendingSubNote by remember { mutableStateOf<PendingSubNote?>(null) }
+    var editingContact by remember(state.activeGroupId, activeNotePath) { mutableStateOf(false) }
 
     BackHandler(enabled = !drawerOpen && state.destination != WorkspaceDestination.Home) {
         store.navigateBack()
@@ -388,6 +390,12 @@ private fun ShellMainContent(
                     }
 
                     if (activeNotePath != null && state.notesMap.containsKey(activeNotePath) && pendingSubNote == null) {
+                        if (editingContact) {
+                            TextButton(
+                                onClick = { store.setEditingMode(false) { editingContact = false } },
+                                modifier = Modifier.testTag("contact-editor-done"),
+                            ) { Text("Done") }
+                        }
                         if (attachments.isNotEmpty()) {
                             Box {
                                 IconButton(onClick = { viewPickerOpen = true }, modifier = Modifier.testTag("page-view-switcher")) {
@@ -662,6 +670,15 @@ private fun ShellMainContent(
                             onSaveChildNote = { path, markdown -> store.saveNote(path, markdown) },
                             onCancel = { pendingSubNote = null },
                         )
+                    } else if (parsedDoc.isContact && (!editingContact || parsedDoc.isLocked)) {
+                        ContactDetailScreen(
+                            notePath = currentPath,
+                            state = state,
+                            readAssetBytes = store::readAssetBytes,
+                            onOpenNote = { store.openNote(it) },
+                            onOpenTag = onOpenSearchTag,
+                            onEdit = { editingContact = true },
+                        )
                     } else {
                         SegmentedNoteEditorScreen(
                             notePath = currentPath,
@@ -670,7 +687,11 @@ private fun ShellMainContent(
                             onSaveLinkedNote = { result -> store.saveLinkedNote(result) },
                             onSaveAsset = { assetPath, bytes -> store.saveAsset(assetPath, bytes) },
                             readAssetBytes = { assetPath -> store.readAssetBytes(assetPath) },
-                            onEditingModeChange = { editing -> store.setEditingMode(editing) },
+                            onEditingModeChange = { editing ->
+                                store.setEditingMode(editing) {
+                                    if (!editing) editingContact = false
+                                }
+                            },
                             onOpenNote = { path -> store.openNote(path) },
                             onOpenTag = onOpenSearchTag,
                             onOpenPendingSubNote = { pending -> pendingSubNote = pending },

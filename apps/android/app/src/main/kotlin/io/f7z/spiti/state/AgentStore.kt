@@ -112,6 +112,7 @@ interface AgentPreferencesStore {
     suspend fun setEnabled(groupId: String, enabled: Boolean)
     suspend fun endpointUrl(groupId: String): String
     suspend fun setEndpointUrl(groupId: String, rawUrl: String)
+    suspend fun removeGroup(groupId: String)
 }
 
 class DataStoreAgentPreferences(
@@ -148,6 +149,13 @@ class DataStoreAgentPreferences(
             } else {
                 prefs[key] = normalized
             }
+        }
+    }
+
+    override suspend fun removeGroup(groupId: String) {
+        dataStore.edit { prefs ->
+            prefs.remove(AgentPreferenceKeys.disabledKey(groupId))
+            prefs.remove(AgentPreferenceKeys.endpointKey(groupId))
         }
     }
 }
@@ -631,6 +639,13 @@ class AgentStore(
 
     private val backendIfEnabled: AgentBackend?
         get() = if (_uiState.value.isEnabled) activeBackend else null
+
+    suspend fun removeGroup(groupId: String) {
+        if (_uiState.value.groupId == AgentPreferenceKeys.normalizeGroupId(groupId)) {
+            configure(groupId = null, peer = null)
+        }
+        preferences.removeGroup(groupId)
+    }
 
     suspend fun configure(
         groupId: String?,
