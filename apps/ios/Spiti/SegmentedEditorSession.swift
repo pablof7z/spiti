@@ -737,7 +737,7 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .image, .table, .cards:
+                case .image, .table, .cards, .inlineView:
                     nextIdx += 1
                 }
             }
@@ -773,7 +773,7 @@ final class SegmentedEditorSession {
             } else {
                 focusEndOfBlock(at: index - 1)
             }
-        case .image, .table, .cards:
+        case .image, .table, .cards, .inlineView:
             focusEndOfBlock(at: index - 1)
         }
     }
@@ -851,7 +851,7 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .image, .table, .cards:
+                case .image, .table, .cards, .inlineView:
                     nextIdx += 1
                 }
             }
@@ -949,7 +949,7 @@ final class SegmentedEditorSession {
                 } else {
                     focusEndOfBlock(at: blockIndex - 1)
                 }
-            case .image, .linkList, .table, .cards:
+            case .image, .linkList, .table, .cards, .inlineView:
                 focusEndOfBlock(at: blockIndex - 1)
             }
         } else {
@@ -1401,7 +1401,7 @@ final class SegmentedEditorSession {
                         return
                     }
                     nextBlockIdx += 1
-                case .image, .table, .cards:
+                case .image, .table, .cards, .inlineView:
                     nextBlockIdx += 1
                 }
             }
@@ -1547,6 +1547,40 @@ final class SegmentedEditorSession {
         } else {
             parsed.blocks[blockIndex] = .cards(id: id, rawCode: rawCode, fence: fence)
         }
+        persist(scope: .document)
+    }
+
+    // MARK: - Inline Saved View Widget Mutations
+
+    func updateInlineViewBlock(blockID: UUID, rawCode: String) {
+        guard allowsEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .inlineView(let id, _, let fence) = parsed.blocks[blockIndex] else { return }
+        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            parsed.blocks.remove(at: blockIndex)
+            mergeAdjacentProseBlocks()
+        } else if InlineViewBlockParser.parse(rawCode) != nil {
+            parsed.blocks[blockIndex] = .inlineView(id: id, rawCode: rawCode, fence: fence)
+        } else {
+            // Preserve invalid raw JSON as a fenced prose block so the user never loses edits.
+            let fenced = SegmentedDocumentCodec.formatFencedBlock(
+                language: SavedViewDocument.fenceLanguage,
+                rawCode: rawCode,
+                preferredFence: fence
+            )
+            parsed.blocks[blockIndex] = .prose(id: id, text: fenced)
+            mergeAdjacentProseBlocks()
+        }
+        persist(scope: .document)
+    }
+
+    func deleteInlineViewBlock(blockID: UUID) {
+        guard allowsEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .inlineView = parsed.blocks[blockIndex] else { return }
+        parsed.blocks.remove(at: blockIndex)
+        mergeAdjacentProseBlocks()
         persist(scope: .document)
     }
 }

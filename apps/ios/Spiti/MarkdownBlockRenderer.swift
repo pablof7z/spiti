@@ -14,6 +14,7 @@ struct MarkdownBlockRenderContext {
 enum MarkdownBlockRendererRegistry {
     enum ResolvedBlock: Equatable {
         case cards(CardsBlockSpec)
+        case inlineView(InlineViewBlockSpec)
     }
 
     static func normalizedRendererName(_ language: String?) -> String? {
@@ -34,6 +35,11 @@ enum MarkdownBlockRendererRegistry {
                 return nil
             }
             return .cards(spec)
+        case SavedViewDocument.fenceLanguage:
+            guard let spec = InlineViewBlockParser.parse(code) else {
+                return nil
+            }
+            return .inlineView(spec)
         default:
             return nil
         }
@@ -860,5 +866,283 @@ private struct MarkdownLinkCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(borderStroke, lineWidth: card.accentColor == nil ? 0.5 : 1)
         )
+    }
+}
+
+// MARK: - Inline Saved View Block Spec & Parser
+
+/// Declarative specification for an embedded `` ```spiti-view `` fenced block inside a note.
+/// Shares the canonical `spiti-view` JSON schema with `SavedViewDocument` and adds optional
+/// inline presentation fields (`title`, `icon`, `limit`).
+struct InlineViewBlockSpec: Codable, Equatable, Sendable {
+    static let defaultLimit = 10
+    static let minLimit = 1
+    static let maxLimit = 100
+
+    var title: String?
+    var icon: String?
+    var extendsPath: String?
+    var filter: FilterGroup?
+    var archived: ArchiveFilterMode?
+    var sort: SavedViewSort?
+    var viewAs: SavedViewPresentation?
+    var notesLayout: NotesViewLayout?
+    var todoLayout: TodoViewLayout?
+    var calendarLayout: CalendarViewLayout?
+    var kanbanConfig: KanbanBoardConfig?
+    var limit: Int?
+
+    init(
+        title: String? = nil,
+        icon: String? = nil,
+        extendsPath: String? = nil,
+        filter: FilterGroup? = nil,
+        archived: ArchiveFilterMode? = nil,
+        sort: SavedViewSort? = nil,
+        viewAs: SavedViewPresentation? = nil,
+        notesLayout: NotesViewLayout? = nil,
+        todoLayout: TodoViewLayout? = nil,
+        calendarLayout: CalendarViewLayout? = nil,
+        kanbanConfig: KanbanBoardConfig? = nil,
+        limit: Int? = nil
+    ) {
+        self.title = title
+        self.icon = icon
+        self.extendsPath = extendsPath
+        self.filter = filter
+        self.archived = archived
+        self.sort = sort
+        self.viewAs = viewAs
+        self.notesLayout = notesLayout
+        self.todoLayout = todoLayout
+        self.calendarLayout = calendarLayout
+        self.kanbanConfig = kanbanConfig
+        self.limit = limit
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, icon
+        case extendsPath = "extends"
+        case filter = "where"
+        case archived
+        case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
+        case limit
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawTitle = try c.decodeIfPresent(String.self, forKey: .title)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        title = (rawTitle?.isEmpty == false) ? rawTitle : nil
+        let rawIcon = try c.decodeIfPresent(String.self, forKey: .icon)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        icon = (rawIcon?.isEmpty == false) ? rawIcon : nil
+        let rawExtends = try c.decodeIfPresent(String.self, forKey: .extendsPath)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        extendsPath = (rawExtends?.isEmpty == false) ? rawExtends : nil
+        if c.contains(.filter) {
+            switch try c.decode(FilterNode.self, forKey: .filter) {
+            case .group(let group):
+                filter = group
+            case .rule(let rule):
+                filter = FilterGroup(id: "where", children: [.rule(rule)])
+            }
+        } else {
+            filter = nil
+        }
+        archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived)
+        sort = try c.decodeIfPresent(SavedViewSort.self, forKey: .sort)
+        viewAs = try c.decodeIfPresent(SavedViewPresentation.self, forKey: .viewAs)
+        notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout)
+        todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout)
+        calendarLayout = try c.decodeIfPresent(CalendarViewLayout.self, forKey: .calendarLayout)
+        kanbanConfig = try c.decodeIfPresent(KanbanBoardConfig.self, forKey: .kanbanConfig)
+        limit = try c.decodeIfPresent(Int.self, forKey: .limit)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            try c.encode(title, forKey: .title)
+        }
+        if let icon = icon?.trimmingCharacters(in: .whitespacesAndNewlines), !icon.isEmpty {
+            try c.encode(icon, forKey: .icon)
+        }
+        if let extendsPath = extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !extendsPath.isEmpty {
+            try c.encode(extendsPath, forKey: .extendsPath)
+        }
+        if let filter, !filter.children.isEmpty {
+            try c.encode(filter, forKey: .filter)
+        }
+        try c.encodeIfPresent(archived, forKey: .archived)
+        try c.encodeIfPresent(sort, forKey: .sort)
+        try c.encodeIfPresent(viewAs, forKey: .viewAs)
+        try c.encodeIfPresent(notesLayout, forKey: .notesLayout)
+        try c.encodeIfPresent(todoLayout, forKey: .todoLayout)
+        try c.encodeIfPresent(calendarLayout, forKey: .calendarLayout)
+        try c.encodeIfPresent(kanbanConfig, forKey: .kanbanConfig)
+        if let limit {
+            try c.encode(Self.clampedLimit(limit), forKey: .limit)
+        }
+    }
+
+    static func clampedLimit(_ raw: Int) -> Int {
+        min(max(raw, minLimit), maxLimit)
+    }
+
+    var effectiveLimit: Int {
+        Self.clampedLimit(limit ?? Self.defaultLimit)
+    }
+
+    var hasMeaningfulConfiguration: Bool {
+        extendsPath != nil
+            || viewAs != nil
+            || (filter != nil && !(filter?.children.isEmpty ?? true))
+            || todoLayout != nil
+            || notesLayout != nil
+            || calendarLayout != nil
+            || kanbanConfig != nil
+            || sort != nil
+            || archived != nil
+            || title != nil
+    }
+
+    func resolve(
+        hostPath: String,
+        lookupView: (String) -> SavedView?,
+        resolveRelativePath: ((String, String) -> String?)? = nil
+    ) -> InlineViewResolution {
+        let resolvedID = "\(hostPath)#inline-view"
+        if let rawExtends = extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawExtends.isEmpty {
+            let directPath = SavedViewDocument.normalizedViewPath(rawExtends)
+            let base: SavedView?
+            let resolvedBasePath: String
+            if let direct = lookupView(directPath) {
+                base = direct
+                resolvedBasePath = direct.id
+            } else if let rel = resolveRelativePath?(rawExtends, hostPath),
+                      let relativeBase = lookupView(rel) {
+                base = relativeBase
+                resolvedBasePath = relativeBase.id
+            } else {
+                base = nil
+                resolvedBasePath = directPath
+            }
+
+            guard let base else {
+                return .unresolvedBase(missingPath: resolvedBasePath)
+            }
+            if let chained = base.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !chained.isEmpty {
+                return .chainedExtensionNotAllowed(basePath: resolvedBasePath)
+            }
+
+            let inlineFilter = filter ?? FilterGroup(id: "where")
+            let mergedFilter = SavedViewDocument.conjoin(base.filter, inlineFilter)
+            let mergedArchived = archived ?? base.archived
+            let mergedSort = sort ?? base.sort
+            let mergedViewAs = viewAs ?? base.viewAs
+            let mergedTodoLayout = todoLayout ?? base.todoLayout
+            let mergedNotesLayout = notesLayout ?? base.notesLayout
+            let mergedCalendarLayout = calendarLayout ?? base.calendarLayout
+            let mergedKanban = kanbanConfig ?? base.kanbanConfig
+
+            let hasOverrides = !inlineFilter.children.isEmpty
+                || (archived != nil && mergedArchived != base.archived)
+                || (sort != nil && mergedSort != base.sort)
+                || (viewAs != nil && mergedViewAs != base.viewAs)
+                || (todoLayout != nil && mergedTodoLayout != base.todoLayout)
+                || (notesLayout != nil && mergedNotesLayout != base.notesLayout)
+                || (calendarLayout != nil && mergedCalendarLayout != base.calendarLayout)
+
+            let merged = SavedView(
+                id: resolvedID,
+                title: (title?.isEmpty == false ? title! : base.title),
+                icon: icon ?? base.icon,
+                extendsPath: resolvedBasePath,
+                filter: mergedFilter,
+                archived: mergedArchived,
+                sort: mergedSort,
+                viewAs: mergedViewAs,
+                notesLayout: mergedNotesLayout,
+                todoLayout: mergedTodoLayout,
+                calendarLayout: mergedCalendarLayout,
+                kanbanConfig: mergedKanban,
+                showMatchingCount: base.showMatchingCount,
+                showUnreadIndicator: false
+            )
+            return .resolved(
+                view: merged,
+                baseViewPath: resolvedBasePath,
+                limit: effectiveLimit,
+                hasInlineOverrides: hasOverrides
+            )
+        }
+
+        let resolvedPresentation = viewAs ?? (todoLayout != nil ? .todos : .notes)
+        let defaultTitle = resolvedPresentation == .todos ? "Todos" : resolvedPresentation.label
+        let standalone = SavedView(
+            id: resolvedID,
+            title: (title?.isEmpty == false ? title! : defaultTitle),
+            icon: icon,
+            extendsPath: nil,
+            filter: filter ?? FilterGroup(id: "where"),
+            archived: archived ?? .exclude,
+            sort: sort ?? .defaultRecent,
+            viewAs: resolvedPresentation,
+            notesLayout: notesLayout ?? .list,
+            todoLayout: todoLayout ?? .nested,
+            calendarLayout: calendarLayout ?? .month,
+            kanbanConfig: kanbanConfig,
+            showMatchingCount: true,
+            showUnreadIndicator: false
+        )
+        return .resolved(
+            view: standalone,
+            baseViewPath: nil,
+            limit: effectiveLimit,
+            hasInlineOverrides: true
+        )
+    }
+
+    @MainActor
+    func resolve(in store: WorkspaceStore, hostPath: String) -> InlineViewResolution {
+        resolve(
+            hostPath: hostPath,
+            lookupView: { store.savedView(at: $0) },
+            resolveRelativePath: { rawTarget, fromPath in
+                WorkspacePath.resolveLink(rawTarget, from: fromPath, in: store.index.pathCatalog)
+            }
+        )
+    }
+}
+
+enum InlineViewResolution: Equatable {
+    case resolved(view: SavedView, baseViewPath: String?, limit: Int, hasInlineOverrides: Bool)
+    case unresolvedBase(missingPath: String)
+    case chainedExtensionNotAllowed(basePath: String)
+}
+
+enum InlineViewBlockParser {
+    static func parse(_ code: String) -> InlineViewBlockSpec? {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
+              let data = trimmed.data(using: .utf8),
+              let spec = try? JSONDecoder().decode(InlineViewBlockSpec.self, from: data),
+              spec.hasMeaningfulConfiguration else {
+            return nil
+        }
+        return spec
+    }
+
+    static func serialize(_ spec: InlineViewBlockSpec) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(spec),
+              let json = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return json
     }
 }

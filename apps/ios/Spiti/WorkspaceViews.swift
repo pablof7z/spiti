@@ -2411,6 +2411,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
+    @State private var showingInsertInlineViewSheet = false
     @State private var lightboxItem: PhotoLightboxItem?
 
     @Environment(\.workspaceRunQuickAction) private var runQuickAction
@@ -3221,6 +3222,14 @@ struct WorkspaceDocumentScreen: View {
                                     }
                                     Divider()
                                 }
+                                if !isLocked && !documentIsContact {
+                                    Button {
+                                        showingInsertInlineViewSheet = true
+                                    } label: {
+                                        Label("Insert Todo View…", systemImage: "checklist")
+                                    }
+                                    .accessibilityIdentifier("note-insert-inline-view-action")
+                                }
                                 let pinned = store.isPinned(path: path)
                                 Button {
                                     performNoteAction {
@@ -3354,6 +3363,24 @@ struct WorkspaceDocumentScreen: View {
         #endif
         .fullScreenCover(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
+        }
+        .sheet(isPresented: $showingInsertInlineViewSheet) {
+            InlineViewBlockEditorSheet(
+                store: store,
+                parentPath: effectivePath,
+                initialRawCode: nil,
+                mode: .insert
+            ) { rawJSON in
+                if isDraft && pendingSubNote == nil {
+                    commitDraftIfReady(force: true)
+                }
+                let fenced = SegmentedDocumentCodec.formatFencedBlock(
+                    language: SavedViewDocument.fenceLanguage,
+                    rawCode: rawJSON
+                )
+                pendingInsertText = fenced
+                pendingInsertToken += 1
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .spitiFlushBeforeRestart)) { _ in
             editorFlushHandle.flush?()
@@ -3527,6 +3554,7 @@ struct WorkspaceDocumentScreen: View {
         let showsInlineProperties = supportsProperties && document.isContact
         return SegmentedNoteEditor(
             store: store,
+            sync: sync,
             path: effectivePath,
             bodyText: editorBody,
             allowsEditing: allowsEditing,
@@ -3573,11 +3601,21 @@ struct WorkspaceDocumentScreen: View {
                 return true
             },
             onOpenLinkedTarget: handleOpenLinkedTarget,
+            onOpenWorkspacePage: { targetPath in
+                onNavigate(.file(path: targetPath, autoFocus: false))
+            },
             onOpenCreatedPage: { target in
                 guard let resolved = WorkspacePath.resolveLink(target, from: effectivePath, in: store.index.pathCatalog) else { return }
                 onNavigate(.file(path: resolved, autoFocus: true))
             },
             onOpenPendingSubNote: handleCreateOrOpenSubNote,
+            onOpenSubNote: { draft in
+                onNavigate(.file(
+                    path: store.proposedSubNotePath(for: draft),
+                    autoFocus: true,
+                    pendingSubNote: draft
+                ))
+            },
             onOpenTag: onOpenTagSearch,
             onArchiveLink: { targetPath in
                 performNoteAction {

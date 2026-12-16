@@ -131,6 +131,7 @@ enum SegmentedBlock: Identifiable, Equatable {
     case linkList(id: UUID = UUID(), items: [SegmentedLinkListItem])
     case table(id: UUID = UUID(), table: SegmentedTable)
     case cards(id: UUID = UUID(), rawCode: String, fence: String = "```")
+    case inlineView(id: UUID = UUID(), rawCode: String, fence: String = "```")
     case image(id: UUID = UUID(), alt: String, target: String)
 
     var id: UUID {
@@ -140,6 +141,7 @@ enum SegmentedBlock: Identifiable, Equatable {
         case .linkList(let id, _): return id
         case .table(let id, _): return id
         case .cards(let id, _, _): return id
+        case .inlineView(let id, _, _): return id
         case .image(let id, _, _): return id
         }
     }
@@ -288,14 +290,19 @@ enum SegmentedDocumentCodec {
                     flushChecklist()
                     flushLinkList()
                     #if canImport(UIKit)
-                    if opened.language?.lowercased() == "cards" {
+                    if let rendererName = MarkdownBlockRendererRegistry.normalizedRendererName(opened.language) {
                         let bodyLines = Array(lines[(lineIndex + 1)..<closingIdx])
                         let rawCode = bodyLines.joined(separator: "\n")
-                        if CardsBlockParser.parse(rawCode) != nil {
+                        if let resolved = MarkdownBlockRendererRegistry.resolve(language: rendererName, code: rawCode) {
                             flushProse()
                             let closeRange = NSRange(location: lineOffsets[closingIdx], length: lines[closingIdx].utf16.count)
                             let fenceStr = String(repeating: String(opened.marker), count: opened.count)
-                            blocks.append(.cards(rawCode: rawCode, fence: fenceStr))
+                            switch resolved {
+                            case .cards:
+                                blocks.append(.cards(rawCode: rawCode, fence: fenceStr))
+                            case .inlineView:
+                                blocks.append(.inlineView(rawCode: rawCode, fence: fenceStr))
+                            }
                             blockRanges.append(NSUnionRange(range, closeRange))
                             previousLineWasBlank = false
                             previousLineWasNonLinkBullet = false
@@ -491,7 +498,9 @@ enum SegmentedDocumentCodec {
         case .linkList(_, let items): return items.map { $0.toMarkdownLine() }.joined(separator: "\n")
         case .table(_, let table): return table.toMarkdown()
         case .cards(_, let rawCode, let fence):
-            return Self.formatCardsFence(rawCode: rawCode, preferredFence: fence)
+            return Self.formatFencedBlock(language: "cards", rawCode: rawCode, preferredFence: fence)
+        case .inlineView(_, let rawCode, let fence):
+            return Self.formatFencedBlock(language: SavedViewDocument.fenceLanguage, rawCode: rawCode, preferredFence: fence)
         case .image(_, let alt, let target): return "![\(alt)](\(target))"
         }
     }
@@ -573,7 +582,7 @@ enum SegmentedDocumentCodec {
     }
 
     static func reconcileIDs(from oldBlocks: [SegmentedBlock], into newBlocks: [SegmentedBlock]) -> [SegmentedBlock] {
-        enum Kind { case prose, checklist, linkList, table, cards, image }
+        enum Kind { case prose, checklist, linkList, table, cards, inlineView, image }
         func kind(of block: SegmentedBlock) -> Kind {
             switch block {
             case .prose: return .prose
@@ -581,6 +590,7 @@ enum SegmentedDocumentCodec {
             case .linkList: return .linkList
             case .table: return .table
             case .cards: return .cards
+            case .inlineView: return .inlineView
             case .image: return .image
             }
         }
@@ -596,6 +606,8 @@ enum SegmentedDocumentCodec {
                 return t1 == t2
             case (.cards(_, let c1, _), .cards(_, let c2, _)):
                 return c1 == c2
+            case (.inlineView(_, let v1, _), .inlineView(_, let v2, _)):
+                return v1 == v2
             default: return false
             }
         }
@@ -656,6 +668,8 @@ enum SegmentedDocumentCodec {
                 return .table(id: id, table: table)
             case (.cards(let id, _, _), .cards(_, let rawCode, let fence)):
                 return .cards(id: id, rawCode: rawCode, fence: fence)
+            case (.inlineView(let id, _, _), .inlineView(_, let rawCode, let fence)):
+                return .inlineView(id: id, rawCode: rawCode, fence: fence)
             case (.image(let id, _, _), .image(_, let alt, let target)):
                 return .image(id: id, alt: alt, target: target)
             default:
@@ -823,7 +837,7 @@ enum SegmentedDocumentCodec {
         return (title, href)
     }
 
-    private static func formatCardsFence(rawCode: String, preferredFence: String) -> String {
+    static func formatFencedBlock(language: String, rawCode: String, preferredFence: String = "```") -> String {
         let marker: Character = preferredFence.first == "~" ? "~" : "`"
         let trimmed = rawCode.trimmingCharacters(in: .newlines)
         var maxRun = 0
@@ -836,7 +850,7 @@ enum SegmentedDocumentCodec {
         }
         let fenceLen = max(max(3, preferredFence.count), maxRun + 1)
         let fence = String(repeating: String(marker), count: fenceLen)
-        return "\(fence)cards\n\(trimmed)\n\(fence)"
+        return "\(fence)\(language)\n\(trimmed)\n\(fence)"
     }
 
     private static func isUnorderedBulletLine(_ line: String) -> Bool {

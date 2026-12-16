@@ -64,6 +64,7 @@ private enum UIReviewScenario: String {
     case gfmShowcase = "gfm-showcase"
     case wysiwygMarkdown = "wysiwyg-markdown"
     case linkListShowcase = "link-list-showcase"
+    case inlinedViewsShowcase = "inlined-views-showcase"
 }
 
 private final class ShowcaseAgentBackend: AgentBackend {
@@ -858,6 +859,7 @@ private struct WorkspaceWindowHost: View {
                 || scenario == .noteImageDisplay
                 || scenario == .linkedNoteRendering
                 || scenario == .linkListShowcase
+                || scenario == .inlinedViewsShowcase
                 || scenario == .agentShowcase,
                store.groupName == nil {
                 let notes = store.notes
@@ -1155,6 +1157,67 @@ private struct WorkspaceWindowHost: View {
                 # Cut Tracker
 
                 Weight tracker.
+                """)
+            }
+            if reviewScenario == .inlinedViewsShowcase, store.paths.isEmpty {
+                store.seedDefaultViewNotesIfNeeded()
+                store.edit("README.md", text: """
+                # Weekly Hub
+
+                Active household tasks stay live right inside our weekly note.
+
+                ```spiti-view
+                {
+                  "extends": "views/todos",
+                  "limit": 4
+                }
+                ```
+
+                Quick folder summary for ongoing project checklists:
+
+                ```spiti-view
+                {
+                  "title": "Project Lists",
+                  "viewAs": "todos",
+                  "todoLayout": "list",
+                  "limit": 5,
+                  "where": {
+                    "all": [
+                      ["type", "=", "todo"],
+                      ["status", "!=", "done"],
+                      ["path", "under", "projects"]
+                    ]
+                  }
+                }
+                ```
+                """)
+                store.edit("projects/kitchen.md", text: """
+                ---
+                icon: 🍳
+                due: 2026-12-20
+                ---
+                # Kitchen Refresh
+
+                - [ ] Compare porcelain tiles #renovation
+                  - [ ] Request matte cream sample
+                - [ ] Order brushed brass pulls #renovation
+                """)
+                store.edit("projects/errands.md", text: """
+                ---
+                icon: 🛍️
+                ---
+                # Weekend Errands
+
+                - [ ] Pick up espresso beans #weekend
+                - [ ] Drop off library books
+                """)
+                store.edit("travel/ferry.md", text: """
+                ---
+                icon: ⛴️
+                ---
+                # Island Ferry
+
+                - [ ] Confirm car deck boarding time #travel
                 """)
             }
             if reviewScenario == .noteImageDisplay, store.paths.isEmpty {

@@ -1,0 +1,437 @@
+import Foundation
+import XCTest
+@testable import Spiti
+
+@MainActor
+final class InlineViewBlockTests: XCTestCase {
+    private func makeTempStore() throws -> (WorkspaceStore, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-inline-view-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = try WorkspaceStore(rootDirectory: dir)
+        return (store, dir)
+    }
+
+    // MARK: - Parser & Registry
+
+    func testInlineViewParserParsesExtendsAndInlineQuery() throws {
+        let extendsJSON = """
+        {
+          "extends": "views/todos",
+          "limit": 8
+        }
+        """
+        let extendsSpec = try XCTUnwrap(InlineViewBlockParser.parse(extendsJSON))
+        XCTAssertEqual(extendsSpec.extendsPath, "views/todos")
+        XCTAssertEqual(extendsSpec.limit, 8)
+        XCTAssertEqual(extendsSpec.effectiveLimit, 8)
+
+        let inlineJSON = """
+        {
+          "title": "Kitchen Tasks",
+          "viewAs": "todos",
+          "todoLayout": "list",
+          "limit": 5,
+          "where": ["path", "under", "projects/kitchen"]
+        }
+        """
+        let inlineSpec = try XCTUnwrap(InlineViewBlockParser.parse(inlineJSON))
+        XCTAssertEqual(inlineSpec.title, "Kitchen Tasks")
+        XCTAssertEqual(inlineSpec.viewAs, .todos)
+        XCTAssertEqual(inlineSpec.todoLayout, .list)
+        XCTAssertEqual(inlineSpec.effectiveLimit, 5)
+        XCTAssertEqual(inlineSpec.filter?.children.count, 1)
+
+        // Round-trip serialization produces valid canonical spiti-view JSON
+        let serialized = InlineViewBlockParser.serialize(inlineSpec)
+        let reparsed = try XCTUnwrap(InlineViewBlockParser.parse(serialized))
+        XCTAssertEqual(reparsed.title, inlineSpec.title)
+        XCTAssertEqual(reparsed.viewAs, inlineSpec.viewAs)
+        XCTAssertEqual(reparsed.todoLayout, inlineSpec.todoLayout)
+        XCTAssertEqual(reparsed.effectiveLimit, inlineSpec.effectiveLimit)
+        XCTAssertEqual(reparsed.filter?.children.count, 1)
+        if case .rule(let rule) = reparsed.filter?.children.first {
+            XCTAssertEqual(rule.field, .path)
+            XCTAssertEqual(rule.op, .startsWith)
+            XCTAssertEqual(rule.value, .string("projects/kitchen"))
+        } else {
+            XCTFail("Expected path rule after round-trip")
+        }
+    }
+
+    func testInlineViewParserRejectsInvalidAndEmptyJSON() {
+        XCTAssertNil(InlineViewBlockParser.parse(""))
+        XCTAssertNil(InlineViewBlockParser.parse("{}"))
+        XCTAssertNil(InlineViewBlockParser.parse("not json at all"))
+        XCTAssertNil(InlineViewBlockParser.parse("[1, 2, 3]"))
+        XCTAssertNil(InlineViewBlockParser.parse("{ \"limit\": 10 }"))
+    }
+
+    func testMarkdownBlockRendererRegistryResolvesSpitiView() {
+        let code = #"{"extends": "views/todos.md", "limit": 6}"#
+        let resolved = MarkdownBlockRendererRegistry.resolve(language: "SPITI-VIEW", code: code)
+        guard case .inlineView(let spec) = resolved else {
+            return XCTFail("Expected .inlineView from MarkdownBlockRendererRegistry")
+        }
+        XCTAssertEqual(spec.extendsPath, "views/todos.md")
+        XCTAssertEqual(spec.effectiveLimit, 6)
+    }
+
+    // MARK: - SegmentedDocumentCodec Round-Trip & ID Reconciliation
+
+    func testSegmentedDocumentCodecRoundTripsInlineViewAndPreservesUntouchedMarkdown() {
+        let body = """
+        # Weekly Hub
+
+        Top intro paragraph.
+
+        ```spiti-view
+        {
+          "extends": "views/todos",
+          "limit": 4
+        }
+        ```
+
+        Bottom notes stay intact.
+        """
+        let parsed = SegmentedDocumentCodec.parse(body)
+        XCTAssertEqual(parsed.title, "Weekly Hub")
+        XCTAssertEqual(parsed.blocks.count, 3)
+        guard case .prose = parsed.blocks[0],
+              case .inlineView(_, let rawCode, let fence) = parsed.blocks[1],
+              case .prose = parsed.blocks[2] else {
+            return XCTFail("Expected prose + inlineView + prose blocks, got \(parsed.blocks)")
+        }
+        XCTAssertEqual(fence, "```")
+        XCTAssertTrue(rawCode.contains("\"extends\": \"views/todos\""))
+
+        // Untouched inlineView block preserves exact original bytes when another block changes.
+        var edited = parsed
+        edited.title = "Weekly Hub v2"
+        let updated = SegmentedDocumentCodec.applyingChanges(from: parsed, to: edited, in: body)
+        XCTAssertEqual(updated, body.replacingOccurrences(of: "# Weekly Hub", with: "# Weekly Hub v2"))
+    }
+
+    func testInvalidSpitiViewFenceStaysAsProseCodeBlock() {
+        let body = """
+        # Draft
+
+        ```spiti-view
+        { broken json
+        ```
+        """
+        let parsed = SegmentedDocumentCodec.parse(body)
+        XCTAssertEqual(parsed.blocks.count, 1)
+        if case .prose(_, let text) = parsed.blocks[0] {
+            XCTAssertTrue(text.contains("```spiti-view"))
+        } else {
+            XCTFail("Expected malformed spiti-view fence to stay editable as prose")
+        }
+    }
+
+    func testSegmentedDocumentCodecReconcilesInlineViewIDs() {
+        let initial = SegmentedDocumentCodec.parse("""
+        # Hub
+
+        ```spiti-view
+        {"extends": "views/todos", "limit": 5}
+        ```
+        """)
+        let updated = SegmentedDocumentCodec.parse("""
+        # Hub
+
+        Added intro.
+
+        ```spiti-view
+        {"extends": "views/todos", "limit": 5}
+        ```
+        """, preservingIDsFrom: initial.blocks)
+        XCTAssertEqual(updated.blocks.count, 2)
+        XCTAssertEqual(updated.blocks[1].id, initial.blocks[0].id)
+    }
+
+    // MARK: - Resolution (Extends, Overrides, Error States)
+
+    func testInlineViewResolutionExtendsMergesFiltersAndRejectsChainedAndMissing() {
+        let baseTodos = SavedView.defaultHouseholdViews[0]
+        let chainedView = SavedView(
+            id: "views/sub-todos.md",
+            title: "Sub Todos",
+            extendsPath: "views/todos.md",
+            viewAs: .todos
+        )
+        let lookup: (String) -> SavedView? = { path in
+            switch path.lowercased() {
+            case "views/todos.md": return baseTodos
+            case "views/sub-todos.md": return chainedView
+            default: return nil
+            }
+        }
+
+        // Pure extends without overrides -> hasInlineOverrides == false
+        let pureSpec = InlineViewBlockSpec(extendsPath: "views/todos", limit: 6)
+        guard case .resolved(let pureView, let basePath, let limit, let hasOverrides) = pureSpec.resolve(
+            hostPath: "README.md",
+            lookupView: lookup
+        ) else {
+            return XCTFail("Expected resolved view")
+        }
+        XCTAssertEqual(basePath, "views/todos.md")
+        XCTAssertEqual(limit, 6)
+        XCTAssertFalse(hasOverrides)
+        XCTAssertEqual(pureView.viewAs, .todos)
+        XCTAssertEqual(pureView.title, "Todos")
+
+        // Extends with extra filter and layout override -> conjoins filters & marks hasInlineOverrides
+        let overrideSpec = InlineViewBlockSpec(
+            title: "Kitchen Todos",
+            extendsPath: "views/todos",
+            filter: FilterGroup(children: [.rule(FilterRule(field: .path, op: .startsWith, value: .string("projects/kitchen")))]),
+            todoLayout: .list,
+            limit: 4
+        )
+        guard case .resolved(let mergedView, let mergedBase, let mergedLimit, let mergedHasOverrides) = overrideSpec.resolve(
+            hostPath: "projects/kitchen/README.md",
+            lookupView: lookup
+        ) else {
+            return XCTFail("Expected resolved merged view")
+        }
+        XCTAssertEqual(mergedBase, "views/todos.md")
+        XCTAssertEqual(mergedLimit, 4)
+        XCTAssertTrue(mergedHasOverrides)
+        XCTAssertEqual(mergedView.title, "Kitchen Todos")
+        XCTAssertEqual(mergedView.todoLayout, .list)
+        XCTAssertEqual(mergedView.filter.children.count, baseTodos.filter.children.count + 1)
+
+        // Missing base view
+        let missingSpec = InlineViewBlockSpec(extendsPath: "views/does-not-exist")
+        XCTAssertEqual(
+            missingSpec.resolve(hostPath: "README.md", lookupView: lookup),
+            .unresolvedBase(missingPath: "views/does-not-exist.md")
+        )
+
+        // Chained extension rejected
+        let chainedSpec = InlineViewBlockSpec(extendsPath: "views/sub-todos")
+        XCTAssertEqual(
+            chainedSpec.resolve(hostPath: "README.md", lookupView: lookup),
+            .chainedExtensionNotAllowed(basePath: "views/sub-todos.md")
+        )
+    }
+
+    // MARK: - Bounded Slicing & Live Store Toggling
+
+    func testInlineTodoViewSliceBoundsNestedAndListLayoutsAndKeepsSessionCompleted() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        store.edit("projects/kitchen.md", text: """
+        # Kitchen
+
+        - [ ] Measure cabinets
+        - [ ] Pick paint color
+        - [ ] Order brass handles
+        """)
+        store.edit("projects/errands.md", text: """
+        # Errands
+
+        - [ ] Pick up dry cleaning
+        - [ ] Drop off library books
+        """)
+
+        let fullOutline = store.index.todoOutline(sort: .pageName, scope: .home)
+
+        // Nested bounded to 3 items out of 5
+        let nestedSlice = InlineTodoViewSlice.slice(
+            outline: fullOutline,
+            todoLayout: .nested,
+            limit: 3,
+            isExpanded: false
+        )
+        XCTAssertEqual(nestedSlice.totalCount, 5)
+        XCTAssertEqual(nestedSlice.shownCount, 3)
+        XCTAssertEqual(nestedSlice.remainingCount, 2)
+        XCTAssertEqual(nestedSlice.sections.count, 2)
+        XCTAssertEqual(nestedSlice.sections[0].rows.count, 2)
+        XCTAssertEqual(nestedSlice.sections[1].rows.count, 1)
+
+        // Expanded shows all 5
+        let expandedSlice = InlineTodoViewSlice.slice(
+            outline: fullOutline,
+            todoLayout: .nested,
+            limit: 3,
+            isExpanded: true
+        )
+        XCTAssertEqual(expandedSlice.shownCount, 5)
+        XCTAssertEqual(expandedSlice.remainingCount, 0)
+
+        // List layout bounds by section count (1 of 2 pages)
+        let listSlice = InlineTodoViewSlice.slice(
+            outline: fullOutline,
+            todoLayout: .list,
+            limit: 1,
+            isExpanded: false
+        )
+        XCTAssertEqual(listSlice.totalCount, 2)
+        XCTAssertEqual(listSlice.shownCount, 1)
+        XCTAssertEqual(listSlice.remainingCount, 1)
+
+        // Toggling a todo updates source note and keeps item visible via sessionCompletedIDs
+        let firstItem = try XCTUnwrap(fullOutline.sections.first?.rows.first?.item)
+        let source = store.text(for: firstItem.pagePath)
+        let edit = try XCTUnwrap(store.editTodoBranch(firstItem, action: .toggle, expectedSource: source))
+        XCTAssertFalse(store.didFailSave(edit.path))
+        XCTAssertTrue(store.text(for: firstItem.pagePath).contains("- [x] \(firstItem.displayText)"))
+
+        let postToggleOutline = store.index.todoOutline(
+            sort: .pageName,
+            scope: .home,
+            sessionCompletedIDs: [firstItem.id]
+        )
+        let postSlice = InlineTodoViewSlice.slice(
+            outline: postToggleOutline,
+            todoLayout: .nested,
+            limit: 3,
+            isExpanded: false
+        )
+        XCTAssertEqual(postSlice.totalCount, 4)
+        let recentIDs = postSlice.sections.flatMap(\.recentlyCompletedRows).map(\.item.id)
+        XCTAssertTrue(recentIDs.contains(firstItem.id))
+
+        // Even when the Saved View excludes done items (status != done), unioning sessionCompletedIDs
+        // into allowedItemIDs keeps the just-completed item visible in the inline section.
+        let defaultTodosView = SavedView.defaultHouseholdViews[0]
+        let evalAfterToggle = store.evaluateSavedView(defaultTodosView)
+        var allowedWithSession = Set(evalAfterToggle.todoGroups.flatMap(\.items).map(\.id))
+        XCTAssertFalse(allowedWithSession.contains(firstItem.id))
+        allowedWithSession.formUnion([firstItem.id])
+        let filteredPostToggle = store.index.todoOutline(
+            sort: .pageName,
+            scope: .home,
+            sessionCompletedIDs: [firstItem.id],
+            allowedItemIDs: allowedWithSession
+        )
+        let filteredRecentIDs = filteredPostToggle.sections.flatMap(\.recentlyCompletedRows).map(\.item.id)
+        XCTAssertTrue(filteredRecentIDs.contains(firstItem.id))
+    }
+
+    // MARK: - SegmentedEditorSession Inline View Mutations
+
+    func testSegmentedEditorSessionUpdatesAndDeletesInlineViewBlock() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let initialBody = """
+        # Hub
+
+        Intro text.
+
+        ```spiti-view
+        {"extends": "views/todos", "limit": 5}
+        ```
+
+        Footer text.
+        """
+        var persisted = initialBody
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = "README.md"
+        session.allowsEditing = true
+        session.onEdit = { _, updated in
+            persisted = updated
+            return true
+        }
+        session.loadFromBody(initialBody)
+
+        guard case .inlineView(let blockID, _, _) = session.parsed.blocks[1] else {
+            return XCTFail("Expected inlineView block at index 1")
+        }
+
+        let updatedJSON = InlineViewBlockParser.serialize(
+            InlineViewBlockSpec(extendsPath: "views/todos", todoLayout: .list, limit: 8)
+        )
+        session.updateInlineViewBlock(blockID: blockID, rawCode: updatedJSON)
+        XCTAssertTrue(persisted.contains("\"todoLayout\" : \"list\""))
+        XCTAssertTrue(persisted.contains("\"limit\" : 8"))
+
+        session.deleteInlineViewBlock(blockID: blockID)
+        XCTAssertFalse(persisted.contains("```spiti-view"))
+        XCTAssertTrue(persisted.contains("Intro text."))
+        XCTAssertTrue(persisted.contains("Footer text."))
+    }
+
+    // MARK: - Adversarial Regression Tests
+
+    func testViewsDefinitionRevisionTickBumpsOnViewBodyEditOnly() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        store.seedDefaultViewNotesIfNeeded()
+        store.edit("notes/prose.md", text: "# Prose\n\nInitial text.\n")
+        let tickAfterSetup = store.viewsDefinitionRevisionTick
+
+        // Plain prose edit must NOT bump viewsDefinitionRevisionTick.
+        store.edit("notes/prose.md", text: "# Prose\n\nTyping more words.\n")
+        XCTAssertEqual(store.viewsDefinitionRevisionTick, tickAfterSetup)
+
+        // Editing a type: view note's JSON body (without changing title or frontmatter) MUST bump it.
+        var todosView = try XCTUnwrap(store.savedView(at: SavedView.defaultTodosPath))
+        todosView.todoLayout = .list
+        try store.saveViewNote(todosView, at: SavedView.defaultTodosPath)
+        XCTAssertGreaterThan(store.viewsDefinitionRevisionTick, tickAfterSetup)
+    }
+
+    func testDirectoryScopeWrapsAnyGroupAndMatchesInListRule() {
+        // OR group wrapped in outer .all when enabling folder scope
+        let orFilter = FilterGroup(
+            id: "where",
+            match: .any,
+            children: [
+                .rule(FilterRule(field: .tags, op: .equals, value: .string("urgent"))),
+                .rule(FilterRule(field: .tags, op: .equals, value: .string("home")))
+            ]
+        )
+        let scoped = InlineViewFilterHelpers.settingDirectoryScope(
+            in: orFilter,
+            enabled: true,
+            directory: "projects/kitchen"
+        )
+        XCTAssertEqual(scoped.match, FilterMatchMode.all)
+        XCTAssertEqual(scoped.children.count, 2)
+        XCTAssertTrue(InlineViewFilterHelpers.isScopedToDirectory(scoped, directory: "projects/kitchen"))
+
+        // FilterBuilderPopover writes Path rules as .inList(["/projects/kitchen"])
+        let inListFilter = FilterGroup(
+            id: "where",
+            match: .all,
+            children: [
+                .rule(FilterRule(field: .path, op: .inList, value: .stringList(["/projects/kitchen"])))
+            ]
+        )
+        XCTAssertTrue(InlineViewFilterHelpers.isScopedToDirectory(inListFilter, directory: "projects/kitchen"))
+        let unscoped = InlineViewFilterHelpers.settingDirectoryScope(
+            in: inListFilter,
+            enabled: false,
+            directory: "projects/kitchen"
+        )
+        XCTAssertTrue(unscoped.children.isEmpty)
+    }
+
+    func testStandaloneViewForSavingClearsExtendsPath() {
+        let baseTodos = SavedView.defaultHouseholdViews[0]
+        let spec = InlineViewBlockSpec(
+            extendsPath: "views/todos",
+            filter: FilterGroup(children: [.rule(FilterRule(field: .path, op: .startsWith, value: .string("projects")))])
+        )
+        guard case .resolved(let resolved, _, _, _) = spec.resolve(
+            hostPath: "README.md",
+            lookupView: { $0.lowercased() == "views/todos.md" ? baseTodos : nil }
+        ) else {
+            return XCTFail("Expected resolved view")
+        }
+        XCTAssertNotNil(resolved.extendsPath)
+        let standalone = InlineViewFilterHelpers.standaloneViewForSaving(resolved, title: "Project Todos")
+        XCTAssertNil(standalone.extendsPath)
+        XCTAssertEqual(standalone.title, "Project Todos")
+        XCTAssertEqual(standalone.filter.children.count, baseTodos.filter.children.count + 1)
+    }
+}

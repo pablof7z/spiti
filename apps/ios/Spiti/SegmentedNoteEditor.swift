@@ -9,6 +9,7 @@ final class EditorFlushHandle {
 
 struct SegmentedNoteEditor: View {
     let store: WorkspaceStore
+    var sync: WorkspaceSyncCoordinator? = nil
     let path: String
     let bodyText: String
     let allowsEditing: Bool
@@ -42,8 +43,10 @@ struct SegmentedNoteEditor: View {
 
     let onEdit: (_ original: String, _ updated: String) -> Bool
     let onOpenLinkedTarget: (String, Bool) -> Void
+    var onOpenWorkspacePage: ((String) -> Void)? = nil
     let onOpenCreatedPage: (String) -> Void
     let onOpenPendingSubNote: (MarkdownBlock) -> Void
+    var onOpenSubNote: ((PendingSubNote) -> Void)? = nil
     let onOpenTag: (String) -> Void
     var onArchiveLink: ((String) -> Void)? = nil
     let onTapImage: (String, String) -> Void
@@ -506,6 +509,46 @@ struct SegmentedNoteEditor: View {
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
                                         blockHeight: blockHeights[blockID] ?? 120,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropImages: { images, targetIndex in
+                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        }
+                                    )
+                                )
+
+                            case .inlineView(let blockID, let rawCode, _):
+                                SegmentedInlineViewSection(
+                                    rawCode: rawCode,
+                                    store: store,
+                                    sync: sync,
+                                    parentPath: path,
+                                    appearance: appearance,
+                                    accentColor: accent,
+                                    allowsEditing: allowsEditing,
+                                    onOpenPage: { targetPath in
+                                        if let onOpenWorkspacePage {
+                                            onOpenWorkspacePage(targetPath)
+                                        } else {
+                                            let rootTarget = targetPath.hasPrefix("/") ? targetPath : "/\(targetPath)"
+                                            onOpenLinkedTarget(rootTarget, false)
+                                        }
+                                    },
+                                    onOpenSubNote: onOpenSubNote,
+                                    onUpdateRawCode: { updatedRaw in
+                                        session.updateInlineViewBlock(blockID: blockID, rawCode: updatedRaw)
+                                    },
+                                    onDelete: {
+                                        session.deleteInlineViewBlock(blockID: blockID)
+                                    }
+                                )
+                                .id(blockID)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
+                                .onDrop(
+                                    of: [.image, .fileURL],
+                                    delegate: EditorImageBlockDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        blockIndex: blockIndex,
+                                        blockHeight: blockHeights[blockID] ?? 180,
                                         insertionIndex: $imageDropInsertionIndex,
                                         onDropImages: { images, targetIndex in
                                             session.insertImages(images, at: .atBlockIndex(targetIndex))

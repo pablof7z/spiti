@@ -3818,4 +3818,44 @@ extension BlockWorkspaceWorkflowTests {
         }
         capture("Default icon restored in the sidebar", in: app)
     }
+
+    @MainActor
+    func testInlinedTodoViewsShowcase() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "inlined-views-showcase"
+        app.launch()
+
+        let inlineView = app.descendants(matching: .any)["segmented-inline-view"].firstMatch
+        XCTAssertTrue(inlineView.waitForExistence(timeout: 15), app.debugDescription)
+        capture("Inline Todo Views in Note", in: app)
+
+        // Verify bounded result set shows "Show 2 more" button and expands cleanly.
+        let showMore = app.buttons["inline-view-show-more-button"].firstMatch
+        XCTAssertTrue(showMore.waitForExistence(timeout: 8), app.debugDescription)
+        showMore.tap()
+        let showLess = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Show less")).firstMatch
+        XCTAssertTrue(showLess.waitForExistence(timeout: 5), app.debugDescription)
+
+        // Toggle a todo checkbox live inside the embedded view and confirm it stays visible as completed.
+        let checkbox = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "inline-view-checkbox-")
+        ).firstMatch
+        XCTAssertTrue(checkbox.waitForExistence(timeout: 5), app.debugDescription)
+        checkbox.tap()
+        let reopenCheckbox = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Reopen ")
+        ).firstMatch
+        XCTAssertTrue(reopenCheckbox.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Inline Todo View Expanded and Checked", in: app)
+
+        // Open Full View navigates to the real Todos Saved View screen.
+        let openFull = app.buttons["inline-view-open-full-button"].firstMatch
+        XCTAssertTrue(openFull.waitForExistence(timeout: 5), app.debugDescription)
+        openFull.tap()
+        let savedTitle = app.textFields["saved-view-title-field"].firstMatch
+        XCTAssertTrue(savedTitle.waitForExistence(timeout: 8), app.debugDescription)
+        capture("Inline View Opened Full Saved View", in: app)
+    }
 }

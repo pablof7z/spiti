@@ -819,7 +819,7 @@ struct TodosView: View {
     }
 
     @ViewBuilder
-    fileprivate static func todoItemText(for text: String) -> some View {
+    static func todoItemText(for text: String) -> some View {
         if !text.contains("#") {
             Text(text)
         } else {
@@ -1086,7 +1086,7 @@ private struct TodoListRowCell: View {
     }
 }
 
-private struct TodoSectionHeaderRow: View {
+struct TodoSectionHeaderRow: View {
     let section: WorkspaceTodoOutline.Section
     let activeScope: WorkspaceScope
     let index: WorkspaceIndex
@@ -1117,6 +1117,7 @@ private struct TodoSectionHeaderRow: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .layoutPriority(1)
                     if let dueLabel {
                         Text("· \(dueLabel.text)")
                             .font(.caption.weight(.medium))

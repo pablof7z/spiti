@@ -10,6 +10,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var revisionTick = 0
     private(set) var sidebarRevisionTick = 0
     private(set) var todosRevisionTick = 0
+    private(set) var viewsDefinitionRevisionTick = 0
     private(set) var linkMetadataTick = 0
     private(set) var pinnedViewSummariesTick = 0
     @Published private(set) var assetRevisionTick = 0
@@ -30,6 +31,7 @@ final class WorkspaceStore: ObservableObject {
             guard oldValue != showHiddenPaths else { return }
             sidebarRevisionTick += 1
             todosRevisionTick += 1
+            viewsDefinitionRevisionTick += 1
             pinnedViewSummariesTick += 1
             revisionTick += 1
         }
@@ -416,6 +418,7 @@ final class WorkspaceStore: ObservableObject {
         if hiddenSettingsSignature != previousSig {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
+            viewsDefinitionRevisionTick += 1
             pinnedViewSummariesTick += 1
             revisionTick += 1
         }
@@ -1059,6 +1062,7 @@ final class WorkspaceStore: ObservableObject {
                 sidebarRevisionTick += 1
             }
             todosRevisionTick += 1
+            viewsDefinitionRevisionTick += 1
             linkMetadataTick += 1
             pinnedViewSummariesTick += 1
             revisionTick += 1
@@ -1633,6 +1637,7 @@ final class WorkspaceStore: ObservableObject {
         var frontmatterChanged = false
         var todosChanged = false
         var viewsMetadataChanged = false
+        var viewsDefinitionChanged = false
         for (path, text) in updates {
             let previousText = failedDrafts[path] ?? markdown[path]
             let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: text)
@@ -1642,6 +1647,12 @@ final class WorkspaceStore: ObservableObject {
                     ?? WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: previousText)
             } else {
                 oldSig = nil
+            }
+            if !viewsDefinitionChanged {
+                let wasView = previousText.map { NoteDocument($0).isView } ?? false
+                if wasView || NoteDocument(text).isView {
+                    viewsDefinitionChanged = true
+                }
             }
             if !sidebarChanged {
                 if oldSig == nil || oldSig != newSig {
@@ -1718,6 +1729,9 @@ final class WorkspaceStore: ObservableObject {
         }
         if todosChanged {
             todosRevisionTick += 1
+        }
+        if viewsDefinitionChanged {
+            viewsDefinitionRevisionTick += 1
         }
         if sidebarChanged || todosChanged || viewsMetadataChanged {
             pinnedViewSummariesTick += 1
