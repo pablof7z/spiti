@@ -147,6 +147,7 @@ data class WorkspaceUiState(
     val isInitialized: Boolean = false,
     val isBusy: Boolean = false,
     val joinedGroups: List<JoinedGroupEntry> = emptyList(),
+    val groupMemberCounts: Map<String, Int> = emptyMap(),
     val activeGroupId: String? = null,
     val activeGroupName: String = "",
     val deviceIdentity: DeviceIdentity? = null,
@@ -280,14 +281,21 @@ class WorkspaceStore(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val storeMutex = Mutex()
-    private val indexCache = WorkspaceIndex.PageCache()
+    private var indexCache = WorkspaceIndex.PageCache()
 
     private val _uiState = MutableStateFlow(WorkspaceUiState())
     val uiState: StateFlow<WorkspaceUiState> = _uiState.asStateFlow()
 
     private data class EditorNote(val groupId: String, val path: String)
     private data class EditorDraft(val note: EditorNote, val base: String, val markdown: String)
+    private data class WarmGroup(
+        val notes: LocalNotes,
+        val coordinator: WorkspaceSyncCoordinator,
+        val snapshot: WorkspaceUiState,
+        val indexCache: WorkspaceIndex.PageCache,
+    )
 
+    private val warmGroups = LinkedHashMap<String, WarmGroup>()
     private var editorDraft: EditorDraft? = null
     private var draftAutosave: Job? = null
     private var editedSinceSave: EditorNote? = null
@@ -308,7 +316,7 @@ class WorkspaceStore(
     private var localSettingsStore: LocalSettingsStore = LocalSettingsStore(storageLayout.rootDir)
     private var latestFingerprints: Map<String, SeenNoteFingerprint> = emptyMap()
     private val cachedAssets = ConcurrentHashMap<String, ByteArray>()
-    private val inFlightAssetFetches = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightAssetFetches = ConcurrentHashMap.newKeySet<Pair<LocalNotes, String>>()
     private var isForeground: Boolean = false
     private var openPathForPresence: String? = WorkspacePath.ROOT_README
     private var editingForPresence: Boolean = false
@@ -327,6 +335,9 @@ class WorkspaceStore(
         scope.launch {
             storeMutex.withLock {
                 startActiveCoordinatorLocked()
+                for (group in warmGroups.values) {
+                    runCatching { group.coordinator.setActive(true) }
+                }
             }
         }
     }
@@ -336,6 +347,9 @@ class WorkspaceStore(
         scope.launch {
             storeMutex.withLock {
                 pauseActiveCoordinatorLocked()
+                for (group in warmGroups.values) {
+                    runCatching { group.coordinator.setActive(false) }
+                }
             }
         }
     }
@@ -347,6 +361,8 @@ class WorkspaceStore(
             editedSinceSave = null
             this.localFixture = localFixture
             closeActiveSessionLocked()
+            for (group in warmGroups.values) closePeer(group.notes, group.coordinator)
+            warmGroups.clear()
             cachedAssets.clear()
             inFlightAssetFetches.clear()
             latestFingerprints = emptyMap()
@@ -401,13 +417,11 @@ class WorkspaceStore(
     private suspend fun openGroupLocked(
         entry: JoinedGroupEntry,
         identity: DeviceIdentity,
+        keepPreviousWarm: Boolean = false,
     ) {
-        closeActiveSessionLocked()
-        val sqlitePath = withContext(Dispatchers.IO) {
-            storageLayout.workspaceSqlitePath(entry.dir)
-        }
-        val notes = withContext(Dispatchers.IO) {
-            LocalNotes.open(sqlitePath).also { instance ->
+        val warm = warmGroups.remove(entry.id)
+        val notes = warm?.notes ?: withContext(Dispatchers.IO) {
+            LocalNotes.open(storageLayout.workspaceSqlitePath(entry.dir)).also { instance ->
                 runCatching {
                     instance.setDeviceMetadata(
                         deviceId = identity.deviceId,
@@ -418,6 +432,7 @@ class WorkspaceStore(
             }
         }
 
+        if (keepPreviousWarm) parkActiveGroupLocked() else closeActiveSessionLocked()
         val groupDirFile = withContext(Dispatchers.IO) { storageLayout.groupDir(entry.dir) }
         activeNotes = notes
         activeGroupDir = entry.dir
@@ -428,6 +443,39 @@ class WorkspaceStore(
         cachedAssets.clear()
         inFlightAssetFetches.clear()
         latestFingerprints = emptyMap()
+        indexCache = warm?.indexCache ?: WorkspaceIndex.PageCache()
+        openPathForPresence = WorkspacePath.ROOT_README
+        editingForPresence = false
+
+        if (warm != null) {
+            _uiState.update { current ->
+                warm.snapshot.copy(
+                    isBusy = current.isBusy,
+                    localSettings = current.localSettings,
+                    joinedGroups = current.joinedGroups,
+                    groupMemberCounts = current.groupMemberCounts,
+                    deviceIdentity = identity,
+                    displayName = current.displayName,
+                    avatarBytes = current.avatarBytes,
+                    destination = WorkspaceDestination.Home,
+                    isEditingNote = false,
+                    collaborators = emptyList(),
+                    errorMessage = null,
+                    assetRevision = current.assetRevision + 1,
+                )
+            }
+            attachActiveCoordinatorLocked(warm.coordinator)
+            scope.launch {
+                storeMutex.withLock {
+                    if (activeNotes !== notes) return@withLock
+                    runCatching {
+                        reloadActiveStateLocked(notes, entry.id, entry.name)
+                        markNoteSeenLocked(WorkspacePath.ROOT_README)
+                    }.onFailure { setError("Couldn't refresh this group. Try again.") }
+                }
+            }
+            return
+        }
 
         reconcileProfileWithGroupRosterLocked(notes)
         reloadActiveStateLocked(notes, entry.id, entry.name)
@@ -484,6 +532,10 @@ class WorkspaceStore(
                 }
             },
         )
+        attachActiveCoordinatorLocked(coord)
+    }
+
+    private suspend fun attachActiveCoordinatorLocked(coord: WorkspaceSyncCoordinator) {
         activeCoordinator = coord
 
         snapshotCollectJob = scope.launch {
@@ -538,25 +590,46 @@ class WorkspaceStore(
     }
 
     private suspend fun closeActiveSessionLocked() {
+        val coord = activeCoordinator
+        val notes = activeNotes
+        detachActiveSession()
+        closePeer(notes, coord)
+    }
+
+    private fun detachActiveSession() {
         snapshotCollectJob?.cancel()
         snapshotCollectJob = null
         collaboratorCollectJob?.cancel()
         collaboratorCollectJob = null
-        val coord = activeCoordinator
         activeCoordinator = null
-        if (coord != null) {
-            withContext(Dispatchers.IO) {
-                runCatching { coord.close() }
-            }
-        }
-        val notes = activeNotes
         activeNotes = null
         activeGroupDir = null
         quickOpenHistoryStore = null
-        if (notes != null) {
-            withContext(Dispatchers.IO) {
-                runCatching { notes.close() }
-            }
+    }
+
+    private suspend fun closePeer(notes: LocalNotes?, coordinator: WorkspaceSyncCoordinator?) {
+        withContext(Dispatchers.IO) {
+            runCatching { coordinator?.close() }
+            runCatching { notes?.close() }
+        }
+    }
+
+    private suspend fun parkActiveGroupLocked() {
+        val state = _uiState.value
+        val groupId = state.activeGroupId
+        val notes = activeNotes
+        val coordinator = activeCoordinator
+        if (groupId == null || notes == null || coordinator == null) {
+            closeActiveSessionLocked()
+            return
+        }
+        runCatching { coordinator.setOpenNote(null, state.resolvedDisplayName, false) }
+        warmGroups[groupId] = WarmGroup(notes, coordinator, state, indexCache)
+        detachActiveSession()
+        if (warmGroups.size > 3) {
+            val eldest = warmGroups.entries.first()
+            warmGroups.remove(eldest.key)
+            closePeer(eldest.value.notes, eldest.value.coordinator)
         }
     }
 
@@ -746,7 +819,7 @@ class WorkspaceStore(
             }
             val safeDest = if (current.destination is WorkspaceDestination.Note &&
                 current.destination.path !in notesMap
-            ) {
+                || current.activeGroupId != snapshotData.groupId) {
                 WorkspaceDestination.Home
             } else {
                 current.destination
@@ -754,6 +827,9 @@ class WorkspaceStore(
             current.copy(
                 isInitialized = true,
                 joinedGroups = updatedRegistry.groups,
+                groupMemberCounts = snapshotData.roster?.let { roster ->
+                    current.groupMemberCounts + (snapshotData.groupId to roster.choices.size)
+                } ?: current.groupMemberCounts,
                 activeGroupId = snapshotData.groupId,
                 activeGroupName = snapshotData.groupName,
                 displayName = snapshotData.profile.displayName,
@@ -780,6 +856,7 @@ class WorkspaceStore(
                 pinnedItems = builtIndex.pinnedItems,
                 linkedDevices = devices,
                 destination = safeDest,
+                isEditingNote = current.isEditingNote && safeDest == current.destination,
                 assetRevision = if (assetChanged) current.assetRevision + 1 else current.assetRevision,
             )
         }
@@ -1229,19 +1306,27 @@ class WorkspaceStore(
             if (groupId == _uiState.value.activeGroupId) return
             val entry = _uiState.value.joinedGroups.firstOrNull { it.id == groupId } ?: return
             if (!flushEditorLocked(leaving = true)) return
-            val identity = _uiState.value.deviceIdentity
-                ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
-            withContext(Dispatchers.IO) {
-                val current = storageLayout.loadGroupRegistry()
-                storageLayout.saveGroupRegistry(current.copy(activeGroupId = entry.id))
+            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            val previous = _uiState.value.joinedGroups.firstOrNull { it.id == _uiState.value.activeGroupId }
+            try {
+                val identity = _uiState.value.deviceIdentity
+                    ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
+                openGroupLocked(entry, identity, keepPreviousWarm = true)
+                withContext(Dispatchers.IO) {
+                    val registry = storageLayout.loadGroupRegistry()
+                    storageLayout.saveGroupRegistry(registry.copy(activeGroupId = entry.id))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val identity = _uiState.value.deviceIdentity
+                if (previous != null && previous.id in warmGroups && identity != null) {
+                    runCatching { openGroupLocked(previous, identity) }
+                }
+                setError("Couldn't open this group. Try again.")
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
-            _uiState.update {
-                it.copy(
-                    destination = WorkspaceDestination.Home,
-                    isEditingNote = false,
-                )
-            }
-            openGroupLocked(entry, identity)
         }
     }
 
@@ -1265,6 +1350,7 @@ class WorkspaceStore(
                     if (wasActive) {
                         closeActiveSessionLocked()
                     }
+                    warmGroups.remove(groupId)?.let { closePeer(it.notes, it.coordinator) }
                     withContext(Dispatchers.IO) {
                         storageLayout.saveGroupRegistry(nextRegistry)
                         storageLayout.groupDir(target.dir).deleteRecursively()
@@ -1279,6 +1365,7 @@ class WorkspaceStore(
                     _uiState.update {
                         it.copy(
                             joinedGroups = nextRegistry.groups,
+                            groupMemberCounts = it.groupMemberCounts - groupId,
                             destination = WorkspaceDestination.Home,
                             isEditingNote = false,
                         )
@@ -2153,20 +2240,21 @@ class WorkspaceStore(
     fun readAssetBytes(rawPath: String): ByteArray? {
         val normalized = WorkspacePath.normalizeAsset(rawPath) ?: return null
         cachedAssets[normalized]?.let { return it }
-        if (activeNotes != null && inFlightAssetFetches.add(normalized)) {
+        val notes = activeNotes ?: return null
+        val request = notes to normalized
+        if (inFlightAssetFetches.add(request)) {
             scope.launch {
                 try {
-                    val notes = activeNotes ?: return@launch
                     val loaded = withContext(Dispatchers.IO) {
                         val key = normalizeAssetPath(rawPath) ?: normalized
                         runCatching { notes.readAsset(key) }.getOrNull()
                     }
-                    if (loaded != null) {
+                    if (loaded != null && activeNotes === notes) {
                         cachedAssets[normalized] = loaded
                         _uiState.update { it.copy(assetRevision = it.assetRevision + 1) }
                     }
                 } finally {
-                    inFlightAssetFetches.remove(normalized)
+                    inFlightAssetFetches.remove(request)
                 }
             }
         }

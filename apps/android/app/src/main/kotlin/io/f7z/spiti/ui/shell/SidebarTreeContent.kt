@@ -67,6 +67,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -559,13 +562,22 @@ private fun GroupSwitcherHeader(
                 val isCurrent = entry.id == state.activeGroupId
                 DropdownMenuItem(
                     text = {
-                        Text(
-                            text = entry.name.ifBlank { "Spiti+" },
-                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                        )
+                        Column {
+                            Text(
+                                text = entry.name.ifBlank { "Spiti+" },
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            state.groupMemberCounts[entry.id]?.let { count ->
+                                Text(
+                                    text = if (count == 1) "1 member" else "$count members",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
                     },
                     trailingIcon = if (isCurrent) {
-                        { Icon(Icons.Default.Check, contentDescription = "Active") }
+                        { Icon(Icons.Default.Check, contentDescription = null) }
                     } else {
                         null
                     },
@@ -573,6 +585,7 @@ private fun GroupSwitcherHeader(
                         menuExpanded = false
                         onSwitchGroup(entry.id)
                     },
+                    modifier = Modifier.semantics { selected = isCurrent },
                 )
             }
             HorizontalDivider()
@@ -630,6 +643,9 @@ private fun SidebarDestinationRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Box(Modifier.width(8.dp)) {
+            if (showUnseenDot) UnseenDot(isDirect = true)
+        }
         Box(
             modifier = Modifier.size(20.dp),
             contentAlignment = Alignment.Center,
@@ -651,9 +667,6 @@ private fun SidebarDestinationRow(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
-        if (showUnseenDot) {
-            UnseenDot(isDirect = true)
         }
     }
 }
@@ -712,6 +725,11 @@ private fun SidebarTreeRow(
             Spacer(modifier = Modifier.width(24.dp))
         }
 
+        Box(Modifier.width(8.dp)) {
+            if (unseenKind != SidebarUnseenKind.NONE) {
+                UnseenDot(isDirect = unseenKind == SidebarUnseenKind.DIRECT)
+            }
+        }
         if (node.icon != null) {
             Text(text = node.icon!!, style = MaterialTheme.typography.bodyMedium)
         } else if (!node.isInsideChecklist) {
@@ -738,10 +756,6 @@ private fun SidebarTreeRow(
             modifier = Modifier.weight(1f),
         )
 
-        if (unseenKind != SidebarUnseenKind.NONE) {
-            UnseenDot(isDirect = unseenKind == SidebarUnseenKind.DIRECT)
-        }
-
         IconButton(
             onClick = onOpenMenu,
             modifier = Modifier.size(26.dp),
@@ -759,7 +773,11 @@ private fun SidebarTreeRow(
 @Composable
 private fun UnseenDot(isDirect: Boolean) {
     val accent = MaterialTheme.colorScheme.primary
-    Canvas(modifier = Modifier.size(8.dp)) {
+    Canvas(
+        modifier = Modifier
+            .size(8.dp)
+            .semantics { stateDescription = if (isDirect) "Unread changes" else "Unread notes inside" },
+    ) {
         if (isDirect) {
             drawCircle(color = accent)
         } else {
