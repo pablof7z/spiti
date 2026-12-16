@@ -50,14 +50,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
@@ -68,6 +71,7 @@ import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.NotesViewLayout
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
+import io.f7z.spiti.domain.views.QuickOpenIcon
 import io.f7z.spiti.domain.views.QuickOpenItem
 import io.f7z.spiti.domain.views.QuickOpenPathFormatting
 import io.f7z.spiti.domain.views.QuickOpenRanker
@@ -109,6 +113,7 @@ fun SearchAndQuickOpenScreen(
     recentSearchesStore: RecentSearchesStore? = null,
     recentSearches: List<RecentSearchEntry> = recentSearchesStore?.entries ?: emptyList(),
     quickOpenHistory: Map<String, QuickOpenHistoryEntry> = emptyMap(),
+    readIconAsset: (String) -> ByteArray? = { null },
     initialQuery: String = "",
     initialTags: Set<String> = emptySet(),
     canMutateHouseholdViews: Boolean = true,
@@ -474,6 +479,7 @@ fun SearchAndQuickOpenScreen(
                         onDeleteRecent = deleteRecent,
                         onClearRecent = clearRecent,
                         onActivateQuickItem = activateQuickOpenItem,
+                        readIconAsset = readIconAsset,
                         onTogglePin = onTogglePin,
                     )
                 }
@@ -483,6 +489,7 @@ fun SearchAndQuickOpenScreen(
                         quickOpenItems = quickOpenItems,
                         fullTextMatches = fullTextFallbackEntries,
                         onActivateQuickItem = activateQuickOpenItem,
+                        readIconAsset = readIconAsset,
                         onTogglePin = onTogglePin,
                         onOpenFullTextEntry = { entry ->
                             recordSearchIfMeaningful()
@@ -633,6 +640,7 @@ private fun QuickOpenIdleAndRecentBody(
     onDeleteRecent: (String) -> Unit,
     onClearRecent: () -> Unit,
     onActivateQuickItem: (QuickOpenItem) -> Unit,
+    readIconAsset: (String) -> ByteArray?,
     onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
 ) {
     if (recentSearches.isEmpty() && quickOpenItems.isEmpty()) {
@@ -755,6 +763,7 @@ private fun QuickOpenIdleAndRecentBody(
                     item = item,
                     onClick = { onActivateQuickItem(item) },
                     onTogglePin = onTogglePin,
+                    readIconAsset = readIconAsset,
                 )
             }
         }
@@ -766,6 +775,7 @@ private fun QuickOpenAndTextResultsBody(
     quickOpenItems: List<QuickOpenItem>,
     fullTextMatches: List<WorkspaceEntrySummary>,
     onActivateQuickItem: (QuickOpenItem) -> Unit,
+    readIconAsset: (String) -> ByteArray?,
     onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
     onOpenFullTextEntry: (WorkspaceEntrySummary) -> Unit,
 ) {
@@ -810,6 +820,7 @@ private fun QuickOpenAndTextResultsBody(
                     item = item,
                     onClick = { onActivateQuickItem(item) },
                     onTogglePin = onTogglePin,
+                    readIconAsset = readIconAsset,
                 )
             }
         }
@@ -875,10 +886,10 @@ private fun QuickOpenResultRow(
     item: QuickOpenItem,
     onClick: () -> Unit,
     onTogglePin: ((path: String, pinned: Boolean) -> Unit)?,
+    readIconAsset: (String) -> ByteArray?,
 ) {
-    val highlightColor = MaterialTheme.colorScheme.primary
+    val highlightColor = MaterialTheme.colorScheme.onSurface
     val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val primaryColor = MaterialTheme.colorScheme.onSurface
 
     val testTagStr = when (val k = item.kind) {
         is QuickOpenItem.Kind.Note -> "quick-open-note-${k.path}"
@@ -902,84 +913,56 @@ private fun QuickOpenResultRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            when (item.kind) {
-                is QuickOpenItem.Kind.Note -> Icon(
-                    imageVector = Icons.Default.Description,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-                is QuickOpenItem.Kind.Folder -> Icon(
-                    imageVector = Icons.Default.Folder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(20.dp),
-                )
-                is QuickOpenItem.Kind.Create -> Icon(
-                    imageVector = Icons.Default.AddCircleOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
+            val noteKind = item.kind as? QuickOpenItem.Kind.Note
+            val showFolder = item.isFolder || noteKind?.path?.let(WorkspacePath::isReadme) == true
+            val fallback = when {
+                item.kind is QuickOpenItem.Kind.Create -> Icons.Default.AddCircleOutline
+                showFolder -> Icons.Default.Folder
+                else -> Icons.Default.Description
             }
+            QuickOpenItemIcon(noteKind?.icon, readIconAsset, 20.dp, fallback)
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                when (val k = item.kind) {
-                    is QuickOpenItem.Kind.Note -> {
-                        Text(
-                            text = k.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val displayPath = QuickOpenPathFormatting.stripMarkdownExtension(k.path)
-                        Text(
-                            text = buildHighlightedPath(
-                                path = displayPath,
-                                matchedIndices = item.matchedPathIndices,
-                                highlightColor = highlightColor,
-                                baseColor = secondaryColor,
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    is QuickOpenItem.Kind.Folder -> {
-                        Text(
-                            text = buildHighlightedPath(
-                                path = k.path,
-                                matchedIndices = item.matchedPathIndices,
-                                highlightColor = highlightColor,
-                                baseColor = primaryColor,
-                            ),
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Open folder",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = secondaryColor,
-                        )
-                    }
-
-                    is QuickOpenItem.Kind.Create -> {
-                        Text(
-                            text = "Create \"${QuickOpenPathFormatting.stripMarkdownExtension(k.path)}\"",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = highlightColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                val title = if (item.kind is QuickOpenItem.Kind.Create) {
+                    "Create \"${item.displayTitle}\""
+                } else {
+                    item.displayTitle
+                }
+                Text(
+                    text = highlightedTitle(title, item.matchedTitleIndices),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = highlightColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (item.breadcrumbs.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        item.breadcrumbs.forEachIndexed { index, crumb ->
+                            if (index > 0) {
+                                Text(
+                                    text = "›",
+                                    color = secondaryColor,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.clearAndSetSemantics { },
+                                )
+                            }
+                            QuickOpenItemIcon(crumb.icon, readIconAsset, 12.dp)
+                            Text(
+                                text = crumb.title,
+                                color = secondaryColor,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
                     }
                 }
             }
 
-            val noteKind = item.kind as? QuickOpenItem.Kind.Note
             if (noteKind != null && onTogglePin != null) {
                 IconButton(
                     onClick = { onTogglePin(noteKind.path, !noteKind.isPinned) },
@@ -997,24 +980,47 @@ private fun QuickOpenResultRow(
     }
 }
 
-private fun buildHighlightedPath(
-    path: String,
-    matchedIndices: Set<Int>,
-    highlightColor: Color,
-    baseColor: Color,
-): AnnotatedString {
-    if (matchedIndices.isEmpty()) {
-        return AnnotatedString(path, SpanStyle(color = baseColor))
+@Composable
+private fun QuickOpenItemIcon(
+    icon: QuickOpenIcon?,
+    readIconAsset: (String) -> ByteArray?,
+    size: Dp,
+    fallback: ImageVector? = null,
+) {
+    val isImage = icon?.value?.let(WorkspacePath::isSupportedImagePath) == true
+    val assetPath = if (icon != null && isImage) WorkspacePath.resolveAssetLink(icon.value, icon.sourcePath) else null
+    val bytes = remember(assetPath, readIconAsset) { assetPath?.let(readIconAsset) }
+    when {
+        bytes != null -> AsyncImage(
+            model = bytes,
+            contentDescription = null,
+            modifier = Modifier.size(size).clip(RoundedCornerShape(3.dp)),
+        )
+        icon != null && !isImage -> Text(
+            text = icon.value,
+            style = if (size >= 20.dp) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelSmall,
+            modifier = Modifier.clearAndSetSemantics { },
+        )
+        fallback != null -> Icon(
+            imageVector = fallback,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(size),
+        )
     }
-    val builder = AnnotatedString.Builder(path)
-    builder.addStyle(SpanStyle(color = baseColor), start = 0, end = path.length)
-    for (idx in matchedIndices) {
-        if (idx in path.indices) {
-            builder.addStyle(
-                SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold),
-                start = idx,
-                end = idx + 1,
-            )
+}
+
+private fun highlightedTitle(title: String, matchedIndices: Set<Int>): AnnotatedString {
+    val builder = AnnotatedString.Builder(title)
+    var index = 0
+    while (index < title.length) {
+        val start = index
+        val selected = index in matchedIndices
+        do {
+            index += Character.charCount(title.codePointAt(index))
+        } while (index < title.length && (index in matchedIndices) == selected)
+        if (selected) {
+            builder.addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, index)
         }
     }
     return builder.toAnnotatedString()

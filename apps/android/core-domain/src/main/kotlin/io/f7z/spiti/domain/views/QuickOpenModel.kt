@@ -23,16 +23,16 @@ data class QuickOpenFuzzyMatch(
 
 object QuickOpenFuzzyMatcher {
     fun match(rawQuery: String, rawCandidate: String): QuickOpenFuzzyMatch? {
-        val query = rawQuery.lowercase(Locale.ROOT)
-        val folded = rawCandidate.lowercase(Locale.ROOT)
-        if (query.isEmpty() || folded.isEmpty() || query.length > folded.length) return null
+        val query = CharArray(rawQuery.length) { rawQuery[it].lowercaseChar() }
+        val folded = CharArray(rawCandidate.length) { rawCandidate[it].lowercaseChar() }
+        if (query.isEmpty() || folded.isEmpty() || query.size > folded.size) return null
 
-        val positions = IntArray(query.length)
+        val positions = IntArray(query.size)
         var cIndex = 0
         for (qi in query.indices) {
             val qChar = query[qi]
             var found = false
-            while (cIndex < folded.length) {
+            while (cIndex < folded.size) {
                 if (charactersMatch(qChar, folded[cIndex])) {
                     positions[qi] = cIndex
                     cIndex++
@@ -45,11 +45,11 @@ object QuickOpenFuzzyMatcher {
         }
 
         var bestPositions = positions.toList()
-        var bestScore = scoreMatch(positions, rawCandidate, folded)
+        var bestScore = scoreMatch(positions, rawCandidate)
 
         if (positions.size > 1) {
             val lastPos = positions.last()
-            val tightened = IntArray(query.length)
+            val tightened = IntArray(query.size)
             tightened[query.lastIndex] = lastPos
             var searchEnd = lastPos - 1
             var valid = true
@@ -71,7 +71,7 @@ object QuickOpenFuzzyMatcher {
                 }
             }
             if (valid) {
-                val tightScore = scoreMatch(tightened, rawCandidate, folded)
+                val tightScore = scoreMatch(tightened, rawCandidate)
                 if (tightScore > bestScore) {
                     bestScore = tightScore
                     bestPositions = tightened.toList()
@@ -81,12 +81,12 @@ object QuickOpenFuzzyMatcher {
 
         for (start in rawCandidate.indices) {
             if (start == 0 || rawCandidate[start - 1] != '/') continue
-            val segPositions = IntArray(query.length)
+            val segPositions = IntArray(query.size)
             var idx = start
             var ok = true
             for (qi in query.indices) {
                 var found = false
-                while (idx < folded.length) {
+                while (idx < folded.size) {
                     if (charactersMatch(query[qi], folded[idx])) {
                         segPositions[qi] = idx
                         idx++
@@ -101,7 +101,7 @@ object QuickOpenFuzzyMatcher {
                 }
             }
             if (ok) {
-                val segScore = scoreMatch(segPositions, rawCandidate, folded)
+                val segScore = scoreMatch(segPositions, rawCandidate)
                 if (segScore > bestScore) {
                     bestScore = segScore
                     bestPositions = segPositions.toList()
@@ -112,15 +112,13 @@ object QuickOpenFuzzyMatcher {
         return QuickOpenFuzzyMatch(bestScore, bestPositions)
     }
 
-    private val String.size: Int get() = length
-
     private fun charactersMatch(q: Char, c: Char): Boolean {
         if (q == c) return true
         if ((q == ' ' || q == '-') && (c == ' ' || c == '-' || c == '_')) return true
         return false
     }
 
-    private fun scoreMatch(positions: IntArray, candidate: String, folded: String): Int {
+    private fun scoreMatch(positions: IntArray, candidate: String): Int {
         if (positions.isEmpty()) return 0
         val first = positions.first()
         val last = positions.last()
@@ -157,7 +155,7 @@ object QuickOpenFuzzyMatcher {
         val extraSpan = maxOf(0, span - positions.size)
         score -= extraSpan * 3
         score -= minOf(first, 20)
-        score -= minOf(folded.length / 4, 15)
+        score -= minOf(candidate.length / 4, 15)
         return score
     }
 }
@@ -193,18 +191,6 @@ object QuickOpenPathFormatting {
             return SplitPath(parentPrefix, leafFolder, filename)
         }
         return SplitPath(parentPrefix = "", leafFolder = folderWithSlash, filename = filename)
-    }
-
-    fun splitFolderPath(folderPath: String): SplitPath {
-        val normalized = if (folderPath.endsWith("/")) folderPath else "$folderPath/"
-        val noTrailing = normalized.dropLast(1)
-        val prevSlash = noTrailing.lastIndexOf('/')
-        if (prevSlash >= 0) {
-            val parentPrefix = noTrailing.substring(0, prevSlash + 1)
-            val leafFolder = noTrailing.substring(prevSlash + 1) + "/"
-            return SplitPath(parentPrefix, leafFolder, "")
-        }
-        return SplitPath(parentPrefix = "", leafFolder = normalized, filename = "")
     }
 
     fun normalizedCreatePath(rawInput: String): String? {
@@ -250,17 +236,22 @@ object QuickOpenPathFormatting {
     }
 }
 
+data class QuickOpenBreadcrumb(val title: String, val icon: QuickOpenIcon?)
+
+data class QuickOpenIcon(val value: String, val sourcePath: String)
+
 data class QuickOpenItem(
     val kind: Kind,
-    val splitPath: QuickOpenPathFormatting.SplitPath,
-    val matchedPathIndices: Set<Int>
+    val breadcrumbs: List<QuickOpenBreadcrumb>,
+    val matchedTitleIndices: Set<Int> = emptySet()
 ) {
     sealed class Kind {
         data class Note(
             val path: String,
             val title: String,
             val isPinned: Boolean,
-            val openCount: Int
+            val openCount: Int,
+            val icon: QuickOpenIcon?
         ) : Kind()
 
         data class Folder(val path: String) : Kind()
@@ -276,25 +267,27 @@ data class QuickOpenItem(
 
     val notePath: String? get() = (kind as? Kind.Note)?.path
     val isPinned: Boolean get() = (kind as? Kind.Note)?.isPinned == true
-    val isCreate: Boolean get() = kind is Kind.Create
     val isFolder: Boolean get() = kind is Kind.Folder
 
-    val completionText: String
+    val displayTitle: String
         get() = when (kind) {
-            is Kind.Note -> QuickOpenPathFormatting.stripMarkdownExtension(kind.path)
-            is Kind.Folder -> if (kind.path.endsWith("/")) kind.path else "${kind.path}/"
-            is Kind.Create -> QuickOpenPathFormatting.stripMarkdownExtension(kind.path)
+            is Kind.Note -> kind.title
+            is Kind.Folder -> folderTitle(kind.path)
+            is Kind.Create -> QuickOpenPathFormatting.initialTitle(kind.path)
         }
-
-    val footerTargetPath: String
-        get() = when (kind) {
-            is Kind.Note -> QuickOpenPathFormatting.stripMarkdownExtension(kind.path)
-            is Kind.Folder -> "${if (kind.path.endsWith("/")) kind.path else "${kind.path}/"}README"
-            is Kind.Create -> QuickOpenPathFormatting.stripMarkdownExtension(kind.path)
-        }
-
-    val footerVerb: String get() = if (isCreate) "create" else "open"
 }
+
+private fun folderTitle(path: String): String =
+    WorkspacePath.displayName(readmePath(path.trimEnd('/')))
+
+private fun readmePath(directory: String): String =
+    if (directory.isEmpty()) WorkspacePath.ROOT_README else "$directory/${WorkspacePath.ROOT_README}"
+
+private fun WorkspaceEntrySummary.quickOpenTitle(): String =
+    title.trim().ifEmpty { WorkspacePath.displayName(path) }
+
+private fun WorkspaceEntrySummary.quickOpenIcon(): QuickOpenIcon? =
+    icon?.trim()?.takeIf(String::isNotEmpty)?.let { QuickOpenIcon(it, path) }
 
 object QuickOpenRanker {
     fun rank(
@@ -307,12 +300,15 @@ object QuickOpenRanker {
         val query = rawQuery.trim()
         val normalizedActiveFolder = activeFolder?.trim('/')?.lowercase(Locale.ROOT).orEmpty()
 
+        val readmes = entries.filter { WorkspacePath.isReadme(it.path) }
+            .associateBy { WorkspacePath.parentDirectory(it.path).lowercase(Locale.ROOT) }
         if (query.isEmpty()) {
-            return rankEmptyQuery(entries, history, normalizedActiveFolder, limit)
+            return rankEmptyQuery(entries, history, normalizedActiveFolder, limit, readmes)
         }
 
         val foldedQuery = query.lowercase(Locale.ROOT)
-        val strippedQuery = QuickOpenPathFormatting.stripMarkdownExtension(query)
+        val strippedQuery = QuickOpenPathFormatting.stripMarkdownExtension(query.trim('/'))
+            .ifEmpty { query }
         val foldedStrippedQuery = strippedQuery.lowercase(Locale.ROOT)
         val existingLowerPaths = entries.mapTo(mutableSetOf()) { it.path.lowercase(Locale.ROOT) }
 
@@ -331,122 +327,72 @@ object QuickOpenRanker {
         val scored = ArrayList<ScoredCandidate>(entries.size + 8)
 
         for (entry in entries) {
-            val displayPath = QuickOpenPathFormatting.stripMarkdownExtension(entry.path)
-            val foldedPath = displayPath.lowercase(Locale.ROOT)
-            val split = QuickOpenPathFormatting.splitNotePath(entry.path)
-            val foldedFilename = split.filename.lowercase(Locale.ROOT)
-            val foldedTitle = entry.title.lowercase(Locale.ROOT)
+            val parent = WorkspacePath.parentDirectory(entry.path)
             val isReadme = WorkspacePath.isReadme(entry.path)
-            val leafFolderName = if (split.leafFolder.endsWith("/")) split.leafFolder.dropLast(1) else split.leafFolder
-            val foldedLeafFolder = leafFolderName.lowercase(Locale.ROOT)
-            val segments = foldedPath.split('/').filter { it.isNotEmpty() }
+            val displayPath = if (isReadme) parent.ifEmpty { "/" }
+                else QuickOpenPathFormatting.stripMarkdownExtension(entry.path)
+            val foldedPath = displayPath.lowercase(Locale.ROOT)
+            val filename = displayPath.substringAfterLast('/')
+            val foldedFilename = filename.lowercase(Locale.ROOT)
+            val title = entry.quickOpenTitle()
+            val foldedTitle = title.lowercase(Locale.ROOT)
+            val segments = foldedPath.split('/')
 
             val pathMatch = QuickOpenFuzzyMatcher.match(strippedQuery, displayPath)
-            val filenameMatch = QuickOpenFuzzyMatcher.match(strippedQuery, split.filename)
-            val titleMatch = if (entry.title.isEmpty()) null else QuickOpenFuzzyMatcher.match(query, entry.title)
-            if (pathMatch == null && filenameMatch == null && titleMatch == null) continue
+            val filenameMatch = QuickOpenFuzzyMatcher.match(strippedQuery, filename)
+            val titleMatch = QuickOpenFuzzyMatcher.match(query, title)
+            val storagePath = QuickOpenPathFormatting.stripMarkdownExtension(entry.path)
+            val exactStoragePath = storagePath.equals(strippedQuery, ignoreCase = true)
+            if (pathMatch == null && filenameMatch == null && titleMatch == null && !exactStoragePath) continue
 
             val tier: Int
             val fuzzyScore: Int
-            val matchedIndices: Set<Int>
-
             when {
                 entry.path == query || displayPath == strippedQuery -> {
                     tier = 0
                     fuzzyScore = 10_000
-                    matchedIndices = (displayPath.indices).toSet()
                 }
-                entry.path.lowercase(Locale.ROOT) == foldedQuery || foldedPath == foldedStrippedQuery -> {
+                exactStoragePath || foldedPath == foldedStrippedQuery -> {
                     tier = 1
                     fuzzyScore = 9_500
-                    matchedIndices = (displayPath.indices).toSet()
                 }
-                foldedFilename == foldedStrippedQuery ||
-                    (isReadme && foldedLeafFolder.isNotEmpty() && foldedLeafFolder == foldedStrippedQuery) ||
-                    (foldedTitle.isNotEmpty() && foldedTitle == foldedQuery) -> {
+                foldedFilename == foldedStrippedQuery || foldedTitle == foldedQuery -> {
                     tier = 2
-                    val filenameExact = foldedFilename == foldedStrippedQuery
-                    val readmeFolderExact = isReadme && foldedLeafFolder.isNotEmpty() && foldedLeafFolder == foldedStrippedQuery
                     fuzzyScore = when {
-                        filenameExact -> 9_200
-                        readmeFolderExact -> 9_100
-                        else -> 9_000
-                    }
-                    matchedIndices = when {
-                        filenameExact -> {
-                            val offset = displayPath.length - split.filename.length
-                            (offset until displayPath.length).toSet()
-                        }
-                        pathMatch != null -> pathMatch.matchedIndices.toSet()
-                        else -> emptySet()
+                        foldedFilename != foldedStrippedQuery -> 9_000
+                        isReadme -> 9_100
+                        else -> 9_200
                     }
                 }
-                foldedFilename.startsWith(foldedStrippedQuery) ||
-                    (isReadme && foldedLeafFolder.isNotEmpty() && foldedLeafFolder.startsWith(foldedStrippedQuery)) ||
-                    (foldedTitle.isNotEmpty() && foldedTitle.startsWith(foldedQuery)) -> {
+                foldedFilename.startsWith(foldedStrippedQuery) || foldedTitle.startsWith(foldedQuery) -> {
                     tier = 3
-                    when {
-                        foldedFilename.startsWith(foldedStrippedQuery) -> {
-                            fuzzyScore = 8_200 - (split.filename.length - strippedQuery.length)
-                            val offset = displayPath.length - split.filename.length
-                            matchedIndices = (offset until (offset + strippedQuery.length)).toSet()
-                        }
-                        isReadme && foldedLeafFolder.isNotEmpty() && foldedLeafFolder.startsWith(foldedStrippedQuery) -> {
-                            fuzzyScore = 8_100 - (leafFolderName.length - strippedQuery.length)
-                            matchedIndices = pathMatch?.matchedIndices?.toSet() ?: emptySet()
-                        }
-                        else -> {
-                            fuzzyScore = 8_000 - (entry.title.length - query.length)
-                            matchedIndices = pathMatch?.matchedIndices?.toSet() ?: emptySet()
-                        }
+                    fuzzyScore = when {
+                        !foldedFilename.startsWith(foldedStrippedQuery) -> 8_000 - (title.length - query.length)
+                        isReadme -> 8_100 - (filename.length - strippedQuery.length)
+                        else -> 8_200 - (filename.length - strippedQuery.length)
                     }
                 }
                 foldedStrippedQuery in segments || foldedPath.startsWith(foldedStrippedQuery) -> {
                     tier = 4
                     val exactSegment = foldedStrippedQuery in segments
                     fuzzyScore = (if (exactSegment) 7_600 else 7_400) - minOf(displayPath.length, 100)
-                    val idx = foldedPath.indexOf(foldedStrippedQuery)
-                    matchedIndices = if (idx >= 0) {
-                        (idx until (idx + foldedStrippedQuery.length)).toSet()
-                    } else {
-                        pathMatch?.matchedIndices?.toSet() ?: emptySet()
-                    }
                 }
-                segments.any { it.startsWith(foldedStrippedQuery) } ||
-                    foldedFilename.contains(foldedStrippedQuery) ||
-                    (foldedTitle.isNotEmpty() && foldedTitle.contains(foldedQuery)) ||
-                    foldedPath.contains(foldedStrippedQuery) -> {
+                foldedPath.contains(foldedStrippedQuery) || foldedTitle.contains(foldedQuery) -> {
                     tier = 5
-                    val inFilename = foldedFilename.contains(foldedStrippedQuery)
-                    val inTitle = foldedTitle.isNotEmpty() && foldedTitle.contains(foldedQuery)
-                    val segmentPrefix = segments.any { it.startsWith(foldedStrippedQuery) }
                     fuzzyScore = when {
-                        inFilename -> 6_300
-                        inTitle -> 6_200
-                        segmentPrefix -> 6_100
+                        foldedFilename.contains(foldedStrippedQuery) -> 6_300
+                        foldedTitle.contains(foldedQuery) -> 6_200
+                        segments.any { it.startsWith(foldedStrippedQuery) } -> 6_100
                         else -> 6_000
                     } - minOf(displayPath.length, 100)
-                    val idx = foldedPath.indexOf(foldedStrippedQuery)
-                    matchedIndices = if (idx >= 0) {
-                        (idx until (idx + foldedStrippedQuery.length)).toSet()
-                    } else {
-                        pathMatch?.matchedIndices?.toSet() ?: emptySet()
-                    }
                 }
                 else -> {
                     tier = 6
-                    val bestFilename = filenameMatch?.let { it.score + 20 } ?: Int.MIN_VALUE
-                    val bestPath = pathMatch?.score ?: Int.MIN_VALUE
-                    val bestTitle = titleMatch?.let { it.score + 10 } ?: Int.MIN_VALUE
-                    fuzzyScore = maxOf(bestFilename, maxOf(bestPath, bestTitle))
-                    matchedIndices = when {
-                        filenameMatch != null && bestFilename >= bestPath && bestFilename >= bestTitle -> {
-                            val offset = displayPath.length - split.filename.length
-                            filenameMatch.matchedIndices.mapTo(mutableSetOf()) { it + offset }
-                        }
-                        pathMatch != null -> pathMatch.matchedIndices.toSet()
-                        else -> emptySet()
-                    }
+                    fuzzyScore = maxOf(
+                        filenameMatch?.let { it.score + 20 } ?: Int.MIN_VALUE,
+                        pathMatch?.score ?: Int.MIN_VALUE,
+                        titleMatch?.let { it.score + 10 } ?: Int.MIN_VALUE
+                    )
                 }
             }
 
@@ -456,12 +402,13 @@ object QuickOpenRanker {
             val item = QuickOpenItem(
                 kind = QuickOpenItem.Kind.Note(
                     path = entry.path,
-                    title = entry.title,
+                    title = title,
                     isPinned = entry.isPinned,
-                    openCount = hist?.openCount ?: 0
+                    openCount = hist?.openCount ?: 0,
+                    icon = entry.quickOpenIcon()
                 ),
-                splitPath = split,
-                matchedPathIndices = matchedIndices
+                breadcrumbs = breadcrumbs(if (isReadme) WorkspacePath.parentDirectory(parent) else parent, readmes),
+                matchedTitleIndices = matchingTitleIndices(query, title, titleMatch)
             )
             scored.add(
                 ScoredCandidate(
@@ -487,60 +434,40 @@ object QuickOpenRanker {
             }
         }
         for (folder in folders) {
+            val directory = folder.trimEnd('/')
+            if (directory.lowercase(Locale.ROOT) in readmes) continue
             if (foldedQuery.endsWith("/") && folder.lowercase(Locale.ROOT) == foldedQuery) continue
-            val match = QuickOpenFuzzyMatcher.match(query, folder) ?: continue
-            val split = QuickOpenPathFormatting.splitFolderPath(folder)
-            val leafName = if (split.leafFolder.endsWith("/")) split.leafFolder.dropLast(1) else split.leafFolder
-            val foldedLeaf = leafName.lowercase(Locale.ROOT)
-            val foldedFolder = folder.lowercase(Locale.ROOT)
+            val match = QuickOpenFuzzyMatcher.match(strippedQuery, directory) ?: continue
+            val title = folderTitle(directory)
+            val foldedLeaf = directory.substringAfterLast('/').lowercase(Locale.ROOT)
+            val foldedFolder = directory.lowercase(Locale.ROOT)
 
             val tier: Int
             val score: Int
-            val matchedIndices: Set<Int>
             when {
-                foldedFolder == "$foldedQuery/" || foldedLeaf == foldedStrippedQuery -> {
+                foldedFolder == foldedStrippedQuery || foldedLeaf == foldedStrippedQuery -> {
                     tier = 2
                     score = 9_050 - minOf(folder.length, 100)
-                    val idx = foldedFolder.indexOf(foldedStrippedQuery)
-                    matchedIndices = if (idx >= 0) {
-                        (idx until (idx + foldedStrippedQuery.length)).toSet()
-                    } else {
-                        match.matchedIndices.toSet()
-                    }
                 }
-                foldedLeaf.startsWith(foldedStrippedQuery) || foldedFolder.startsWith(foldedQuery) -> {
+                foldedLeaf.startsWith(foldedStrippedQuery) || foldedFolder.startsWith(foldedStrippedQuery) -> {
                     tier = 3
                     score = (if (foldedLeaf.startsWith(foldedStrippedQuery)) 8_050 else 7_950) - minOf(folder.length, 100)
-                    val idx = foldedFolder.indexOf(foldedStrippedQuery)
-                    matchedIndices = if (idx >= 0) {
-                        (idx until (idx + foldedStrippedQuery.length)).toSet()
-                    } else {
-                        match.matchedIndices.toSet()
-                    }
                 }
                 foldedLeaf.contains(foldedStrippedQuery) -> {
                     tier = 5
                     score = 6_250 - minOf(folder.length, 100)
-                    val idx = foldedFolder.indexOf(foldedStrippedQuery)
-                    matchedIndices = if (idx >= 0) {
-                        (idx until (idx + foldedStrippedQuery.length)).toSet()
-                    } else {
-                        match.matchedIndices.toSet()
-                    }
                 }
                 else -> {
                     tier = 6
                     score = match.score - 20
-                    matchedIndices = match.matchedIndices.toSet()
                 }
             }
-
             scored.add(
                 ScoredCandidate(
                     item = QuickOpenItem(
                         kind = QuickOpenItem.Kind.Folder(folder),
-                        splitPath = split,
-                        matchedPathIndices = matchedIndices
+                        breadcrumbs = breadcrumbs(WorkspacePath.parentDirectory(directory), readmes),
+                        matchedTitleIndices = matchingTitleIndices(strippedQuery, title)
                     ),
                     tier = tier,
                     fuzzyScore = score,
@@ -572,8 +499,7 @@ object QuickOpenRanker {
         if (createPath != null && createPath.lowercase(Locale.ROOT) !in existingLowerPaths) {
             val createItem = QuickOpenItem(
                 kind = QuickOpenItem.Kind.Create(createPath),
-                splitPath = QuickOpenPathFormatting.splitNotePath(createPath),
-                matchedPathIndices = emptySet()
+                breadcrumbs = breadcrumbs(WorkspacePath.parentDirectory(createPath), readmes)
             )
             val hasNoteMatch = results.any { !it.isFolder }
             if (!hasNoteMatch) {
@@ -592,7 +518,8 @@ object QuickOpenRanker {
         entries: List<WorkspaceEntrySummary>,
         history: Map<String, QuickOpenHistoryEntry>,
         activeFolder: String,
-        limit: Int
+        limit: Int,
+        readmes: Map<String, WorkspaceEntrySummary>
     ): List<QuickOpenItem> {
         val sorted = entries.sortedWith { lhs, rhs ->
             if (lhs.isPinned != rhs.isPinned) return@sortedWith if (lhs.isPinned) -1 else 1
@@ -613,17 +540,42 @@ object QuickOpenRanker {
             DomainCollator.compareCaseInsensitive(lhs.path, rhs.path)
         }
         return sorted.take(limit).map { entry ->
+            val parent = WorkspacePath.parentDirectory(entry.path)
+            val directory = if (WorkspacePath.isReadme(entry.path)) WorkspacePath.parentDirectory(parent) else parent
             QuickOpenItem(
                 kind = QuickOpenItem.Kind.Note(
                     path = entry.path,
-                    title = entry.title,
+                    title = entry.quickOpenTitle(),
                     isPinned = entry.isPinned,
-                    openCount = history[entry.path.lowercase(Locale.ROOT)]?.openCount ?: 0
+                    openCount = history[entry.path.lowercase(Locale.ROOT)]?.openCount ?: 0,
+                    icon = entry.quickOpenIcon()
                 ),
-                splitPath = QuickOpenPathFormatting.splitNotePath(entry.path),
-                matchedPathIndices = emptySet()
+                breadcrumbs = breadcrumbs(directory, readmes)
             )
         }
+    }
+
+    private fun breadcrumbs(
+        directory: String,
+        readmes: Map<String, WorkspaceEntrySummary>
+    ): List<QuickOpenBreadcrumb> {
+        if (directory.isEmpty()) return emptyList()
+        var path = ""
+        return directory.split('/').map { component ->
+            path = if (path.isEmpty()) component else "$path/$component"
+            val readme = readmes[path.lowercase(Locale.ROOT)]
+            QuickOpenBreadcrumb(readme?.quickOpenTitle() ?: folderTitle(path), readme?.quickOpenIcon())
+        }
+    }
+
+    private fun matchingTitleIndices(
+        query: String,
+        title: String,
+        fuzzy: QuickOpenFuzzyMatch? = QuickOpenFuzzyMatcher.match(query, title)
+    ): Set<Int> {
+        val start = title.indexOf(query, ignoreCase = true)
+        return if (start >= 0) (start until start + query.length).toSet()
+        else fuzzy?.matchedIndices?.toSet().orEmpty()
     }
 }
 

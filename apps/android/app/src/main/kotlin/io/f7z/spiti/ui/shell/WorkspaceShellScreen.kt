@@ -187,6 +187,9 @@ fun WorkspaceShellScreen(
         val initialRecents = remember(showSearchDialog, state.activeGroupId) {
             store.recentSearchesStoreOrNull()?.entries ?: emptyList()
         }
+        val readIconAsset = remember(store, state.activeGroupId, state.assetRevision) {
+            { path: String -> store.readAssetBytes(path) }
+        }
         Dialog(
             onDismissRequest = { showSearchDialog = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -201,6 +204,7 @@ fun WorkspaceShellScreen(
                     activeFolder = activeFolder,
                     recentSearchesStore = null,
                     recentSearches = initialRecents,
+                    readIconAsset = readIconAsset,
                     initialQuery = searchInitialQuery,
                     initialTags = searchInitialTags,
                     canMutateHouseholdViews = state.canMutateGroupSettings,
