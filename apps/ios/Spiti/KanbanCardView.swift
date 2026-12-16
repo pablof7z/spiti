@@ -18,8 +18,8 @@ extension KanbanColumnColor {
 }
 
 /// Native list-row card representing a single Markdown note inside a Kanban column.
-/// Uses a real `SwiftUI.Button` for row activation, `.contextMenu`, an explicit native `SwiftUI.Menu`
-/// for accessible one-tap moves, and `.draggable` for Mac/iPad drag-and-drop.
+/// Uses a real `SwiftUI.Button` for row activation, `.contextMenu` for moves,
+/// and `.draggable` for Mac/iPad drag-and-drop.
 struct KanbanCardView: View {
     let entry: WorkspaceEntrySummary
     let currentColumnID: String
@@ -34,70 +34,44 @@ struct KanbanCardView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Button(action: onOpen) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if let icon = entry.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
-                            Text(icon)
-                                .font(.subheadline)
-                                .accessibilityHidden(true)
-                        }
-                        Text(entry.displayTitle)
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        if isLocked {
-                            Image(systemName: "lock.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .accessibilityLabel("Locked")
-                        }
-                    }
-
-                    if let snippet = entry.shortDescription ?? entry.preview, !snippet.isEmpty {
-                        Text(snippet)
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if let icon = entry.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+                        Text(icon)
                             .font(.subheadline)
+                            .accessibilityHidden(true)
+                    }
+                    Text(entry.displayTitle)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    if isLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
-                    }
-
-                    if entry.dueLabel() != nil || assigneeLabel != nil || !entry.tags.isEmpty {
-                        metadataRow
+                            .accessibilityLabel("Locked")
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("kanban-card-\(entry.path)")
 
-            if !availableTargets.isEmpty {
-                Menu {
-                    ForEach(availableTargets) { column in
-                        Button {
-                            onMove(column)
-                        } label: {
-                            Label(column.trimmedTitle, systemImage: "arrow.right.circle")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "arrow.left.arrow.right.circle")
-                        .font(.body)
+                if let snippet = entry.shortDescription ?? entry.preview, !snippet.isEmpty {
+                    Text(snippet)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .frame(minWidth: 28, minHeight: 28)
-                        .contentShape(Rectangle())
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
                 }
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .foregroundStyle(.secondary)
-                .tint(.secondary)
-                .accessibilityLabel("Move \(entry.title)")
-                .accessibilityIdentifier("kanban-card-move-\(entry.path)")
+
+                if entry.dueLabel() != nil || assigneeLabel != nil || !entry.tags.isEmpty {
+                    metadataRow
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("kanban-card-\(entry.path)")
         .padding(.vertical, 4)
         .contextMenu {
             Button {
