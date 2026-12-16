@@ -824,4 +824,53 @@ final class PathQuickActionsTests: XCTestCase {
         XCTAssertEqual(created, "projects/Kitchen-Plan.md")
         XCTAssertTrue(store.exists("projects/Kitchen-Plan.md"))
     }
+
+    func testSavedDocumentPresenceIgnoresRouteTransitionToNewDraftOrUnwrittenNote() {
+        typealias Presence = WorkspaceDocumentScreen.SavedDocumentPresence
+
+        // Navigating from root README.md to a new draft (Cmd+N on /) must not look like deletion.
+        XCTAssertEqual(
+            Presence.transition(
+                from: Presence(activePath: "README.md", hasSavedDocument: true),
+                to: Presence(activePath: nil, hasSavedDocument: false)
+            ),
+            .none
+        )
+
+        // Navigating from a saved note to a new draft must not look like deletion.
+        XCTAssertEqual(
+            Presence.transition(
+                from: Presence(activePath: "projects/spiti.md", hasSavedDocument: true),
+                to: Presence(activePath: nil, hasSavedDocument: false)
+            ),
+            .none
+        )
+
+        // Navigating from a saved note to a different unwritten note must not look like deletion.
+        XCTAssertEqual(
+            Presence.transition(
+                from: Presence(activePath: "projects/spiti.md", hasSavedDocument: true),
+                to: Presence(activePath: "projects/unwritten.md", hasSavedDocument: false)
+            ),
+            .none
+        )
+
+        // Deleting the currently viewed saved note in place still triggers .deleted.
+        XCTAssertEqual(
+            Presence.transition(
+                from: Presence(activePath: "projects/spiti.md", hasSavedDocument: true),
+                to: Presence(activePath: "projects/spiti.md", hasSavedDocument: false)
+            ),
+            .deleted(path: "projects/spiti.md")
+        )
+
+        // Saving an unwritten draft/sub-note triggers .created.
+        XCTAssertEqual(
+            Presence.transition(
+                from: Presence(activePath: nil, hasSavedDocument: false),
+                to: Presence(activePath: "projects/subnote.md", hasSavedDocument: true)
+            ),
+            .created(path: "projects/subnote.md")
+        )
+    }
 }

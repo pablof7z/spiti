@@ -18,6 +18,7 @@ pub use pairing::{
     pair_with_device,
 };
 mod presence;
+pub mod search_index;
 pub mod session;
 pub mod transport;
 uniffi::setup_scaffolding!();

@@ -653,7 +653,15 @@ enum SavedViewEvaluator {
         var totalMatchingItems = 0
 
         let needsPageText = containsTextRule(group)
-        for pageGroup in context.index.todos.sourceGroups {
+        let candidateGroupIDs = context.index.searchIndex.planTodoGroupCandidates(
+            group: group,
+            archived: archived,
+            context: context
+        )
+        let sourceGroups = context.index.todos.sourceGroups
+        let typoCache = TypoQueryCache()
+        for gid in candidateGroupIDs {
+            let pageGroup = sourceGroups[Int(gid)]
             let entry = context.index.entry(forPath: pageGroup.pagePath)
             guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             let createdAt = entry?.createdAt
@@ -693,7 +701,7 @@ enum SavedViewEvaluator {
                     properties: pageGroup.frontmatterProperties,
                     fallbackPageText: pageText
                 )
-                if evaluateGroup(group, against: target, context: context) {
+                if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
                     if item.isChecked {
                         matchedCompleted.append(item)
                     } else {
@@ -774,7 +782,15 @@ enum SavedViewEvaluator {
         var matched: [WorkspaceCalendarItem] = []
         var matchingPaths = Set<String>()
 
-        for item in context.index.calendar.items {
+        let candidateItemIDs = context.index.searchIndex.planCalendarItemCandidates(
+            group: group,
+            archived: archived,
+            context: context
+        )
+        let allCalendarItems = context.index.calendar.items
+        let typoCache = TypoQueryCache()
+        for cid in candidateItemIDs {
+            let item = allCalendarItems[Int(cid)]
             let entry = context.index.entry(forPath: item.pagePath)
             guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             let target = EvalTarget(
@@ -797,7 +813,7 @@ enum SavedViewEvaluator {
                 properties: item.frontmatterProperties,
                 fallbackPageText: nil
             )
-            if evaluateGroup(group, against: target, context: context) {
+            if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
                 if entry?.isArchived == true {
                     let archivedItem = WorkspaceCalendarItem(
                         id: item.id,
@@ -848,11 +864,9 @@ enum SavedViewEvaluator {
         contactsOnlyDefault: Bool,
         context: Context
     ) -> SavedViewEvaluationResult {
-        var todoGroupsByPath: [String: WorkspaceTodoPageGroup] = [:]
-        for pageGroup in context.index.todos.sourceGroups {
-            todoGroupsByPath[pageGroup.pagePath.lowercased()] = pageGroup
-        }
-        let calendarPathsLower = Set(context.index.calendar.items.map { $0.pagePath.lowercased() })
+        let searchIndex = context.index.searchIndex
+        let todoGroupsByPath = searchIndex.todoGroupByLowerPath
+        let calendarPathsLower = searchIndex.calendarLowerPaths
         let shouldUnionTodos = !contactsOnlyDefault && !group.isEmpty && !containsNegatedRule(group)
         let todoMatchedPaths: Set<String> = shouldUnionTodos
             ? evaluateTodos(group: group, archived: archived, sort: sort, context: context).matchingNotePaths
@@ -861,8 +875,31 @@ enum SavedViewEvaluator {
         var matched: [WorkspaceEntrySummary] = []
         var matchingPaths = Set<String>()
         let includeViewNotes = explicitlyQueriesViewNotes(group)
+        var candidateIDs = searchIndex.planEntryCandidates(
+            group: group,
+            archived: archived,
+            contactsOnlyDefault: contactsOnlyDefault,
+            includeViewNotes: includeViewNotes,
+            context: context
+        )
+        if !todoMatchedPaths.isEmpty {
+            var todoEntryIDs: [Int32] = []
+            todoEntryIDs.reserveCapacity(todoMatchedPaths.count)
+            for lowerPath in todoMatchedPaths {
+                if let docID = searchIndex.entryIDByLowerPath[lowerPath] {
+                    todoEntryIDs.append(docID)
+                }
+            }
+            if !todoEntryIDs.isEmpty {
+                todoEntryIDs.sort()
+                candidateIDs = PostingList.union(candidateIDs, todoEntryIDs)
+            }
+        }
 
-        for entry in context.index.entries {
+        let entries = context.index.entries
+        let typoCache = TypoQueryCache()
+        for docID in candidateIDs {
+            let entry = entries[Int(docID)]
             if !matchesArchiveMode(entry.isArchived, mode: archived) {
                 continue
             }
@@ -873,6 +910,11 @@ enum SavedViewEvaluator {
                 continue
             }
             let lowerPath = entry.path.lowercased()
+            if todoMatchedPaths.contains(lowerPath) {
+                matched.append(entry)
+                matchingPaths.insert(lowerPath)
+                continue
+            }
             let todoGroup = todoGroupsByPath[lowerPath]
             let hasTodo = todoGroup != nil
             let hasOpenTodo = todoGroup?.allItems.contains(where: { !$0.isChecked }) ?? false
@@ -904,7 +946,7 @@ enum SavedViewEvaluator {
                 properties: entry.frontmatterProperties,
                 fallbackPageText: nil
             )
-            if todoMatchedPaths.contains(lowerPath) || evaluateGroup(group, against: target, context: context) {
+            if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
                 matched.append(entry)
                 matchingPaths.insert(lowerPath)
             }
@@ -968,10 +1010,24 @@ enum SavedViewEvaluator {
         let fallbackPageText: String?
     }
 
+    private final class TypoQueryCache {
+        private var cache: [String: TypoQuery?] = [:]
+
+        func query(for raw: String) -> TypoQuery? {
+            if let existing = cache[raw] {
+                return existing
+            }
+            let built = TypoQuery(raw)
+            cache[raw] = built
+            return built
+        }
+    }
+
     private static func evaluateGroup(
         _ group: FilterGroup,
         against target: EvalTarget,
-        context: Context
+        context: Context,
+        typoCache: TypoQueryCache
     ) -> Bool {
         let nonEmptyChildren = group.children.filter { node in
             if case .group(let sub) = node { return !sub.children.isEmpty }
@@ -980,29 +1036,31 @@ enum SavedViewEvaluator {
         guard !nonEmptyChildren.isEmpty else { return true }
         switch group.match {
         case .all:
-            return nonEmptyChildren.allSatisfy { evaluateNode($0, against: target, context: context) }
+            return nonEmptyChildren.allSatisfy { evaluateNode($0, against: target, context: context, typoCache: typoCache) }
         case .any:
-            return nonEmptyChildren.contains { evaluateNode($0, against: target, context: context) }
+            return nonEmptyChildren.contains { evaluateNode($0, against: target, context: context, typoCache: typoCache) }
         }
     }
 
     private static func evaluateNode(
         _ node: FilterNode,
         against target: EvalTarget,
-        context: Context
+        context: Context,
+        typoCache: TypoQueryCache
     ) -> Bool {
         switch node {
         case .group(let sub):
-            return evaluateGroup(sub, against: target, context: context)
+            return evaluateGroup(sub, against: target, context: context, typoCache: typoCache)
         case .rule(let rule):
-            return evaluateRule(rule, against: target, context: context)
+            return evaluateRule(rule, against: target, context: context, typoCache: typoCache)
         }
     }
 
     private static func evaluateRule(
         _ rule: FilterRule,
         against target: EvalTarget,
-        context: Context
+        context: Context,
+        typoCache: TypoQueryCache
     ) -> Bool {
         switch rule.field {
         case .type:
@@ -1028,7 +1086,7 @@ enum SavedViewEvaluator {
         case .updatedAt:
             return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.updatedAt, context: context)
         case .text:
-            return evaluateTextRule(op: rule.op, value: rule.value, target: target, context: context)
+            return evaluateTextRule(op: rule.op, value: rule.value, target: target, context: context, typoCache: typoCache)
         case .property(let key):
             return evaluatePropertyRule(key: key, op: rule.op, value: rule.value, properties: target.properties)
         }
@@ -1313,7 +1371,8 @@ enum SavedViewEvaluator {
         op: FilterOperator,
         value: FilterValue,
         target: EvalTarget,
-        context: Context
+        context: Context,
+        typoCache: TypoQueryCache
     ) -> Bool {
         let query = value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return true }
@@ -1366,7 +1425,7 @@ enum SavedViewEvaluator {
             let fullText = target.fallbackPageText ?? context.textForPath(target.path)
             if fullText.localizedCaseInsensitiveContains(query) {
                 matches = true
-            } else if let typo = TypoQuery(query) {
+            } else if let typo = typoCache.query(for: query) {
                 matches = typo.matches(target.title) || typo.matches(fullText)
             } else {
                 matches = false
@@ -1382,8 +1441,8 @@ enum SavedViewEvaluator {
         value: FilterValue,
         properties: [String: String]
     ) -> Bool {
-        let normalizedKey = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let actual = properties[normalizedKey]
+        let normalizedKey = WorkspaceSearchIndex.canonicalPropertyKey(key)
+        let actual = properties[normalizedKey] ?? properties[key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
         switch op {
         case .exists:
             return actual != nil && !(actual?.isEmpty ?? true)

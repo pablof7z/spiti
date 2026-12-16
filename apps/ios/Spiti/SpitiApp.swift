@@ -550,9 +550,13 @@ private struct WorkspaceWindowHost: View {
         #if targetEnvironment(macCatalyst)
         .frame(minWidth: 640, minHeight: 480)
         .onAppear {
+            MacRestartCoordinator.shared.startIfNeeded()
             if let hostedScene {
                 configureMacWindow(hostedScene)
             }
+        }
+        .safeAreaBar(edge: .top, spacing: 0) {
+            MacRestartBannerView()
         }
         #endif
         .task {

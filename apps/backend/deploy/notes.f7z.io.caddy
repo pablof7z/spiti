@@ -1,6 +1,6 @@
 notes.f7z.io {
     handle /invite {
-        root * /opt/spiti/current/deploy/invite
+        root * /opt/spiti/invite
         header {
             Cache-Control "no-store"
             Referrer-Policy "no-referrer"
@@ -10,7 +10,7 @@ notes.f7z.io {
         file_server
     }
     handle /pair {
-        root * /opt/spiti/current/deploy/invite
+        root * /opt/spiti/invite
         header {
             Cache-Control "no-store"
             Referrer-Policy "no-referrer"
@@ -20,16 +20,16 @@ notes.f7z.io {
         file_server
     }
     handle /invite.js {
-        root * /opt/spiti/current/deploy/invite
+        root * /opt/spiti/invite
         file_server
     }
     handle /.well-known/apple-app-site-association {
-        root * /opt/spiti/current/deploy/invite
+        root * /opt/spiti/invite
         header Content-Type application/json
         file_server
     }
     handle /.well-known/assetlinks.json {
-        root * /opt/spiti/current/deploy/invite
+        root * /opt/spiti/invite
         header Content-Type application/json
         file_server
     }

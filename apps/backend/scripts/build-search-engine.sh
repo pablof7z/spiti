@@ -37,7 +37,7 @@ MAP
 rm -f "$sources/spiti-search-engine/MarkdownProseParser.swift" "$sources/spiti-search-engine/WorkspaceFilterModel.swift"
 for file in CalendarModel HouseholdRoster MarkdownBlocks MarkdownEditingProjection NoteDocument NoteMarkdown \
     NoteSummary SavedViewEvaluator SavedViewModels SegmentedDocumentCodec TodosModel \
-    WorkspaceIndex WorkspaceMentions WorkspacePath WorkspaceScope; do
+    WorkspaceIndex WorkspaceMentions WorkspacePath WorkspaceScope WorkspaceSearchIndex; do
     ln -sf "$root/apps/ios/Spiti/$file.swift" "$sources/spiti-search-engine/$file.swift"
 done
 

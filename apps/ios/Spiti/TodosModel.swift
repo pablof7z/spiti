@@ -577,8 +577,8 @@ struct WorkspacePageFilterMetadata {
         }
 
         var frontmatterProperties: [String: String] = [:]
-        for prop in document.customProperties {
-            let key = prop.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for prop in document.searchableScalarProperties {
+            let key = WorkspaceSearchIndex.canonicalPropertyKey(prop.key)
             let val = prop.value.trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty && !val.isEmpty {
                 frontmatterProperties[key] = val
@@ -604,6 +604,12 @@ struct WorkspacePageFilterMetadata {
         }
         if let assigned = document.assignedTo?.trimmingCharacters(in: .whitespacesAndNewlines), !assigned.isEmpty {
             frontmatterProperties["assigned to"] = assigned
+        }
+        if let createdBy = document.createdBy?.trimmingCharacters(in: .whitespacesAndNewlines), !createdBy.isEmpty {
+            frontmatterProperties["created by"] = createdBy
+        }
+        if let createdAtStr = document.createdAtString?.trimmingCharacters(in: .whitespacesAndNewlines), !createdAtStr.isEmpty {
+            frontmatterProperties["created_at"] = createdAtStr
         }
 
         return WorkspacePageFilterMetadata(

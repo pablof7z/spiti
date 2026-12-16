@@ -248,7 +248,7 @@ struct WorkspaceRootView: View {
             return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
         case .newDraft(let draft):
             return draft.directory
-        case .home, .agent, .search, .web:
+        case .home, .agent, .search, .web, .whatsNew:
             return ""
         }
     }
@@ -443,7 +443,17 @@ struct WorkspaceRootView: View {
             if phase != .active {
                 layoutController.flushAllPanes()
                 layoutController.persistImmediately()
+            } else {
+                openPendingWhatsNewTabIfNeeded()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiFlushBeforeRestart)) { _ in
+            layoutController.flushAllPanes()
+            layoutController.persistImmediately()
+        }
+        .onReceive(MacRestartCoordinator.shared.$pendingWhatsNewMarkdown) { markdown in
+            guard markdown != nil, scenePhase == .active else { return }
+            openPendingWhatsNewTabIfNeeded()
         }
         #endif
         .onChange(of: usesSidebarNavigation) { _, isSidebar in
@@ -494,6 +504,9 @@ struct WorkspaceRootView: View {
                 && store.groupID.map { AgentPreferences.isEnabled(for: $0, in: store.localSettings) } == true
             layoutController.sanitizeAgainstStore(store, agentEnabled: initialAgentEnabled || agentStore.isEnabled)
             sidebarSelection = layoutController.activeSelection
+            if scenePhase == .active {
+                openPendingWhatsNewTabIfNeeded()
+            }
             #endif
             consumePendingDeepLink()
         }
@@ -783,10 +796,18 @@ struct WorkspaceRootView: View {
                 onOpenSearch: { openSearch(tag: nil, focusField: true) }
             )
             .id("compact-draft-\(draft.id.uuidString)")
-        case .web:
+        case .web, .whatsNew:
             EmptyView()
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private func openPendingWhatsNewTabIfNeeded() {
+        guard let markdown = MacRestartCoordinator.shared.takePendingWhatsNew() else { return }
+        layoutController.createTab(opening: .whatsNew(markdown: markdown))
+        sidebarSelection = layoutController.activeSelection
+    }
+    #endif
 
     private func openSearch(tag: String?, focusField: Bool) {
         if let tag {
@@ -1158,7 +1179,7 @@ struct WorkspaceRootView: View {
                 return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .newDraft, .search, .agent, .web:
+            case .newDraft, .search, .agent, .web, .whatsNew:
                 return nil
             }
         }
@@ -1184,7 +1205,7 @@ struct WorkspaceRootView: View {
             return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .newDraft, .search, .agent, .web:
+        case .newDraft, .search, .agent, .web, .whatsNew:
             return nil
         }
     }
@@ -2143,6 +2164,31 @@ struct WorkspaceDocumentScreen: View {
         let pendingSubNoteTitle: String?
     }
 
+    struct SavedDocumentPresence: Equatable {
+        let activePath: String?
+        let hasSavedDocument: Bool
+
+        enum Transition: Equatable {
+            case none
+            case created(path: String)
+            case deleted(path: String)
+        }
+
+        static func transition(from previous: Self, to current: Self) -> Transition {
+            if !previous.hasSavedDocument, current.hasSavedDocument, let path = current.activePath {
+                return .created(path: path)
+            }
+            if previous.hasSavedDocument,
+               !current.hasSavedDocument,
+               let previousPath = previous.activePath,
+               let currentPath = current.activePath,
+               previousPath.caseInsensitiveCompare(currentPath) == .orderedSame {
+                return .deleted(path: currentPath)
+            }
+            return .none
+        }
+    }
+
     private var documentRouteKey: DocumentRouteKey {
         DocumentRouteKey(
             initialPath: initialPath,
@@ -2741,6 +2787,10 @@ struct WorkspaceDocumentScreen: View {
         .fullScreenCover(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiFlushBeforeRestart)) { _ in
+            editorFlushHandle.flush?()
+            if isDraft { commitDraftIfReady(force: true) }
+        }
         .onAppear {
             onRegisterFlush?(flushRegistrationToken) {
                 editorFlushHandle.flush?()
@@ -2830,13 +2880,17 @@ struct WorkspaceDocumentScreen: View {
             if newValue && !oldValue { saveErrorTrigger += 1 }
             else if !newValue && oldValue { saveRecoveredTrigger += 1 }
         }
-        .onChange(of: hasSavedDocument) { hadDocument, hasDocument in
-            if !hadDocument && hasDocument, let activePath, pendingSubNote != nil, !isLocked {
-                sync.showNote(activePath, editing: isEditorFocused)
-            }
-            if hadDocument && !hasDocument {
-                if let activePath { sync.hideNote(activePath) }
+        .onChange(of: SavedDocumentPresence(activePath: activePath, hasSavedDocument: hasSavedDocument)) { previous, current in
+            switch SavedDocumentPresence.transition(from: previous, to: current) {
+            case .created(let path):
+                if pendingSubNote != nil, !isLocked {
+                    sync.showNote(path, editing: isEditorFocused)
+                }
+            case .deleted(let path):
+                sync.hideNote(path)
                 if !isRoot { onNavigateBack() }
+            case .none:
+                break
             }
         }
         .sensoryFeedback(.selection, trigger: lockToggleTrigger)

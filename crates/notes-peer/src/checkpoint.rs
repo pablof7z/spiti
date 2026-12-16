@@ -10,7 +10,7 @@ use loro::{ExportMode, LoroDoc, VersionVector};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::watch;
 
-use crate::{group::PEOPLE_ROOM, workspace::CATALOG_ROOM};
+use crate::{group::PEOPLE_ROOM, search_index, workspace::CATALOG_ROOM};
 
 const MAX_CHANGE_LOG: usize = 256;
 
@@ -214,6 +214,7 @@ impl CheckpointStore {
                  PRIMARY KEY (session_id, path)
              ) STRICT;",
         )?;
+        search_index::create_tables(&db)?;
         let bytes: Vec<u8> = db.query_row(
             "SELECT peer_id FROM local_author WHERE singleton = 1",
             [],
@@ -556,16 +557,27 @@ impl CheckpointStore {
                 params![name, value],
             )?;
         }
+        let mut catalog_written = false;
         for (room, checkpoint) in checkpoints {
             let document = &checkpoint.document;
             let snapshot = document.export(ExportMode::Snapshot)?;
             let pending = document.export_pending_updates()?;
             let applied = document.oplog_vv();
+            let applied_bytes = applied.encode();
             if let Some(coverage) = &checkpoint.confirmed_coverage {
                 ensure!(
                     applied.includes_vv(coverage),
                     "confirmed coverage exceeds the local checkpoint"
                 );
+            }
+            if *room == CATALOG_ROOM {
+                let prev_applied: Option<Vec<u8>> = transaction
+                    .prepare_cached("SELECT applied_version FROM room_checkpoint WHERE room = ?1")?
+                    .query_row([CATALOG_ROOM], |row| row.get(0))
+                    .optional()?;
+                if prev_applied.as_deref() != Some(applied_bytes.as_slice()) {
+                    catalog_written = true;
+                }
             }
             transaction.execute(
                 "INSERT INTO room_checkpoint (room, snapshot, pending, applied_version, confirmed_coverage)
@@ -579,10 +591,24 @@ impl CheckpointStore {
                     room,
                     snapshot,
                     pending,
-                    applied.encode(),
+                    applied_bytes,
                     checkpoint.confirmed_coverage.as_ref().map(VersionVector::encode)
                 ],
             )?;
+        }
+        // Keep search index atomically in sync: process CATALOG_ROOM before note/<uuid> rooms.
+        if catalog_written {
+            for (room, checkpoint) in checkpoints {
+                if *room == CATALOG_ROOM {
+                    search_index::sync_catalog_in_tx(&transaction, &checkpoint.document)?;
+                }
+            }
+        }
+        for (room, checkpoint) in checkpoints {
+            if room.starts_with("note/") {
+                let has_doc = !checkpoint.document.oplog_vv().is_empty();
+                search_index::index_note_in_tx(&transaction, room, &checkpoint.document, has_doc)?;
+            }
         }
         for projection in projections {
             transaction.execute(
@@ -621,5 +647,65 @@ impl CheckpointStore {
             self.access.send_replace(());
         }
         Ok(())
+    }
+
+    pub fn ensure_search_index_populated(&mut self) -> Result<()> {
+        if self
+            .setting(search_index::SEARCH_INDEX_VERSION_KEY)?
+            .as_deref()
+            == Some(search_index::SEARCH_INDEX_VERSION)
+        {
+            return Ok(());
+        }
+        let catalog_cp = self.load(CATALOG_ROOM)?;
+        let mut rooms_to_index: Vec<(String, RoomCheckpoint, bool)> = Vec::new();
+        {
+            let tx = self.db.transaction()?;
+            search_index::sync_catalog_in_tx(&tx, &catalog_cp.document)?;
+            tx.commit()?;
+        }
+        let catalog_rooms: Vec<String> = {
+            let mut stmt = self.db.prepare("SELECT room FROM search_catalog")?;
+            let mapped = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            mapped
+        };
+        for room in catalog_rooms {
+            let has_doc = self.has_document(&room)?;
+            let cp = self.load(&room)?;
+            rooms_to_index.push((room, cp, has_doc));
+        }
+        let tx = self.db.transaction()?;
+        for (room, cp, has_doc) in &rooms_to_index {
+            search_index::index_note_in_tx(&tx, room, &cp.document, *has_doc)?;
+        }
+        tx.execute(
+            "INSERT INTO peer_setting VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            params![
+                search_index::SEARCH_INDEX_VERSION_KEY,
+                search_index::SEARCH_INDEX_VERSION
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn search_catalog_path(&self, room: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT path FROM search_catalog WHERE room = ?1")?
+            .query_row([room], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub fn query_search_candidate_rooms(
+        &mut self,
+        view_json: &serde_json::Value,
+        member_id: Option<&str>,
+    ) -> Result<Option<Vec<String>>> {
+        self.ensure_search_index_populated()?;
+        search_index::query_candidate_rooms(&self.db, view_json, member_id)
     }
 }
