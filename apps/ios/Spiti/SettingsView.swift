@@ -142,15 +142,17 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings-appearance-row")
 
-                    NavigationLink(value: SettingsDestination.hotkeys) {
-                        Label {
-                            Text("Hotkeys")
-                                .foregroundStyle(.primary)
-                        } icon: {
-                            SettingsIconBadge(systemImage: "keyboard", color: .indigo, size: 24)
+                    if DevicePlatform.supportsHotkeysUI {
+                        NavigationLink(value: SettingsDestination.hotkeys) {
+                            Label {
+                                Text("Hotkeys")
+                                    .foregroundStyle(.primary)
+                            } icon: {
+                                SettingsIconBadge(systemImage: "keyboard", color: .indigo, size: 24)
+                            }
                         }
+                        .accessibilityIdentifier("settings-hotkeys-row")
                     }
-                    .accessibilityIdentifier("settings-hotkeys-row")
 
                     if DevicePlatform.isMac {
                         NavigationLink(value: SettingsDestination.storage) {
@@ -336,19 +338,21 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings-appearance-row")
 
-                    NavigationLink {
-                        HotkeysSettingsView(hotkeys: .shared)
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "keyboard", color: .indigo)
-                            Text("Hotkeys")
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                                .padding(.vertical, 2)
+                    if DevicePlatform.supportsHotkeysUI {
+                        NavigationLink {
+                            HotkeysSettingsView(hotkeys: .shared)
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemImage: "keyboard", color: .indigo)
+                                Text("Hotkeys")
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .padding(.vertical, 2)
+                            }
                         }
+                        .accessibilityIdentifier("settings-hotkeys-row")
                     }
-                    .accessibilityIdentifier("settings-hotkeys-row")
                 }
             }
             .listStyle(.insetGrouped)

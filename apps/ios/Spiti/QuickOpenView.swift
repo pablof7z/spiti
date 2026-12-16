@@ -17,6 +17,10 @@ struct QuickOpenView: View {
     @State private var selectedItemID: String? = nil
     @State private var historySnapshot: [String: QuickOpenHistoryEntry] = [:]
 
+    private var showsKeyboardHints: Bool {
+        DevicePlatform.supportsHotkeysUI
+    }
+
     private var selectedItem: QuickOpenItem? {
         if let selectedItemID, let match = rankedItems.first(where: { $0.id == selectedItemID }) {
             return match
@@ -32,8 +36,10 @@ struct QuickOpenView: View {
             searchHeader
             Divider()
             resultsList(items: rankedItems, activeItemID: activeItem?.id)
-            Divider()
-            targetFooter(activeItem: activeItem)
+            if showsKeyboardHints {
+                Divider()
+                targetFooter(activeItem: activeItem)
+            }
         }
         .background(Color(uiColor: .systemBackground))
         #if targetEnvironment(macCatalyst)
@@ -118,7 +124,7 @@ struct QuickOpenView: View {
                         ContentUnavailableView(
                             "No Notes Yet",
                             systemImage: "doc.text",
-                            description: Text("Type a path and press Return to create a note.")
+                            description: Text(showsKeyboardHints ? "Type a path and press Return to create a note." : "Type a path to create a note.")
                         )
                         .padding(.vertical, 32)
                     } else {
@@ -127,7 +133,8 @@ struct QuickOpenView: View {
                                 item: item,
                                 icon: resolvedIcon(for: item),
                                 breadcrumbs: resolvedBreadcrumbs(for: item),
-                                isSelected: item.id == activeItemID,
+                                showsKeyboardHints: showsKeyboardHints,
+                                isSelected: showsKeyboardHints && item.id == activeItemID,
                                 onSelect: {
                                     selectedItemID = item.id
                                     activate(item)
@@ -350,6 +357,7 @@ private struct QuickOpenRowView: View {
     let item: QuickOpenItem
     let icon: QuickOpenResolvedIcon?
     let breadcrumbs: [QuickOpenResolvedBreadcrumb]
+    let showsKeyboardHints: Bool
     let isSelected: Bool
     let onSelect: () -> Void
     let onTogglePin: () -> Void
@@ -375,7 +383,7 @@ private struct QuickOpenRowView: View {
                                     .fixedSize()
                             }
                             breadcrumbRowView
-                            if item.isFolder {
+                            if item.isFolder && showsKeyboardHints {
                                 Text("· Tab to enter")
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
@@ -401,7 +409,7 @@ private struct QuickOpenRowView: View {
                 .buttonStyle(.plain)
                 .help({
                     let actionLabel = item.isPinned ? "Unpin" : "Pin"
-                    if let hint = HotkeysStore.shared.displayString(for: .quickOpenTogglePin) {
+                    if showsKeyboardHints, let hint = HotkeysStore.shared.displayString(for: .quickOpenTogglePin) {
                         return "\(actionLabel) (\(hint))"
                     }
                     return actionLabel
