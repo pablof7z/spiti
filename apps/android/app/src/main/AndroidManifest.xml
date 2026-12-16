@@ -46,8 +46,8 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="notes.f7z.io" android:pathPrefix="/invite" />
-                <data android:scheme="https" android:host="notes.f7z.io" android:pathPrefix="/pair" />
+                <data android:scheme="https" android:host="notes.f7z.io" android:path="/invite" />
+                <data android:scheme="https" android:host="notes.f7z.io" android:path="/pair" />
             </intent-filter>
         </activity>
 
