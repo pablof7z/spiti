@@ -502,7 +502,9 @@ private fun LiveDocumentContent(
         segmentCache[0] = parsed
         parsed
     }
-    val visibleSegments = remember(segmented, activeProse) { segmented.editorSegments(activeProse?.id) }
+    val visibleSegments = remember(segmented, activeProse, isLocked) {
+        segmented.editorSegments(activeProse?.id, gaps = !isLocked)
+    }
     val displayTitle = segmented.title.ifBlank { WorkspacePath.displayName(notePath) }
     val titleFocus = remember(notePath) { FocusRequester() }
     val listState = rememberLazyListState()
@@ -622,14 +624,19 @@ private fun LiveDocumentContent(
         fieldValue = next
         if (oldValue.text == next.text) return
         val eol = if ("\r\n" in before.body) "\r\n" else "\n"
+        val insertingGap = prose.id.startsWith(PROSE_GAP_PREFIX) && prose.range.isEmpty
+        if (insertingGap && next.text.isBlank()) return
+        val prior = if (insertingGap) before.body.substring(0, prose.range.start) else before.body
         val prefix = when {
+            insertingGap -> paragraphBreakAfter(prior, eol)
             !prose.range.isEmpty || prose.range.start != before.body.length -> ""
             before.body.isEmpty() || before.body.endsWith(eol + eol) -> ""
             before.body.endsWith(eol) -> eol
             else -> eol + eol
         }
-        val (body, nextProse) = prose.replacing(before.body, prefix + next.text)
-        val promoted = if (prefix.isEmpty()) {
+        val suffix = if (insertingGap) paragraphBreakAfter(next.text, eol) else ""
+        val (body, nextProse) = prose.replacing(before.body, prefix + next.text + suffix)
+        val promoted = if (prefix.isEmpty() && !insertingGap) {
             before.promotingLeadingInlineProperty(
                 newBody = body,
                 previousBody = before.body,
@@ -655,7 +662,7 @@ private fun LiveDocumentContent(
             onSourceChanged(promoted.source)
         } else {
             editingProse = nextProse.copy(
-                range = Utf16Range(nextProse.range.start + prefix.length, nextProse.range.endExclusive),
+                range = Utf16Range(nextProse.range.start + prefix.length, nextProse.range.endExclusive - suffix.length),
             )
             onSourceChanged(before.replacingBody(body))
         }
@@ -951,6 +958,14 @@ private fun LiveDocumentContent(
                                     onBlur = {
                                         if (editingProse?.id == segment.id) blurProse()
                                     },
+                                )
+                            } else if (visible.range.isEmpty) {
+                                Text(
+                                    text = "Write here",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.fillMaxWidth().clickable { focusProse(segment.id, segmentRange) }
+                                        .testTag("widget-prose-gap"),
                                 )
                             } else {
                                 MarkdownReadContent(
@@ -2068,6 +2083,14 @@ private sealed interface GfmBlock {
     data class InlineImage(val alt: String, val target: String) : GfmBlock
 }
 
+private const val PROSE_GAP_PREFIX = "widget-prose-gap-"
+
+private fun paragraphBreakAfter(text: String, eol: String): String = when {
+    text.isEmpty() || text.endsWith(eol + eol) -> ""
+    text.endsWith(eol) -> eol
+    else -> eol + eol
+}
+
 private enum class EditorWidget { Table, Links, Cards }
 
 private data class EditorSegment(
@@ -2079,7 +2102,21 @@ private data class EditorSegment(
     val isEditableProse: Boolean get() = segment is ProseSegment && widget == null
 }
 
-private fun SegmentedDocument.editorSegments(activeId: String?): List<EditorSegment> = buildList {
+private fun SegmentedDocument.editorSegments(activeId: String?, gaps: Boolean): List<EditorSegment> {
+    val blocks = splitWidgetSegments(activeId)
+    if (!gaps) return blocks
+    return buildList {
+        for (block in blocks) {
+            if (!block.isEditableProse && lastOrNull()?.isEditableProse != true) {
+                val start = block.range.start
+                add(EditorSegment(ProseSegment("$PROSE_GAP_PREFIX$start", ""), Utf16Range.ofLength(start, 0), block.sourceIndex))
+            }
+            add(block)
+        }
+    }
+}
+
+private fun SegmentedDocument.splitWidgetSegments(activeId: String?): List<EditorSegment> = buildList {
     segments.forEachIndexed { index, segment ->
         val range = segmentRanges[index]
         if (segment !is ProseSegment || segment.id == activeId) {

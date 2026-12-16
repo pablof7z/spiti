@@ -402,8 +402,10 @@ object SegmentedDocumentCodec {
                         segments.add(ProseSegment(editableProse.id, editableProse.range.substring(markdown)))
                         segmentRanges.add(editableProse.range)
                     }
-                    previousLineWasBlank = false
-                    continue
+                    if (!editableProse.range.isEmpty) {
+                        previousLineWasBlank = false
+                        continue
+                    }
                 }
 
                 val fence = activeFence

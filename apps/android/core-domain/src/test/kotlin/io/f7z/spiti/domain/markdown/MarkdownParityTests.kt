@@ -55,6 +55,17 @@ class MarkdownParityTests {
     }
 
     @Test
+    fun zeroLengthProseBeforeAWidgetKeepsTheWidgetMounted() {
+        val note = "# Plan\r\n\r\n- [ ] Keep this\r\n"
+        val widgetStart = note.indexOf("- [ ]")
+        val focus = EditableProse("gap", Utf16Range.ofLength(widgetStart, 0))
+        val document = SegmentedDocumentCodec.parse(note, editableProse = focus)
+        assertEquals(ProseSegment("gap", ""), document.segments.first())
+        assertEquals("Keep this", (document.segments.last() as ChecklistSegment).items.single().title)
+        assertEquals("- [ ] Keep this\r", document.segmentRanges.last().substring(note))
+    }
+
+    @Test
     fun tableCellUpdatesRetainEscapesAlignmentAndOtherLines() {
         val raw = "| Name | Meaning |\r\n| :--- | ---: |\r\n| A \\| B | one |"
         val table = requireNotNull(MarkdownTable.parse(raw))
