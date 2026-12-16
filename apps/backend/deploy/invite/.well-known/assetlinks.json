@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.f7z.spiti",
+      "sha256_cert_fingerprints": [
+        "DE:E6:17:47:CF:CC:22:71:C5:63:25:0D:F9:14:7D:BC:B0:F7:F7:E1:01:0F:A1:18:97:1D:F9:6C:0E:5F:6A:F3"
+      ]
+    }
+  }
+]
