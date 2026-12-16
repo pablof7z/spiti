@@ -2,7 +2,7 @@ use anyhow::Result;
 use iroh::SecretKey;
 use loro::LoroDoc;
 use notes_peer::{
-    LocalNotes,
+    LocalNotes, PeerNoteWrite,
     checkpoint::CheckpointStore,
     group::{self, PEOPLE_ROOM, People},
     history::{extract_note_changes, extract_note_changes_with_limit, note_last_saved_ms},
@@ -260,6 +260,57 @@ fn conditional_editor_write_preserves_a_newer_note() -> Result<()> {
     assert!(!peer.create_note_if_absent("Projects/PLAN.md".into(), newer.into())?);
     assert!(peer.create_note_if_absent("projects/next.md".into(), newer.into())?);
     assert_eq!(peer.notes()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn companion_creation_requires_the_original_parent_and_an_unused_child_path() -> Result<()> {
+    let fixture = tempdir()?;
+    let peer = LocalNotes::open(
+        fixture
+            .path()
+            .join("linked.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )?;
+    peer.create_group("Home".into(), "Pablo".into(), true)?;
+    let parent = "projects/plan.md";
+    let base = "# Plan\n";
+    let with_child = "# Plan\n\n- [[plan/rocks.md]]\n";
+    let child = "projects/plan/rocks.md";
+    let child_body = "# Rocks\n";
+    let create = |expected: &str, path: &str| {
+        peer.create_linked_note_if_unchanged(
+            PeerNoteWrite {
+                path: parent.into(),
+                markdown: with_child.into(),
+            },
+            expected.into(),
+            PeerNoteWrite {
+                path: path.into(),
+                markdown: child_body.into(),
+            },
+        )
+    };
+    peer.save_note(parent.into(), base.into())?;
+    assert!(!create("# Stale draft\n", child)?);
+    assert!(!create(base, "Projects/PLAN.md")?);
+    assert_eq!(peer.notes()?.len(), 1);
+    assert_eq!(peer.notes()?[0].markdown, base);
+    assert!(create(base, child)?);
+    assert!(!create(with_child, child)?);
+    let notes = peer.notes()?;
+    assert_eq!(notes.len(), 2);
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.path == parent && note.markdown == with_child)
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.path == child && note.markdown == child_body)
+    );
     Ok(())
 }
 

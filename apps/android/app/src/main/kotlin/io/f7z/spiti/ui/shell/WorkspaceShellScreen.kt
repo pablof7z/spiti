@@ -334,8 +334,28 @@ fun WorkspaceShellScreen(
         }
     }
 
+    val saveIssue = state.editorSaveIssue
+    if (saveIssue != null) {
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = store::dismissEditorSaveIssue,
+            title = { Text("Draft still open") },
+            text = { Text(saveIssue.message) },
+            confirmButton = {
+                TextButton(onClick = { clipboard.setText(AnnotatedString(saveIssue.markdown)) }) {
+                    Text("Copy draft")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { store.discardEditorDraft(saveIssue) }) {
+                    Text("Discard draft")
+                }
+            },
+        )
+    }
+
     val error = state.errorMessage
-    if (error != null) {
+    if (error != null && saveIssue == null) {
         AlertDialog(
             onDismissRequest = { store.clearError() },
             title = { Text("Spiti+") },
@@ -446,7 +466,7 @@ private fun ShellMainContent(
         BackHandler { showChangesScreen = false }
         NoteChangesScreen(
             noteTitle = noteTitle,
-            isLocked = parsedDoc.isLocked,
+            isLocked = parsedDoc.isLocked || !state.canMutateGroupSettings,
             changes = loadedChanges,
             roster = state.roster,
             localAvatarBytes = state.avatarBytes,
@@ -610,7 +630,7 @@ private fun ShellMainContent(
                                         showChangesScreen = true
                                     },
                                 )
-                                if (!parsedDoc.isLocked) {
+                                if (!parsedDoc.isLocked && state.canMutateGroupSettings) {
                                     DropdownMenuItem(
                                         text = { Text(if (state.isPinned(activeNotePath)) "Unpin" else "Pin") },
                                         leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null) },
@@ -642,7 +662,9 @@ private fun ShellMainContent(
                                 val rosterLookup = remember(state.roster) {
                                     state.roster?.asRosterLookup()
                                 }
-                                if (!parsedDoc.isLocked || parsedDoc.canBeUnlocked(rosterLookup, state.resolvedDisplayName)) {
+                                if (state.canMutateGroupSettings &&
+                                    (!parsedDoc.isLocked || parsedDoc.canBeUnlocked(rosterLookup, state.resolvedDisplayName))
+                                ) {
                                     DropdownMenuItem(
                                         text = { Text(if (parsedDoc.isLocked) "Unlock Note" else "Lock Note") },
                                         leadingIcon = {
@@ -670,7 +692,9 @@ private fun ShellMainContent(
                                         },
                                     )
                                 }
-                                if (!activeNotePath.equals(WorkspacePath.ROOT_README, ignoreCase = true) && !parsedDoc.isLocked) {
+                                if (!activeNotePath.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
+                                    !parsedDoc.isLocked && state.canMutateGroupSettings
+                                ) {
                                     DropdownMenuItem(
                                         text = { Text("Delete Note", color = MaterialTheme.colorScheme.error) },
                                         leadingIcon = {
@@ -827,7 +851,7 @@ private fun ShellMainContent(
                             onSaveChildNote = { path, markdown -> store.saveNote(path, markdown) },
                             onCancel = { pendingSubNote = null },
                         )
-                    } else if (parsedDoc.isContact && (!editingContact || parsedDoc.isLocked)) {
+                    } else if (parsedDoc.isContact && (!editingContact || parsedDoc.isLocked || !state.canMutateGroupSettings)) {
                         ContactDetailScreen(
                             notePath = currentPath,
                             state = state,
@@ -843,6 +867,9 @@ private fun ShellMainContent(
                                 state = state,
                                 onSaveNote = { path, markdown -> store.saveNote(path, markdown) },
                                 onSaveLinkedNote = { result -> store.saveLinkedNote(result) },
+                                onCreateCompanion = { expectedParent, title, updateParent ->
+                                    store.createLinkedCompanion(state.activeGroupId, currentPath, expectedParent, title, updateParent)
+                                },
                                 onSaveAsset = { assetPath, bytes -> store.saveAsset(assetPath, bytes) },
                                 readAssetBytes = { assetPath -> store.readAssetBytes(assetPath) },
                                 onEditingModeChange = { editing ->
@@ -990,10 +1017,10 @@ private fun ShellMainContent(
             NotePropertiesSheet(
                 document = parsedDoc,
                 roster = state.roster,
-                isReadOnly = parsedDoc.isLocked,
+                isReadOnly = parsedDoc.isLocked || !state.canMutateGroupSettings,
                 workspacePropertyKeys = state.index.allPropertyKeys,
                 onPropertyChange = { change ->
-                    if (!parsedDoc.isLocked) {
+                    if (!parsedDoc.isLocked && state.canMutateGroupSettings) {
                         val updated = change.applyTo(persistedMarkdown)
                         if (updated != persistedMarkdown) {
                             store.saveNote(activeNotePath, updated)

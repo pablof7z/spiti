@@ -20,13 +20,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import io.f7z.spiti.domain.markdown.ItemLink
+import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.WorkspacePath
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 internal data class LinkedRow(val raw: String, val item: ItemLink)
 
@@ -35,14 +39,19 @@ internal fun LinkedNoteRows(
     rows: List<LinkedRow>,
     newline: String,
     notesMap: Map<String, String>,
+    sourcePath: String,
     resolveNote: (String) -> String?,
     isArchivedNote: (String) -> Boolean,
     onOpenNote: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onReplace: ((String) -> Unit)?,
+    onCreateCompanion: (suspend (String, (String) -> String) -> Boolean)?,
 ) {
     var editIndex by remember { mutableStateOf<Int?>(null) }
     var draft by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var creationError by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     fun editRows(edit: MutableList<String>.() -> Unit) {
         val lines = rows.map { it.raw }.toMutableList()
@@ -96,6 +105,7 @@ internal fun LinkedNoteRows(
             IconButton(onClick = {
                 editIndex = rows.size
                 draft = ""
+                creationError = false
             }, modifier = Modifier.testTag("markdown-add-linked-row")) {
                 Icon(Icons.Default.Add, contentDescription = "Add link")
             }
@@ -104,28 +114,76 @@ internal fun LinkedNoteRows(
 
     val index = editIndex
     if (index != null && onReplace != null) {
+        val adding = index >= rows.size
+        val text = draft.trim().replace('\n', ' ').replace('\r', ' ')
+        val isTypedTitle = adding && text.isNotEmpty() && !WorkspacePath.isExternalURL(text) &&
+            MarkdownBlocks.parseItemLink(text).target == null
+        val pages = remember(notesMap, sourcePath, adding) {
+            if (adding) notesMap.entries.asSequence()
+                .filter { it.key != sourcePath && !isArchivedNote(it.key) }
+                .map { (path, markdown) -> path to (NoteDocument(markdown).title ?: WorkspacePath.displayName(path)) }
+                .sortedBy { it.second.lowercase() }
+                .toList()
+            else emptyList()
+        }
+        val suggestions = if (isTypedTitle) pages.filter { it.second.contains(text, ignoreCase = true) }.take(5) else emptyList()
+        val exact = if (isTypedTitle) pages.firstOrNull { it.second.equals(text, ignoreCase = true) } else null
+        fun link(path: String) = "[[${WorkspacePath.relativeLink(sourcePath, path)}]]"
+        fun saveLink(markdown: String) {
+            editRows {
+                if (index < size) this[index] = "- $markdown" else add("- $markdown")
+            }
+            editIndex = null
+        }
         AlertDialog(
-            onDismissRequest = { editIndex = null },
-            title = { Text(if (index < rows.size) "Edit link" else "Add link") },
+            onDismissRequest = { if (!saving) editIndex = null },
+            title = { Text(if (adding) "Add link" else "Edit link") },
             text = {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    label = { Text("Link or text") },
-                    singleLine = true,
-                )
+                Column {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it; creationError = false },
+                        enabled = !saving,
+                        label = { Text(if (adding) "Page title or URL" else "Link") },
+                        singleLine = true,
+                        modifier = Modifier.testTag("markdown-link-draft"),
+                        isError = creationError,
+                        supportingText = if (creationError) {
+                            { Text("Couldn’t create the linked page. Your title is still here.") }
+                        } else null,
+                    )
+                    for ((path, title) in suggestions) {
+                        TextButton(enabled = !saving, onClick = { saveLink(link(path)) }) { Text(title) }
+                    }
+                }
             },
             confirmButton = {
-                TextButton(enabled = draft.isNotBlank(), onClick = {
-                    val text = draft.trim().replace('\n', ' ').replace('\r', ' ')
-                    val markdown = if (WorkspacePath.isExternalURL(text)) "[$text](<$text>)" else text
-                    editRows {
-                        if (index < size) this[index] = "- $markdown" else add("- $markdown")
+                TextButton(enabled = text.isNotEmpty() && !saving, onClick = {
+                    when {
+                        WorkspacePath.isExternalURL(text) -> saveLink("[$text](<$text>)")
+                        exact != null -> saveLink(link(exact.first))
+                        isTypedTitle && onCreateCompanion != null -> {
+                            saving = true
+                            scope.launch {
+                                try {
+                                    val created = onCreateCompanion(text) { relativePath ->
+                                        (rows.map { it.raw } + "- [[$relativePath]]").joinToString(newline)
+                                    }
+                                    if (created) editIndex = null else creationError = true
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    creationError = true
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        }
+                        else -> saveLink(text)
                     }
-                    editIndex = null
-                }) { Text("Save") }
+                }) { Text(if (isTypedTitle && exact == null && onCreateCompanion != null) "Create page" else "Save") }
             },
-            dismissButton = { TextButton(onClick = { editIndex = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !saving, onClick = { editIndex = null }) { Text("Cancel") } },
         )
     }
 }

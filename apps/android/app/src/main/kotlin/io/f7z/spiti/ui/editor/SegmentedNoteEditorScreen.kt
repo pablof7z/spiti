@@ -166,6 +166,7 @@ fun SegmentedNoteEditorScreen(
     state: WorkspaceUiState,
     onSaveNote: (path: String, markdown: String) -> Unit,
     onSaveLinkedNote: (PromotedSubNoteResult) -> Unit,
+    onCreateCompanion: (suspend (expectedParent: String, title: String, updateParent: (String) -> String) -> Boolean)? = null,
     onSaveAsset: suspend (assetPath: String, bytes: ByteArray) -> Boolean,
     readAssetBytes: (assetPath: String) -> ByteArray?,
     onEditingModeChange: (Boolean) -> Unit,
@@ -176,11 +177,12 @@ fun SegmentedNoteEditorScreen(
     onDraftChange: (path: String, base: String, markdown: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    key(state.activeGroupId, notePath) {
+    key(state.activeGroupId, notePath, state.editorGeneration) {
         SegmentedNoteEditorScreen(
             notePath = notePath,
             markdown = state.notesMap[notePath].orEmpty(),
             isEditing = state.isEditingNote,
+            isReadOnly = !state.canMutateGroupSettings,
             isPendingSync = notePath in state.pendingPaths,
             roster = state.roster,
             collaborators = state.collaborators,
@@ -191,6 +193,7 @@ fun SegmentedNoteEditorScreen(
             assetRevision = state.assetRevision,
             onSaveNote = onSaveNote,
             onSaveLinkedNote = onSaveLinkedNote,
+            onCreateCompanion = onCreateCompanion,
             onSaveAsset = onSaveAsset,
             readAssetBytes = readAssetBytes,
             onEditingModeChange = onEditingModeChange,
@@ -210,6 +213,7 @@ fun SegmentedNoteEditorScreen(
     notePath: String,
     markdown: String,
     isEditing: Boolean,
+    isReadOnly: Boolean = false,
     isPendingSync: Boolean,
     roster: HouseholdRoster?,
     collaborators: List<PresenceInput>,
@@ -220,6 +224,7 @@ fun SegmentedNoteEditorScreen(
     assetRevision: Int = 0,
     onSaveNote: (path: String, markdown: String) -> Unit,
     onSaveLinkedNote: (PromotedSubNoteResult) -> Unit,
+    onCreateCompanion: (suspend (expectedParent: String, title: String, updateParent: (String) -> String) -> Boolean)? = null,
     onSaveAsset: suspend (assetPath: String, bytes: ByteArray) -> Boolean,
     readAssetBytes: (assetPath: String) -> ByteArray?,
     onEditingModeChange: (Boolean) -> Unit,
@@ -238,7 +243,7 @@ fun SegmentedNoteEditorScreen(
     }
     val displayedSource = pending ?: markdown
     val doc = remember(displayedSource) { NoteDocument(displayedSource) }
-    val isLocked = remember(markdown) { NoteDocument(markdown).isLocked }
+    val isLocked = isReadOnly || remember(markdown) { NoteDocument(markdown).isLocked }
 
     fun edit(source: String) {
         if (isLocked || source == (pending ?: markdown)) return
@@ -308,6 +313,13 @@ fun SegmentedNoteEditorScreen(
                 onSourceChanged = ::edit,
                 onSaveNote = onSaveNote,
                 onSaveLinkedNote = onSaveLinkedNote,
+                onCreateCompanion = onCreateCompanion?.let { create ->
+                    { expectedParent, title, updateParent ->
+                        create(expectedParent, title, updateParent).also { created ->
+                            if (created && pending == expectedParent) pending = null
+                        }
+                    }
+                },
                 onSaveAsset = onSaveAsset,
                 onMediaError = { mediaError = it },
                 readAssetBytes = readAssetBytes,
@@ -454,6 +466,7 @@ private fun LiveDocumentContent(
     onSourceChanged: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
     onSaveLinkedNote: (PromotedSubNoteResult) -> Unit,
+    onCreateCompanion: (suspend (expectedParent: String, title: String, updateParent: (String) -> String) -> Boolean)?,
     onSaveAsset: suspend (assetPath: String, bytes: ByteArray) -> Boolean,
     onMediaError: (String) -> Unit,
     readAssetBytes: (assetPath: String) -> ByteArray?,
@@ -931,6 +944,17 @@ private fun LiveDocumentContent(
                                     } else {
                                         null
                                     },
+                                    onCreateCompanion = if (!isLocked && segmentRange != null) {
+                                        onCreateCompanion?.let { create ->
+                                            { range, title, writeLink ->
+                                                val start = segmentRange.start + range.start
+                                                val end = segmentRange.start + range.endExclusive
+                                                create(doc.source, title) { relativePath ->
+                                                    doc.replacingBody(doc.body.replaceRange(start, end, writeLink(relativePath)))
+                                                }
+                                            }
+                                        }
+                                    } else null,
                                     onWidgetFocus = { focused ->
                                         widgetFocused = focused
                                         if (focused) {
@@ -1274,6 +1298,7 @@ fun MarkdownReadContent(
     onEditAt: ((Int) -> Unit)? = null,
     isArchivedNote: (String) -> Boolean = { false },
     onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
+    onCreateCompanion: (suspend (Utf16Range, String, (String) -> String) -> Boolean)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -1306,6 +1331,7 @@ fun MarkdownReadContent(
                     onEditAt = onEditAt,
                     isArchivedNote = isArchivedNote,
                     onReplaceBlock = onReplaceBlock,
+                    onCreateCompanion = onCreateCompanion,
                     onWidgetFocus = onWidgetFocus,
                 )
             }
@@ -1330,6 +1356,7 @@ private fun RenderGfmBlock(
     onEditAt: ((Int) -> Unit)? = null,
     isArchivedNote: (String) -> Boolean = { false },
     onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
+    onCreateCompanion: (suspend (Utf16Range, String, (String) -> String) -> Boolean)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
 ) {
     when (block) {
@@ -1455,10 +1482,14 @@ private fun RenderGfmBlock(
             rows = block.rows,
             newline = block.newline,
             notesMap = notesMap,
+            sourcePath = sourcePath,
             resolveNote = { resolveNoteLinkPath(it, sourcePath, notesMap.keys) },
             isArchivedNote = isArchivedNote,
             onOpenNote = onOpenNote,
             onOpenExternalUrl = onOpenExternalUrl,
+            onCreateCompanion = onCreateCompanion?.let { create ->
+                { title, writeLink -> create(block.range, title, writeLink) }
+            },
             onReplace = onReplaceBlock?.let { replace ->
                 { source -> replace(block.range, source) }
             },

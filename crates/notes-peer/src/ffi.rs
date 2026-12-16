@@ -691,11 +691,15 @@ impl LocalNotes {
         expected_markdown: String,
         markdown: String,
     ) -> Result<bool, WorkspaceError> {
+        let writes = [(path, markdown)];
         self.save_notes_inner(
-            &[(path, markdown)],
+            &writes,
             &[],
             None,
-            Some(NoteWriteCondition::Unchanged(&expected_markdown)),
+            &[(
+                &writes[0].0,
+                NoteWriteCondition::Unchanged(&expected_markdown),
+            )],
         )
         .map_err(|_| WorkspaceError::Save)
     }
@@ -705,11 +709,34 @@ impl LocalNotes {
         path: String,
         markdown: String,
     ) -> Result<bool, WorkspaceError> {
+        let writes = [(path, markdown)];
         self.save_notes_inner(
-            &[(path, markdown)],
+            &writes,
             &[],
             None,
-            Some(NoteWriteCondition::Missing),
+            &[(&writes[0].0, NoteWriteCondition::Missing)],
+        )
+        .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn create_linked_note_if_unchanged(
+        &self,
+        parent: PeerNoteWrite,
+        expected_parent: String,
+        child: PeerNoteWrite,
+    ) -> Result<bool, WorkspaceError> {
+        let writes = [(parent.path, parent.markdown), (child.path, child.markdown)];
+        self.save_notes_inner(
+            &writes,
+            &[],
+            None,
+            &[
+                (
+                    &writes[0].0,
+                    NoteWriteCondition::Unchanged(&expected_parent),
+                ),
+                (&writes[1].0, NoteWriteCondition::Missing),
+            ],
         )
         .map_err(|_| WorkspaceError::Save)
     }
@@ -1223,6 +1250,12 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not mark note saved"))?;
+        if let Some(people) = GroupMobile::people(&store)? {
+            ensure!(
+                people.is_active_peer(&self.peer.endpoint_id()),
+                "workspace approval is required"
+            );
+        }
         ensure!(store.contains(CATALOG_ROOM)?, "note not found");
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
         let entry = catalog
@@ -1256,7 +1289,7 @@ impl LocalNotes {
         deletes: &[String],
         commit_message: Option<&str>,
     ) -> Result<()> {
-        self.save_notes_inner(notes, deletes, commit_message, None)?;
+        self.save_notes_inner(notes, deletes, commit_message, &[])?;
         Ok(())
     }
 
@@ -1265,7 +1298,7 @@ impl LocalNotes {
         notes: &[(String, String)],
         deletes: &[String],
         commit_message: Option<&str>,
-        condition: Option<NoteWriteCondition<'_>>,
+        conditions: &[(&str, NoteWriteCondition<'_>)],
     ) -> Result<bool> {
         let parsed_deletes: Vec<WorkspacePath> = deletes
             .iter()
@@ -1288,16 +1321,16 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let mut catalog = Catalog::load(&catalog_doc.document)?;
-        if let Some(condition) = condition {
-            if let Some(people) = GroupMobile::people(&store)? {
-                ensure!(
-                    people.is_active_peer(&self.peer.endpoint_id()),
-                    "workspace approval is required"
-                );
-            }
-            let [(path, _)] = parsed_notes.as_slice() else {
-                anyhow::bail!("conditional write must target a single note");
-            };
+        if !conditions.is_empty()
+            && let Some(people) = GroupMobile::people(&store)?
+        {
+            ensure!(
+                people.is_active_peer(&self.peer.endpoint_id()),
+                "workspace approval is required"
+            );
+        }
+        for (raw_path, condition) in conditions {
+            let path = WorkspacePath::parse(raw_path)?;
             let key = path.comparison_key();
             let mut matching = catalog
                 .entries()
@@ -1305,11 +1338,11 @@ impl LocalNotes {
             let allowed = match (condition, matching.next()) {
                 (NoteWriteCondition::Missing, None) => true,
                 (NoteWriteCondition::Unchanged(expected), Some(entry))
-                    if &entry.path == path && matching.next().is_none() =>
+                    if entry.path == path && matching.next().is_none() =>
                 {
                     let room = format!("note/{}", entry.document);
                     store.contains(&room)?
-                        && store.load(&room)?.document.get_text("content").to_string() == expected
+                        && store.load(&room)?.document.get_text("content").to_string() == *expected
                 }
                 _ => false,
             };
