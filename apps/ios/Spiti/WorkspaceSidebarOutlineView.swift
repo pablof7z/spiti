@@ -467,15 +467,9 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     private var hasDisclosureAccessory = false
     private var lastDisclosureButtonSize: CGSize = .zero
 
-    private let quickActionButton = SidebarDisclosureButton(type: .system)
-    private var onSingleQuickActionTap: (() -> Void)?
-    private var hasQuickActionAccessory = false
-    private var lastQuickActionButtonSize: CGSize = .zero
-
     private(set) var treeGuideDepth: Int = 0
     var hasTrailingDisclosureCaret: Bool { hasDisclosureAccessory }
     var disclosureButtonForTesting: UIButton? { hasDisclosureAccessory ? disclosureButton : nil }
-    var quickActionButtonForTesting: UIButton? { hasQuickActionAccessory ? quickActionButton : nil }
     var unreadDotFrameForTesting: CGRect? { unreadDot.isHidden ? nil : unreadDot.frame }
 
     #if targetEnvironment(macCatalyst)
@@ -491,8 +485,6 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         super.init(frame: frame)
         disclosureButton.contentHorizontalAlignment = .trailing
         disclosureButton.addTarget(self, action: #selector(handleDisclosureTap), for: .touchUpInside)
-        quickActionButton.contentHorizontalAlignment = .center
-        quickActionButton.addTarget(self, action: #selector(handleQuickActionTap), for: .touchUpInside)
 
         let dotDiameter = Self.unreadDotDiameter
         unreadDot.backgroundColor = .spitiAccent
@@ -537,7 +529,6 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         let notePath: String
         let isSelected: Bool
         let isAccessibility: Bool
-        let quickActionSignatures: [String]
     }
 
     private var isPickerAccessoryMode = false
@@ -545,8 +536,6 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     private var lastMatchingCount: Int?
     private var lastMatchingCountCategory: UIContentSizeCategory?
     private var lastDisclosureKey: DisclosureAccessoryKey?
-    private var currentQuickActions: [ResolvedPathQuickAction] = []
-    private var currentOnRunQuickAction: ((ResolvedPathQuickAction) -> Void)?
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
@@ -557,30 +546,18 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         onDisclosureTap?()
     }
 
-    @objc private func handleQuickActionTap() {
-        onSingleQuickActionTap?()
-    }
-
     override func prepareForReuse() {
         super.prepareForReuse()
         treeGuideDepth = 0
         onDisclosureTap = nil
         hasDisclosureAccessory = false
         lastDisclosureButtonSize = .zero
-        onSingleQuickActionTap = nil
-        hasQuickActionAccessory = false
-        lastQuickActionButtonSize = .zero
-        quickActionButton.menu = nil
-        quickActionButton.showsMenuAsPrimaryAction = false
-        quickActionButton.toolTip = nil
         setUnread(false)
         isPickerAccessoryMode = false
         lastPickerSelected = false
         lastMatchingCount = nil
         lastMatchingCountCategory = nil
         lastDisclosureKey = nil
-        currentQuickActions = []
-        currentOnRunQuickAction = nil
         accessories = []
         accessibilityValue = nil
         accessibilityCustomActions = nil
@@ -599,14 +576,12 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         if lastMatchingCount == count,
            lastMatchingCountCategory == category,
            !hasDisclosureAccessory,
-           !hasQuickActionAccessory,
            !isPickerAccessoryMode,
            !accessories.isEmpty {
             return
         }
         lastDisclosureKey = nil
         hasDisclosureAccessory = false
-        hasQuickActionAccessory = false
         isPickerAccessoryMode = false
         lastMatchingCount = count
         lastMatchingCountCategory = category
@@ -625,30 +600,19 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
 
     func clearAccessories() {
         if !hasDisclosureAccessory,
-           !hasQuickActionAccessory,
            !isPickerAccessoryMode,
            lastMatchingCount == nil,
            lastDisclosureKey == nil,
            accessories.isEmpty {
             onDisclosureTap = nil
-            onSingleQuickActionTap = nil
             return
         }
         onDisclosureTap = nil
         hasDisclosureAccessory = false
-        onSingleQuickActionTap = nil
-        if hasQuickActionAccessory {
-            quickActionButton.menu = nil
-            quickActionButton.showsMenuAsPrimaryAction = false
-            quickActionButton.toolTip = nil
-        }
-        hasQuickActionAccessory = false
         isPickerAccessoryMode = false
         lastMatchingCount = nil
         lastMatchingCountCategory = nil
         lastDisclosureKey = nil
-        currentQuickActions = []
-        currentOnRunQuickAction = nil
         if !accessories.isEmpty {
             accessories = []
         }
@@ -756,13 +720,10 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         notePath: String,
         isSelected: Bool,
         isAccessibility: Bool,
-        quickActions: [ResolvedPathQuickAction] = [],
-        onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil,
         onTap: @escaping () -> Void
     ) {
         defer { isPickerAccessoryMode = false }
-        let showQuickAction = !quickActions.isEmpty && onRunQuickAction != nil
-        guard isVisible || showQuickAction else {
+        guard isVisible else {
             clearAccessories()
             return
         }
@@ -773,31 +734,17 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
             title: title,
             notePath: notePath,
             isSelected: isSelected,
-            isAccessibility: isAccessibility,
-            quickActionSignatures: showQuickAction
-                ? quickActions.map { "\($0.action.id)|\($0.action.icon)|\($0.action.name)" }
-                : []
+            isAccessibility: isAccessibility
         )
         if !isPickerAccessoryMode,
            lastMatchingCount == nil,
            lastDisclosureKey == nextKey {
-            if isVisible {
-                onDisclosureTap = onTap
-            }
-            currentQuickActions = showQuickAction ? quickActions : []
-            currentOnRunQuickAction = showQuickAction ? onRunQuickAction : nil
-            if showQuickAction, let onRunQuickAction, quickActions.count == 1, let single = quickActions.first {
-                onSingleQuickActionTap = {
-                    onRunQuickAction(single)
-                }
-            }
+            onDisclosureTap = onTap
             return
         }
         lastMatchingCount = nil
         lastMatchingCountCategory = nil
         lastDisclosureKey = nextKey
-        currentQuickActions = showQuickAction ? quickActions : []
-        currentOnRunQuickAction = showQuickAction ? onRunQuickAction : nil
 
         let pointSize: CGFloat
         let buttonSize: CGSize
@@ -825,109 +772,39 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         #endif
 
         let iconColor = isSelected ? UIColor.secondaryLabel : UIColor.tertiaryLabel
-        var nextAccessories: [UICellAccessory] = []
-
-        if showQuickAction, let onRunQuickAction {
-            let qaPointSize: CGFloat = isAccessibility ? (pointSize + 2) : (pointSize + 1.5)
-            let qaSize = buttonSize
-            quickActionButton.intrinsicSizeOverride = qaSize
-            if quickActionButton.bounds.size != qaSize {
-                quickActionButton.bounds = CGRect(origin: .zero, size: qaSize)
-            }
-            let qaSymbolConfig = UIImage.SymbolConfiguration(pointSize: qaPointSize, weight: .medium)
-            var qaConfig = UIButton.Configuration.plain()
-            qaConfig.baseForegroundColor = iconColor
-            qaConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
-
-            if quickActions.count == 1, let single = quickActions.first {
-                qaConfig.image = UIImage(systemName: single.action.icon, withConfiguration: qaSymbolConfig)?
-                    .withTintColor(iconColor, renderingMode: .alwaysOriginal)
-                quickActionButton.menu = nil
-                quickActionButton.showsMenuAsPrimaryAction = false
-                onSingleQuickActionTap = {
-                    onRunQuickAction(single)
-                }
-                quickActionButton.toolTip = single.action.name
-                quickActionButton.accessibilityLabel = single.action.name
-                quickActionButton.accessibilityIdentifier = "sidebar-quick-action-\(notePath)"
-            } else {
-                qaConfig.image = UIImage(systemName: "bolt", withConfiguration: qaSymbolConfig)?
-                    .withTintColor(iconColor, renderingMode: .alwaysOriginal)
-                onSingleQuickActionTap = nil
-                let items = quickActions.enumerated().map { idx, resolved in
-                    UIAction(
-                        title: resolved.action.name,
-                        image: UIImage(systemName: resolved.action.icon)
-                    ) { [weak self] _ in
-                        guard let self, idx < self.currentQuickActions.count else { return }
-                        self.currentOnRunQuickAction?(self.currentQuickActions[idx])
-                    }
-                }
-                quickActionButton.menu = UIMenu(children: items)
-                quickActionButton.showsMenuAsPrimaryAction = true
-                quickActionButton.toolTip = "Quick Actions"
-                quickActionButton.accessibilityLabel = "Quick Actions for \(title)"
-                quickActionButton.accessibilityIdentifier = "sidebar-quick-action-\(notePath)"
-            }
-            quickActionButton.tintColor = iconColor
-            quickActionButton.configuration = qaConfig
-
-            var qaAccessory = UICellAccessory.CustomViewConfiguration(
-                customView: quickActionButton,
-                placement: .trailing(displayed: .always)
-            )
-            qaAccessory.maintainsFixedSize = true
-            qaAccessory.reservedLayoutWidth = .custom(qaSize.width)
-            nextAccessories.append(.customView(configuration: qaAccessory))
-        } else {
-            onSingleQuickActionTap = nil
-            quickActionButton.menu = nil
-            quickActionButton.showsMenuAsPrimaryAction = false
-            quickActionButton.toolTip = nil
+        onDisclosureTap = onTap
+        disclosureButton.intrinsicSizeOverride = buttonSize
+        if disclosureButton.bounds.size != buttonSize {
+            disclosureButton.bounds = CGRect(origin: .zero, size: buttonSize)
         }
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+        let symbolName = isExpanded ? "chevron.down" : "chevron.forward"
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: symbolName, withConfiguration: symbolConfig)?
+            .withTintColor(iconColor, renderingMode: .alwaysOriginal)
+        config.baseForegroundColor = iconColor
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: trailingInset)
+        disclosureButton.tintColor = iconColor
+        disclosureButton.configuration = config
+        disclosureButton.accessibilityIdentifier = "sidebar-disclosure-\(notePath)"
+        disclosureButton.accessibilityLabel = isExpanded ? "Collapse \(title)" : "Expand \(title)"
+        disclosureButton.accessibilityValue = isExpanded ? "Expanded" : "Collapsed"
 
-        if isVisible {
-            onDisclosureTap = onTap
-            disclosureButton.intrinsicSizeOverride = buttonSize
-            if disclosureButton.bounds.size != buttonSize {
-                disclosureButton.bounds = CGRect(origin: .zero, size: buttonSize)
-            }
-            let symbolConfig = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
-            let symbolName = isExpanded ? "chevron.down" : "chevron.forward"
-            var config = UIButton.Configuration.plain()
-            config.image = UIImage(systemName: symbolName, withConfiguration: symbolConfig)?
-                .withTintColor(iconColor, renderingMode: .alwaysOriginal)
-            config.baseForegroundColor = iconColor
-            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: trailingInset)
-            disclosureButton.tintColor = iconColor
-            disclosureButton.configuration = config
-            disclosureButton.accessibilityIdentifier = "sidebar-disclosure-\(notePath)"
-            disclosureButton.accessibilityLabel = isExpanded ? "Collapse \(title)" : "Expand \(title)"
-            disclosureButton.accessibilityValue = isExpanded ? "Expanded" : "Collapsed"
-
-            var caretConfig = UICellAccessory.CustomViewConfiguration(
-                customView: disclosureButton,
-                placement: .trailing(displayed: .always)
-            )
-            caretConfig.maintainsFixedSize = true
-            caretConfig.reservedLayoutWidth = .custom(buttonSize.width)
-            nextAccessories.append(.customView(configuration: caretConfig))
-        } else {
-            onDisclosureTap = nil
-        }
+        var caretConfig = UICellAccessory.CustomViewConfiguration(
+            customView: disclosureButton,
+            placement: .trailing(displayed: .always)
+        )
+        caretConfig.maintainsFixedSize = true
+        caretConfig.reservedLayoutWidth = .custom(buttonSize.width)
 
         let needsAccessoryRebuild = isPickerAccessoryMode
-            || hasDisclosureAccessory != isVisible
-            || hasQuickActionAccessory != showQuickAction
+            || !hasDisclosureAccessory
             || lastDisclosureButtonSize != buttonSize
-            || lastQuickActionButtonSize != buttonSize
 
         if needsAccessoryRebuild {
-            accessories = nextAccessories
-            hasDisclosureAccessory = isVisible
-            hasQuickActionAccessory = showQuickAction
+            accessories = [.customView(configuration: caretConfig)]
+            hasDisclosureAccessory = true
             lastDisclosureButtonSize = buttonSize
-            lastQuickActionButtonSize = buttonSize
         }
     }
 }
@@ -2215,9 +2092,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                         title: title,
                         notePath: notePath,
                         isSelected: isSelected && !isDropTarget,
-                        isAccessibility: isAccessibility,
-                        quickActions: rowQuickActions,
-                        onRunQuickAction: self.onRunQuickAction
+                        isAccessibility: isAccessibility
                     ) { [weak self] in
                         self?.toggleExpansion(nodeID: nodeID)
                     }
@@ -2289,16 +2164,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 listCell.accessibilityCustomActions = nil
             } else if case .home = itemID {
                 let homeQuickActions = self.quickActionsForPath?(WorkspacePath.rootReadme) ?? []
-                listCell.configureDisclosureCaret(
-                    isVisible: false,
-                    isExpanded: false,
-                    title: title,
-                    notePath: WorkspacePath.rootReadme,
-                    isSelected: isSelected && !isDropTarget,
-                    isAccessibility: isAccessibility,
-                    quickActions: homeQuickActions,
-                    onRunQuickAction: self.onRunQuickAction
-                ) {}
+                listCell.clearAccessories()
                 listCell.accessibilityValue = unseenAccessibilitySuffix
                 var customActions: [UIAccessibilityCustomAction] = []
                 if let onRunQuickAction = self.onRunQuickAction {

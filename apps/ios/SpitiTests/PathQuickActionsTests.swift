@@ -424,7 +424,7 @@ final class PathQuickActionsTests: XCTestCase {
     }
 
     @MainActor
-    func testSidebarOutlineCellShowsQuickActionButtonOnlyOnMatchingChildProjectRow() {
+    func testSidebarOutlineCellDoesNotShowQuickActionButtonButKeepsCustomAction() {
         var projectsNode = SettingsNode()
         projectsNode.quickActions = [makeNewBugAction()]
         let shared: [String: SettingsNode] = ["/projects": projectsNode]
@@ -487,18 +487,23 @@ final class PathQuickActionsTests: XCTestCase {
         collectionView.layoutIfNeeded()
 
         let cells = collectionView.visibleCells.compactMap { $0 as? WorkspaceSidebarTreeCell }
-        let spitiButton = cells.compactMap(\.quickActionButtonForTesting).first {
-            $0.accessibilityIdentifier == "sidebar-quick-action-projects/spiti/README.md"
-        }
-        let projectsButton = cells.compactMap(\.quickActionButtonForTesting).first {
-            $0.accessibilityIdentifier == "sidebar-quick-action-projects/README.md"
+        XCTAssertFalse(cells.isEmpty)
+        for cell in cells {
+            XCTAssertTrue(
+                cell.accessories.count <= 1,
+                "Sidebar cells must not render trailing quick action button accessories"
+            )
         }
 
-        XCTAssertNil(projectsButton, "Parent /projects row must not show child-scoped New bug button")
-        XCTAssertNotNil(spitiButton, "Child /projects/spiti row must show New bug trailing button")
-        XCTAssertEqual(spitiButton?.accessibilityLabel, "New bug")
+        let spitiCell = cells.first { cell in
+            cell.accessibilityCustomActions?.contains(where: { $0.name == "New bug" }) == true
+        }
+        XCTAssertNotNil(spitiCell, "Child /projects/spiti row should still expose New bug as a custom action")
+        XCTAssertTrue(spitiCell?.accessories.isEmpty ?? false, "Leaf /projects/spiti row must have no trailing button accessories")
 
-        spitiButton?.sendActions(for: .touchUpInside)
+        if let action = spitiCell?.accessibilityCustomActions?.first(where: { $0.name == "New bug" }) {
+            _ = action.actionHandler?(action)
+        }
         XCTAssertEqual(triggeredAction?.action.name, "New bug")
         XCTAssertEqual(triggeredAction?.targetDirectory, "projects/spiti/work-items")
     }
