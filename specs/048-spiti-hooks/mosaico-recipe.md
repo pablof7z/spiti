@@ -22,7 +22,7 @@ This property also lets the reply hook below route later edits.
   },
   "ignore_local": false,
   "ignore_agent_edits": true,
-  "debounce_secs": 8,
+  "debounce_secs": 180,
   "timeout_secs": 120,
   "command": ["/absolute/path/to/dispatch-mosaico.py"]
 }
