@@ -1070,7 +1070,9 @@ private fun LiveProseField(
         keyboard?.show()
     }
     val scheme = MaterialTheme.colorScheme
-    val styling = remember(scheme) { editorTextStyle(scheme) }
+    val styling = remember(value.text, value.selection, scheme) {
+        EditorTextStyle(value.text, value.selection, scheme)
+    }
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -1094,7 +1096,8 @@ private fun LiveProseField(
                 if (event.isShiftPressed || value.selection.min != value.selection.max) return@onPreviewKeyEvent false
                 val caret = value.selection.min
                 val textLayout = layout
-                val line = textLayout?.getLineForOffset(caret.coerceIn(0, textLayout.layoutInput.text.length))
+                val displayedCaret = styling.displayOffset(caret)
+                val line = textLayout?.getLineForOffset(displayedCaret.coerceIn(0, textLayout.layoutInput.text.length))
                 when (event.key) {
                     Key.DirectionUp -> line == 0 && onMove(-1)
                     Key.DirectionDown -> line != null && line == (textLayout?.lineCount ?: 0) - 1 && onMove(1)
@@ -1108,7 +1111,15 @@ private fun LiveProseField(
                 if (blurred) onBlur()
             }
             .drawBehind {
-                layout?.let { drawCollaboratorIndicators(it, value.text.length, collaborators) }
+                layout?.let {
+                    val displayed = collaborators.map { peer ->
+                        peer.copy(
+                            selectionStart = peer.selectionStart?.coerceIn(0, value.text.length)?.let(styling::displayOffset),
+                            selectionEnd = peer.selectionEnd?.coerceIn(0, value.text.length)?.let(styling::displayOffset),
+                        )
+                    }
+                    drawCollaboratorIndicators(it, it.layoutInput.text.length, displayed)
+                }
             }
             .testTag("note-editor-field"),
     )

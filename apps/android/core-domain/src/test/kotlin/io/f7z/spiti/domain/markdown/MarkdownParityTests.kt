@@ -134,6 +134,22 @@ class MarkdownParityTests {
         assertEquals(source + "\n", exit.applyTo(source))
     }
 
+    @Test
+    fun editableEmphasisPreservesUtf16OffsetsWhenSyntaxIsHidden() {
+        val source = "Before **milk 🥛** after"
+        val projection = MarkdownEditingProjection.build(source, Utf16Range.ofLength(0, 0))
+        assertEquals("Before milk 🥛 after", projection.text)
+        val milkSource = source.indexOf("milk")
+        val milkDisplay = projection.text.indexOf("milk")
+        assertEquals(milkDisplay, projection.sourceToDisplay(milkSource))
+        assertEquals(milkSource, projection.displayToSource(milkDisplay))
+        assertEquals(source.length, projection.displayToSource(projection.text.length))
+
+        val focused = MarkdownEditingProjection.build(source, Utf16Range.ofLength(milkSource, 0))
+        assertEquals(source, focused.text)
+        assertEquals(milkSource, focused.sourceToDisplay(milkSource))
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun fixturesRoot(): File {

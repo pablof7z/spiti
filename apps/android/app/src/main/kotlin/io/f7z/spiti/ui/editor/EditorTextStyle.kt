@@ -11,13 +11,12 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
-import io.f7z.spiti.domain.markdown.MarkdownBlockKind
-import io.f7z.spiti.domain.markdown.MarkdownBlocks
+import androidx.compose.ui.text.TextRange
+import io.f7z.spiti.domain.markdown.MarkdownEditingProjection
+import io.f7z.spiti.domain.markdown.MarkdownEmphasis
+import io.f7z.spiti.domain.markdown.Utf16Range
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
 
-private val inlineFormats = Regex(
-    """(\*\*\*[^*\r\n]+\*\*\*|\*\*[^*\r\n]+\*\*|__[^_\r\n]+__|\*[^*\r\n]+\*|_[^_\r\n]+_|~~[^~\r\n]+~~|`[^`\r\n]+`)""",
-)
 private val codeTokens = Regex(
     """(//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)""",
 )
@@ -50,40 +49,50 @@ private fun AnnotatedString.Builder.styleCode(source: String, start: Int, scheme
     }
 }
 
-internal fun editorTextStyle(scheme: ColorScheme): VisualTransformation = VisualTransformation { original ->
-    val source = original.text
-    val codeRanges = if ("```" in source || "~~~" in source) {
-        MarkdownBlocks.parse(source).filter { it.kind == MarkdownBlockKind.CodeBlock }.map { it.rawRange }
-    } else {
-        emptyList()
-    }
-    val styled = buildAnnotatedString {
-        append(original)
-        for (range in codeRanges) {
-            addStyle(
-                SpanStyle(fontFamily = FontFamily.Monospace, background = scheme.surfaceContainer),
-                range.start,
-                range.endExclusive,
-            )
-            styleCode(range.substring(source), range.start, scheme)
-        }
-        for (match in inlineFormats.findAll(source)) {
-            if (codeRanges.any { it.contains(match.range.first) }) continue
-            val token = match.value
-            val style = when {
-                token.startsWith("***") -> SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
-                token.startsWith("**") || token.startsWith("__") -> SpanStyle(fontWeight = FontWeight.Bold)
-                token.startsWith("~~") -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                token.startsWith('`') -> SpanStyle(fontFamily = FontFamily.Monospace, background = scheme.surfaceContainer)
-                else -> SpanStyle(fontStyle = FontStyle.Italic)
+internal class EditorTextStyle(
+    private val source: String,
+    selection: TextRange,
+    private val scheme: ColorScheme,
+) : VisualTransformation {
+    private val projection = MarkdownEditingProjection.build(source, Utf16Range(selection.min, selection.max))
+
+    fun displayOffset(offset: Int): Int = projection.sourceToDisplay(offset)
+
+    override fun filter(text: AnnotatedString): TransformedText {
+        if (text.text != source) return TransformedText(text, OffsetMapping.Identity)
+        val styled = buildAnnotatedString {
+            append(projection.text)
+            fun span(style: SpanStyle, start: Int, end: Int) {
+                addStyle(style, displayOffset(start), displayOffset(end))
             }
-            addStyle(style, match.range.first, match.range.last + 1)
-        }
-        for (tag in WorkspaceHashtags.spans(source)) {
-            if (codeRanges.none { it.intersects(tag.range) }) {
-                addStyle(SpanStyle(fontWeight = FontWeight.Medium), tag.range.start, tag.range.endExclusive)
+            for (range in projection.codeRanges) {
+                val start = displayOffset(range.start)
+                val end = displayOffset(range.endExclusive)
+                addStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = scheme.surfaceContainer), start, end)
+                styleCode(projection.text.substring(start, end), start, scheme)
             }
+            for (inline in projection.inlineSpans) {
+                val style = when (inline.style) {
+                    MarkdownEmphasis.STRONG_EMPHASIS -> SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
+                    MarkdownEmphasis.STRONG -> SpanStyle(fontWeight = FontWeight.Bold)
+                    MarkdownEmphasis.EMPHASIS -> SpanStyle(fontStyle = FontStyle.Italic)
+                    MarkdownEmphasis.STRIKE -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                    MarkdownEmphasis.CODE -> SpanStyle(fontFamily = FontFamily.Monospace, background = scheme.surfaceContainer)
+                }
+                span(style, inline.content.start, inline.content.endExclusive)
+            }
+            for (tag in WorkspaceHashtags.spans(text.text)) {
+                if (projection.codeRanges.none { it.intersects(tag.range) }) {
+                    span(SpanStyle(fontWeight = FontWeight.Medium), tag.range.start, tag.range.endExclusive)
+                }
+            }
+            for (original in text.spanStyles) span(original.item, original.start, original.end)
         }
+        val mapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int = projection.sourceToDisplay(offset)
+
+            override fun transformedToOriginal(offset: Int): Int = projection.displayToSource(offset)
+        }
+        return TransformedText(styled, mapping)
     }
-    TransformedText(styled, OffsetMapping.Identity)
 }
