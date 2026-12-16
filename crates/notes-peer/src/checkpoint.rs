@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use iroh::EndpointId;
 use loro::{ExportMode, LoroDoc, VersionVector};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use tokio::sync::watch;
 
 use crate::{group::PEOPLE_ROOM, search_index, workspace::CATALOG_ROOM};
@@ -135,6 +135,138 @@ fn room_sync_order(room: &str) -> u8 {
         crate::workspace::ASSETS_ROOM => 2,
         r if r.starts_with("note/") => 3,
         _ => 4,
+    }
+}
+
+fn load_room_from_conn(db: &Connection, author: u64, room: &str) -> Result<RoomCheckpoint> {
+    let record = db
+        .prepare_cached(
+            "SELECT snapshot, pending, applied_version, confirmed_coverage
+             FROM room_checkpoint WHERE room = ?",
+        )?
+        .query_row([room], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Option<Vec<u8>>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+            ))
+        })
+        .optional()?;
+    let document = LoroDoc::new();
+    document.set_peer_id(author)?;
+    document.set_record_timestamp(true);
+    document.set_change_merge_interval(30);
+    let confirmed_coverage = if let Some((snapshot, pending, applied_version, coverage)) = record {
+        document.import(&snapshot)?;
+        ensure!(
+            document.oplog_vv() == VersionVector::decode(&applied_version)?,
+            "checkpoint version does not match snapshot"
+        );
+        if let Some(pending) = pending {
+            document.import(&pending)?;
+        }
+        coverage
+            .map(|bytes| VersionVector::decode(&bytes))
+            .transpose()?
+    } else {
+        None
+    };
+    Ok(RoomCheckpoint {
+        document,
+        confirmed_coverage,
+    })
+}
+
+/// Concurrent read-only SQLite WAL reader for a `CheckpointStore` database.
+///
+/// Reads committed snapshots without contending on the writer's `Mutex<CheckpointStore>`
+/// during background folder reconciliation or P2P sync.
+pub struct CheckpointReader {
+    db: Connection,
+    author: u64,
+}
+
+impl CheckpointReader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute_batch("PRAGMA query_only = ON;")?;
+        let bytes: Vec<u8> = db.query_row(
+            "SELECT peer_id FROM local_author WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let author = u64::from_be_bytes(
+            bytes
+                .try_into()
+                .ok()
+                .context("invalid local Loro peer ID")?,
+        ) & i64::MAX as u64;
+        Ok(Self { db, author })
+    }
+
+    pub fn contains(&self, room: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ?)")?
+            .query_row([room], |row| row.get(0))?)
+    }
+
+    pub fn load(&self, room: &str) -> Result<RoomCheckpoint> {
+        load_room_from_conn(&self.db, self.author, room)
+    }
+
+    /// Returns `(room, path)` for all active catalog entries from the indexed `search_catalog` table.
+    pub fn search_catalog_entries(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT room, path FROM search_catalog")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns `(room, path, updated_at_ms)` for all live catalog notes that have a local
+    /// checkpoint, without deserializing any Loro document blobs.
+    pub fn list_indexed_notes(&self) -> Result<Vec<(String, String, i64)>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT sc.room, sc.path, COALESCE(sn.updated_at_ms, 0)
+             FROM search_catalog sc
+             JOIN room_checkpoint rc ON rc.room = sc.room
+             LEFT JOIN search_note sn ON sn.room = sc.room",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn load_session_baseline_with_ts(
+        &self,
+        session_id: &str,
+        path_key: &str,
+    ) -> Result<Option<(String, i64)>> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT content_sha256, updated_at_ms FROM session_read_baseline
+                 WHERE session_id = ?1 AND path = ?2",
+            )?
+            .query_row(params![session_id, path_key], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .optional()?)
     }
 }
 
@@ -370,46 +502,7 @@ impl CheckpointStore {
     }
 
     pub fn load(&self, room: &str) -> Result<RoomCheckpoint> {
-        let record = self
-            .db
-            .query_row(
-                "SELECT snapshot, pending, applied_version, confirmed_coverage
-                 FROM room_checkpoint WHERE room = ?",
-                [room],
-                |row| {
-                    Ok((
-                        row.get::<_, Vec<u8>>(0)?,
-                        row.get::<_, Option<Vec<u8>>>(1)?,
-                        row.get::<_, Vec<u8>>(2)?,
-                        row.get::<_, Option<Vec<u8>>>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let document = LoroDoc::new();
-        document.set_peer_id(self.author)?;
-        document.set_record_timestamp(true);
-        document.set_change_merge_interval(30);
-        let confirmed_coverage =
-            if let Some((snapshot, pending, applied_version, coverage)) = record {
-                document.import(&snapshot)?;
-                ensure!(
-                    document.oplog_vv() == VersionVector::decode(&applied_version)?,
-                    "checkpoint version does not match snapshot"
-                );
-                if let Some(pending) = pending {
-                    document.import(&pending)?;
-                }
-                coverage
-                    .map(|bytes| VersionVector::decode(&bytes))
-                    .transpose()?
-            } else {
-                None
-            };
-        Ok(RoomCheckpoint {
-            document,
-            confirmed_coverage,
-        })
+        load_room_from_conn(&self.db, self.author, room)
     }
 
     pub fn save(&mut self, room: &str, checkpoint: &RoomCheckpoint) -> Result<()> {
@@ -470,6 +563,22 @@ impl CheckpointStore {
         content_sha256: &str,
         updated_at_ms: i64,
     ) -> Result<()> {
+        let existing: Option<(String, i64)> = self
+            .db
+            .prepare_cached(
+                "SELECT content_sha256, updated_at_ms FROM session_read_baseline
+                 WHERE session_id = ?1 AND path = ?2",
+            )?
+            .query_row(params![session_id, path_key], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .optional()?;
+        if existing
+            .as_ref()
+            .is_some_and(|(h, ts)| h == content_sha256 && *ts == updated_at_ms)
+        {
+            return Ok(());
+        }
         self.db.execute(
             "INSERT INTO session_read_baseline (session_id, path, content_sha256, updated_at_ms)
              VALUES (?1, ?2, ?3, ?4)

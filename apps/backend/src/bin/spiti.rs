@@ -1103,6 +1103,7 @@ async fn run_read(socket: &Path, group: Option<String>, args: &[String]) -> Resu
             path,
             depth,
             session_id,
+            structured: as_json,
         },
     )
     .await?;

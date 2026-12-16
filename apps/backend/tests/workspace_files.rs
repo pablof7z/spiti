@@ -410,6 +410,7 @@ async fn control_socket_reads_stay_responsive_during_reconcile_files() -> Result
         path: "/note-0000".into(),
         depth: None,
         session_id: None,
+        structured: false,
     })?;
     stream.write_all(req.as_bytes()).await?;
     stream.write_all(b"\n").await?;

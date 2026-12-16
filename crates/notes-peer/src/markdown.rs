@@ -23,6 +23,13 @@ pub struct MarkdownRoot {
     directory: File,
 }
 
+#[derive(Debug, Default)]
+pub struct WorkspaceDiskListing {
+    pub notes: BTreeSet<String>,
+    pub assets: BTreeSet<String>,
+    pub settings: BTreeSet<String>,
+}
+
 pub enum ProjectionOutcome {
     Complete,
     ExternalEdit,
@@ -131,6 +138,12 @@ impl MarkdownRoot {
             }
             Some(_) => Ok(false),
         }
+    }
+
+    pub fn list_all(&self) -> Result<WorkspaceDiskListing> {
+        let mut listing = WorkspaceDiskListing::default();
+        list_all_files(&self.directory, "", &mut listing)?;
+        Ok(listing)
     }
 
     pub fn list(&self) -> Result<BTreeSet<String>> {
@@ -349,6 +362,62 @@ fn project_bytes_file(
 
 fn staged_name(id: Uuid) -> String {
     format!(".household-write-{id}")
+}
+
+fn list_all_files(
+    directory: &File,
+    prefix: &str,
+    listing: &mut WorkspaceDiskListing,
+) -> Result<()> {
+    for entry in fs::Dir::read_from(directory)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        let normalized: String = name.nfc().collect();
+        let is_settings_file = normalized == SETTINGS_FILE_NAME;
+        if normalized.starts_with('.') && !is_settings_file {
+            continue;
+        }
+        let path = format!("{prefix}{normalized}");
+        if path.len() > 1024 {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            fs::FileType::Unknown => {
+                match fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(stat) => fs::FileType::from_raw_mode(stat.st_mode),
+                    Err(Errno::NOENT) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            known => known,
+        };
+        match file_type {
+            fs::FileType::Directory if !normalized.starts_with('.') => {
+                match fs::openat(directory, name, directory_flags(), Mode::empty()) {
+                    Ok(fd) => list_all_files(&File::from(fd), &format!("{path}/"), listing)?,
+                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            fs::FileType::RegularFile if is_settings_file => {
+                if SettingsPath::parse(&path).is_ok() {
+                    listing.settings.insert(path);
+                }
+            }
+            fs::FileType::RegularFile if !normalized.starts_with('.') => {
+                if WorkspacePath::parse(&path).is_ok() {
+                    listing.notes.insert(path.clone());
+                }
+                if AssetPath::parse(&path).is_ok() {
+                    listing.assets.insert(path);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn list_markdown(directory: &File, prefix: &str, paths: &mut BTreeSet<String>) -> Result<()> {

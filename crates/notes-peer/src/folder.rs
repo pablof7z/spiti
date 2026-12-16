@@ -101,9 +101,13 @@ impl<'a> FolderProjection<'a> {
     ) -> Result<bool> {
         const RECONCILE_CHUNK_SIZE: usize = 64;
         let lock_err = || anyhow::anyhow!("could not open folder checkpoints");
+        // Walk the filesystem once *outside* `store.lock()` so concurrent CLI reads
+        // and P2P sync tasks are never blocked behind directory traversal.
+        let disk = files.list_all()?;
         let (mut changed, paths, mut catalog_vv) = {
             let mut guard = store.lock().map_err(|_| lock_err())?;
-            FolderProjection::new(&mut guard, files).prepare_reconcile_notes()?
+            FolderProjection::new(&mut guard, files)
+                .prepare_reconcile_notes_with_disk_paths(disk.notes)?
         };
         for chunk in paths.chunks(RECONCILE_CHUNK_SIZE) {
             std::thread::yield_now();
@@ -114,7 +118,8 @@ impl<'a> FolderProjection<'a> {
         let (assets_changed, asset_paths, mut assets_vv) = {
             std::thread::yield_now();
             let mut guard = store.lock().map_err(|_| lock_err())?;
-            FolderProjection::new(&mut guard, files).prepare_reconcile_assets()?
+            FolderProjection::new(&mut guard, files)
+                .prepare_reconcile_assets_with_disk_paths(disk.assets)?
         };
         changed |= assets_changed;
         for chunk in asset_paths.chunks(RECONCILE_CHUNK_SIZE) {
@@ -126,7 +131,8 @@ impl<'a> FolderProjection<'a> {
         let (settings_changed, settings_paths, mut settings_vv) = {
             std::thread::yield_now();
             let mut guard = store.lock().map_err(|_| lock_err())?;
-            FolderProjection::new(&mut guard, files).prepare_reconcile_settings()?
+            FolderProjection::new(&mut guard, files)
+                .prepare_reconcile_settings_with_disk_paths(disk.settings)?
         };
         changed |= settings_changed;
         for chunk in settings_paths.chunks(RECONCILE_CHUNK_SIZE) {
@@ -191,6 +197,14 @@ impl<'a> FolderProjection<'a> {
     }
 
     pub(crate) fn prepare_reconcile_notes(&mut self) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        let disk_paths = self.files.list()?;
+        self.prepare_reconcile_notes_with_disk_paths(disk_paths)
+    }
+
+    pub(crate) fn prepare_reconcile_notes_with_disk_paths(
+        &mut self,
+        disk_paths: BTreeSet<String>,
+    ) -> Result<(bool, Vec<String>, Vec<u8>)> {
         let mut changed = false;
         let current_folder = self.files.folder_identity()?;
         match self.store.setting("projected-folder-id")? {
@@ -211,7 +225,6 @@ impl<'a> FolderProjection<'a> {
         let catalog_doc = self.store.load(CATALOG_ROOM)?;
         let catalog_vv = catalog_doc.document.oplog_vv().encode();
         let catalog = Catalog::load(&catalog_doc.document)?;
-        let disk_paths = self.files.list()?;
         let mut disk_keys = BTreeSet::new();
         for path in &disk_paths {
             if let Ok(parsed) = WorkspacePath::parse(path) {
@@ -357,11 +370,18 @@ impl<'a> FolderProjection<'a> {
     }
 
     pub(crate) fn prepare_reconcile_assets(&mut self) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        let disk_paths = self.files.list_assets()?;
+        self.prepare_reconcile_assets_with_disk_paths(disk_paths)
+    }
+
+    pub(crate) fn prepare_reconcile_assets_with_disk_paths(
+        &mut self,
+        disk_paths: BTreeSet<String>,
+    ) -> Result<(bool, Vec<String>, Vec<u8>)> {
         let changed = self.cleanup_and_dedup_assets()?;
         let catalog_doc = self.store.load(ASSETS_ROOM)?;
         let assets_vv = catalog_doc.document.oplog_vv().encode();
         let catalog = AssetsCatalog::load(&catalog_doc.document)?;
-        let disk_paths = self.files.list_assets()?;
         let mut disk_keys = BTreeSet::new();
         for path in &disk_paths {
             if let Ok(parsed) = AssetPath::parse(path) {
@@ -760,11 +780,18 @@ impl<'a> FolderProjection<'a> {
     }
 
     pub(crate) fn prepare_reconcile_settings(&mut self) -> Result<(bool, Vec<String>, Vec<u8>)> {
+        let disk_paths = self.files.list_settings()?;
+        self.prepare_reconcile_settings_with_disk_paths(disk_paths)
+    }
+
+    pub(crate) fn prepare_reconcile_settings_with_disk_paths(
+        &mut self,
+        disk_paths: BTreeSet<String>,
+    ) -> Result<(bool, Vec<String>, Vec<u8>)> {
         let changed = self.cleanup_and_dedup_settings()?;
         let catalog_doc = self.store.load(SETTINGS_ROOM)?;
         let settings_vv = catalog_doc.document.oplog_vv().encode();
         let catalog = SettingsCatalog::load(&catalog_doc.document)?;
-        let disk_paths = self.files.list_settings()?;
         let mut disk_keys = BTreeSet::new();
         for path in &disk_paths {
             if let Ok(parsed) = SettingsPath::parse(path) {

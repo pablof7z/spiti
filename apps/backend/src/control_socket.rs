@@ -14,14 +14,18 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    cli_path::resolve_existing_with_hint,
     daemon::GroupManager,
     force::{ForceFlags, ForceOption},
     guarded_edit::{self, GuardedRequest},
-    outline::{DocumentOutline, OrderedPatches, canonical_tree_path_with_resolver},
+    outline::OrderedPatches,
     tree_edit,
-    write_tx::{EditSession, sha256_hex},
+    workspace_peer::ReadNoteOutcome,
+    write_tx::EditSession,
 };
+
+fn default_true() -> bool {
+    true
+}
 
 const MAX_RPC_LINE_BYTES: usize = 5 * 1024 * 1024;
 
@@ -69,6 +73,8 @@ pub enum ControlRequest {
         depth: Option<u32>,
         #[serde(default)]
         session_id: Option<String>,
+        #[serde(default = "default_true")]
+        structured: bool,
     },
     TreeEdit {
         #[serde(default)]
@@ -410,14 +416,22 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
-            match entry.workspace.list_live_notes(prefix.as_deref()) {
-                Ok((group_id, notes)) => ControlResponse::Ok {
+            let workspace = entry.workspace.clone();
+            match tokio::task::spawn_blocking(move || workspace.list_live_notes(prefix.as_deref()))
+                .await
+            {
+                Ok(Ok((group_id, notes))) => ControlResponse::Ok {
                     ok: true,
                     body: serde_json::json!({
                         "version": 1,
                         "group_id": group_id,
                         "notes": notes,
                     }),
+                },
+                Ok(Err(err)) => ControlResponse::Error {
+                    ok: false,
+                    error: "list_failed".into(),
+                    message: err.to_string(),
                 },
                 Err(err) => ControlResponse::Error {
                     ok: false,
@@ -431,6 +445,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             path,
             depth,
             session_id,
+            structured,
         } => {
             let entry = match manager.resolve(group.as_deref()).await {
                 Ok(entry) => entry,
@@ -442,72 +457,39 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
-            let _edit_guard = entry.edit_lock.lock().await;
-            let resolver = match entry.workspace.load_path_resolver() {
-                Ok(r) => r,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "read_failed".into(),
-                        message: err.to_string(),
-                    };
-                }
-            };
-            let (logical, existing, hint) = match resolve_existing_with_hint(&path, &resolver) {
-                Ok(v) => v,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "invalid_path".into(),
-                        message: err.to_string(),
-                    };
-                }
-            };
-            let Some(parsed) = existing else {
-                let mut body = serde_json::json!({
-                    "path": logical.as_str(),
-                    "exists": false,
-                });
-                if let Some(suggested) = hint
-                    && let Some(obj) = body.as_object_mut()
-                {
-                    obj.insert(
-                        "hint".into(),
-                        serde_json::Value::String(suggested.as_str().to_owned()),
-                    );
-                }
-                return ControlResponse::Ok { ok: true, body };
-            };
-
-            match entry.workspace.read_live_note(&parsed) {
-                Ok(Some((updated_at_ms, text))) => {
-                    if let Some(sid) = session_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+            let workspace = entry.workspace.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                workspace.read_note_by_logical_path(&path, session_id.as_deref(), depth, structured)
+            })
+            .await;
+            match outcome {
+                Ok(Ok(ReadNoteOutcome::InvalidPath(message))) => ControlResponse::Error {
+                    ok: false,
+                    error: "invalid_path".into(),
+                    message,
+                },
+                Ok(Ok(ReadNoteOutcome::Missing { logical, hint })) => {
+                    let mut body = serde_json::json!({
+                        "path": logical.as_str(),
+                        "exists": false,
+                    });
+                    if let Some(suggested) = hint
+                        && let Some(obj) = body.as_object_mut()
                     {
-                        let hash = sha256_hex(&text);
-                        let _ = entry.workspace.with_checkpoint(|store, _| {
-                            store.record_session_baseline(
-                                sid,
-                                &parsed.comparison_key(),
-                                &hash,
-                                updated_at_ms,
-                            )
-                        });
+                        obj.insert(
+                            "hint".into(),
+                            serde_json::Value::String(suggested.as_str().to_owned()),
+                        );
                     }
-                    let display_path = canonical_tree_path_with_resolver(&parsed, &resolver);
-                    let structured =
-                        DocumentOutline::parse_with_resolver(&parsed, &text, Some(&resolver))
-                            .and_then(|outline| {
-                                outline.to_read_json(depth.unwrap_or(0), &|child_path| {
-                                    Ok(entry.workspace.read_live_note(child_path)?.map(|(_, t)| t))
-                                })
-                            });
-                    let mut body = match structured {
-                        Ok(serde_json::Value::Object(map)) => map,
-                        _ => serde_json::Map::new(),
-                    };
+                    ControlResponse::Ok { ok: true, body }
+                }
+                Ok(Ok(ReadNoteOutcome::Found {
+                    display_path,
+                    text,
+                    updated_at_ms,
+                    structured,
+                })) => {
+                    let mut body = structured.unwrap_or_default();
                     body.insert("path".into(), serde_json::Value::String(display_path));
                     body.insert("exists".into(), serde_json::Value::Bool(true));
                     body.insert("text".into(), serde_json::Value::String(text));
@@ -520,12 +502,10 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         body: serde_json::Value::Object(body),
                     }
                 }
-                Ok(None) => ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::json!({
-                        "path": logical.as_str(),
-                        "exists": false,
-                    }),
+                Ok(Err(err)) => ControlResponse::Error {
+                    ok: false,
+                    error: "read_failed".into(),
+                    message: err.to_string(),
                 },
                 Err(err) => ControlResponse::Error {
                     ok: false,
