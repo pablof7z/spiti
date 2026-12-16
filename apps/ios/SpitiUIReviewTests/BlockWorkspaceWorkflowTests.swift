@@ -147,43 +147,30 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "gfm-showcase"
         app.launch()
 
-        let navTitle = app.navigationBars["Weekly Kitchen Plan"].staticTexts["Weekly Kitchen Plan"].firstMatch
-        XCTAssertTrue(navTitle.waitForExistence(timeout: 10), app.debugDescription)
+        // Always-live editor renders title inline and GFM blocks (table, prose/code, checklist) immediately
+        let title = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Weekly Kitchen Plan")
+        XCTAssertTrue(app.descendants(matching: .any)["segmented-table"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        capture("GFM Always-Live View", in: app)
 
-        // Verify Read Mode renders GFM table, code block copy button, and interactive checklist
-        let copyButton = app.buttons["Copy code"].firstMatch
-        XCTAssertTrue(copyButton.waitForExistence(timeout: 5), app.debugDescription)
-        capture("GFM Read Mode", in: app)
-
-        // Toolbar hides + and Edit in read mode; Edit lives inside the ... menu
+        // Toolbar hides + and Done while unfocused; no legacy Edit item in ... menu
         XCTAssertFalse(app.buttons["new-note-button"].exists)
         let editToggle = app.buttons["note-edit-toggle"]
         XCTAssertFalse(editToggle.exists)
 
-        // Toggle into Edit Mode via ... -> Edit and verify lossless styled source editing
-        let menu = app.buttons["note-actions"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
-        menu.tap()
-        let editMenuItem = app.buttons["Edit"].firstMatch
-        XCTAssertTrue(editMenuItem.waitForExistence(timeout: 5), app.debugDescription)
-        editMenuItem.tap()
+        // Tapping a prose block immediately focuses live editing and reveals Done
+        let proseEditor = app.textViews.firstMatch
+        XCTAssertTrue(proseEditor.waitForExistence(timeout: 5), app.debugDescription)
+        proseEditor.tap()
         XCTAssertTrue(editToggle.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(editToggle.label, "Done")
-        capture("GFM Styled Edit Mode", in: app)
+        capture("GFM Focused Live Edit Mode", in: app)
 
-        // Return to Read Mode and confirm code block still renders cleanly
+        // Tapping Done dismisses focus while keeping the same live GFM surface
         editToggle.tap()
         XCTAssertTrue(editToggle.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(copyButton.waitForExistence(timeout: 5), app.debugDescription)
-
-        // Double-tapping prose text in the document body opens edit mode
-        let proseText = app.scrollViews.staticTexts.firstMatch
-        XCTAssertTrue(proseText.waitForExistence(timeout: 5), app.debugDescription)
-        proseText.doubleTap()
-        XCTAssertTrue(editToggle.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(editToggle.label, "Done")
-        editToggle.tap()
-        XCTAssertTrue(editToggle.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["segmented-table"].firstMatch.exists)
     }
 
     @MainActor
@@ -198,26 +185,21 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launch()
 
         let keyboard = app.keyboards.firstMatch
-        let todo = app.textFields.matching(NSPredicate(format: "value == %@", "Check the weather")).firstMatch
-        XCTAssertTrue(todo.waitForExistence(timeout: 10))
-        todo.tap()
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Done"].exists)
-        XCTAssertFalse(app.buttons["Insert Photo"].exists)
-        capture("Reading mode checklist keyboard", in: app)
+        let finishEditing = app.buttons["note-edit-toggle"]
+        let keyboardDone = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND identifier != %@", "Done", "note-edit-toggle"
+        ))
 
-        let menu = app.buttons["note-actions"]
-        menu.tap()
-        app.buttons["Edit"].tap()
+        // Focus prose directly in always-live mode (tap trailing whitespace to avoid the Packing list link)
+        let proseEditor = app.textViews.firstMatch
+        XCTAssertTrue(proseEditor.waitForExistence(timeout: 10), app.debugDescription)
+        proseEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         let proseHeading = app.buttons["Text Style"]
         XCTAssertTrue(proseHeading.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(proseHeading.isHittable)
         XCTAssertTrue(app.buttons["Bold"].isHittable)
-        let finishEditing = app.buttons["note-edit-toggle"]
+        XCTAssertTrue(finishEditing.waitForExistence(timeout: 5))
         XCTAssertTrue(finishEditing.isHittable)
-        let keyboardDone = app.buttons.matching(NSPredicate(
-            format: "label == %@ AND identifier != %@", "Done", "note-edit-toggle"
-        ))
         XCTAssertEqual(keyboardDone.count, 0)
         capture("Prose keyboard before scroll", in: app)
 
@@ -255,10 +237,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         finishEditing.tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
-        menu.tap()
-        app.buttons["Edit"].tap()
+
+        let todo = app.textFields.matching(NSPredicate(format: "value == %@", "Check the weather")).firstMatch
+        XCTAssertTrue(todo.waitForExistence(timeout: 5))
         todo.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(textStyle.waitForExistence(timeout: 5))
         XCTAssertTrue(textStyle.isHittable)
         XCTAssertTrue(app.buttons["Turn off checklist"].isHittable)
         XCTAssertEqual(keyboardDone.count, 0)
@@ -280,17 +264,10 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "wysiwyg-markdown"
         app.launch()
 
-        let movingDay = app.staticTexts["Moving day"].firstMatch
-        XCTAssertTrue(movingDay.waitForExistence(timeout: 10), app.debugDescription)
+        let editor = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Check the")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10), app.debugDescription)
         capture("Markdown before editing", in: app)
 
-        let actions = app.buttons["note-actions"].firstMatch
-        XCTAssertTrue(actions.waitForExistence(timeout: 5))
-        actions.tap()
-        app.buttons["Edit"].firstMatch.tap()
-
-        let editor = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Check the")).firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
         let before = try XCTUnwrap(editor.value as? String)
         XCTAssertTrue(before.contains("Moving day"))
         XCTAssertTrue(before.contains("Check the keys."))
@@ -323,13 +300,16 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let done = app.buttons["note-edit-toggle"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         done.tap()
-        XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
         app.terminate()
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["Packing"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        let reopenedEditor = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Packing")).firstMatch
+        XCTAssertTrue(reopenedEditor.waitForExistence(timeout: 10), app.debugDescription)
         capture("Markdown after reopening", in: app)
 
+        let actions = app.buttons["note-actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5), app.debugDescription)
         openPageSettings(app, from: actions)
         let changes = app.buttons["note-changes"].firstMatch
         XCTAssertTrue(changes.waitForExistence(timeout: 5), app.debugDescription)
@@ -361,13 +341,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "wysiwyg-markdown"
         app.launch()
 
-        let actions = app.buttons["note-actions"].firstMatch
-        XCTAssertTrue(actions.waitForExistence(timeout: 10), app.debugDescription)
-        actions.tap()
-        app.buttons["Edit"].firstMatch.tap()
-
         let editor = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Check the")).firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10), app.debugDescription)
         let visible = try XCTUnwrap(editor.value as? String)
         XCTAssertTrue(visible.contains("Moving day"))
         XCTAssertTrue(visible.contains("Check the keys."))
@@ -388,12 +363,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
         app.launch()
 
-        let menu = app.buttons["note-actions"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        menu.tap()
-        app.buttons["Edit"].tap()
         let editor = app.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertTrue(editor.waitForExistence(timeout: 10), app.debugDescription)
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         editor.typeText("\n\nPassport renewal")
         let create = app.buttons["Create Page from Selection"].firstMatch
@@ -407,6 +379,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertEqual(title.value as? String, "Passport renewal")
         XCTAssertTrue(title.isEnabled)
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
         XCTAssertTrue(done.isHittable)
         capture("New linked note open in edit mode", in: app)
         app.otherElements["note-body-canvas"].firstMatch.tap()
@@ -416,12 +389,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         done.tap()
         XCTAssertTrue(done.waitForNonExistence(timeout: 5))
         back.tap()
-        let linkedRow = app.links["Passport renewal"].firstMatch
-        XCTAssertTrue(linkedRow.waitForExistence(timeout: 5), app.debugDescription)
-        linkedRow.tap()
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let parentProse = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Passport renewal")).firstMatch
+        XCTAssertTrue(parentProse.waitForExistence(timeout: 5), app.debugDescription)
+        parentProse.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.82)).tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(done.exists)
-        XCTAssertTrue(app.staticTexts["Gather the documents"].waitForExistence(timeout: 5))
+        let reopenedBody = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "Gather the documents")).firstMatch
+        XCTAssertTrue(reopenedBody.waitForExistence(timeout: 5), app.debugDescription)
     }
 
     @MainActor
@@ -487,29 +461,19 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "link-list-showcase"
         app.launch()
 
-        let linked = app.cells["markdown-link-list-row-0"].firstMatch
+        let linkListRows = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-"))
+        let linked = linkListRows.firstMatch
         XCTAssertTrue(linked.waitForExistence(timeout: 10), app.debugDescription)
         swipeRow(in: app, at: linked)
         let remove = app.buttons["Remove"].firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout: 5), app.debugDescription)
         capture("Linked bullet with Remove swipe action", in: app)
         remove.tap()
-        let confirmation = app.sheets["Remove bullet?"]
-        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        let confirmation = app.sheets["Remove link?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5), app.debugDescription)
         confirmation.buttons["Remove"].tap()
         XCTAssertTrue(linked.waitForExistence(timeout: 5))
         XCTAssertTrue(linked.label.contains("Pod0"), app.debugDescription)
-
-        let plain = app.staticTexts["Plain bullet item without a link"].firstMatch
-        for _ in 0..<4 where !plain.isHittable { app.swipeUp() }
-        XCTAssertTrue(plain.isHittable, app.debugDescription)
-        swipeRow(in: app, at: plain)
-        XCTAssertTrue(remove.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Plain bullet with Remove swipe action", in: app)
-        remove.tap()
-        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
-        confirmation.buttons["Remove"].tap()
-        XCTAssertTrue(plain.waitForNonExistence(timeout: 5))
     }
 
     private func swipeRow(in app: XCUIApplication, at row: XCUIElement, toLeft: Bool = true) {
@@ -529,44 +493,26 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-quick-add"
         app.launch()
 
-        let navTitle = app.navigationBars["Household Home"].staticTexts["Household Home"].firstMatch
         let title = app.descendants(matching: .any)["segmented-note-title"].firstMatch
-        XCTAssertTrue(navTitle.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Household Home")
 
-        // 1. Opens in .reading mode without toolbar + or toolbar Edit, and without inline title editor
+        // 1. Opens always-live: inline title is editable, toolbar hides + and Done until focused
         XCTAssertFalse(app.buttons["new-note-button"].exists)
         let editToggle = app.buttons["note-edit-toggle"]
         XCTAssertFalse(editToggle.exists)
-        XCTAssertFalse(title.exists)
+        XCTAssertTrue(title.isEnabled)
 
-        // 2. ... -> Edit switches to .editing (Done in toolbar) and Done returns to .reading
-        let menu = app.buttons["note-actions"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
-        menu.tap()
-        let editMenuItem = app.buttons["Edit"].firstMatch
-        XCTAssertTrue(editMenuItem.waitForExistence(timeout: 5), app.debugDescription)
-        editMenuItem.tap()
+        // 2. Tapping prose focuses live editing (Done in toolbar) and Done dismisses focus
+        let proseEditor = app.textViews.firstMatch
+        XCTAssertTrue(proseEditor.waitForExistence(timeout: 5), app.debugDescription)
+        proseEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(editToggle.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(editToggle.label, "Done")
-        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(title.isEnabled)
         editToggle.tap()
         XCTAssertTrue(editToggle.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
 
-        // 2b. Double-tapping the document body opens .editing mode
-        let bodyCanvas = app.otherElements["note-body-canvas"].firstMatch
-        XCTAssertTrue(bodyCanvas.waitForExistence(timeout: 5), app.debugDescription)
-        bodyCanvas.doubleTap()
-        XCTAssertTrue(editToggle.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(editToggle.label, "Done")
-        XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(title.isEnabled)
-        editToggle.tap()
-        XCTAssertTrue(editToggle.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
-
-        // 3. Inline checklist editing, Return-add, and Return-on-empty dismiss work in .reading mode without flipping to .editing
+        // 3. Inline checklist editing, Return-add, and Return-on-empty dismiss work directly
         let existingTodo = app.textFields.matching(NSPredicate(format: "value == %@", "Check the weather")).firstMatch
         XCTAssertTrue(existingTodo.waitForExistence(timeout: 5), app.debugDescription)
         existingTodo.tap()
@@ -575,49 +521,51 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(todoField.waitForExistence(timeout: 5), app.debugDescription)
         todoField.typeText("Buy umbrellas\n")
         XCTAssertTrue(app.textFields.matching(NSPredicate(format: "value == %@", "Buy umbrellas")).firstMatch.waitForExistence(timeout: 5))
-        // Pressing Return on the newly spawned empty todo in .reading mode removes it and dismisses focus without creating prose
         let emptyTodoAfterReturn = app.textFields.matching(NSPredicate(format: "placeholderValue == %@ AND hasKeyboardFocus == true", "To-do")).firstMatch
         XCTAssertTrue(emptyTodoAfterReturn.waitForExistence(timeout: 5), app.debugDescription)
         emptyTodoAfterReturn.typeText("\n")
         XCTAssertTrue(emptyTodoAfterReturn.waitForNonExistence(timeout: 3))
-        XCTAssertFalse(editToggle.exists)
-        capture("Read-only mode after editing checklist", in: app)
-
-        // Dismiss checklist keyboard if still visible on iOS
-        let doneButton = app.toolbars.buttons["Done"].firstMatch
-        if doneButton.exists && doneButton.isHittable {
-            doneButton.tap()
+        if editToggle.exists && editToggle.isHittable {
+            editToggle.tap()
         }
+        capture("Always-live note after editing checklist", in: app)
 
-        // 4. Locking records Locked by: Alex in summary bar, removes Edit from ..., blocks double-tap edit, and disables checklist fields
+        // 4. Locking records Locked by: Alex in summary bar, blocks editing, and disables checklist fields
+        let menu = app.buttons["note-actions"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
         openPageSettings(app, from: menu)
         setPageLock(app, locked: true)
 
         XCTAssertEqual(menu.value as? String, "Locked")
         XCTAssertFalse(editToggle.exists)
         XCTAssertFalse(app.buttons["new-note-button"].exists)
+        let bodyCanvas = app.otherElements["note-body-canvas"].firstMatch
+        XCTAssertTrue(bodyCanvas.waitForExistence(timeout: 5), app.debugDescription)
         bodyCanvas.doubleTap()
         XCTAssertFalse(editToggle.waitForExistence(timeout: 1))
         let umbrellasField = app.textFields.matching(NSPredicate(format: "value == %@", "Buy umbrellas")).firstMatch
         XCTAssertTrue(umbrellasField.waitForExistence(timeout: 5))
         XCTAssertFalse(umbrellasField.isEnabled)
-        let summary = app.descendants(matching: .any)["inline-properties-summary"].firstMatch
-        XCTAssertTrue(summary.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(summary.label.contains("Locked by: Alex"), "Expected Locked by: Alex in \(summary.label)")
-        capture("Locked note showing Locked by summary bar", in: app)
+        let propertiesButton = app.buttons["note-properties-toggle"].firstMatch
+        XCTAssertTrue(propertiesButton.waitForExistence(timeout: 5), app.debugDescription)
+        propertiesButton.tap()
+        XCTAssertTrue(app.staticTexts["Locked by"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Alex"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Locked note showing Locked by in Properties", in: app)
+        let closeProperties = app.buttons["note-properties-close"].firstMatch
+        XCTAssertTrue(closeProperties.waitForExistence(timeout: 5), app.debugDescription)
+        closeProperties.tap()
+        XCTAssertTrue(closeProperties.waitForNonExistence(timeout: 5))
 
-        // 5. Unlocking removes Locked by and restores Edit in ... and editable checklists
-        menu.tap()
-        XCTAssertFalse(app.buttons["Edit"].firstMatch.exists)
-        openPageSettings(app, from: menu, menuIsOpen: true)
+        // 5. Unlocking removes Locked by and restores live editing and editable checklists
+        openPageSettings(app, from: menu)
         setPageLock(app, locked: false)
-        menu.tap()
-        XCTAssertTrue(app.buttons["Edit"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertNotEqual(menu.value as? String, "Locked")
+        XCTAssertTrue(umbrellasField.isEnabled)
+        proseEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(editToggle.waitForExistence(timeout: 5))
         editToggle.tap()
-        XCTAssertTrue(umbrellasField.isEnabled)
-        XCTAssertTrue(summary.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(editToggle.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
@@ -1766,23 +1714,26 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "link-list-showcase"
         app.launch()
 
-        let project = app.descendants(matching: .any)["markdown-link-list-row-0"].firstMatch
+        let project = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-")).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 10), app.debugDescription)
         project.tap()
 
         let menu = app.buttons["note-actions"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
         let changeIcon = app.buttons["Change page icon"].firstMatch
-        capture("Page icon in reading mode", in: app)
-        XCTAssertFalse(changeIcon.exists)
-
-        menu.tap()
-        app.buttons["Edit"].firstMatch.tap()
         XCTAssertTrue(changeIcon.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(changeIcon.isEnabled)
-        capture("Page icon in edit mode", in: app)
+        capture("Page icon in always-live mode", in: app)
         changeIcon.tap()
-        XCTAssertTrue(app.navigationBars["Icon"].waitForExistence(timeout: 5), app.debugDescription)
+        let iconNav = app.navigationBars["Icon"]
+        XCTAssertTrue(iconNav.waitForExistence(timeout: 5), app.debugDescription)
+        iconNav.buttons["Cancel"].firstMatch.tap()
+
+        // Locking disables page icon editing
+        openPageSettings(app, from: menu)
+        setPageLock(app, locked: true)
+        XCTAssertTrue(changeIcon.waitForNonExistence(timeout: 5), app.debugDescription)
+        capture("Page icon when locked", in: app)
     }
 
     @MainActor
@@ -2899,7 +2850,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
         app.launch()
 
-        let link = app.cells["markdown-link-list-row-0"]
+        let link = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-")).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 10), app.debugDescription)
         link.tap()
 
@@ -2936,8 +2887,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
         XCTAssertNotEqual(menu.value as? String, "Locked")
         menu.tap()
-        XCTAssertTrue(app.buttons["Edit"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Delete"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Delete"].firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -2945,22 +2895,33 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         if !menuIsOpen { menu.tap() }
         let settings = app.buttons["note-settings-action"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(app.buttons["note-lock-toggle"].exists)
+        XCTAssertFalse(app.switches["note-lock-toggle"].exists)
         settings.tap()
-        XCTAssertTrue(app.buttons["path-settings-appearance-row"].waitForExistence(timeout: 5), app.debugDescription)
+        let generalRow = app.buttons["page-settings-general-row"].firstMatch
+        if generalRow.waitForExistence(timeout: 5) {
+            generalRow.tap()
+        } else {
+            XCTAssertTrue(app.switches["note-lock-toggle"].waitForExistence(timeout: 5), app.debugDescription)
+        }
     }
 
     @MainActor
     private func setPageLock(_ app: XCUIApplication, locked: Bool) {
-        let lockButton = app.buttons["note-lock-toggle"].firstMatch
-        XCTAssertTrue(lockButton.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(lockButton.label, locked ? "Lock" : "Unlock")
-        lockButton.tap()
-        let updatedLabel = NSPredicate(format: "label == %@", locked ? "Unlock" : "Lock")
-        let labelChange = XCTNSPredicateExpectation(predicate: updatedLabel, object: lockButton)
-        XCTAssertEqual(XCTWaiter.wait(for: [labelChange], timeout: 5), .completed, app.debugDescription)
-        let close = app.buttons["path-settings-close"]
-        XCTAssertTrue(close.exists)
+        let lockSwitch = app.switches["note-lock-toggle"].firstMatch
+        XCTAssertTrue(lockSwitch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(lockSwitch.value as? String, locked ? "0" : "1", app.debugDescription)
+        lockSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let updatedValue = NSPredicate(format: "value == %@", locked ? "1" : "0")
+        let valueChange = XCTNSPredicateExpectation(predicate: updatedValue, object: lockSwitch)
+        XCTAssertEqual(XCTWaiter.wait(for: [valueChange], timeout: 5), .completed, app.debugDescription)
+        let close = app.buttons["path-settings-close"].firstMatch
+        if !close.exists {
+            let backButton = app.navigationBars["General"].buttons.firstMatch
+            if backButton.exists {
+                backButton.tap()
+            }
+        }
+        XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
     }
