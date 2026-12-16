@@ -178,7 +178,7 @@ fun ChecklistSection(
     segment: ChecklistSegment,
     segmentIndex: Int,
     parentPath: String,
-    persistedBody: String,
+    parentDocument: NoteDocument,
     persistedDocument: SegmentedDocument,
     isLocked: Boolean,
     notesMap: Map<String, String>,
@@ -193,6 +193,7 @@ fun ChecklistSection(
     onOpenPendingSubNote: (PendingSubNote) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val persistedBody = parentDocument.body
     var dueDateTargetItem by remember(parentPath) { mutableStateOf<ChecklistItem?>(null) }
     var dueDateTargetTitle by remember(parentPath) { mutableStateOf<String?>(null) }
     var pendingFocusIndex by remember(parentPath) { mutableStateOf<Int?>(null) }
@@ -245,9 +246,7 @@ fun ChecklistSection(
                 append('\n')
             }
         }
-        val currentParentText = (notesMap[parentPath] ?: persistedBody).let { source ->
-            if (effectiveBody === persistedBody) source else NoteDocument(source).replacingBody(effectiveBody)
-        }
+        val currentParentText = parentDocument.replacingBody(effectiveBody)
         val promoted = ChecklistSubNotePromoter.promote(
             parentSource = currentParentText,
             pending = pending,

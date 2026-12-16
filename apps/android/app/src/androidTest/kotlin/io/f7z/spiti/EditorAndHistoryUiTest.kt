@@ -96,6 +96,8 @@ class EditorAndHistoryUiTest {
             |
             |> Pack warm coats
             |
+            |- [ ] Bring the map
+            |
             || Item | Qty |
             || --- | --- |
             || Apples | 4 |
@@ -157,16 +159,16 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasTestTag("inline-photo-card"))
         composeRule.onNodeWithTag("inline-photo-card").assertIsDisplayed()
 
-        // Scroll back to header and double-tap prose title to enter Editing mode.
-        composeRule.onNodeWithTag("note-reader-list").performScrollToIndex(0)
-        composeRule.onNodeWithTag("note-reading-title").performTouchInput { doubleClick() }
+        // Tap ordinary prose once. The note stays mounted and the checklist remains interactive.
+        composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasText("Bring snacks", substring = true))
+        composeRule.onAllNodesWithTag("markdown-read-content").onFirst().performClick()
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("note-editor-field").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("editor-formatting-toolbar").assertIsDisplayed()
 
         // Trigger inline property promotion under `# Family Plan` (`Key: value` + Enter).
-        composeRule.onNodeWithTag("note-editor-field").performTextReplacement("# Family Plan\nPriority: High")
+        composeRule.onNodeWithTag("note-editor-field").performTextReplacement("Priority: High")
         composeRule.onNodeWithTag("note-editor-field").performTextInput("\n")
         composeRule.waitUntil(5_000) {
             NoteDocument(latestSaved).propertyValue("Priority") == "High"
@@ -174,19 +176,20 @@ class EditorAndHistoryUiTest {
         assertEquals("High", NoteDocument(latestSaved).propertyValue("Priority"))
 
         // Trigger `@` autocomplete popover and select Alice.
-        composeRule.onNodeWithTag("note-editor-field").performTextReplacement("# Family Plan\n\nBody text\nPing @Al")
+        composeRule.onNodeWithTag("note-editor-field").performTextReplacement("Body text\nPing @Al")
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("editor-autocomplete-popover").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("autocomplete-item-member:$aliceId").performClick()
 
-        // Toolbar Bold inserts `**` and Done returns to Reading mode.
+        // Done dismisses focus without replacing the note.
         composeRule.onNodeWithTag("toolbar-bold").performClick()
         composeRule.onNodeWithTag("toolbar-done").performClick()
-        composeRule.waitUntil(5_000) {
-            composeRule.onAllNodesWithTag("note-reader-list").fetchSemanticsNodes().isNotEmpty()
-        }
+        composeRule.onNodeWithTag("note-reader-list").assertIsDisplayed()
+        composeRule.onNodeWithTag("note-editor-field").assertDoesNotExist()
         assertTrue(NoteDocument(latestSaved).body.contains("[@Alice](household-member:$aliceId)"))
+        assertTrue(NoteDocument(latestSaved).body.contains("- [ ] Bring the map"))
+        assertTrue(NoteDocument(latestSaved).body.endsWith(NoteDocument(initialMarkdown).body.substringAfter("- [ ] Bring the map")))
     }
 
     @Test

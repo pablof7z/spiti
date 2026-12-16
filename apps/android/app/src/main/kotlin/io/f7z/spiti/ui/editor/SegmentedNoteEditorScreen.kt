@@ -35,19 +35,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,13 +61,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -91,7 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.AutocompleteTrigger
 import io.f7z.spiti.domain.markdown.ChecklistSegment
-import io.f7z.spiti.domain.markdown.EditorInteractionMode
+import io.f7z.spiti.domain.markdown.EditableProse
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.ProseSegment
@@ -151,30 +154,32 @@ fun SegmentedNoteEditorScreen(
     onDraftChange: (path: String, base: String, markdown: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    SegmentedNoteEditorScreen(
-        notePath = notePath,
-        markdown = state.notesMap[notePath].orEmpty(),
-        isEditing = state.isEditingNote,
-        isPendingSync = notePath in state.pendingPaths,
-        roster = state.roster,
-        collaborators = state.collaborators,
-        autoHidePropertyKeys = state.autoHidePropertyKeys,
-        workspaceIndex = state.index,
-        notesMap = state.notesMap,
-        appearance = state.resolvedAppearance(notePath),
-        assetRevision = state.assetRevision,
-        onSaveNote = onSaveNote,
-        onSaveLinkedNote = onSaveLinkedNote,
-        onSaveAsset = onSaveAsset,
-        readAssetBytes = readAssetBytes,
-        onEditingModeChange = onEditingModeChange,
-        onOpenNote = onOpenNote,
-        onOpenTag = onOpenTag,
-        onOpenPendingSubNote = onOpenPendingSubNote,
-        onPresenceSelectionChange = onPresenceSelectionChange,
-        onDraftChange = onDraftChange,
-        modifier = modifier,
-    )
+    key(state.activeGroupId, notePath) {
+        SegmentedNoteEditorScreen(
+            notePath = notePath,
+            markdown = state.notesMap[notePath].orEmpty(),
+            isEditing = state.isEditingNote,
+            isPendingSync = notePath in state.pendingPaths,
+            roster = state.roster,
+            collaborators = state.collaborators,
+            autoHidePropertyKeys = state.autoHidePropertyKeys,
+            workspaceIndex = state.index,
+            notesMap = state.notesMap,
+            appearance = state.resolvedAppearance(notePath),
+            assetRevision = state.assetRevision,
+            onSaveNote = onSaveNote,
+            onSaveLinkedNote = onSaveLinkedNote,
+            onSaveAsset = onSaveAsset,
+            readAssetBytes = readAssetBytes,
+            onEditingModeChange = onEditingModeChange,
+            onOpenNote = onOpenNote,
+            onOpenTag = onOpenTag,
+            onOpenPendingSubNote = onOpenPendingSubNote,
+            onPresenceSelectionChange = onPresenceSelectionChange,
+            onDraftChange = onDraftChange,
+            modifier = modifier,
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -205,16 +210,21 @@ fun SegmentedNoteEditorScreen(
     },
     modifier: Modifier = Modifier,
 ) {
-    val doc = remember(markdown) { NoteDocument(markdown) }
-    val interactionMode = when {
-        doc.isLocked -> EditorInteractionMode.Locked
-        isEditing -> EditorInteractionMode.Editing
-        else -> EditorInteractionMode.Reading
+    var pending by remember(notePath) { mutableStateOf<String?>(null) }
+    LaunchedEffect(markdown) {
+        if (pending == markdown) pending = null
+    }
+    val displayedSource = pending ?: markdown
+    val doc = remember(displayedSource) { NoteDocument(displayedSource) }
+    val isLocked = remember(markdown) { NoteDocument(markdown).isLocked }
+
+    fun edit(source: String) {
+        if (isLocked || source == (pending ?: markdown)) return
+        pending = source
+        onDraftChange(notePath, markdown, source)
     }
 
-    val effectiveCollaborators = remember(doc.isLocked, collaborators) {
-        if (doc.isLocked) emptyList() else collaborators
-    }
+    val effectiveCollaborators = if (isLocked) emptyList() else collaborators
 
     val typography = remember(appearance) { buildSpitiTypography(appearance) }
 
@@ -226,14 +236,8 @@ fun SegmentedNoteEditorScreen(
     var lightboxPayload by remember { mutableStateOf<PhotoLightboxPayload?>(null) }
     var mediaError by remember { mutableStateOf<String?>(null) }
 
-    val scope = rememberCoroutineScope()
-
     fun applyPropertyChange(change: NotePropertyChange) {
-        if (doc.isLocked) return
-        val updated = change.applyTo(markdown)
-        if (updated != markdown) {
-            onSaveNote(notePath, updated)
-        }
+        edit(change.applyTo(displayedSource))
     }
 
     MaterialTheme(
@@ -253,77 +257,52 @@ fun SegmentedNoteEditorScreen(
                 )
             }
 
-            if (interactionMode == EditorInteractionMode.Editing) {
-                EditingModeContent(
-                    notePath = notePath,
-                    doc = doc,
-                    isPendingSync = isPendingSync,
-                    roster = roster,
-                    collaborators = effectiveCollaborators,
-                    autoHidePropertyKeys = autoHidePropertyKeys,
-                    workspaceIndex = workspaceIndex,
-                    propertiesExpanded = propertiesExpanded || doc.isContact,
-                    onTogglePropertiesExpanded = { propertiesExpanded = !propertiesExpanded },
-                    onOpenIconPicker = { showIconPicker = true },
-                    onPropertyChange = ::applyPropertyChange,
-                    onDraftChange = { base, nextSource -> onDraftChange(notePath, base, nextSource) },
-                    onSaveAsset = onSaveAsset,
-                    onMediaError = { mediaError = it },
-                    onFinishEditing = { onEditingModeChange(false) },
-                    onPresenceSelectionChange = onPresenceSelectionChange,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                ReadingModeContent(
-                    notePath = notePath,
-                    markdown = markdown,
-                    doc = doc,
-                    interactionMode = interactionMode,
-                    isPendingSync = isPendingSync,
-                    roster = roster,
-                    collaborators = effectiveCollaborators,
-                    autoHidePropertyKeys = autoHidePropertyKeys,
-                    workspaceIndex = workspaceIndex,
-                    notesMap = notesMap,
-                    assetRevision = assetRevision,
-                    propertiesExpanded = propertiesExpanded || doc.isContact,
-                    onExpandProperties = {
-                        if (!doc.isLocked) {
-                            propertiesExpanded = true
-                            showPropertiesSheet = true
-                        }
-                    },
-                    onCollapseProperties = { propertiesExpanded = false },
-                    onOpenIconPicker = {
-                        if (!doc.isLocked) showIconPicker = true
-                    },
-                    onPropertyChange = ::applyPropertyChange,
-                    onBodyChanged = { nextBody ->
-                        if (!doc.isLocked) {
-                            onSaveNote(notePath, doc.replacingBody(nextBody))
-                        }
-                    },
-                    onSaveNote = onSaveNote,
-                    onSaveLinkedNote = onSaveLinkedNote,
-                    readAssetBytes = readAssetBytes,
-                    onOpenLightbox = { assetPath, alt ->
-                        lightboxPayload = PhotoLightboxPayload(assetPath = assetPath, alt = alt)
-                    },
-                    onOpenNote = onOpenNote,
-                    onOpenTag = onOpenTag,
-                    onOpenPendingSubNote = onOpenPendingSubNote,
-                    onDoubleTapProse = {
-                        if (interactionMode == EditorInteractionMode.Reading) {
-                            onEditingModeChange(true)
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            LiveDocumentContent(
+                notePath = notePath,
+                doc = doc,
+                readCurrentDocument = {
+                    val source = pending ?: markdown
+                    if (source == doc.source) doc else NoteDocument(source)
+                },
+                requestInitialFocus = isEditing,
+                isLocked = isLocked,
+                isPendingSync = isPendingSync,
+                roster = roster,
+                collaborators = effectiveCollaborators,
+                autoHidePropertyKeys = autoHidePropertyKeys,
+                workspaceIndex = workspaceIndex,
+                notesMap = notesMap,
+                assetRevision = assetRevision,
+                propertiesExpanded = propertiesExpanded || doc.isContact,
+                onExpandProperties = {
+                    if (!isLocked) {
+                        propertiesExpanded = true
+                        showPropertiesSheet = true
+                    }
+                },
+                onCollapseProperties = { propertiesExpanded = false },
+                onOpenIconPicker = { showIconPicker = true },
+                onPropertyChange = ::applyPropertyChange,
+                onSourceChanged = ::edit,
+                onSaveNote = onSaveNote,
+                onSaveLinkedNote = onSaveLinkedNote,
+                onSaveAsset = onSaveAsset,
+                onMediaError = { mediaError = it },
+                readAssetBytes = readAssetBytes,
+                onOpenLightbox = { assetPath, alt ->
+                    lightboxPayload = PhotoLightboxPayload(assetPath = assetPath, alt = alt)
+                },
+                onOpenNote = onOpenNote,
+                onOpenTag = onOpenTag,
+                onOpenPendingSubNote = onOpenPendingSubNote,
+                onEditingModeChange = onEditingModeChange,
+                onPresenceSelectionChange = onPresenceSelectionChange,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 
-    if (showIconPicker && !doc.isLocked) {
+    if (showIconPicker && !isLocked) {
         NoteEmojiIconPickerDialog(
             currentIcon = doc.icon,
             onSelectIcon = { icon ->
@@ -334,11 +313,11 @@ fun SegmentedNoteEditorScreen(
         )
     }
 
-    if (showPropertiesSheet && !doc.isLocked) {
+    if (showPropertiesSheet && !isLocked) {
         NotePropertiesSheet(
             document = doc,
             roster = roster,
-            isReadOnly = doc.isLocked,
+            isReadOnly = isLocked,
             workspacePropertyKeys = workspaceIndex.allPropertyKeys,
             onPropertyChange = ::applyPropertyChange,
             onDismiss = { showPropertiesSheet = false },
@@ -432,11 +411,12 @@ fun LivePresenceBanner(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReadingModeContent(
+private fun LiveDocumentContent(
     notePath: String,
-    markdown: String,
     doc: NoteDocument,
-    interactionMode: EditorInteractionMode,
+    readCurrentDocument: () -> NoteDocument,
+    requestInitialFocus: Boolean,
+    isLocked: Boolean,
     isPendingSync: Boolean,
     roster: HouseholdRoster?,
     collaborators: List<PresenceInput>,
@@ -449,313 +429,119 @@ private fun ReadingModeContent(
     onCollapseProperties: () -> Unit,
     onOpenIconPicker: () -> Unit,
     onPropertyChange: (NotePropertyChange) -> Unit,
-    onBodyChanged: (String) -> Unit,
+    onSourceChanged: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
     onSaveLinkedNote: (PromotedSubNoteResult) -> Unit,
+    onSaveAsset: suspend (assetPath: String, bytes: ByteArray) -> Boolean,
+    onMediaError: (String) -> Unit,
     readAssetBytes: (assetPath: String) -> ByteArray?,
     onOpenLightbox: (assetPath: String, alt: String) -> Unit,
     onOpenNote: (path: String) -> Unit,
     onOpenTag: (tag: String) -> Unit,
     onOpenPendingSubNote: (PendingSubNote) -> Unit,
-    onDoubleTapProse: () -> Unit,
+    onEditingModeChange: (Boolean) -> Unit,
+    onPresenceSelectionChange: (Int?, Int?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    val rosterLookup = remember(roster) { roster?.asRosterLookup() }
+
+    var editingProse by remember(notePath) { mutableStateOf<EditableProse?>(null) }
+    var fieldValue by remember(notePath) { mutableStateOf(TextFieldValue()) }
+    var focusedItemId by remember(notePath) { mutableStateOf<String?>(null) }
+    var titleFocused by remember(notePath) { mutableStateOf(false) }
+    var titleDraft by remember(notePath) { mutableStateOf("") }
+    val activeProse = editingProse?.takeIf { !isLocked && it.range.endExclusive <= doc.body.length }
     val segmentCache = remember(notePath) { arrayOfNulls<SegmentedDocument>(1) }
-    val segmented = remember(doc.body) {
+    val segmented = remember(doc.body, activeProse) {
         val parsed = SegmentedDocumentCodec.parse(
             markdown = doc.body,
             preservingIdsFrom = segmentCache[0]?.segments.orEmpty(),
+            editableProse = activeProse,
         )
         segmentCache[0] = parsed
         parsed
     }
     val displayTitle = segmented.title.ifBlank { WorkspacePath.displayName(notePath) }
-    var focusedItemId by remember(notePath) { mutableStateOf<String?>(null) }
+    val titleFocus = remember(notePath) { FocusRequester() }
 
-    val childCards = remember(notePath, doc.body, workspaceIndex) {
-        workspaceIndex.directoryCards(notePath, doc.body)
+    LaunchedEffect(notePath) {
+        if (requestInitialFocus && !isLocked) titleFocus.requestFocus()
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("note-reader-list"),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "note-header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    PageIconButton(
-                        icon = doc.icon,
-                        allowsEditing = !doc.isLocked,
-                        showPlaceholderWhenUnset = false,
-                        onClick = onOpenIconPicker,
-                    )
-                    Text(
-                        text = displayTitle,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("note-reading-title")
-                            .detectDoubleTapWithoutConsumingSingleTap(
-                                enabled = interactionMode == EditorInteractionMode.Reading,
-                                onDoubleTap = onDoubleTapProse,
-                            ),
-                    )
-                }
-
-                if (doc.isLocked || isPendingSync) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (doc.isLocked) {
-                            val lockerLabel = doc.lockedBy?.let {
-                                NotePropertiesHelper.personLabel(it, roster)
-                            }
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("note-locked-badge"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Text(
-                                        text = if (lockerLabel != null) "Locked by $lockerLabel" else "Locked",
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                }
-                            }
-                        }
-                        if (isPendingSync) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(999.dp),
-                            ) {
-                                Text(
-                                    text = "Pending sync",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (doc.hasDisplayableProperties || doc.isContact || propertiesExpanded) {
-            item(key = "note-properties") {
-                if (doc.isContact || (propertiesExpanded && !doc.isLocked)) {
-                    InlinePropertiesPanel(
-                        document = doc,
-                        roster = roster,
-                        isReadOnly = doc.isLocked,
-                        workspacePropertyKeys = workspaceIndex.allPropertyKeys,
-                        onPropertyChange = onPropertyChange,
-                        onCollapse = if (doc.isContact) null else onCollapseProperties,
-                    )
-                } else {
-                    NotePropertiesSummaryHeader(
-                        document = doc,
-                        roster = roster,
-                        autoHideKeys = autoHidePropertyKeys,
-                        isReadOnly = doc.isLocked,
-                        onExpand = onExpandProperties,
-                    )
-                }
-            }
-        }
-
-        if (segmented.segments.isEmpty()) {
-            item(key = "note-empty") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .detectDoubleTapWithoutConsumingSingleTap(
-                            enabled = interactionMode == EditorInteractionMode.Reading,
-                            onDoubleTap = onDoubleTapProse,
-                        ),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = if (doc.isLocked) "This locked note has no body content." else "This note is empty.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (!doc.isLocked) {
-                            OutlinedButton(
-                                onClick = onDoubleTapProse,
-                                modifier = Modifier.testTag("empty-note-edit-button"),
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(6.dp))
-                                Text("Edit Note")
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            itemsIndexed(
-                items = segmented.segments,
-                key = { _, seg -> seg.id },
-            ) { index, segment ->
-                when (segment) {
-                    is ProseSegment -> {
-                        val segmentRange = segmented.segmentRanges.getOrNull(index)
-                        val segmentCollaborators = remember(collaborators, segmentRange) {
-                            if (segmentRange == null) {
-                                emptyList()
-                            } else {
-                                collaborators.mapNotNull { peer ->
-                                    val start = peer.selectionStart ?: return@mapNotNull null
-                                    val end = maxOf(start, peer.selectionEnd ?: start)
-                                    if (start in segmentRange.start..segmentRange.endExclusive ||
-                                        end in segmentRange.start..segmentRange.endExclusive
-                                    ) {
-                                        val localStart = (start - segmentRange.start).coerceIn(0, segment.markdown.length)
-                                        val localEnd = (end - segmentRange.start).coerceIn(localStart, segment.markdown.length)
-                                        peer.copy(selectionStart = localStart, selectionEnd = localEnd)
-                                    } else {
-                                        null
-                                    }
-                                }
-                            }
-                        }
-                        MarkdownReadContent(
-                            markdown = segment.markdown,
-                            sourcePath = notePath,
-                            notesMap = notesMap,
-                            roster = roster,
-                            assetRevision = assetRevision,
-                            readAssetBytes = readAssetBytes,
-                            onOpenLightbox = onOpenLightbox,
-                            onOpenNote = onOpenNote,
-                            onOpenTag = onOpenTag,
-                            collaborators = segmentCollaborators,
-                            onDoubleTap = if (interactionMode == EditorInteractionMode.Reading) {
-                                onDoubleTapProse
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                    is ChecklistSegment -> {
-                        ChecklistSection(
-                            segment = segment,
-                            segmentIndex = index,
-                            parentPath = notePath,
-                            persistedBody = doc.body,
-                            persistedDocument = segmented,
-                            isLocked = doc.isLocked,
-                            notesMap = notesMap,
-                            workspaceIndex = workspaceIndex,
-                            roster = roster,
-                            focusedItemId = focusedItemId,
-                            onFocusItem = { focusedItemId = it },
-                            onBodyChanged = onBodyChanged,
-                            onSaveNote = onSaveNote,
-                            onSaveLinkedNote = onSaveLinkedNote,
-                            onOpenNote = onOpenNote,
-                            onOpenPendingSubNote = onOpenPendingSubNote,
-                        )
-                    }
-                    is StandaloneImageSegment -> {
-                        InlinePhotoCard(
-                            relativePath = segment.relativePath,
-                            altText = segment.altText,
-                            sourcePath = notePath,
-                            assetRevision = assetRevision,
-                            readAssetBytes = readAssetBytes,
-                            onOpenLightbox = onOpenLightbox,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (childCards.isNotEmpty()) {
-            item(key = "child-cards-header") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    Text(
-                        text = "In this folder",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            items(items = childCards, key = { "child-${it.path}" }) { entry ->
-                FolderChildSummaryCard(
-                    entry = entry,
-                    onClick = { onOpenNote(entry.path) },
-                )
-            }
-        }
+    fun focusProse(id: String, range: Utf16Range) {
+        if (isLocked) return
+        val snippet = range.substring(doc.body)
+        focusedItemId = null
+        editingProse = EditableProse(id, range)
+        fieldValue = TextFieldValue(snippet, TextRange(snippet.length))
+        onEditingModeChange(true)
     }
-}
 
-@Composable
-private fun EditingModeContent(
-    notePath: String,
-    doc: NoteDocument,
-    isPendingSync: Boolean,
-    roster: HouseholdRoster?,
-    collaborators: List<PresenceInput>,
-    autoHidePropertyKeys: List<String>,
-    workspaceIndex: WorkspaceIndex,
-    propertiesExpanded: Boolean,
-    onTogglePropertiesExpanded: () -> Unit,
-    onOpenIconPicker: () -> Unit,
-    onPropertyChange: (NotePropertyChange) -> Unit,
-    onDraftChange: (base: String, markdown: String) -> Unit,
-    onSaveAsset: suspend (assetPath: String, bytes: ByteArray) -> Boolean,
-    onMediaError: (String) -> Unit,
-    onFinishEditing: () -> Unit,
-    onPresenceSelectionChange: (start: Int?, end: Int?) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scope = rememberCoroutineScope()
-    val rosterLookup = remember(roster) { roster?.asRosterLookup() }
+    fun finish() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        focusedItemId = null
+        editingProse = null
+        onEditingModeChange(false)
+    }
 
-    var fieldValue by remember(notePath) {
-        mutableStateOf(
-            TextFieldValue(
-                text = doc.body,
-                selection = TextRange(doc.body.length),
+    // Reading and accessibility children can mutate the document outside the active
+    // field. Reparse after those actions instead of projecting a stale source range.
+    fun editBody(body: String) {
+        editingProse = null
+        onSourceChanged(doc.replacingBody(body))
+    }
+
+    val latestDocumentReader by rememberUpdatedState(readCurrentDocument)
+    val latestLock by rememberUpdatedState(isLocked)
+
+    fun editProse(next: TextFieldValue) {
+        val prose = editingProse ?: return
+        val before = latestDocumentReader()
+        if (latestLock || prose.range.endExclusive > before.body.length) return
+        val oldValue = fieldValue
+        fieldValue = next
+        if (oldValue.text == next.text) return
+        val eol = if ("\r\n" in before.body) "\r\n" else "\n"
+        val prefix = when {
+            !prose.range.isEmpty || prose.range.start != before.body.length -> ""
+            before.body.isEmpty() || before.body.endsWith(eol + eol) -> ""
+            before.body.endsWith(eol) -> eol
+            else -> eol + eol
+        }
+        val (body, nextProse) = prose.replacing(before.body, prefix + next.text)
+        val promoted = if (prefix.isEmpty()) {
+            before.promotingLeadingInlineProperty(
+                newBody = body,
+                previousBody = before.body,
+                isContact = before.isContact,
+                roster = rosterLookup,
             )
-        )
-    }
-    var hasDirtyEdit by remember(notePath) { mutableStateOf(false) }
-    var activeTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
-
-    val latestDoc by rememberUpdatedState(doc)
-    val latestOnPresenceSelectionChange by rememberUpdatedState(onPresenceSelectionChange)
-
-    fun applyDraft(value: TextFieldValue, source: String? = null) {
-        val changed = value.text != fieldValue.text || source != null
-        fieldValue = value
-        if (changed) {
-            hasDirtyEdit = true
-            onDraftChange(latestDoc.source, source ?: latestDoc.replacingBody(value.text))
+        } else {
+            null
+        }
+        if (promoted != null) {
+            val promotedBody = NoteDocument(promoted.source).body
+            val removed = body.length - promotedBody.length
+            val remaining = (next.text.length - removed).coerceAtLeast(0)
+            val range = Utf16Range.ofLength(nextProse.range.start.coerceAtMost(promotedBody.length), remaining)
+            if (range.endExclusive <= promotedBody.length) {
+                val caret = (next.selection.end - removed).coerceIn(0, remaining)
+                editingProse = nextProse.copy(range = range)
+                fieldValue = TextFieldValue(range.substring(promotedBody), TextRange(caret))
+            } else {
+                editingProse = null
+                focusManager.clearFocus()
+            }
+            onSourceChanged(promoted.source)
+        } else {
+            editingProse = nextProse.copy(
+                range = Utf16Range(nextProse.range.start + prefix.length, nextProse.range.endExclusive),
+            )
+            onSourceChanged(before.replacingBody(body))
         }
     }
 
@@ -763,268 +549,396 @@ private fun EditingModeContent(
         notePath = notePath,
         onPhotoReady = { assetPath, jpegBytes, markdownSnippet ->
             scope.launch {
-                if (latestDoc.isLocked) return@launch
-                val saved = onSaveAsset(assetPath, jpegBytes)
-                if (!saved) {
+                if (latestLock) return@launch
+                if (!onSaveAsset(assetPath, jpegBytes)) {
                     onMediaError("Couldn't save photo attachment.")
                     return@launch
                 }
-                if (latestDoc.isLocked) return@launch
-                val prefix = if (fieldValue.text.isNotEmpty() && !fieldValue.text.endsWith("\n")) "\n\n" else ""
-                val updated = MarkdownFormattingActions.insertSnippet(fieldValue, "$prefix$markdownSnippet\n")
-                applyDraft(updated)
+                if (!latestLock) {
+                    if (editingProse != null) {
+                        editProse(MarkdownFormattingActions.insertSnippet(fieldValue, "\n\n$markdownSnippet\n"))
+                        focusManager.clearFocus()
+                    } else {
+                        val current = latestDocumentReader()
+                        val separator = if (current.body.endsWith("\n\n")) "" else "\n\n"
+                        onSourceChanged(current.replacingBody(current.body + separator + markdownSnippet + "\n"))
+                    }
+                }
             }
         },
         onError = onMediaError,
     )
 
-    // Accept remote/external updates when there are no local unpersisted edits.
-    LaunchedEffect(doc.body, fieldValue.text) {
-        if (fieldValue.text == doc.body) {
-            hasDirtyEdit = false
-        } else if (!hasDirtyEdit) {
-            fieldValue = TextFieldValue(
-                text = doc.body,
-                selection = TextRange(fieldValue.selection.start.coerceIn(0, doc.body.length)),
-            )
-        }
-    }
-
-    // Report live UTF-16 selection back to presence coordinator.
-    LaunchedEffect(fieldValue.selection, notePath) {
-        val start = fieldValue.selection.min.coerceIn(0, fieldValue.text.length)
-        val end = fieldValue.selection.max.coerceIn(start, fieldValue.text.length)
-        onPresenceSelectionChange(start, end)
-    }
-
-    DisposableEffect(notePath) {
-        onDispose {
-            latestOnPresenceSelectionChange(null, null)
-        }
-    }
-
-    fun handleBodyValueChange(next: TextFieldValue) {
-        val previous = fieldValue
-
-        // 1. Check inline property promotion (`Key: value` + Enter right under `# Title`).
-        val promoted = doc.promotingLeadingInlineProperty(
-            newBody = next.text,
-            previousBody = previous.text,
-            isContact = doc.isContact,
-            roster = rosterLookup,
+    val latestPresence by rememberUpdatedState(onPresenceSelectionChange)
+    LaunchedEffect(activeProse, fieldValue.selection) {
+        if (activeProse == null) latestPresence(null, null)
+        else latestPresence(
+            activeProse.range.start + fieldValue.selection.min,
+            activeProse.range.start + fieldValue.selection.max,
         )
-        if (promoted != null) {
-            val promotedDoc = NoteDocument(promoted.source)
-            val caret = promotedDoc.body.length
-            applyDraft(TextFieldValue(text = promotedDoc.body, selection = TextRange(caret)), promoted.source)
-            return
-        }
+    }
+    DisposableEffect(notePath) { onDispose { latestPresence(null, null) } }
 
-        // 2. Check Smart URL Paste decision when pasting an HTTP(S) URL.
-        val pasteDecision = SmartUrlPasteHelper.detectFromSplice(previous, next)
-        if (pasteDecision != null) {
-            when (pasteDecision) {
-                is SmartURLPaste.PasteDecision.WrapSelection -> {
-                    val wrapped = MarkdownFormattingActions.applyMarkdownEdit(previous, pasteDecision.edit)
-                    applyDraft(wrapped)
-                    return
-                }
-                is SmartURLPaste.PasteDecision.InsertBareURL -> {
-                    val inserted = MarkdownFormattingActions.applyMarkdownEdit(previous, pasteDecision.edit)
-                    applyDraft(inserted)
-                    if (SmartURLPaste.isPublicFetchableUrl(pasteDecision.url)) {
-                        val originalUrl = pasteDecision.url
-                        val preferredRange = pasteDecision.urlRange
-                        scope.launch {
-                            val title = UrlTitleFetcher.fetchTitle(originalUrl) ?: return@launch
-                            val current = fieldValue
-                            val curSel = Utf16Range(
-                                current.selection.min.coerceIn(0, current.text.length),
-                                current.selection.max.coerceIn(0, current.text.length),
-                            )
-                            val upgrade = SmartURLPaste.upgradeBareUrlEdit(
-                                currentText = current.text,
-                                originalUrl = originalUrl,
-                                preferredRange = preferredRange,
-                                title = title,
-                                currentSelection = curSel,
-                            ) ?: return@launch
-                            applyDraft(MarkdownFormattingActions.applyMarkdownEdit(current, upgrade))
-                        }
-                    }
-                    return
-                }
-                SmartURLPaste.PasteDecision.Passthrough -> Unit
-            }
-        }
-
-        applyDraft(next)
+    val childCards = remember(notePath, doc.body, workspaceIndex) {
+        workspaceIndex.directoryCards(notePath, doc.body)
     }
 
-    val caretOffset = fieldValue.selection.min.coerceIn(0, fieldValue.text.length)
-    val autocompleteTrigger = remember(fieldValue.text, caretOffset) {
-        AutocompleteTrigger.detect(fieldValue.text, caretOffset)
-    }
-    val autocompleteItems = remember(autocompleteTrigger, roster, workspaceIndex, notePath) {
-        if (autocompleteTrigger == null) {
-            emptyList()
-        } else {
-            EditorAutocompleteProvider.buildItems(
-                trigger = autocompleteTrigger,
-                roster = roster,
-                index = workspaceIndex,
-                currentNotePath = notePath,
-            )
-        }
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .imePadding(),
-    ) {
-        Column(
+    Column(modifier = modifier.fillMaxSize().imePadding()) {
+        LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .testTag("note-reader-list"),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Inline icon + properties bar above the body editor
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PageIconButton(
-                    icon = doc.icon,
-                    allowsEditing = true,
-                    showPlaceholderWhenUnset = true,
-                    onClick = onOpenIconPicker,
-                )
-                Column(modifier = Modifier.weight(1f)) {
+            item(key = "note-header") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PageIconButton(
+                            icon = doc.icon,
+                            allowsEditing = !isLocked,
+                            showPlaceholderWhenUnset = false,
+                            onClick = onOpenIconPicker,
+                        )
+                        if (isLocked) {
+                            Text(
+                                text = displayTitle,
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f).testTag("note-reading-title"),
+                            )
+                        } else {
+                            BasicTextField(
+                                value = if (titleFocused) titleDraft else segmented.title,
+                                onValueChange = { next ->
+                                    titleDraft = next
+                                    onSourceChanged(SegmentedDocumentCodec.updatingLeadingTitle(readCurrentDocument().source, next))
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.headlineMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (!titleFocused && segmented.title.isBlank()) {
+                                            Text(displayTitle, style = MaterialTheme.typography.headlineMedium)
+                                        }
+                                        inner()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).testTag("note-reading-title")
+                                    .focusRequester(titleFocus)
+                                    .onFocusChanged {
+                                        if (it.isFocused && !titleFocused) {
+                                            titleDraft = segmented.title
+                                            editingProse = null
+                                            focusedItemId = null
+                                            onEditingModeChange(true)
+                                        }
+                                        titleFocused = it.isFocused
+                                    },
+                            )
+                        }
+                    }
+
+                    if (isLocked || isPendingSync) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (isLocked) {
+                                val lockerLabel = doc.lockedBy?.let {
+                                    NotePropertiesHelper.personLabel(it, roster)
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("note-locked-badge"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = if (lockerLabel != null) "Locked by $lockerLabel" else "Locked",
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                }
+                            }
+                            if (isPendingSync) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text(
+                                        text = "Pending sync",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (doc.hasDisplayableProperties || doc.isContact || propertiesExpanded) {
+                item(key = "note-properties") {
+                    if (doc.isContact || (propertiesExpanded && !isLocked)) {
+                        InlinePropertiesPanel(
+                            document = doc,
+                            roster = roster,
+                            isReadOnly = isLocked,
+                            workspacePropertyKeys = workspaceIndex.allPropertyKeys,
+                            onPropertyChange = onPropertyChange,
+                            onCollapse = if (doc.isContact) null else onCollapseProperties,
+                        )
+                    } else {
+                        NotePropertiesSummaryHeader(
+                            document = doc,
+                            roster = roster,
+                            autoHideKeys = autoHidePropertyKeys,
+                            isReadOnly = isLocked,
+                            onExpand = onExpandProperties,
+                        )
+                    }
+                }
+            }
+
+            if (segmented.segments.isEmpty() && isLocked) {
+                item(key = "note-empty") {
                     Text(
-                        text = doc.title?.takeIf { it.isNotBlank() } ?: WorkspacePath.displayName(notePath),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        text = "This locked note has no body content.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (isPendingSync) {
+                }
+            } else {
+                itemsIndexed(
+                    items = segmented.segments,
+                    key = { _, seg -> seg.id },
+                ) { index, segment ->
+                    when (segment) {
+                        is ProseSegment -> {
+                            val segmentRange = segmented.segmentRanges.getOrNull(index)
+                            val segmentCollaborators = remember(collaborators, segmentRange) {
+                                if (segmentRange == null) {
+                                    emptyList()
+                                } else {
+                                    collaborators.mapNotNull { peer ->
+                                        val start = peer.selectionStart ?: return@mapNotNull null
+                                        val end = maxOf(start, peer.selectionEnd ?: start)
+                                        if (start in segmentRange.start..segmentRange.endExclusive ||
+                                            end in segmentRange.start..segmentRange.endExclusive
+                                        ) {
+                                            val localStart = (start - segmentRange.start).coerceIn(0, segment.markdown.length)
+                                            val localEnd = (end - segmentRange.start).coerceIn(localStart, segment.markdown.length)
+                                            peer.copy(selectionStart = localStart, selectionEnd = localEnd)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                }
+                            }
+                            if (activeProse?.id == segment.id) {
+                                LiveProseField(
+                                    id = segment.id,
+                                    value = fieldValue,
+                                    onValueChange = { next ->
+                                        val decision = SmartUrlPasteHelper.detectFromSplice(fieldValue, next)
+                                        when (decision) {
+                                            is SmartURLPaste.PasteDecision.WrapSelection ->
+                                                editProse(MarkdownFormattingActions.applyMarkdownEdit(fieldValue, decision.edit))
+                                            is SmartURLPaste.PasteDecision.InsertBareURL ->
+                                                editProse(MarkdownFormattingActions.applyMarkdownEdit(fieldValue, decision.edit))
+                                            else -> editProse(next)
+                                        }
+                                    },
+                                    collaborators = segmentCollaborators,
+                                    onBlur = {
+                                        if (editingProse?.id == segment.id) editingProse = null
+                                    },
+                                )
+                            } else {
+                                MarkdownReadContent(
+                                    markdown = segment.markdown,
+                                    sourcePath = notePath,
+                                    notesMap = notesMap,
+                                    roster = roster,
+                                    assetRevision = assetRevision,
+                                    readAssetBytes = readAssetBytes,
+                                    onOpenLightbox = onOpenLightbox,
+                                    onOpenNote = onOpenNote,
+                                    onOpenTag = onOpenTag,
+                                    collaborators = segmentCollaborators,
+                                    onEdit = if (!isLocked && segmentRange != null) {
+                                        { focusProse(segment.id, segmentRange) }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+                        }
+                        is ChecklistSegment -> {
+                            ChecklistSection(
+                                segment = segment,
+                                segmentIndex = index,
+                                parentPath = notePath,
+                                parentDocument = doc,
+                                persistedDocument = segmented,
+                                isLocked = isLocked,
+                                notesMap = notesMap,
+                                workspaceIndex = workspaceIndex,
+                                roster = roster,
+                                focusedItemId = focusedItemId,
+                                onFocusItem = {
+                                    if (it != null) {
+                                        editingProse = null
+                                        onEditingModeChange(true)
+                                    }
+                                    focusedItemId = it
+                                },
+                                onBodyChanged = ::editBody,
+                                onSaveNote = onSaveNote,
+                                onSaveLinkedNote = onSaveLinkedNote,
+                                onOpenNote = onOpenNote,
+                                onOpenPendingSubNote = onOpenPendingSubNote,
+                            )
+                        }
+                        is StandaloneImageSegment -> {
+                            InlinePhotoCard(
+                                relativePath = segment.relativePath,
+                                altText = segment.altText,
+                                sourcePath = notePath,
+                                assetRevision = assetRevision,
+                                readAssetBytes = readAssetBytes,
+                                onOpenLightbox = onOpenLightbox,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isLocked && segmented.segments.lastOrNull() !is ProseSegment) {
+                item(key = "trailing-prose") {
+                    Text(
+                        text = "Write here",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            focusProse("trailing-prose-field", Utf16Range.ofLength(doc.body.length, 0))
+                        }.testTag("empty-note-edit-button"),
+                    )
+                }
+            }
+
+            if (childCards.isNotEmpty()) {
+                item(key = "child-cards-header") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
                         Text(
-                            text = "Pending sync",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "In this folder",
+                            style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                IconButton(
-                    onClick = onTogglePropertiesExpanded,
-                    modifier = Modifier.testTag("editor-properties-toggle"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Toggle properties",
-                        tint = if (propertiesExpanded) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-            }
-
-            if (propertiesExpanded) {
-                InlinePropertiesPanel(
-                    document = doc,
-                    roster = roster,
-                    isReadOnly = false,
-                    workspacePropertyKeys = workspaceIndex.allPropertyKeys,
-                    onPropertyChange = onPropertyChange,
-                    onCollapse = if (doc.isContact) null else onTogglePropertiesExpanded,
-                )
-            } else if (doc.hasDisplayableProperties) {
-                NotePropertiesSummaryHeader(
-                    document = doc,
-                    roster = roster,
-                    autoHideKeys = autoHidePropertyKeys,
-                    isReadOnly = false,
-                    onExpand = onTogglePropertiesExpanded,
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-                ) {
-                    BasicTextField(
-                        value = fieldValue,
-                        onValueChange = ::handleBodyValueChange,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        onTextLayout = { activeTextLayout = it },
-                        decorationBox = { innerTextField ->
-                            if (fieldValue.text.isEmpty()) {
-                                Text(
-                                    text = "Start writing in Markdown\u2026",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            innerTextField()
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .drawBehind {
-                                val layout = activeTextLayout ?: return@drawBehind
-                                drawCollaboratorIndicators(
-                                    layout = layout,
-                                    textLength = fieldValue.text.length,
-                                    collaborators = collaborators,
-                                )
-                            }
-                            .testTag("note-editor-field"),
+                items(items = childCards, key = { "child-${it.path}" }) { entry ->
+                    FolderChildSummaryCard(
+                        entry = entry,
+                        onClick = { onOpenNote(entry.path) },
                     )
                 }
             }
         }
-
-        if (autocompleteTrigger != null && autocompleteItems.isNotEmpty()) {
-            EditorAutocompletePopover(
-                trigger = autocompleteTrigger,
-                items = autocompleteItems,
-                onSelect = { chosen ->
-                    applyDraft(
-                        EditorAutocompleteProvider.applySelection(
-                            currentValue = fieldValue,
-                            trigger = autocompleteTrigger,
-                            item = chosen,
-                        ),
+        if (activeProse != null) {
+            val caret = fieldValue.selection.min.coerceIn(0, fieldValue.text.length)
+            val trigger = remember(fieldValue.text, caret) {
+                AutocompleteTrigger.detect(fieldValue.text, caret)
+            }
+            if (trigger != null) {
+                val suggestions = remember(trigger, roster, workspaceIndex, notePath) {
+                    EditorAutocompleteProvider.buildItems(trigger, roster, workspaceIndex, notePath)
+                }
+                if (suggestions.isNotEmpty()) {
+                    EditorAutocompletePopover(
+                        trigger = trigger,
+                        items = suggestions,
+                        onSelect = { editProse(EditorAutocompleteProvider.applySelection(fieldValue, trigger, it)) },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )
-                },
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                }
+            }
+            EditorFormattingToolbar(
+                value = fieldValue,
+                onApplyValue = ::editProse,
+                onInsertPhoto = { photoPicker.openPicker() },
+                onDone = ::finish,
             )
+        } else if (!isLocked && (titleFocused || focusedItemId != null)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = ::finish, modifier = Modifier.testTag("toolbar-done")) {
+                    Text("Done")
+                }
+            }
         }
-
-        EditorFormattingToolbar(
-            value = fieldValue,
-            onApplyValue = { next -> applyDraft(next) },
-            onInsertPhoto = { photoPicker.openPicker() },
-            onDone = onFinishEditing,
-        )
     }
+}
+
+@Composable
+private fun LiveProseField(
+    id: String,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    collaborators: List<PresenceInput>,
+    onBlur: () -> Unit,
+) {
+    val focus = remember(id) { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var wasFocused by remember(id) { mutableStateOf(false) }
+    var layout by remember(id) { mutableStateOf<TextLayoutResult?>(null) }
+    LaunchedEffect(id) {
+        focus.requestFocus()
+        keyboard?.show()
+    }
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        onTextLayout = { layout = it },
+        decorationBox = { inner ->
+            Box {
+                if (value.text.isEmpty()) {
+                    Text("Write here", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                inner()
+            }
+        },
+        modifier = Modifier.fillMaxWidth()
+            .focusRequester(focus)
+            .onFocusChanged {
+                val blurred = wasFocused && !it.isFocused
+                wasFocused = it.isFocused
+                if (blurred) onBlur()
+            }
+            .drawBehind {
+                layout?.let { drawCollaboratorIndicators(it, value.text.length, collaborators) }
+            }
+            .testTag("note-editor-field"),
+    )
 }
 
 /**
@@ -1171,20 +1085,19 @@ fun MarkdownReadContent(
     onOpenNote: (path: String) -> Unit,
     onOpenTag: (tag: String) -> Unit,
     collaborators: List<PresenceInput> = emptyList(),
-    onDoubleTap: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val blocks = remember(markdown) { GfmReadParser.parse(markdown) }
     val uriHandler = LocalUriHandler.current
 
-    SelectionContainer {
+    val content: @Composable () -> Unit = {
+        val latestEdit by rememberUpdatedState(onEdit)
+        val editModifier = if (onEdit == null) Modifier else Modifier
+            .editOnUnclaimedTap { latestEdit?.invoke() }
+            .semantics { onClick(label = "Edit prose") { onEdit(); true } }
         Column(
-            modifier = modifier
-                .fillMaxWidth()
-                .detectDoubleTapWithoutConsumingSingleTap(
-                    enabled = onDoubleTap != null,
-                    onDoubleTap = { onDoubleTap?.invoke() },
-                )
+            modifier = modifier.fillMaxWidth().then(editModifier)
                 .testTag("markdown-read-content"),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1205,6 +1118,7 @@ fun MarkdownReadContent(
             }
         }
     }
+    if (onEdit == null) SelectionContainer { content() } else content()
 }
 
 @Composable
@@ -1538,26 +1452,12 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCollaboratorInd
     }
 }
 
-private fun Modifier.detectDoubleTapWithoutConsumingSingleTap(
-    enabled: Boolean,
-    onDoubleTap: () -> Unit,
-): Modifier {
-    if (!enabled) return this
-    return pointerInput(enabled) {
-        awaitEachGesture {
-            val firstDown = awaitFirstDown(requireUnconsumed = false)
-            val firstUp = waitForUpOrCancellation() ?: return@awaitEachGesture
-            val secondDown = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
-                awaitFirstDown(requireUnconsumed = false)
-            } ?: return@awaitEachGesture
-            val secondUp = waitForUpOrCancellation() ?: return@awaitEachGesture
-            val dx = secondDown.position.x - firstDown.position.x
-            val dy = secondDown.position.y - firstDown.position.y
-            val slop = viewConfiguration.touchSlop * 2f
-            if (dx * dx + dy * dy <= slop * slop && secondUp.uptimeMillis - firstUp.uptimeMillis <= viewConfiguration.doubleTapTimeoutMillis) {
-                onDoubleTap()
-            }
-        }
+private fun Modifier.editOnUnclaimedTap(onEdit: () -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = true)
+        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+        up.consume()
+        onEdit()
     }
 }
 

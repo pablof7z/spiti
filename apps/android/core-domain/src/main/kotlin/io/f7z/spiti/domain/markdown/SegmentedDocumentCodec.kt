@@ -259,6 +259,12 @@ data class StandaloneImageSegment(
     val relativePath: String,
 ) : NoteSegment
 
+data class EditableProse(val id: String, val range: Utf16Range) {
+    fun replacing(source: String, markdown: String): Pair<String, EditableProse> =
+        source.replaceRange(range.start, range.endExclusive, markdown) to
+            copy(range = Utf16Range.ofLength(range.start, markdown.length))
+}
+
 data class SegmentedDocument(
     val title: String,
     val hasLeadingTitle: Boolean,
@@ -310,13 +316,17 @@ object SegmentedDocumentCodec {
     fun parse(
         markdown: String,
         preservingIdsFrom: List<NoteSegment> = emptyList(),
+        editableProse: EditableProse? = null,
     ): SegmentedDocument {
         val rawLines = markdown.split('\n')
         var title = ""
         var hasLeadingTitle = false
         var startIndex = 0
 
+        var titleScanOffset = 0
         for ((idx, line) in rawLines.withIndex()) {
+            if (editableProse?.range?.start == titleScanOffset) break
+            titleScanOffset += line.length + 1
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
             val leadingSpaces = line.takeWhile { it == ' ' }.length
@@ -326,6 +336,8 @@ object SegmentedDocumentCodec {
                 hasLeadingTitle = true
                 startIndex = idx + 1
                 while (startIndex < rawLines.size && rawLines[startIndex].trim().isEmpty()) {
+                    if (editableProse?.range?.start == titleScanOffset) break
+                    titleScanOffset += rawLines[startIndex].length + 1
                     startIndex += 1
                 }
             }
@@ -383,6 +395,17 @@ object SegmentedDocumentCodec {
                 lineOffset += range.length + 1
                 val trimmed = line.trim()
 
+                if (editableProse != null && range.start in editableProse.range.start..editableProse.range.endExclusive) {
+                    if (range.start == editableProse.range.start) {
+                        flushChecklist()
+                        flushProse()
+                        segments.add(ProseSegment(editableProse.id, editableProse.range.substring(markdown)))
+                        segmentRanges.add(editableProse.range)
+                    }
+                    previousLineWasBlank = false
+                    continue
+                }
+
                 val fence = activeFence
                 if (fence != null) {
                     proseBuffer.add(line to range)
@@ -432,10 +455,22 @@ object SegmentedDocumentCodec {
             flushProse()
         }
 
+        // An empty field at the end of the document has no line for the parser to visit.
+        if (editableProse != null && editableProse.range.start == markdown.length &&
+            segments.none { it.id == editableProse.id }
+        ) {
+            segments.add(ProseSegment(editableProse.id, ""))
+            segmentRanges.add(editableProse.range)
+        }
+        val focusedId = editableProse?.id
         val reconciled = if (preservingIdsFrom.isEmpty()) {
             segments
         } else {
-            reconcileIds(from = preservingIdsFrom, into = segments)
+            val others = reconcileIds(
+                from = preservingIdsFrom.filterNot { it.id == focusedId },
+                into = segments.filterNot { it.id == focusedId },
+            ).iterator()
+            segments.map { if (it.id == focusedId) it else others.next() }
         }
         return SegmentedDocument(
             title = title,

@@ -371,15 +371,6 @@ private fun ShellMainContent(
                     }
 
                     if (activeNotePath != null && state.notesMap.containsKey(activeNotePath) && pendingSubNote == null) {
-                        if (!parsedDoc.isLocked) {
-                            TextButton(
-                                onClick = { store.setEditingMode(!state.isEditingNote) },
-                                modifier = Modifier.testTag("note-edit-toggle"),
-                            ) {
-                                Text(if (state.isEditingNote) "Done" else "Edit")
-                            }
-                        }
-
                         Box {
                             IconButton(
                                 onClick = { overflowExpanded = true },

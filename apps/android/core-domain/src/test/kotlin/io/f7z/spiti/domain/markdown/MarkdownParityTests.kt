@@ -17,6 +17,43 @@ import java.time.LocalTime
 import java.time.ZoneId
 
 class MarkdownParityTests {
+    @Test
+    fun focusedProseRetainsItsRangeUntilNewSyntaxBecomesAWidget() {
+        val note = "# H\n\nProse 🧺\n\n- [ ] Existing\n\n![Photo](assets/photo.jpg)\n"
+        val original = SegmentedDocumentCodec.parse(note)
+        val active = EditableProse(original.segments.first().id, original.segmentRanges.first())
+        val typed = "- [ ] New 🧺"
+        val (draft, focus) = active.replacing(note, typed)
+        val whileTyping = SegmentedDocumentCodec.parse(draft, original.segments, focus)
+
+        assertEquals(typed, (whileTyping.segments[0] as ProseSegment).markdown)
+        assertEquals(active.id, whileTyping.segments[0].id)
+        assertEquals(original.segments[1].id, whileTyping.segments[1].id)
+        assertEquals(original.segments[2].id, whileTyping.segments[2].id)
+        assertEquals("![Photo](assets/photo.jpg)", whileTyping.segmentRanges[2].substring(draft))
+
+        val finished = SegmentedDocumentCodec.parse(draft, whileTyping.segments)
+        assertEquals(
+            listOf("New 🧺", "Existing"),
+            finished.segments.filterIsInstance<ChecklistSegment>().flatMap { segment -> segment.items.map { it.title } },
+        )
+        assertEquals(note.replace("Prose 🧺", typed), draft)
+    }
+
+    @Test
+    fun emptyDraftHasAProseFieldBeforeAnyMarkdownExists() {
+        val note = "# New note\n\n"
+        val focus = EditableProse("empty", Utf16Range.ofLength(note.length, 0))
+
+        val empty = SegmentedDocumentCodec.parse(note, editableProse = focus)
+        assertEquals(ProseSegment("empty", ""), empty.segments.single())
+
+        val (draft, next) = focus.replacing(note, "# Text being typed")
+        val edited = SegmentedDocumentCodec.parse(draft, empty.segments, next)
+        assertEquals("New note", edited.title)
+        assertEquals(ProseSegment("empty", "# Text being typed"), edited.segments.single())
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun fixturesRoot(): File {

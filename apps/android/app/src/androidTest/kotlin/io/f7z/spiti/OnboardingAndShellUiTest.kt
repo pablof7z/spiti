@@ -24,6 +24,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
@@ -87,31 +88,33 @@ class OnboardingAndShellUiTest {
 
         openSidebarIfCompact()
         composeRule.onNodeWithTag("sidebar-home").performClick()
-        composeRule.onNodeWithTag("note-edit-toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("note-edit-toggle").assertDoesNotExist()
+        composeRule.onNodeWithTag("note-reading-title").assertIsDisplayed()
     }
 
     @Test
     fun createEditNoteToggleChecklistAndAppearInNotesTree() {
         createGroupFromOnboarding(groupName = "Family Home", displayName = "Elena")
 
-        // Create a new note and enter editing mode
+        // Edit the title and body directly in the note.
         composeRule.onNodeWithTag("shell-new-note-button").performClick()
         composeRule.waitUntil(10_000) {
-            composeRule.onAllNodesWithTag("note-editor-field").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("New Note").fetchSemanticsNodes().isNotEmpty()
         }
-
-        val editor = composeRule.onNodeWithTag("note-editor-field")
-        editor.performTextReplacement("# Groceries\n\n- [ ] Whole milk #shop\n- [ ] Olive oil")
+        composeRule.onNodeWithTag("note-reading-title").performTextReplacement("Groceries")
+        composeRule.onNodeWithTag("empty-note-edit-button").performClick()
+        composeRule.onNodeWithTag("note-editor-field")
+            .performTextReplacement("- [ ] Whole milk #shop\n- [ ] Olive oil")
         composeRule.onNodeWithTag("toolbar-done").performClick()
 
-        // Reading mode renders title and checklist items
+        // Done keeps the document mounted and reveals the new checklist widget.
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodesWithText("Whole milk #shop").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Whole milk #shop").assertIsDisplayed()
         composeRule.onNodeWithText("Olive oil").assertIsDisplayed()
 
-        // Toggle the first checklist item directly in Reading mode (toggleAndSort moves checked items down)
+        // Toggle the item directly without focusing a text field.
         composeRule.onAllNodes(isToggleable()).onFirst().performClick()
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodes(isToggleable() and isOn()).fetchSemanticsNodes().isNotEmpty()
@@ -138,8 +141,8 @@ class OnboardingAndShellUiTest {
         store.switchGroup(firstGroup)
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == firstGroup }
 
-        composeRule.onNodeWithTag("note-edit-toggle").performClick()
-        val draft = "# First Group\n\nEdited in the first group"
+        composeRule.onNodeWithTag("empty-note-edit-button").performClick()
+        val draft = "Edited in the first group"
         composeRule.onNodeWithTag("note-editor-field").performTextReplacement(draft)
         composeRule.runOnIdle { store.switchGroup(secondGroup) }
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == secondGroup }
@@ -147,7 +150,7 @@ class OnboardingAndShellUiTest {
 
         store.switchGroup(firstGroup)
         composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == firstGroup }
-        assertEquals(draft, store.uiState.value.notesMap["README.md"])
+        assertTrue(store.uiState.value.notesMap["README.md"].orEmpty().contains(draft))
     }
 
     @Test
