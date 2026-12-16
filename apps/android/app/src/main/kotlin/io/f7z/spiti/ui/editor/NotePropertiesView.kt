@@ -150,21 +150,24 @@ object ContactMessagingUri {
 
     fun email(raw: String): Uri? {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty() || !trimmed.contains('@')) return null
-        return Uri.parse("mailto:$trimmed")
+        if (trimmed.count { it == '@' } != 1 || trimmed.startsWith('@') || trimmed.endsWith('@')) return null
+        if (trimmed.any { it.isWhitespace() || it.isISOControl() || it in "?,;#&:/<>" }) return null
+        return Uri.parse("mailto:${Uri.encode(trimmed, "@+")}")
     }
 
     fun web(raw: String): Uri? {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        val lower = trimmed.lowercase(Locale.ROOT)
-        if (lower.startsWith("http://") || lower.startsWith("https://")) {
-            return Uri.parse(trimmed)
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+        val parsed = Uri.parse(trimmed)
+        val url = when (parsed.scheme?.lowercase(Locale.ROOT)) {
+            "http", "https" -> parsed.normalizeScheme()
+            null -> {
+                if (trimmed.startsWith('/') || '.' !in trimmed.substringBefore('/')) return null
+                Uri.parse("https://$trimmed")
+            }
+            else -> return null
         }
-        if (trimmed.contains('.') && !trimmed.contains(' ')) {
-            return Uri.parse("https://$trimmed")
-        }
-        return null
+        return url.takeIf { it.isHierarchical && !it.host.isNullOrBlank() && it.userInfo == null }
     }
 
     fun launchDial(context: Context, phone: String): Boolean {
