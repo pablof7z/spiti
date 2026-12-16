@@ -61,6 +61,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -251,7 +252,7 @@ private fun SettingsRootPage(
     onOpenGroups: () -> Unit,
     onOpenDevices: () -> Unit,
 ) {
-    val isWide = LocalConfiguration.current.screenWidthDp >= 600
+    val isWide = LocalConfiguration.current.smallestScreenWidthDp >= 600
     var showHotkeys by remember { mutableStateOf(false) }
     if (showHotkeys && isWide) WorkspaceHotkeySettings(onDismiss = { showHotkeys = false })
 

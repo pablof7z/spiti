@@ -367,7 +367,7 @@ private fun ShellMainContent(
     onConfigureQuickActions: (SettingsPathTarget) -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
-    val isWide = LocalConfiguration.current.screenWidthDp >= 600
+    val isWide = LocalConfiguration.current.smallestScreenWidthDp >= 600
     val shortcutLabel = if (isWide) WorkspaceHotkeys.paletteLabel(LocalContext.current) else null
     val activeNotePath = state.destination.activeNotePath
     val persistedMarkdown = activeNotePath?.let { state.notesMap[it] }.orEmpty()

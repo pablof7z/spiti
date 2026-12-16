@@ -324,7 +324,7 @@ object PathQuickActions {
     data class RenderedNote(val slug: String, val markdown: String)
 
     private val placeholder = Regex("""\{\{(date|datetime|parent|parent_slug|user)}}""")
-    private val leadingTitle = Regex("""\A\s*#[ \t]+([^\r\n]*)(?:\r?\n|\z)""")
+    private val leadingTitle = Regex("""\A(?:[ \t]*\r?\n)*[ \t]*#(?:[ \t]+([^\r\n]*))?(?:\r?\n|\z)""")
 
     fun render(
         action: PathQuickAction,
