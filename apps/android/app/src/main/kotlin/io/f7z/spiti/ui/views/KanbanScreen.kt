@@ -3,6 +3,7 @@ package io.f7z.spiti.ui.views
 import android.content.ClipData
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -325,8 +326,15 @@ private fun KanbanCard(
     onMove: (String, KanbanColumn) -> Unit,
 ) {
     var menu by remember(entry.path) { mutableStateOf(false) }
-    val moveGesture = if (!locked && drag != null && moveTargets.isNotEmpty()) {
-        Modifier.semantics {
+    val openCard = { onOpenPage(entry.path) }
+    val cardInteraction = when {
+        moveTargets.isEmpty() -> Modifier.clickable(onClick = openCard)
+        drag == null -> Modifier.combinedClickable(
+            onClick = openCard,
+            onLongClickLabel = "Move card",
+            onLongClick = { menu = true },
+        )
+        else -> Modifier.clickable(onClick = openCard).semantics {
             onLongClick(label = "Move card") {
                 menu = true
                 true
@@ -348,11 +356,10 @@ private fun KanbanCard(
                 change.consume()
             }
         }
-    } else Modifier
+    }
     OutlinedCard(
         modifier = Modifier.fillMaxWidth()
-            .clickable(onClick = { onOpenPage(entry.path) })
-            .then(moveGesture)
+            .then(cardInteraction)
             .testTag("kanban-card-${entry.path}"),
     ) {
         Box {
