@@ -1,17 +1,24 @@
 package io.f7z.spiti
 
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -23,6 +30,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.FilterField
 import io.f7z.spiti.domain.views.FilterGroup
@@ -44,6 +52,7 @@ import io.f7z.spiti.ui.views.SavedViewScreen
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,7 +60,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class KanbanBoardUiTest {
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
     fun foldMoveAndCreateUseTheViewAndNoteCallbacks() {
@@ -181,21 +190,38 @@ class KanbanBoardUiTest {
         composeRule.onNodeWithTag("kanban-move-to-done").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(listOf("done"), movedTo) }
 
-        val board = composeRule.onNodeWithTag("kanban-board")
-        val origin = board.fetchSemanticsNode().boundsInRoot.topLeft
-        val from = cardNode.fetchSemanticsNode().boundsInRoot.center - origin
-        val to = composeRule.onNodeWithTag("kanban-column-done").fetchSemanticsNode().boundsInRoot.center - origin
-        board.performTouchInput {
-            down(from)
-            advanceEventTime(700)
-            moveTo((from + to) / 2f)
+        val screenOrigin = composeRule.runOnIdle {
+            val content = composeRule.activity.findViewById<View>(android.R.id.content)
+            val location = IntArray(2)
+            content.getLocationOnScreen(location)
+            Offset(location[0].toFloat(), location[1].toFloat())
         }
-        board.performTouchInput {
-            moveTo(to)
-            moveTo(to.copy(y = to.y + 25f))
-            up()
-        }
+        val from = screenOrigin + cardNode.fetchSemanticsNode().boundsInRoot.center
+        val to = screenOrigin + composeRule.onNodeWithTag("kanban-column-done").fetchSemanticsNode().boundsInRoot.center
+        dragThroughAndroid(from, to)
         composeRule.runOnIdle { assertEquals(listOf("done", "done"), movedTo) }
+    }
+
+    private fun dragThroughAndroid(from: Offset, to: Offset) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val downTime = SystemClock.uptimeMillis()
+        fun inject(action: Int, at: Offset) {
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, at.x, at.y, 0)
+            try {
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                assertTrue(automation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+        }
+        // Android WindowManager owns the gesture after startTransfer, so send real input events.
+        inject(MotionEvent.ACTION_DOWN, from)
+        SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100)
+        inject(MotionEvent.ACTION_MOVE, from.copy(x = from.x + 45f))
+        SystemClock.sleep(120)
+        inject(MotionEvent.ACTION_MOVE, (from + to) / 2f)
+        inject(MotionEvent.ACTION_MOVE, to)
+        inject(MotionEvent.ACTION_UP, to)
     }
 
     @Test
