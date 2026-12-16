@@ -244,7 +244,6 @@ struct PathQuickActionEditorSheet: View {
     @State private var defaultTitle: String
     @State private var bodyTemplate: String
     @State private var openMode: QuickActionOpenMode
-    @State private var openInEditMode: Bool
     @State private var properties: [QuickActionPropertySpec]
     @State private var propertyEditTarget: PropertyEditTarget?
 
@@ -283,7 +282,6 @@ struct PathQuickActionEditorSheet: View {
         _defaultTitle = State(initialValue: existing?.defaultTitle ?? "")
         _bodyTemplate = State(initialValue: existing?.bodyTemplate ?? "")
         _openMode = State(initialValue: existing?.openMode ?? .splitRight)
-        _openInEditMode = State(initialValue: existing?.openInEditMode ?? true)
         _properties = State(initialValue: existing?.properties ?? [])
     }
 
@@ -422,10 +420,6 @@ struct PathQuickActionEditorSheet: View {
                         }
                     }
                     .accessibilityIdentifier("quick-action-open-mode-picker")
-
-                    Toggle("Open in Edit Mode", isOn: $openInEditMode)
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("quick-action-edit-mode-toggle")
                 }
 
                 Section("Properties") {
@@ -493,7 +487,6 @@ struct PathQuickActionEditorSheet: View {
                             bodyTemplate: templatePath.isEmpty ? bodyTemplate : nil,
                             defaultTitle: defaultTitle.isEmpty ? nil : defaultTitle,
                             openMode: openMode,
-                            openInEditMode: openInEditMode,
                             properties: properties,
                             order: existing?.order ?? existingIDs.count
                         )
