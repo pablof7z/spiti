@@ -176,6 +176,51 @@ struct KanbanPropertyRule: Codable, Equatable, Hashable, Identifiable, Sendable 
     }
 }
 
+enum KanbanChildNotesMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case separate
+    case grouped
+    case hidden
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .separate: return "Separate"
+        case .grouped: return "Grouped"
+        case .hidden: return "Hidden"
+        }
+    }
+
+    var accessibilityDescription: String {
+        switch self {
+        case .separate:
+            return "Separate cards. Every matching nested note appears as its own card in its column."
+        case .grouped:
+            return "Grouped under parent. Direct matching child notes attach as compact rows at the bottom of their parent card."
+        case .hidden:
+            return "Hidden. Matching child notes are omitted and only top-level matching notes appear as cards."
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let single = try decoder.singleValueContainer()
+        let raw = try single.decode(String.self)
+        if let parsed = KanbanChildNotesMode(rawValue: raw) {
+            self = parsed
+            return
+        }
+        if decoder.requiresCanonicalSavedQuery {
+            throw SavedQueryError.invalid("Unknown Kanban childNotes mode '\(raw)'. Use separate, grouped, or hidden.")
+        }
+        self = .separate
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var single = encoder.singleValueContainer()
+        try single.encode(rawValue)
+    }
+}
+
 struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
     var id: String
     var title: String
@@ -183,6 +228,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
     var startsFolded: Bool
     var isFallback: Bool
     var rules: [KanbanPropertyRule]
+    var childPropertyKey: String?
 
     init(
         id: String = UUID().uuidString,
@@ -190,7 +236,8 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         color: KanbanColumnColor = .blue,
         startsFolded: Bool = false,
         isFallback: Bool = false,
-        rules: [KanbanPropertyRule] = []
+        rules: [KanbanPropertyRule] = [],
+        childPropertyKey: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -198,6 +245,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.startsFolded = startsFolded
         self.isFallback = isFallback
         self.rules = isFallback ? [] : rules
+        self.childPropertyKey = Self.normalizedChildPropertyKey(childPropertyKey)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -207,6 +255,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         case startsFolded
         case isFallback
         case rules
+        case childPropertyKey
     }
 
     init(from decoder: Decoder) throws {
@@ -218,6 +267,9 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         isFallback = (try? c.decodeFlexibleBoolIfPresent(forKey: .isFallback)) ?? false
         let decodedRules = try c.decodeIfPresent([KanbanPropertyRule].self, forKey: .rules) ?? []
         rules = isFallback ? [] : decodedRules
+        childPropertyKey = Self.normalizedChildPropertyKey(
+            try c.decodeIfPresent(String.self, forKey: .childPropertyKey)
+        )
     }
 
     func encode(to encoder: Encoder) throws {
@@ -230,6 +282,19 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
             try c.encode(true, forKey: .isFallback)
         }
         try c.encode(isFallback ? [] : rules, forKey: .rules)
+        if let key = trimmedChildPropertyKey {
+            try c.encode(key, forKey: .childPropertyKey)
+        }
+    }
+
+    static func normalizedChildPropertyKey(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var trimmedChildPropertyKey: String? {
+        Self.normalizedChildPropertyKey(childPropertyKey)
     }
 
     var trimmedTitle: String {
@@ -260,13 +325,19 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
     static let defaultDoneID = "done"
 
     var columns: [KanbanColumn]
+    var childNotes: KanbanChildNotesMode
 
-    init(columns: [KanbanColumn]) {
+    init(
+        columns: [KanbanColumn],
+        childNotes: KanbanChildNotesMode = .separate
+    ) {
         self.columns = columns
+        self.childNotes = childNotes
     }
 
     private enum CodingKeys: String, CodingKey {
         case columns
+        case childNotes
         case showMaybeColumn
         case maybeStartsFolded
     }
@@ -286,11 +357,15 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
             }
         }
         columns = decodedColumns
+        childNotes = try c.decodeIfPresent(KanbanChildNotesMode.self, forKey: .childNotes) ?? .separate
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(columns, forKey: .columns)
+        if childNotes != .separate {
+            try c.encode(childNotes, forKey: .childNotes)
+        }
     }
 
     mutating func setColumnFolded(_ folded: Bool, forBucketID bucketID: String) {

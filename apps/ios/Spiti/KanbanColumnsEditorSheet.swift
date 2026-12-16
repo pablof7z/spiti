@@ -31,6 +31,11 @@ struct KanbanColumnsEditorSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Nested Notes") {
+                    KanbanChildNotesModePicker(selection: $draft.childNotes)
+                        .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
+                }
+
                 Section {
                     ForEach($draft.columns) { $column in
                         let conflictIssue = columnIssues[column.id]
@@ -130,8 +135,11 @@ struct KanbanColumnsEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         var normalized = draft
-                        for idx in normalized.columns.indices where normalized.columns[idx].isFallback {
-                            normalized.columns[idx].rules = []
+                        for idx in normalized.columns.indices {
+                            if normalized.columns[idx].isFallback {
+                                normalized.columns[idx].rules = []
+                            }
+                            normalized.columns[idx].childPropertyKey = normalized.columns[idx].trimmedChildPropertyKey
                         }
                         onSave(normalized)
                         dismiss()
@@ -222,9 +230,229 @@ struct KanbanColumnRuleEditorView: View {
                     }
                 }
             }
+
+            Section {
+                HStack(spacing: 8) {
+                    TextField(
+                        "Property key (e.g. status, phase)",
+                        text: Binding(
+                            get: { column.childPropertyKey ?? "" },
+                            set: { newValue in
+                                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                column.childPropertyKey = trimmed.isEmpty ? nil : newValue
+                            }
+                        )
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("kanban-column-child-property-field")
+
+                    Menu {
+                        Button("None") {
+                            column.childPropertyKey = nil
+                        }
+                        Divider()
+                        ForEach(["status", "phase", "assigned_to", "priority", "due"], id: \.self) { suggestion in
+                            Button(suggestion) {
+                                column.childPropertyKey = suggestion
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 28, minHeight: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Choose child row property")
+                    .accessibilityIdentifier("kanban-column-child-property-menu")
+                }
+            } header: {
+                Text("Child Row Property")
+            } footer: {
+                Text("When Nested Notes is set to Grouped, shows this property's value on attached child rows in this column.")
+            }
         }
         .navigationTitle(column.trimmedTitle.isEmpty ? "Edit Column" : column.trimmedTitle)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Apple Settings-style visual schematic paired with a native `SwiftUI.Picker` (`.segmented`)
+/// for `KanbanChildNotesMode`. The text-free miniature board illustrations above the segmented
+/// control depict how nested child notes appear without explanatory prose.
+private struct KanbanChildNotesModePicker: View {
+    @Binding var selection: KanbanChildNotesMode
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                ForEach(KanbanChildNotesMode.allCases) { mode in
+                    let isSelected = selection == mode
+                    KanbanChildNotesIllustration(mode: mode, isSelected: isSelected)
+                        .frame(height: 64)
+                        .frame(maxWidth: .infinity)
+                        .padding(6)
+                        .background(
+                            Color(.secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? Color.primary : Color(.separator).opacity(0.45),
+                                    lineWidth: isSelected ? 2 : 0.75
+                                )
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.snappy(duration: 0.18)) {
+                                selection = mode
+                            }
+                        }
+                }
+            }
+            .accessibilityHidden(true)
+
+            Picker("Nested Notes", selection: $selection) {
+                ForEach(KanbanChildNotesMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("kanban-child-notes-picker")
+        }
+    }
+}
+
+private struct KanbanChildNotesIllustration: View {
+    let mode: KanbanChildNotesMode
+    let isSelected: Bool
+
+    private var parentFill: Color {
+        isSelected ? Color.primary.opacity(0.18) : Color.primary.opacity(0.12)
+    }
+
+    private var childFill: Color {
+        isSelected ? Color.secondary.opacity(0.24) : Color.secondary.opacity(0.16)
+    }
+
+    private var lineFill: Color {
+        isSelected ? Color.primary.opacity(0.48) : Color.secondary.opacity(0.45)
+    }
+
+    private var subLineFill: Color {
+        Color.secondary.opacity(0.35)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 5) {
+            // Column 1
+            miniColumn {
+                switch mode {
+                case .separate:
+                    parentCardBlock
+                    standaloneChildBlock
+                case .grouped:
+                    groupedParentWithChildrenBlock
+                case .hidden:
+                    parentCardBlock
+                }
+            }
+
+            // Column 2
+            miniColumn {
+                switch mode {
+                case .separate:
+                    standaloneChildBlock
+                case .grouped, .hidden:
+                    EmptyView()
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func miniColumn<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            content()
+            Spacer(minLength: 0)
+        }
+        .padding(4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            Color(.tertiarySystemFill).opacity(0.55),
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
+    }
+
+    private var parentCardBlock: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Capsule()
+                .fill(lineFill)
+                .frame(width: 20, height: 3.5)
+            Capsule()
+                .fill(subLineFill)
+                .frame(width: 14, height: 2.5)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(parentFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+    }
+
+    private var standaloneChildBlock: some View {
+        HStack(spacing: 3) {
+            Capsule()
+                .fill(subLineFill)
+                .frame(width: 14, height: 3)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(childFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+    }
+
+    private var groupedParentWithChildrenBlock: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Capsule()
+                    .fill(lineFill)
+                    .frame(width: 20, height: 3.5)
+                Capsule()
+                    .fill(subLineFill)
+                    .frame(width: 14, height: 2.5)
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 5)
+            .padding(.bottom, 4)
+
+            attachedMiniRow
+            attachedMiniRow
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(parentFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+    }
+
+    private var attachedMiniRow: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Color(.separator).opacity(0.5))
+                .frame(height: 0.5)
+            HStack(spacing: 3) {
+                Capsule()
+                    .fill(subLineFill)
+                    .frame(width: 12, height: 2.5)
+                Spacer(minLength: 2)
+                Capsule()
+                    .fill(childFill)
+                    .frame(width: 7, height: 3)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 3)
+        }
     }
 }
 

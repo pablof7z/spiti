@@ -1037,4 +1037,344 @@ final class KanbanTests: XCTestCase {
         )
         XCTAssertNotNil(KanbanColumnValidator.validate(column: planningCol, against: doneOnlyFilter))
     }
+
+    // MARK: - Nested Child Notes Modes & Per-Column Child Property Tests
+
+    func testChildNotesModesSeparateHiddenGroupedAndMovePreservesChildren() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("path1/feature1.md", text: "---\nstatus: column1\n---\n# Feature 1\nTop-level feature\n")
+        store.edit("path1/feature1/task1.md", text: "---\nstatus: column1\nphase: design\n---\n# Task 1\n")
+        store.edit("path1/feature1/task1/subitem1.md", text: "---\nstatus: column3\n---\n# Subitem 1\n")
+        store.edit("path1/feature1/task2.md", text: "---\nstatus: column2\nphase: build\n---\n# Task 2\n")
+        store.edit("path1/feature1/task3.md", text: "# Task 3\nNo status helper doc\n")
+
+        let col1 = KanbanColumn(
+            id: "col1",
+            title: "Column 1",
+            color: .blue,
+            rules: [KanbanPropertyRule(key: "status", target: .value("column1"))],
+            childPropertyKey: "status"
+        )
+        let col2 = KanbanColumn(
+            id: "col2",
+            title: "Column 2",
+            color: .orange,
+            rules: [KanbanPropertyRule(key: "status", target: .value("column2"))]
+        )
+        let col3 = KanbanColumn(
+            id: "col3",
+            title: "Column 3",
+            color: .green,
+            rules: [KanbanPropertyRule(key: "status", target: .value("column3"))],
+            childPropertyKey: "phase"
+        )
+        let filter = FilterGroup(
+            match: .all,
+            children: [
+                .rule(FilterRule(field: .path, op: .startsWith, value: .string("path1"))),
+                .rule(FilterRule(field: .property("status"), op: .exists, value: .none))
+            ]
+        )
+
+        // 1. Separate mode (default): all 4 notes with status appear as standalone cards; task3 absent.
+        var view = SavedView(
+            title: "Work",
+            filter: filter,
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [col1, col2, col3], childNotes: .separate)
+        )
+        let separateResult = store.evaluateSavedView(view)
+        let separateBoard = try XCTUnwrap(separateResult.kanbanBoard)
+        XCTAssertEqual(separateResult.matchingCount, 4)
+        XCTAssertEqual(Set(separateBoard.buckets[0].entries.map(\.path)), Set(["path1/feature1.md", "path1/feature1/task1.md"]))
+        XCTAssertEqual(separateBoard.buckets[1].entries.map(\.path), ["path1/feature1/task2.md"])
+        XCTAssertEqual(separateBoard.buckets[2].entries.map(\.path), ["path1/feature1/task1/subitem1.md"])
+
+        // 2. Hidden mode: only feature1 appears in Column 1.
+        view.kanbanConfig = KanbanBoardConfig(columns: [col1, col2, col3], childNotes: .hidden)
+        let hiddenResult = store.evaluateSavedView(view)
+        let hiddenBoard = try XCTUnwrap(hiddenResult.kanbanBoard)
+        XCTAssertEqual(hiddenResult.matchingCount, 1)
+        XCTAssertEqual(hiddenBoard.buckets[0].cards.map(\.entry.path), ["path1/feature1.md"])
+        XCTAssertTrue(hiddenBoard.buckets[0].cards[0].children.isEmpty)
+        XCTAssertTrue(hiddenBoard.buckets[1].cards.isEmpty)
+        XCTAssertTrue(hiddenBoard.buckets[2].cards.isEmpty)
+
+        // 3. Grouped mode: feature1 in Column 1 with direct children task1 and task2; subitem1 (depth 2) and task3 omitted.
+        view.kanbanConfig = KanbanBoardConfig(columns: [col1, col2, col3], childNotes: .grouped)
+        let groupedResult = store.evaluateSavedView(view)
+        let groupedBoard = try XCTUnwrap(groupedResult.kanbanBoard)
+        XCTAssertEqual(groupedResult.matchingCount, 1)
+        XCTAssertEqual(groupedBoard.buckets[0].cards.count, 1)
+        XCTAssertTrue(groupedBoard.buckets[1].cards.isEmpty)
+        XCTAssertTrue(groupedBoard.buckets[2].cards.isEmpty)
+
+        let featureCard = groupedBoard.buckets[0].cards[0]
+        XCTAssertEqual(featureCard.entry.path, "path1/feature1.md")
+        XCTAssertEqual(Set(featureCard.children.map(\.entry.path)), Set(["path1/feature1/task1.md", "path1/feature1/task2.md"]))
+        let childPropsCol1 = Dictionary(uniqueKeysWithValues: featureCard.children.map { ($0.entry.path, $0.propertyValue) })
+        XCTAssertEqual(childPropsCol1["path1/feature1/task1.md"], "column1")
+        XCTAssertEqual(childPropsCol1["path1/feature1/task2.md"], "column2")
+        // Unread/matchingNotePaths still tracks attached children.
+        XCTAssertTrue(groupedResult.matchingNotePaths.contains("path1/feature1/task2.md"))
+
+        // 4. Moving feature1 to Column 3 updates only feature1; task1/task2 stay attached with their own statuses intact
+        //    and switch to displaying Column 3's configured `phase` property.
+        XCTAssertEqual(store.applyKanbanMove(path: "path1/feature1.md", to: col3, in: view), .moved)
+        XCTAssertTrue(store.text(for: "path1/feature1/task1.md").contains("status: column1"))
+        XCTAssertTrue(store.text(for: "path1/feature1/task2.md").contains("status: column2"))
+
+        let movedBoard = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        XCTAssertTrue(movedBoard.buckets[0].cards.isEmpty)
+        XCTAssertEqual(movedBoard.buckets[2].cards.count, 1)
+        let movedCard = movedBoard.buckets[2].cards[0]
+        XCTAssertEqual(movedCard.entry.path, "path1/feature1.md")
+        XCTAssertEqual(Set(movedCard.children.map(\.entry.path)), Set(["path1/feature1/task1.md", "path1/feature1/task2.md"]))
+        let childPropsCol3 = Dictionary(uniqueKeysWithValues: movedCard.children.map { ($0.entry.path, $0.propertyValue) })
+        XCTAssertEqual(childPropsCol3["path1/feature1/task1.md"], "design")
+        XCTAssertEqual(childPropsCol3["path1/feature1/task2.md"], "build")
+    }
+
+    func testChildNotesEdgeCasesRootReadmeTieBreakerIntermediateFolderNoFallbackAndSearchPromotion() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        // Root README.md with status must never swallow the board.
+        store.edit("README.md", text: "---\nstatus: col1\n---\n# Home\n")
+        // Both foo.md and foo/README.md match -> foo.md owns foo/ and foo/README.md nests under it.
+        store.edit("work/foo.md", text: "---\nstatus: col1\n---\n# Foo Note\n")
+        store.edit("work/foo/README.md", text: "---\nstatus: col2\n---\n# Foo Folder\n")
+        // Intermediate folder without status is skipped -> import/README.md is a root, task1 attaches to it.
+        store.edit("projects/spiti/README.md", text: "# Spiti Project\n")
+        store.edit("projects/spiti/features/import/README.md", text: "---\nstatus: col1\n---\n# Import Feature\n")
+        store.edit("projects/spiti/features/import/task1.md", text: "---\nstatus: col2\n---\n# Import Task 1\n")
+        // Invisible parent (status=other, no fallback column) must not swallow visible child.
+        store.edit("invisible/parent.md", text: "---\nstatus: other\n---\n# Invisible Parent\n")
+        store.edit("invisible/parent/visible-child.md", text: "---\nstatus: col1\n---\n# Visible Child\n")
+
+        let col1 = KanbanColumn(id: "c1", title: "Col 1", color: .blue, rules: [KanbanPropertyRule(key: "status", target: .value("col1"))])
+        let col2 = KanbanColumn(id: "c2", title: "Col 2", color: .green, rules: [KanbanPropertyRule(key: "status", target: .value("col2"))])
+        let view = SavedView(
+            title: "Edge Cases",
+            filter: FilterGroup(match: .all, children: [.rule(FilterRule(field: .property("status"), op: .exists, value: .none))]),
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [col1, col2], childNotes: .grouped)
+        )
+
+        let board = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        let col1Cards = Dictionary(uniqueKeysWithValues: board.buckets[0].cards.map { ($0.entry.path, $0.children.map(\.entry.path)) })
+
+        XCTAssertNotNil(col1Cards["README.md"])
+        XCTAssertEqual(col1Cards["README.md"], [], "Root README.md must not swallow workspace notes")
+        XCTAssertEqual(col1Cards["work/foo.md"], ["work/foo/README.md"], "foo.md must own foo/ over foo/README.md")
+        XCTAssertEqual(col1Cards["projects/spiti/features/import/README.md"], ["projects/spiti/features/import/task1.md"])
+        XCTAssertEqual(col1Cards["invisible/parent/visible-child.md"], [], "Invisible parent without fallback column must not swallow visible child")
+
+        // Live search matching only the child promotes it to a standalone card in its own column.
+        let searchBoard = try XCTUnwrap(store.evaluateSavedView(view, extraSearchText: "Import Task 1").kanbanBoard)
+        XCTAssertTrue(searchBoard.buckets[0].cards.isEmpty)
+        XCTAssertEqual(searchBoard.buckets[1].cards.map(\.entry.path), ["projects/spiti/features/import/task1.md"])
+    }
+
+    func testChildPropertyKeyFormatsAssignedToAndWorksOnFallbackColumn() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let pabloID = UUID()
+        store.setReviewRoster(HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [
+                HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true)
+            ]
+        ))
+
+        store.edit("items/epic.md", text: "---\nstatus: unmapped\n---\n# Epic\n")
+        store.edit(
+            "items/epic/sub1.md",
+            text: "---\nstatus: col1\nAssigned to: \"[@OldName](household-member:\(pabloID.uuidString))\"\n---\n# Sub 1\n"
+        )
+        store.edit("items/epic/sub2.md", text: "---\nstatus: col1\n---\n# Sub 2\n")
+
+        let col1 = KanbanColumn(id: "c1", title: "Col 1", color: .blue, rules: [KanbanPropertyRule(key: "status", target: .value("col1"))])
+        var fallback = KanbanColumn.defaultFallback(startsFolded: false)
+        fallback.childPropertyKey = "assigned_to"
+
+        let view = SavedView(
+            title: "Fallback Board",
+            filter: FilterGroup(match: .all, children: [.rule(FilterRule(field: .property("status"), op: .exists, value: .none))]),
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [col1, fallback], childNotes: .grouped)
+        )
+
+        let board = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        // Fallback bucket must still erase bucket.column to nil while preserving childPropertyKey resolution.
+        XCTAssertNil(board.buckets[1].column)
+        XCTAssertEqual(board.buckets[1].cards.count, 1)
+        let children = Dictionary(uniqueKeysWithValues: board.buckets[1].cards[0].children.map { ($0.entry.path, $0.propertyValue) })
+        XCTAssertEqual(children["items/epic/sub1.md"], "Pablo")
+        XCTAssertNil(children["items/epic/sub2.md"] ?? nil)
+    }
+
+    func testChildNotesAndChildPropertyKeyCodableRoundTripAndCanonicalStrictness() throws {
+        // Legacy payload without childNotes or childPropertyKey decodes cleanly to defaults.
+        let legacyJSON = Data("""
+        {
+          "columns": [
+            {
+              "id": "planning",
+              "title": "Planning",
+              "color": "blue",
+              "startsFolded": false,
+              "rules": [{"id": "r1", "key": "status", "target": {"kind": "value", "value": "planning"}}]
+            }
+          ]
+        }
+        """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(KanbanBoardConfig.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.childNotes, .separate)
+        XCTAssertNil(decodedLegacy.columns[0].childPropertyKey)
+
+        // Lenient decoding of an unknown childNotes value falls back to .separate without dropping the board.
+        let unknownModeJSON = Data("""
+        {
+          "childNotes": "future-mode",
+          "columns": [
+            {
+              "id": "planning",
+              "title": "Planning",
+              "color": "blue",
+              "startsFolded": false,
+              "childPropertyKey": "   ",
+              "rules": [{"id": "r1", "key": "status", "target": {"kind": "value", "value": "planning"}}]
+            }
+          ]
+        }
+        """.utf8)
+        let lenientDecoded = try JSONDecoder().decode(KanbanBoardConfig.self, from: unknownModeJSON)
+        XCTAssertEqual(lenientDecoded.childNotes, .separate)
+        XCTAssertNil(lenientDecoded.columns[0].childPropertyKey)
+
+        // Canonical strict decoding rejects unknown childNotes values.
+        let strictDecoder = JSONDecoder()
+        strictDecoder.userInfo[.requireCanonicalSavedQuery] = true
+        XCTAssertThrowsError(try strictDecoder.decode(KanbanBoardConfig.self, from: unknownModeJSON))
+
+        // Full round-trip with .grouped and trimmed childPropertyKey.
+        let config = KanbanBoardConfig(
+            columns: [
+                KanbanColumn(
+                    id: "planning",
+                    title: "Planning",
+                    color: .blue,
+                    rules: [KanbanPropertyRule(key: "status", target: .value("planning"))],
+                    childPropertyKey: "  phase  "
+                )
+            ],
+            childNotes: .grouped
+        )
+        XCTAssertEqual(config.columns[0].childPropertyKey, "phase")
+        let encoded = try JSONEncoder().encode(config)
+        let roundTripped = try strictDecoder.decode(KanbanBoardConfig.self, from: encoded)
+        XCTAssertEqual(roundTripped, config)
+    }
+
+    func testGroupedKanbanBoardMountsNativeCollectionViewListHierarchy() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("work/epic.md", text: "---\nstatus: active\n---\n# Epic\nParent description\n")
+        for idx in 1...7 {
+            store.edit("work/epic/task\(idx).md", text: "---\nstatus: active\nphase: step\(idx)\n---\n# Task \(idx)\n")
+        }
+
+        let activeCol = KanbanColumn(
+            id: "active",
+            title: "Active",
+            color: .blue,
+            rules: [KanbanPropertyRule(key: "status", target: .value("active"))],
+            childPropertyKey: "phase"
+        )
+        let view = SavedView(
+            title: "Grouped",
+            filter: FilterGroup(match: .all, children: [.rule(FilterRule(field: .property("status"), op: .exists, value: .none))]),
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [activeCol], childNotes: .grouped)
+        )
+        let board = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        XCTAssertEqual(board.buckets[0].cards.count, 1)
+        XCTAssertEqual(board.buckets[0].cards[0].children.count, 7)
+
+        let boardView = KanbanBoardView(
+            board: board,
+            explicitColumns: [activeCol],
+            editableTitle: nil,
+            showsFilterBar: false,
+            hasActiveFilters: false,
+            isNoteLocked: { _ in false },
+            assigneeLabel: { _ in nil },
+            onOpenPage: { _ in },
+            onMoveCard: { _, _ in },
+            onEditColumns: {},
+            onEditFilters: {},
+            filterBar: { EmptyView() }
+        )
+        let (window, host) = mountInWindow(boardView, size: CGSize(width: 1024, height: 768))
+        defer { window.isHidden = true }
+
+        XCTAssertFalse(collectSubviews(of: UICollectionView.self, in: host.view).isEmpty, "Grouped KanbanBoardView must mount a real UICollectionView")
+        let cells = collectSubviews(of: UICollectionViewListCell.self, in: host.view)
+        // 1 parent card cell + 5 collapsed child row cells + 1 "Show 2 more" cell = 7 native UICollectionViewListCells
+        XCTAssertGreaterThanOrEqual(cells.count, 7, "Grouped KanbanBoardView must mount native UICollectionViewListCell rows for parent, visible children, and overflow toggle (found \(cells.count))")
+    }
+
+    func testKanbanColumnsEditorMountsNativeListAndSchematicPicker() {
+        var config = KanbanBoardConfig.fizzyDefaults
+        config.childNotes = .grouped
+        let sheet = KanbanColumnsEditorSheet(config: config) { _ in }
+        let (window, host) = mountInWindow(sheet, size: CGSize(width: 430, height: 840))
+        defer { window.isHidden = true }
+
+        XCTAssertFalse(collectSubviews(of: UINavigationBar.self, in: host.view).isEmpty, "KanbanColumnsEditorSheet must mount a real UINavigationBar")
+        XCTAssertFalse(collectSubviews(of: UICollectionView.self, in: host.view).isEmpty, "KanbanColumnsEditorSheet must mount a real UICollectionView")
+        XCTAssertFalse(collectSubviews(of: UICollectionViewListCell.self, in: host.view).isEmpty, "KanbanColumnsEditorSheet must mount real UICollectionViewListCell rows")
+        let segmentedControls = collectSubviews(of: UISegmentedControl.self, in: host.view)
+        XCTAssertTrue(
+            segmentedControls.contains(where: { $0.numberOfSegments == 3 }),
+            "KanbanColumnsEditorSheet must mount a real 3-segment UISegmentedControl for Nested Notes"
+        )
+    }
+
+    func testKanbanColumnRuleEditorMountsNativeFormAndTextField() {
+        struct FallbackColumnEditorHost: View {
+            @State var column = KanbanColumn(
+                id: KanbanBoardConfig.maybeColumnID,
+                title: "Maybe?",
+                color: .indigo,
+                startsFolded: false,
+                isFallback: true,
+                rules: [],
+                childPropertyKey: "status"
+            )
+            var body: some View {
+                NavigationStack {
+                    KanbanColumnRuleEditorView(column: $column)
+                }
+            }
+        }
+        let (window, host) = mountInWindow(FallbackColumnEditorHost(), size: CGSize(width: 430, height: 840))
+        defer { window.isHidden = true }
+
+        XCTAssertFalse(collectSubviews(of: UICollectionView.self, in: host.view).isEmpty, "KanbanColumnRuleEditorView must mount a real UICollectionView")
+        let textFields = collectSubviews(of: UITextField.self, in: host.view)
+        XCTAssertTrue(
+            textFields.contains(where: { $0.text == "status" || $0.placeholder?.contains("Property key") == true }),
+            "KanbanColumnRuleEditorView must mount the Child Row Property UITextField (found: \(textFields.map { ($0.text ?? "", $0.placeholder ?? "") }))"
+        )
+    }
 }
