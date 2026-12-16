@@ -1489,17 +1489,9 @@ private struct InlineCustomPropertyRow: View {
             if let webURL = ContactMessagingURL.web(trimmed) {
                 Button {
                     #if targetEnvironment(macCatalyst)
-                    if let validWeb = WorkspacePath.webURL(from: webURL.absoluteString), let openWebLink {
-                        if MacKeyModifiers.isCommandPressed {
-                            MacKeyModifiers.clear()
-                            openWebLink(validWeb, .backgroundTab)
-                            return
-                        }
-                        if MacKeyModifiers.isShiftPressed {
-                            MacKeyModifiers.clear()
-                            openWebLink(validWeb, .splitVertical)
-                            return
-                        }
+                    if let validWeb = WorkspacePath.webURL(from: webURL.absoluteString),
+                       WorkspaceNavigator.handleModifiedWebURLClick(validWeb, surface: .note, openWebLink: openWebLink) {
+                        return
                     }
                     #endif
                     openURL(webURL)
@@ -1515,12 +1507,12 @@ private struct InlineCustomPropertyRow: View {
                 .contextMenu {
                     if let validWeb = WorkspacePath.webURL(from: webURL.absoluteString), let openWebLink {
                         Button {
-                            openWebLink(validWeb, .splitVertical)
+                            openWebLink(validWeb, .split(.right))
                         } label: {
                             Label("Open in Split Right", systemImage: "rectangle.split.2x1")
                         }
                         Button {
-                            openWebLink(validWeb, .splitHorizontal)
+                            openWebLink(validWeb, .split(.down))
                         } label: {
                             Label("Open in Split Below", systemImage: "rectangle.split.1x2")
                         }
@@ -1531,7 +1523,7 @@ private struct InlineCustomPropertyRow: View {
                         }
                         Divider()
                         Button {
-                            openWebLink(validWeb, .externalBrowser)
+                            openWebLink(validWeb, .externalApp)
                         } label: {
                             Label("Open in Default Browser", systemImage: "safari")
                         }

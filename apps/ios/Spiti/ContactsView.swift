@@ -462,17 +462,9 @@ struct ContactDetailView: View {
 
     private func openWeb(_ url: URL) {
         #if targetEnvironment(macCatalyst)
-        if let validWeb = WorkspacePath.webURL(from: url.absoluteString), let openWebLink {
-            if MacKeyModifiers.isCommandPressed {
-                MacKeyModifiers.clear()
-                openWebLink(validWeb, .backgroundTab)
-                return
-            }
-            if MacKeyModifiers.isShiftPressed {
-                MacKeyModifiers.clear()
-                openWebLink(validWeb, .splitVertical)
-                return
-            }
+        if let validWeb = WorkspacePath.webURL(from: url.absoluteString),
+           WorkspaceNavigator.handleModifiedWebURLClick(validWeb, surface: .savedView, openWebLink: openWebLink) {
+            return
         }
         #endif
         openURL(url)

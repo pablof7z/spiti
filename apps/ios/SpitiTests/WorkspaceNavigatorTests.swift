@@ -1,0 +1,184 @@
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import Spiti
+
+@MainActor
+final class WorkspaceNavigatorTests: XCTestCase {
+
+    // MARK: - Split Placement (Cross-Platform)
+
+    func testSplitNodeSupportsFourWayPlacement() {
+        let original = WorkspacePaneState(selection: .note(path: "notes/a.md"))
+        let added = WorkspacePaneState(selection: .note(path: "notes/b.md"))
+        let root = SplitNode.leaf(original)
+
+        let splitLeft = root.splittingPane(
+            id: original.id,
+            axis: SplitDirection.left.splitAxis,
+            placement: SplitDirection.left.splitPlacement,
+            newPane: added
+        )
+        if case .split(_, let axis, _, let first, let second) = splitLeft {
+            XCTAssertEqual(axis, .vertical)
+            XCTAssertEqual(first.firstLeafID, added.id)
+            XCTAssertEqual(second.firstLeafID, original.id)
+        } else {
+            XCTFail("Expected vertical split for .left")
+        }
+
+        let splitRight = root.splittingPane(
+            id: original.id,
+            axis: SplitDirection.right.splitAxis,
+            placement: SplitDirection.right.splitPlacement,
+            newPane: added
+        )
+        if case .split(_, let axis, _, let first, let second) = splitRight {
+            XCTAssertEqual(axis, .vertical)
+            XCTAssertEqual(first.firstLeafID, original.id)
+            XCTAssertEqual(second.firstLeafID, added.id)
+        } else {
+            XCTFail("Expected vertical split for .right")
+        }
+
+        let splitUp = root.splittingPane(
+            id: original.id,
+            axis: SplitDirection.up.splitAxis,
+            placement: SplitDirection.up.splitPlacement,
+            newPane: added
+        )
+        if case .split(_, let axis, _, let first, let second) = splitUp {
+            XCTAssertEqual(axis, .horizontal)
+            XCTAssertEqual(first.firstLeafID, added.id)
+            XCTAssertEqual(second.firstLeafID, original.id)
+        } else {
+            XCTFail("Expected horizontal split for .up")
+        }
+
+        let splitDown = root.splittingPane(
+            id: original.id,
+            axis: SplitDirection.down.splitAxis,
+            placement: SplitDirection.down.splitPlacement,
+            newPane: added
+        )
+        if case .split(_, let axis, _, let first, let second) = splitDown {
+            XCTAssertEqual(axis, .horizontal)
+            XCTAssertEqual(first.firstLeafID, original.id)
+            XCTAssertEqual(second.firstLeafID, added.id)
+        } else {
+            XCTFail("Expected horizontal split for .down")
+        }
+    }
+
+    func testQuickActionOpenModeMapsToOpenDisposition() {
+        XCTAssertEqual(QuickActionOpenMode.splitRight.openDisposition, .split(.right))
+        XCTAssertEqual(QuickActionOpenMode.splitBelow.openDisposition, .split(.down))
+        XCTAssertEqual(QuickActionOpenMode.currentPane.openDisposition, .currentPane)
+        XCTAssertEqual(QuickActionOpenMode.newTab.openDisposition, .newTab)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    // MARK: - Mac Catalyst Policy & Execution
+
+    func testNavigationPolicyPrecedenceAndModifierGrammar() {
+        let note = NavigationTarget.selection(.note(path: "notes/plan.md"))
+        let url = URL(string: "https://example.com/docs")!
+        let web = NavigationTarget.webURL(url)
+
+        // Plain-click defaults
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .agent), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane), .currentPane)
+
+        // Global modifier grammar (identical across note and web targets)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: .command), .backgroundTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note, modifiers: .command), .backgroundTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: .shift), .split(.right))
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note, modifiers: .shift), .split(.right))
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: [.command, .shift]), .newTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane, modifiers: [.command, .shift]), .newTab)
+
+        // Option flips external <-> in-app for web URLs only
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane, modifiers: .option), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note, modifiers: .option), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: .option), .currentPane)
+
+        // Explicit disposition wins over modifiers and defaults
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                target: note,
+                surface: .note,
+                modifiers: .command,
+                explicitDisposition: .split(.left)
+            ),
+            .split(.left)
+        )
+    }
+
+    func testNavigatorSplitOverflowFallsBackToNewTab() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let controller = WorkspaceLayoutController(layoutStore: WorkspaceLayoutStore(rootDirectory: dir))
+        controller.navigateActivePane(to: .note(path: "notes/current.md"))
+        XCTAssertEqual(controller.tabs.count, 1)
+
+        // Narrow window (< 561pt): split cannot fit -> canonical fallback opens a new tab and preserves current pane.
+        let handled = WorkspaceNavigator.execute(
+            target: .selection(.note(path: "notes/overflow.md")),
+            disposition: .split(.right),
+            sourcePaneID: controller.activePaneID,
+            controller: controller,
+            availableSize: CGSize(width: 480, height: 600),
+            openExternalURL: { _ in XCTFail("Should not open external URL") }
+        )
+        XCTAssertTrue(handled)
+        XCTAssertEqual(controller.tabs.count, 2)
+        XCTAssertEqual(controller.tabs[0].root.pane(id: controller.tabs[0].root.firstLeafID)?.selection, .note(path: "notes/current.md"))
+        XCTAssertEqual(controller.activeSelection, .note(path: "notes/overflow.md"))
+    }
+
+    func testNavigatorSplitLeftPlacesNewPaneFirst() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let controller = WorkspaceLayoutController(layoutStore: WorkspaceLayoutStore(rootDirectory: dir))
+        controller.navigateActivePane(to: .note(path: "notes/original.md"))
+        let originalPaneID = controller.activePaneID
+
+        WorkspaceNavigator.execute(
+            target: .selection(.note(path: "notes/left.md")),
+            disposition: .split(.left),
+            sourcePaneID: originalPaneID,
+            controller: controller,
+            availableSize: CGSize(width: 1000, height: 600),
+            openExternalURL: { _ in XCTFail("Should not open external URL") }
+        )
+
+        XCTAssertEqual(controller.tabs.count, 1)
+        if case .split(_, let axis, _, let first, let second) = controller.activeTab.root {
+            XCTAssertEqual(axis, .vertical)
+            XCTAssertEqual(first.pane(id: first.firstLeafID)?.selection, .note(path: "notes/left.md"))
+            XCTAssertEqual(second.pane(id: second.firstLeafID)?.selection, .note(path: "notes/original.md"))
+        } else {
+            XCTFail("Expected split node")
+        }
+    }
+
+    func testMacKeyModifiersTracksAllFourAndConsumesOnce() {
+        MacKeyModifiers.clear()
+        MacKeyModifiers.record(flags: [.command, .shift, .alternate, .control])
+        XCTAssertTrue(MacKeyModifiers.isCommandPressed)
+        XCTAssertTrue(MacKeyModifiers.isShiftPressed)
+        XCTAssertTrue(MacKeyModifiers.isOptionPressed)
+        XCTAssertTrue(MacKeyModifiers.isControlPressed)
+
+        let consumed = MacKeyModifiers.consumeCurrent()
+        XCTAssertEqual(consumed, [.command, .shift, .option, .control])
+        XCTAssertTrue(MacKeyModifiers.current.isEmpty)
+    }
+    #endif
+}

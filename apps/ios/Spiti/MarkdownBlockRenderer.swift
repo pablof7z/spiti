@@ -711,23 +711,23 @@ struct MarkdownCardsGridView: View {
                     if let openLinkInSplit {
                         if let webURL = WorkspacePath.webURL(from: resolved.target) {
                             Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
-                                openLinkInSplit(webURL.absoluteString, .splitVertical)
+                                openLinkInSplit(webURL.absoluteString, .split(.right))
                             }
                             Button("Open in Split Below", systemImage: "rectangle.split.1x2") {
-                                openLinkInSplit(webURL.absoluteString, .splitHorizontal)
+                                openLinkInSplit(webURL.absoluteString, .split(.down))
                             }
                             Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
                                 openLinkInSplit(webURL.absoluteString, .newTab)
                             }
                             Button("Open in Default Browser", systemImage: "safari") {
-                                openLinkInSplit(webURL.absoluteString, .externalBrowser)
+                                openLinkInSplit(webURL.absoluteString, .externalApp)
                             }
                         } else if !resolved.isExternal {
                             Button("Open in Split Right", systemImage: "rectangle.split.2x1") {
-                                openLinkInSplit(resolved.target, .splitVertical)
+                                openLinkInSplit(resolved.target, .split(.right))
                             }
                             Button("Open in Split Below", systemImage: "rectangle.split.1x2") {
-                                openLinkInSplit(resolved.target, .splitHorizontal)
+                                openLinkInSplit(resolved.target, .split(.down))
                             }
                             Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
                                 openLinkInSplit(resolved.target, .newTab)

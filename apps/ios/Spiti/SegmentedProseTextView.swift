@@ -1575,23 +1575,38 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 self?.showLinkEditor(for: link, in: source)
             }
             #if targetEnvironment(macCatalyst)
-            if let openLinkInSplit = parent.openLinkInSplit,
-               let webURL = WorkspacePath.webURL(from: link.target) {
-                let webActions = [
-                    UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                        openLinkInSplit(webURL.absoluteString, .splitVertical)
-                    },
-                    UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                        openLinkInSplit(webURL.absoluteString, .splitHorizontal)
-                    },
-                    UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                        openLinkInSplit(webURL.absoluteString, .newTab)
-                    },
-                    UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
-                        openLinkInSplit(webURL.absoluteString, .externalBrowser)
-                    },
-                ]
-                return UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
+            if let openLinkInSplit = parent.openLinkInSplit {
+                if let webURL = WorkspacePath.webURL(from: link.target) {
+                    let webActions = [
+                        UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                            openLinkInSplit(webURL.absoluteString, .split(.right))
+                        },
+                        UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                            openLinkInSplit(webURL.absoluteString, .split(.down))
+                        },
+                        UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                            openLinkInSplit(webURL.absoluteString, .newTab)
+                        },
+                        UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
+                            openLinkInSplit(webURL.absoluteString, .externalApp)
+                        },
+                    ]
+                    return UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
+                } else if !WorkspacePath.isExternalURL(link.target),
+                          !link.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("file:") {
+                    let noteActions = [
+                        UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                            openLinkInSplit(link.target, .split(.right))
+                        },
+                        UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                            openLinkInSplit(link.target, .split(.down))
+                        },
+                        UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                            openLinkInSplit(link.target, .newTab)
+                        },
+                    ]
+                    return UIMenu(children: [UIMenu(options: .displayInline, children: noteActions)] + suggestedActions + [editAction])
+                }
             }
             #endif
             return UIMenu(children: suggestedActions + [editAction])

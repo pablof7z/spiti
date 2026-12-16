@@ -119,17 +119,37 @@ final class WorkspaceLayoutController: ObservableObject {
     @discardableResult
     func splitActivePane(
         axis: SplitAxis,
+        placement: SplitPlacement = .after,
         opening target: WorkspaceSidebarSelection? = nil,
         autoFocus: Bool = false,
         availableSize: CGSize? = nil
     ) -> Bool {
-        splitPane(id: activePaneID, axis: axis, opening: target, autoFocus: autoFocus, availableSize: availableSize)
+        splitPane(id: activePaneID, axis: axis, placement: placement, opening: target, autoFocus: autoFocus, availableSize: availableSize)
+    }
+
+    @discardableResult
+    func splitPane(
+        id targetID: UUID,
+        direction: SplitDirection,
+        opening target: WorkspaceSidebarSelection? = nil,
+        autoFocus: Bool = false,
+        availableSize: CGSize? = nil
+    ) -> Bool {
+        splitPane(
+            id: targetID,
+            axis: direction.splitAxis,
+            placement: direction.splitPlacement,
+            opening: target,
+            autoFocus: autoFocus,
+            availableSize: availableSize
+        )
     }
 
     @discardableResult
     func splitPane(
         id targetID: UUID,
         axis: SplitAxis,
+        placement: SplitPlacement = .after,
         opening target: WorkspaceSidebarSelection? = nil,
         autoFocus: Bool = false,
         availableSize: CGSize? = nil
@@ -159,6 +179,7 @@ final class WorkspaceLayoutController: ObservableObject {
         tabs[tabIdx].root = tabs[tabIdx].root.splittingPane(
             id: sourcePane.id,
             axis: axis,
+            placement: placement,
             newPane: newPane
         )
         tabs[tabIdx].activePaneID = newPane.id

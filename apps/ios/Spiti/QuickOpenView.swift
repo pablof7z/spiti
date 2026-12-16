@@ -614,6 +614,12 @@ struct QuickOpenTextField: UIViewRepresentable {
             if handlers?.parent.onShiftSubmit != nil {
                 commands.append(shiftReturn)
             }
+            #if targetEnvironment(macCatalyst)
+            let cmdReturn = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCommandReturn))
+            let cmdShiftReturn = UIKeyCommand(input: "\r", modifierFlags: [.command, .shift], action: #selector(handleCommandShiftReturn))
+            commands.append(cmdReturn)
+            commands.append(cmdShiftReturn)
+            #endif
             if handlers?.parent.onTogglePin != nil,
                let pinBinding = MainActor.assumeIsolated({ HotkeysStore.shared.binding(for: .quickOpenTogglePin) }) {
                 let pinCommand = UIKeyCommand(
@@ -633,6 +639,20 @@ struct QuickOpenTextField: UIViewRepresentable {
         @objc private func handleMoveDown() { handlers?.moveDown() }
         @objc private func handleTab() { handlers?.tabComplete() }
         @objc private func handleShiftReturn() { handlers?.shiftSubmit() }
+        #if targetEnvironment(macCatalyst)
+        @objc private func handleCommandReturn() {
+            MainActor.assumeIsolated {
+                MacKeyModifiers.record(flags: .command)
+            }
+            handlers?.parent.onSubmit()
+        }
+        @objc private func handleCommandShiftReturn() {
+            MainActor.assumeIsolated {
+                MacKeyModifiers.record(flags: [.command, .shift])
+            }
+            handlers?.parent.onSubmit()
+        }
+        #endif
         @objc private func handleTogglePin() { handlers?.togglePin() }
         @objc private func handleCancel() { handlers?.cancel() }
     }

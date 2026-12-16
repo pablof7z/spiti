@@ -3,20 +3,6 @@ import UIKit
 
 /// Native SwiftUI GitHub Flavored Markdown renderer for `.reading` and `.locked` modes.
 /// Backed by `MarkdownProseParser` (`swift-markdown` / `cmark-gfm`).
-#if targetEnvironment(macCatalyst)
-enum WorkspaceLinkOpenMode {
-    case splitVertical
-    case splitHorizontal
-    case newTab
-    case backgroundTab
-    case externalBrowser
-}
-
-extension EnvironmentValues {
-    @Entry var workspaceOpenLinkInSplit: ((_ target: String, _ mode: WorkspaceLinkOpenMode) -> Void)? = nil
-    @Entry var workspaceOpenWebLink: ((_ url: URL, _ mode: WorkspaceLinkOpenMode) -> Void)? = nil
-}
-#endif
 
 struct MarkdownReadView: View {
     let markdown: String
@@ -1538,7 +1524,7 @@ struct NativeMarkdownLinkListView: UIViewRepresentable {
 
         var onOpenLink: (String) -> Void
         #if targetEnvironment(macCatalyst)
-        var onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?
+        var onOpenLinkInSplit: ((String, OpenDisposition) -> Void)?
         #endif
         var onRemove: ((Range<Int>) -> Void)?
         var onArchive: ((String) -> Void)?
@@ -1551,7 +1537,7 @@ struct NativeMarkdownLinkListView: UIViewRepresentable {
         #if targetEnvironment(macCatalyst)
         init(
             onOpenLink: @escaping (String) -> Void,
-            onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?,
+            onOpenLinkInSplit: ((String, OpenDisposition) -> Void)?,
             onRemove: ((Range<Int>) -> Void)?,
             onArchive: ((String) -> Void)? = nil,
             canArchive: ((String) -> Bool)? = nil
@@ -1775,16 +1761,16 @@ struct NativeMarkdownLinkListView: UIViewRepresentable {
                 return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
                     UIMenu(children: [
                         UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                            onOpenLinkInSplit(webURL.absoluteString, .splitVertical)
+                            onOpenLinkInSplit(webURL.absoluteString, .split(.right))
                         },
                         UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                            onOpenLinkInSplit(webURL.absoluteString, .splitHorizontal)
+                            onOpenLinkInSplit(webURL.absoluteString, .split(.down))
                         },
                         UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                             onOpenLinkInSplit(webURL.absoluteString, .newTab)
                         },
                         UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
-                            onOpenLinkInSplit(webURL.absoluteString, .externalBrowser)
+                            onOpenLinkInSplit(webURL.absoluteString, .externalApp)
                         },
                     ])
                 }
@@ -1796,10 +1782,10 @@ struct NativeMarkdownLinkListView: UIViewRepresentable {
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
                 UIMenu(children: [
                     UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                        onOpenLinkInSplit(target, .splitVertical)
+                        onOpenLinkInSplit(target, .split(.right))
                     },
                     UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                        onOpenLinkInSplit(target, .splitHorizontal)
+                        onOpenLinkInSplit(target, .split(.down))
                     },
                     UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                         onOpenLinkInSplit(target, .newTab)
@@ -1978,7 +1964,7 @@ private extension String {
 private struct MacSelectableLinkTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
     let onURL: (URL) -> Void
-    var onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)? = nil
+    var onOpenLinkInSplit: ((String, OpenDisposition) -> Void)? = nil
     var onDoubleTap: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -2043,14 +2029,14 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var onURL: (URL) -> Void
-        var onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?
+        var onOpenLinkInSplit: ((String, OpenDisposition) -> Void)?
         var onDoubleTap: (() -> Void)?
         var lastAttributedText: NSAttributedString?
         var cachedSizes: [Int: CGSize] = [:]
 
         init(
             onURL: @escaping (URL) -> Void,
-            onOpenLinkInSplit: ((String, WorkspaceLinkOpenMode) -> Void)?,
+            onOpenLinkInSplit: ((String, OpenDisposition) -> Void)?,
             onDoubleTap: (() -> Void)?
         ) {
             self.onURL = onURL
@@ -2117,16 +2103,16 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
             if let webURL = WorkspacePath.webURL(from: target) {
                 let webActions = [
                     UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                        onOpenLinkInSplit(webURL.absoluteString, .splitVertical)
+                        onOpenLinkInSplit(webURL.absoluteString, .split(.right))
                     },
                     UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                        onOpenLinkInSplit(webURL.absoluteString, .splitHorizontal)
+                        onOpenLinkInSplit(webURL.absoluteString, .split(.down))
                     },
                     UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                         onOpenLinkInSplit(webURL.absoluteString, .newTab)
                     },
                     UIAction(title: "Open in Default Browser", image: UIImage(systemName: "safari")) { _ in
-                        onOpenLinkInSplit(webURL.absoluteString, .externalBrowser)
+                        onOpenLinkInSplit(webURL.absoluteString, .externalApp)
                     },
                 ]
                 let menu = UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + defaultMenu.children)
@@ -2140,10 +2126,10 @@ private struct MacSelectableLinkTextView: UIViewRepresentable {
 
             let splitActions = [
                 UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                    onOpenLinkInSplit(target, .splitVertical)
+                    onOpenLinkInSplit(target, .split(.right))
                 },
                 UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                    onOpenLinkInSplit(target, .splitHorizontal)
+                    onOpenLinkInSplit(target, .split(.down))
                 },
                 UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
                     onOpenLinkInSplit(target, .newTab)
