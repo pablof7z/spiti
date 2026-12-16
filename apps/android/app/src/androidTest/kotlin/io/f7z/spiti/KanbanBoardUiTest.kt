@@ -208,7 +208,7 @@ class KanbanBoardUiTest {
             }
         }
         touch("DOWN", from)
-        SystemClock.sleep(800)
+        composeRule.mainClock.advanceTimeBy(800L)
         touch("MOVE", (from + to) / 2f)
         SystemClock.sleep(120)
         touch("MOVE", to)
