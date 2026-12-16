@@ -508,11 +508,30 @@ private fun LiveDocumentContent(
         if (requestInitialFocus && !isLocked) titleFocus.requestFocus()
     }
 
+    val latestDocumentReader by rememberUpdatedState(readCurrentDocument)
+    val latestLock by rememberUpdatedState(isLocked)
+
+    fun blurProse(): Utf16Range? {
+        val prose = editingProse ?: return null
+        editingProse = null
+        if (latestLock || !fieldValue.text.isBlank() || prose.range.isEmpty) return null
+        val before = latestDocumentReader()
+        if (prose.range.endExclusive > before.body.length ||
+            prose.range.substring(before.body) != fieldValue.text
+        ) return null
+        onSourceChanged(before.replacingBody(before.body.removeRange(prose.range.start, prose.range.endExclusive)))
+        return prose.range
+    }
+
     fun focusProse(id: String, range: Utf16Range, atEnd: Boolean = true, offset: Int? = null) {
         if (isLocked) return
-        val snippet = range.substring(doc.body)
+        val removed = blurProse()
+        val adjusted = range.afterRemoval(removed)
+        val before = latestDocumentReader()
+        if (adjusted.endExclusive > before.body.length) return
+        val snippet = adjusted.substring(before.body)
         focusedItemId = null
-        editingProse = EditableProse(id, range)
+        editingProse = EditableProse(id, adjusted)
         val caret = offset?.coerceIn(0, snippet.length) ?: if (atEnd) snippet.length else 0
         fieldValue = TextFieldValue(snippet, TextRange(caret))
         onEditingModeChange(true)
@@ -529,7 +548,7 @@ private fun LiveDocumentContent(
         }
     }
 
-    fun moveFocus(from: Int, direction: Int): Boolean {
+    fun moveFocus(from: Int, direction: Int, allowTrailing: Boolean = true): Boolean {
         val hasProperties = doc.hasDisplayableProperties || doc.isContact || propertiesExpanded
         val firstBlock = if (hasProperties) 2 else 1
         var index = from + direction
@@ -541,7 +560,7 @@ private fun LiveDocumentContent(
                     return true
                 }
                 is ChecklistSegment -> {
-                    editingProse = null
+                    blurProse()
                     focusedItemId = if (direction > 0) target.items.first().id else target.items.last().id
                     reveal(target.id, firstBlock + index)
                     return true
@@ -551,17 +570,20 @@ private fun LiveDocumentContent(
             index += direction
         }
         if (direction < 0 && titleFocused.not()) {
+            blurProse()
             reveal("note-header", 0) { titleFocus.requestFocus() }
             return true
         }
-        if (direction > 0 && segmented.segments.lastOrNull() !is ProseSegment) {
+        if (direction > 0 && allowTrailing && segmented.segments.lastOrNull() !is ProseSegment) {
             focusProse("trailing-prose-field", Utf16Range.ofLength(doc.body.length, 0), atEnd = false)
+            reveal("trailing-prose", firstBlock + segmented.segments.size)
             return true
         }
         return false
     }
 
     fun finish() {
+        blurProse()
         focusManager.clearFocus()
         keyboard?.hide()
         focusedItemId = null
@@ -576,9 +598,6 @@ private fun LiveDocumentContent(
         editingProse = null
         onSourceChanged(doc.replacingBody(body))
     }
-
-    val latestDocumentReader by rememberUpdatedState(readCurrentDocument)
-    val latestLock by rememberUpdatedState(isLocked)
 
     fun editProse(next: TextFieldValue) {
         val prose = editingProse ?: return
@@ -717,10 +736,14 @@ private fun LiveDocumentContent(
                                 },
                                 modifier = Modifier.weight(1f).testTag("note-reading-title")
                                     .focusRequester(titleFocus)
+                                    .onPreviewKeyEvent { event ->
+                                        event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown &&
+                                            !event.isShiftPressed && moveFocus(-1, 1)
+                                    }
                                     .onFocusChanged {
                                         if (it.isFocused && !titleFocused) {
                                             titleDraft = segmented.title
-                                            editingProse = null
+                                            blurProse()
                                             focusedItemId = null
                                             onEditingModeChange(true)
                                         }
@@ -891,6 +914,12 @@ private fun LiveDocumentContent(
                                             moveFocus(index, direction)
                                         }
                                     },
+                                    onDeleteEmpty = { direction ->
+                                        val moved = moveFocus(index, direction, allowTrailing = false) ||
+                                            (direction > 0 && moveFocus(index, -1))
+                                        if (!moved) blurProse()
+                                        true
+                                    },
                                     onDeleteIndent = {
                                         val range = Utf16Range(fieldValue.selection.min, fieldValue.selection.max)
                                         val edit = CodeFenceInput.eraseSoftIndent(fieldValue.text, range)
@@ -909,7 +938,7 @@ private fun LiveDocumentContent(
                                     },
                                     collaborators = segmentCollaborators,
                                     onBlur = {
-                                        if (editingProse?.id == segment.id) editingProse = null
+                                        if (editingProse?.id == segment.id) blurProse()
                                     },
                                 )
                             } else {
@@ -979,7 +1008,7 @@ private fun LiveDocumentContent(
                                 focusedItemId = focusedItemId,
                                 onFocusItem = {
                                     if (it != null) {
-                                        editingProse = null
+                                        blurProse()
                                         onEditingModeChange(true)
                                     }
                                     focusedItemId = it
@@ -1075,12 +1104,19 @@ private fun LiveDocumentContent(
     }
 }
 
+private fun Utf16Range.afterRemoval(removed: Utf16Range?): Utf16Range {
+    if (removed == null) return this
+    fun rebase(offset: Int): Int = offset - (offset - removed.start).coerceIn(0, removed.length)
+    return Utf16Range(rebase(start), rebase(endExclusive))
+}
+
 @Composable
 private fun LiveProseField(
     id: String,
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     onMove: (direction: Int) -> Boolean,
+    onDeleteEmpty: (direction: Int) -> Boolean,
     onDeleteIndent: () -> Boolean,
     onTab: (outdent: Boolean) -> Boolean,
     collaborators: List<PresenceInput>,
@@ -1118,7 +1154,9 @@ private fun LiveProseField(
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (event.key == Key.Tab) return@onPreviewKeyEvent onTab(event.isShiftPressed)
-                if (event.isShiftPressed || value.selection.min != value.selection.max) return@onPreviewKeyEvent false
+                if (event.isShiftPressed || value.composition != null || value.selection.min != value.selection.max) {
+                    return@onPreviewKeyEvent false
+                }
                 val caret = value.selection.min
                 val textLayout = layout
                 val displayedCaret = styling.displayOffset(caret)
@@ -1126,7 +1164,12 @@ private fun LiveProseField(
                 when (event.key) {
                     Key.DirectionUp -> line == 0 && onMove(-1)
                     Key.DirectionDown -> line != null && line == (textLayout?.lineCount ?: 0) - 1 && onMove(1)
-                    Key.Backspace -> onDeleteIndent() || (caret == 0 && onMove(-1))
+                    Key.Backspace -> when {
+                        caret == 0 && value.text.isBlank() -> onDeleteEmpty(-1)
+                        caret > 0 -> onDeleteIndent()
+                        else -> false
+                    }
+                    Key.Delete -> value.text.isEmpty() && onDeleteEmpty(1)
                     else -> false
                 }
             }

@@ -10,8 +10,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
@@ -26,12 +28,14 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.NoteDocument
@@ -225,6 +229,53 @@ class EditorAndHistoryUiTest {
         assertTrue(NoteDocument(latestSaved).body.contains("[@Alice](household-member:$aliceId)"))
         assertTrue(NoteDocument(latestSaved).body.contains("- [ ] Bring the map"))
         assertTrue(NoteDocument(latestSaved).body.endsWith(NoteDocument(initialMarkdown).body.substringAfter("- [ ] Bring the map").replace("| Apples | 4 |", "| Apples | 7 |")))
+    }
+
+    @Test
+    fun hardwareArrowsAndDeleteLeaveNoEmptyProseFields() {
+        val initial = "# Plan\n\nDisposable\n\n- [ ] Keep this\n"
+        var saved = initial
+        composeRule.setContent {
+            var markdown by remember { mutableStateOf(initial) }
+            SpitiTheme {
+                SegmentedNoteEditorScreen(
+                    notePath = "plan.md",
+                    markdown = markdown,
+                    isEditing = true,
+                    isPendingSync = false,
+                    roster = null,
+                    collaborators = emptyList(),
+                    autoHidePropertyKeys = emptyList(),
+                    workspaceIndex = WorkspaceIndex.build(listOf("plan.md"), textForPath = { markdown }),
+                    notesMap = mapOf("plan.md" to markdown),
+                    onSaveNote = { _, updated ->
+                        markdown = updated
+                        saved = updated
+                    },
+                    onSaveLinkedNote = {},
+                    onSaveAsset = { _, _ -> true },
+                    readAssetBytes = { null },
+                    onEditingModeChange = {},
+                    onOpenNote = {},
+                    onOpenTag = {},
+                )
+            }
+        }
+        val title = composeRule.onNodeWithTag("note-reading-title")
+        val prose = composeRule.onNodeWithTag("note-editor-field")
+        val checklistInput = composeRule.onNode(hasSetTextAction() and hasText("Keep this"))
+        title.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        prose.assertIsFocused().performTextReplacement("")
+        prose.performKeyInput { pressKey(Key.Delete) }
+        checklistInput.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        prose.assertIsFocused().performTextInput(" ")
+        composeRule.onNodeWithTag("toolbar-done").performClick()
+        prose.assertDoesNotExist()
+        composeRule.runOnIdle {
+            assertFalse(saved.contains("Disposable"))
+            assertTrue(saved.contains("- [ ] Keep this"))
+            assertTrue(saved.lineSequence().none { it.isNotEmpty() && it.isBlank() })
+        }
     }
 
     @Test
