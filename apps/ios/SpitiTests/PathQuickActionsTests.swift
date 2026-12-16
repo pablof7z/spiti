@@ -504,4 +504,218 @@ final class PathQuickActionsTests: XCTestCase {
         XCTAssertEqual(triggeredAction?.action.name, "New bug")
         XCTAssertEqual(triggeredAction?.targetDirectory, "projects/spiti/work-items")
     }
+
+    // MARK: - Adversarial Interrogation Regression Tests
+
+    func testEmptyHeadingInTemplateDoesNotProduceDuplicateHashHeading() {
+        let action = makeNewBugAction()
+        let resolved = ResolvedPathQuickAction(
+            action: action,
+            definedAtScopePath: "/projects",
+            anchorScopePath: "/projects/spiti",
+            targetDirectory: "projects/spiti/work-items",
+            isPersonal: false
+        )
+        let templateMarkdown = "---\nstatus: open\n---\n# \n\n## Steps\n- one\n"
+        let context = PathQuickActionResolver.RenderContext(
+            anchorDisplayName: "Spiti+",
+            anchorSlug: "spiti",
+            currentUserDisplayName: "Pablo",
+            currentMemberReference: "pablo"
+        )
+        let rendered = PathQuickActionResolver.renderNote(
+            resolved: resolved,
+            templateMarkdown: templateMarkdown,
+            context: context
+        )
+        let doc = NoteDocument(rendered.markdown)
+        let h1Lines = doc.body.split(separator: "\n", omittingEmptySubsequences: false).filter {
+            let trimmed = $0.trimmingCharacters(in: .whitespaces)
+            return trimmed == "#" || trimmed.hasPrefix("# ")
+        }
+        XCTAssertEqual(h1Lines.count, 1, "Template empty `# ` must be stripped cleanly without duplicating `# `")
+    }
+
+    func testTemplateWithMultilineYAMLDoesNotLeakFrontmatterIntoBody() {
+        let action = makeNewBugAction()
+        let resolved = ResolvedPathQuickAction(
+            action: action,
+            definedAtScopePath: "/projects",
+            anchorScopePath: "/projects/spiti",
+            targetDirectory: "projects/spiti/work-items",
+            isPersonal: false
+        )
+        let opaqueTemplate = """
+        ---
+        type: generic
+        status: triage
+        tags:
+          - backend
+          - p1
+        lock: true
+        ---
+        # 
+
+        ## Details
+        - Item
+        """
+        let context = PathQuickActionResolver.RenderContext(
+            anchorDisplayName: "Spiti+",
+            anchorSlug: "spiti",
+            currentUserDisplayName: "Pablo",
+            currentMemberReference: "pablo"
+        )
+        let rendered = PathQuickActionResolver.renderNote(
+            resolved: resolved,
+            templateMarkdown: opaqueTemplate,
+            context: context
+        )
+        let doc = NoteDocument(rendered.markdown)
+        XCTAssertFalse(doc.body.contains("---"), "Raw YAML frontmatter must never leak into created note body")
+        XCTAssertEqual(doc.noteType, "bug")
+        XCTAssertEqual(doc.customProperties.first(where: { $0.id == "status" })?.value, "triage")
+        XCTAssertFalse(doc.isLocked)
+        XCTAssertTrue(doc.body.contains("## Details"))
+    }
+
+    func testCrossBranchAbsoluteTargetResolvesAllowedPropertyValues() {
+        var spitiNode = SettingsNode()
+        spitiNode.quickActions = [
+            PathQuickAction(
+                id: "global-bug",
+                name: "File Bug",
+                scope: .thisPath,
+                targetPath: "/bugs",
+                properties: [
+                    QuickActionPropertySpec(key: "type", defaultValue: "bug"),
+                    QuickActionPropertySpec(key: "severity", allowedValues: ["low", "high", "critical"]),
+                ]
+            ),
+        ]
+        let shared: [String: SettingsNode] = ["/projects/spiti": spitiNode]
+        let choices = PathQuickActionResolver.resolveAllowedPropertyValues(
+            forNotePath: "bugs/bug.md",
+            noteType: "bug",
+            groupKey: groupKey,
+            local: LocalSettingsDocument(),
+            shared: shared
+        )
+        XCTAssertEqual(choices["severity"], ["low", "high", "critical"])
+    }
+
+    func testDeletingQuickActionAlsoClearsOrphanedParentChildEntry() {
+        var childNode = SettingsNode()
+        childNode.quickActions = [PathQuickAction(id: "release", name: "Release")]
+        var projectsNode = SettingsNode()
+        projectsNode.setChild(childNode, named: "spiti")
+
+        var spitiDirNode = SettingsNode()
+        spitiDirNode.appearanceFont = .serif
+
+        let shared: [String: SettingsNode] = [
+            "/projects": projectsNode,
+            "/projects/spiti": spitiDirNode,
+        ]
+        let target = SettingsPathTarget(scopePath: "/projects/spiti", isDirectory: true, displayTitle: "Spiti+")
+        let updates = LayeredSettingsResolver.updatedSharedDirectoryNodesForQuickActions(
+            [],
+            target: target,
+            shared: shared
+        )
+        XCTAssertEqual(updates.count, 2)
+        var nextShared = shared
+        for (dirPath, node) in updates {
+            if let node { nextShared[dirPath] = node } else { nextShared.removeValue(forKey: dirPath) }
+        }
+        XCTAssertTrue(
+            LayeredSettingsResolver.explicitSharedQuickActions(at: "/projects/spiti", in: nextShared).isEmpty,
+            "Clearing quick actions must remove orphaned children[stem] entry too"
+        )
+        XCTAssertEqual(nextShared["/projects/spiti"]?.appearanceFont, .serif)
+    }
+
+    func testTargetPathAndDotRelativeTemplatePathsMatchRustValidation() {
+        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath(".hidden"))
+        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("bugs:p0"))
+        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("v1."))
+        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath("work-items / bugs"))
+        XCTAssertEqual(
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items / bugs", anchorScopePath: "/projects/spiti"),
+            "projects/spiti/work-items/bugs"
+        )
+        let candidates = PathQuickActionResolver.candidateTemplatePaths(
+            templatePath: "./templates/bug.md",
+            definedAtScopePath: "/projects",
+            anchorScopePath: "/projects/spiti"
+        )
+        XCTAssertTrue(candidates.contains("templates/bug.md"))
+    }
+
+    func testTypeWithAllowedValuesAndNoDefaultWritesEmptyScalarAndAssignedToResolvesRoster() {
+        let pabloID = UUID()
+        let roster = HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [
+                HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true),
+            ]
+        )
+        let action = PathQuickAction(
+            id: "triage",
+            name: "Triage Item",
+            scope: .thisPath,
+            properties: [
+                QuickActionPropertySpec(key: "type", defaultValue: nil, allowedValues: ["bug", "feature"]),
+                QuickActionPropertySpec(key: "assigned to", defaultValue: "{{user}}"),
+            ]
+        )
+        let resolved = ResolvedPathQuickAction(
+            action: action,
+            definedAtScopePath: "/projects/spiti",
+            anchorScopePath: "/projects/spiti",
+            targetDirectory: "projects/spiti",
+            isPersonal: false
+        )
+        let context = PathQuickActionResolver.RenderContext(
+            anchorDisplayName: "Spiti+",
+            anchorSlug: "spiti",
+            currentUserDisplayName: "Pablo",
+            currentMemberReference: roster.members[0].reference(in: roster),
+            roster: roster
+        )
+        let rendered = PathQuickActionResolver.renderNote(resolved: resolved, templateMarkdown: nil, context: context)
+        let doc = NoteDocument(rendered.markdown)
+        XCTAssertEqual(doc.customProperties.first(where: { $0.id == "type" })?.value, "")
+        XCTAssertEqual(doc.assignedTo, roster.members[0].reference(in: roster))
+        XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("lock"))
+        XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("views"))
+        XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("severity"))
+        XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("type"))
+    }
+
+    @MainActor
+    func testParentPlaceholderReadsTitleFromFrontmatterNote() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-quick-actions-fm-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("projects/spiti/README.md", text: "---\ncreated_at: 2026-12-16T00:00:00Z\n---\n# Spiti Plus\n")
+
+        let action = PathQuickAction(
+            id: "note",
+            name: "New Note",
+            scope: .directChildren,
+            bodyTemplate: "Project: {{parent}}\n"
+        )
+        let resolved = ResolvedPathQuickAction(
+            action: action,
+            definedAtScopePath: "/projects",
+            anchorScopePath: "/projects/spiti",
+            targetDirectory: "projects/spiti",
+            isPersonal: false
+        )
+        let created = try store.executeQuickAction(resolved)
+        XCTAssertTrue(store.text(for: created).contains("Project: Spiti Plus"))
+    }
 }

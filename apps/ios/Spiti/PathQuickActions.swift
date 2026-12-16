@@ -1,4 +1,5 @@
 import Foundation
+import Yams
 
 enum QuickActionScope: String, Codable, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
     case thisPath = "self"
@@ -100,6 +101,23 @@ struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Send
             }
         }
         return result
+    }
+
+    static let forbiddenSystemKeys: Set<String> = [
+        "created_at",
+        "created by",
+        "pinned",
+        "archived",
+        "lock",
+        "locked_by",
+        "locked by",
+        "views",
+    ]
+
+    static func isSupportedKey(_ key: String) -> Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, NoteDocument.isValidKey(trimmed) else { return false }
+        return !forbiddenSystemKeys.contains(NoteDocument.normalizedKey(trimmed))
     }
 
     static func parseAllowedValuesCSV(_ raw: String) -> [String] {
@@ -455,11 +473,11 @@ extension LayeredSettingsResolver {
         }
     }
 
-    static func updatedSharedDirectoryNodeForQuickActions(
+    static func updatedSharedDirectoryNodesForQuickActions(
         _ actions: [PathQuickAction],
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
-    ) -> (directoryPath: String, node: SettingsNode?) {
+    ) -> [(directoryPath: String, node: SettingsNode?)] {
         let normalized = normalizePath(target.scopePath)
         let nextValue: [PathQuickAction]? = actions.isEmpty ? nil : actions
 
@@ -470,14 +488,28 @@ extension LayeredSettingsResolver {
             let dirPath = existingDirKey ?? normalized
             var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
             node.quickActions = nextValue
-            return (dirPath, node.isEmpty ? nil : node)
+            var updates: [(directoryPath: String, node: SettingsNode?)] = [
+                (dirPath, node.isEmpty ? nil : node),
+            ]
+            // Also clear any orphaned `children[stem].quick_actions` stored in the parent directory's `.settings.json`
+            // (e.g. when a named page later gained its own directory `.settings.json`).
+            if let (parentDir, stem) = parentAndStem(of: normalized),
+               let existingParentKey = shared.keys.first(where: { normalizePath($0).lowercased() == parentDir.lowercased() }),
+               var parentNode = shared[existingParentKey],
+               var childNode = parentNode.child(named: stem),
+               childNode.quickActions != nil {
+                childNode.quickActions = nil
+                parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
+                updates.append((existingParentKey, parentNode.isEmpty ? nil : parentNode))
+            }
+            return updates
         }
 
         guard let (parentDir, stem) = parentAndStem(of: normalized) else {
             let dirPath = existingDirKey ?? "/"
             var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
             node.quickActions = nextValue
-            return (dirPath, node.isEmpty ? nil : node)
+            return [(dirPath, node.isEmpty ? nil : node)]
         }
         let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
         let dirPath = existingParentKey ?? parentDir
@@ -485,7 +517,15 @@ extension LayeredSettingsResolver {
         var childNode = parentNode.child(named: stem) ?? SettingsNode()
         childNode.quickActions = nextValue
         parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
-        return (dirPath, parentNode.isEmpty ? nil : parentNode)
+        return [(dirPath, parentNode.isEmpty ? nil : parentNode)]
+    }
+
+    static func updatedSharedDirectoryNodeForQuickActions(
+        _ actions: [PathQuickAction],
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode?) {
+        updatedSharedDirectoryNodesForQuickActions(actions, target: target, shared: shared)[0]
     }
 }
 
@@ -497,6 +537,7 @@ enum PathQuickActionResolver {
         let anchorSlug: String
         let currentUserDisplayName: String
         let currentMemberReference: String?
+        let roster: HouseholdRoster?
         let now: Date
 
         init(
@@ -504,12 +545,14 @@ enum PathQuickActionResolver {
             anchorSlug: String,
             currentUserDisplayName: String,
             currentMemberReference: String?,
+            roster: HouseholdRoster? = nil,
             now: Date = Date()
         ) {
             self.anchorDisplayName = anchorDisplayName
             self.anchorSlug = anchorSlug
             self.currentUserDisplayName = currentUserDisplayName
             self.currentMemberReference = currentMemberReference
+            self.roster = roster
             self.now = now
         }
     }
@@ -520,18 +563,30 @@ enum PathQuickActionResolver {
         let suggestedSlug: String
     }
 
-    /// Validates whether a user-entered target path is safe (no `..` traversal or null/control chars).
-    static func isValidTargetPath(_ raw: String) -> Bool {
+    /// Splits a user-entered relative/absolute path into trimmed non-empty segments, rejecting `..`,
+    /// backslashes, and control characters, and stripping `.` segments.
+    private static func cleanedPathSegments(_ raw: String) -> [String]? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return true }
+        if trimmed.isEmpty { return [] }
         if trimmed.contains("\\") || trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            return false
+            return nil
         }
-        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        for segment in segments {
-            if segment == ".." { return false }
+        var segments: [String] = []
+        for rawPart in trimmed.split(separator: "/", omittingEmptySubsequences: true) {
+            let part = String(rawPart).trimmingCharacters(in: .whitespacesAndNewlines)
+            if part.isEmpty || part == "." { continue }
+            if part == ".." { return nil }
+            segments.append(part)
         }
-        return true
+        return segments
+    }
+
+    /// Validates whether a user-entered target path is safe and accepted by Rust `WorkspacePath::parse`.
+    static func isValidTargetPath(_ raw: String) -> Bool {
+        guard let segments = cleanedPathSegments(raw) else { return false }
+        if segments.isEmpty { return true }
+        let probe = (segments + ["__probe__.md"]).joined(separator: "/")
+        return WorkspacePath.normalize(probe) != nil
     }
 
     /// Resolves a quick action's `targetPath` relative to `anchorScopePath` (or workspace root if prefixed with `/`).
@@ -543,53 +598,61 @@ enum PathQuickActionResolver {
             .split(separator: "/", omittingEmptySubsequences: true)
             .map(String.init)
 
-        guard isValidTargetPath(trimmedTarget) else {
+        guard isValidTargetPath(trimmedTarget),
+              let targetSegments = cleanedPathSegments(trimmedTarget)
+        else {
             return anchorSegments.joined(separator: "/")
         }
 
-        let targetSegments = trimmedTarget
-            .split(separator: "/", omittingEmptySubsequences: true)
-            .map(String.init)
-            .filter { $0 != "." && !$0.isEmpty }
-
-        if trimmedTarget.hasPrefix("/") {
-            return targetSegments.joined(separator: "/")
+        let combined = trimmedTarget.hasPrefix("/") ? targetSegments : (anchorSegments + targetSegments)
+        if combined.isEmpty { return "" }
+        let probe = (combined + ["__probe__.md"]).joined(separator: "/")
+        guard let normalizedProbe = WorkspacePath.normalize(probe) else {
+            return anchorSegments.joined(separator: "/")
         }
-        return (anchorSegments + targetSegments).joined(separator: "/")
+        return WorkspacePath.parentDirectory(of: normalizedProbe)
     }
 
-    /// Resolves a template path (workspace-relative, or relative to `anchorScopePath` / `definedAtScopePath`).
+    /// Resolves a template path (workspace-relative, or relative to `anchorScopePath` / `definedAtScopePath`),
+    /// normalizing `./` segments cleanly.
     static func candidateTemplatePaths(
         templatePath: String,
         definedAtScopePath: String,
         anchorScopePath: String
     ) -> [String] {
         let trimmed = templatePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, isValidTargetPath(trimmed) else { return [] }
+        guard !trimmed.isEmpty,
+              let segments = cleanedPathSegments(trimmed),
+              !segments.isEmpty
+        else {
+            return []
+        }
+        let cleanedRelative = segments.joined(separator: "/")
 
         var candidates: [String] = []
         func appendNormalized(_ raw: String) {
-            if let norm = WorkspacePath.normalize(raw), !candidates.contains(where: { $0.caseInsensitiveCompare(norm) == .orderedSame }) {
+            if let norm = WorkspacePath.normalize(raw),
+               !candidates.contains(where: { $0.caseInsensitiveCompare(norm) == .orderedSame }) {
                 candidates.append(norm)
             }
         }
 
         if trimmed.hasPrefix("/") {
-            appendNormalized(String(trimmed.dropFirst()))
+            appendNormalized(cleanedRelative)
             return candidates
         }
 
         // Prefer workspace-relative exact path first (what note picker stores),
         // then anchor-relative, then defining-scope-relative.
-        appendNormalized(trimmed)
+        appendNormalized(cleanedRelative)
 
         let anchorDir = resolveTargetDirectory(targetPath: "", anchorScopePath: anchorScopePath)
         if !anchorDir.isEmpty {
-            appendNormalized("\(anchorDir)/\(trimmed)")
+            appendNormalized("\(anchorDir)/\(cleanedRelative)")
         }
         let definedDir = resolveTargetDirectory(targetPath: "", anchorScopePath: definedAtScopePath)
         if !definedDir.isEmpty {
-            appendNormalized("\(definedDir)/\(trimmed)")
+            appendNormalized("\(definedDir)/\(cleanedRelative)")
         }
         return candidates
     }
@@ -716,7 +779,7 @@ enum PathQuickActionResolver {
     }
 
     /// Resolves allowed property choices (`[normalizedKey: [String]]`) for a note at `notePath` (with optional `noteType`),
-    /// inspecting Quick Actions whose resolved target directory contains `notePath`.
+    /// inspecting both ancestor-scoped Quick Actions and cross-branch Quick Actions targeting workspace-absolute directories.
     static func resolveAllowedPropertyValues(
         forNotePath notePath: String,
         noteType: String?,
@@ -731,7 +794,21 @@ enum PathQuickActionResolver {
 
         var resolved: [String: [String]] = [:]
 
-        // Walk deepest-first so closer actions win if two actions define choices for the same property key.
+        func applyChoicesIfMatchingType(_ action: PathQuickAction) {
+            if let actionType = action.declaredNoteType, !actionType.isEmpty,
+               let normalizedNoteType, !normalizedNoteType.isEmpty,
+               actionType != normalizedNoteType {
+                return
+            }
+            for spec in action.properties where !spec.allowedValues.isEmpty {
+                let normKey = spec.id
+                if resolved[normKey] == nil {
+                    resolved[normKey] = spec.allowedValues
+                }
+            }
+        }
+
+        // 1. Walk ancestor chain deepest-first so closer actions win on key collisions.
         for ancestorIndex in stride(from: chain.count - 1, through: 0, by: -1) {
             let ancestor = chain[ancestorIndex]
             let defined = combinedActionsDefined(
@@ -742,10 +819,8 @@ enum PathQuickActionResolver {
             )
 
             for (action, _) in defined {
-                let propertiesWithChoices = action.properties.filter { !$0.allowedValues.isEmpty }
-                guard !propertiesWithChoices.isEmpty else { continue }
+                guard action.properties.contains(where: { !$0.allowedValues.isEmpty }) else { continue }
 
-                // Determine the anchor path for this action along `chain`.
                 let candidateAnchors: [String]
                 switch action.scope {
                 case .thisPath:
@@ -765,22 +840,60 @@ enum PathQuickActionResolver {
                     return directory(noteDir, isWithin: targetDir)
                 }
                 guard targetMatches else { continue }
+                applyChoicesIfMatchingType(action)
+            }
+        }
 
-                // If the action declares a specific `type` (e.g. `type: bug`) and the note has a different `type`, skip.
-                if let actionType = action.declaredNoteType, !actionType.isEmpty,
-                   let normalizedNoteType, !normalizedNoteType.isEmpty,
-                   actionType != normalizedNoteType {
-                    continue
-                }
-
-                for spec in propertiesWithChoices {
-                    let normKey = spec.id
-                    if resolved[normKey] == nil {
-                        resolved[normKey] = spec.allowedValues
-                    }
+        // 2. Also inspect any non-ancestor scopes whose Quick Actions target a workspace-absolute directory (`/bugs`, etc.).
+        let ancestorSetLower = Set(chain.map { $0.lowercased() })
+        var extraScopes: Set<String> = []
+        for (dirPath, node) in shared {
+            let normDir = LayeredSettingsResolver.normalizePath(dirPath)
+            if !ancestorSetLower.contains(normDir.lowercased()) {
+                extraScopes.insert(normDir)
+            }
+            for stem in node.childrenMap.keys {
+                let childScope = normDir == "/" ? "/\(stem)" : "\(normDir)/\(stem)"
+                if !ancestorSetLower.contains(childScope.lowercased()) {
+                    extraScopes.insert(childScope)
                 }
             }
         }
+        if let localGroup = local.groupPaths[groupKey] {
+            for scopePath in localGroup.keys {
+                let normScope = LayeredSettingsResolver.normalizePath(scopePath)
+                if !ancestorSetLower.contains(normScope.lowercased()) {
+                    extraScopes.insert(normScope)
+                }
+            }
+        }
+
+        let sortedExtraScopes = extraScopes.sorted { lhs, rhs in
+            let lDepth = lhs.split(separator: "/").count
+            let rDepth = rhs.split(separator: "/").count
+            if lDepth != rDepth { return lDepth > rDepth }
+            return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
+        }
+
+        for scope in sortedExtraScopes {
+            let defined = combinedActionsDefined(
+                atScopePath: scope,
+                groupKey: groupKey,
+                local: local,
+                shared: shared
+            )
+            for (action, _) in defined {
+                guard action.targetPath.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"),
+                      action.properties.contains(where: { !$0.allowedValues.isEmpty })
+                else {
+                    continue
+                }
+                let targetDir = resolveTargetDirectory(targetPath: action.targetPath, anchorScopePath: scope)
+                guard directory(noteDir, isWithin: targetDir) else { continue }
+                applyChoicesIfMatchingType(action)
+            }
+        }
+
         return resolved
     }
 
@@ -812,11 +925,14 @@ enum PathQuickActionResolver {
     ) -> RenderedNote {
         let action = resolved.action
         let templateDoc = templateMarkdown.map { NoteDocument($0) }
+        let extractedTemplate: (yamlMap: [String: Any], body: String)? = templateMarkdown.map {
+            extractTemplateFrontmatterAndBody(from: $0, parsed: templateDoc!)
+        }
 
         // 1. Determine raw template body (prefer template note over inline body template).
         let rawTemplateBody: String = {
-            if let templateDoc {
-                return substitutePlaceholders(templateDoc.body, context: context)
+            if let extractedTemplate {
+                return substitutePlaceholders(extractedTemplate.body, context: context)
             }
             if let inlineBody = action.bodyTemplate {
                 return substitutePlaceholders(inlineBody, context: context)
@@ -854,8 +970,8 @@ enum PathQuickActionResolver {
             working = withCreator
         }
 
-        // 4. Copy template note properties (excluding lock, archived, created_at, created by, views).
-        if let templateDoc {
+        // 4. Copy template note properties (excluding lock, archived, pinned, created_at, created by, views).
+        if let templateDoc, templateDoc.canEditProperties {
             if let typeVal = templateDoc.noteType, !typeVal.isEmpty {
                 let substituted = substitutePlaceholders(typeVal, context: context)
                 working = (try? NoteDocument(working).settingType(substituted)) ?? working
@@ -873,7 +989,8 @@ enum PathQuickActionResolver {
                 working = (try? NoteDocument(working).settingDateRange(rangeVal)) ?? working
             }
             if let assigned = templateDoc.assignedTo {
-                working = (try? NoteDocument(working).settingPerson(.assignedTo, reference: assigned)) ?? working
+                let resolvedRef = resolveMemberReference(assigned, roster: context.roster)
+                working = (try? NoteDocument(working).settingPerson(.assignedTo, reference: resolvedRef)) ?? working
             }
             for prop in templateDoc.customProperties {
                 let norm = prop.id
@@ -881,46 +998,147 @@ enum PathQuickActionResolver {
                 let substituted = substitutePlaceholders(prop.value, context: context)
                 working = applyProperty(key: prop.key, value: substituted, to: working)
             }
+        } else if let yamlMap = extractedTemplate?.yamlMap, !yamlMap.isEmpty {
+            // Fallback for template notes with multiline YAML (opaque frontmatter in NoteDocument):
+            // copy scalar properties while stripping system/reserved fields cleanly.
+            for key in yamlMap.keys.sorted() {
+                guard QuickActionPropertySpec.isSupportedKey(key),
+                      let scalar = scalarString(from: yamlMap[key])
+                else {
+                    continue
+                }
+                let substituted = substitutePlaceholders(scalar, context: context)
+                working = applyConfiguredProperty(
+                    key: key,
+                    value: substituted,
+                    allowEmptyScalar: false,
+                    roster: context.roster,
+                    to: working
+                )
+            }
         }
 
         // 5. Apply quick action configured properties (overriding template values on matching keys).
         for spec in action.properties {
             let trimmedKey = spec.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedKey.isEmpty, NoteDocument.isValidKey(trimmedKey) else { continue }
-            let normKey = NoteDocument.normalizedKey(trimmedKey)
+            guard QuickActionPropertySpec.isSupportedKey(trimmedKey) else { continue }
             let resolvedValue: String = {
                 if let rawDefault = spec.defaultValue {
                     return substitutePlaceholders(rawDefault, context: context)
                 }
                 return ""
             }()
-
-            if normKey == "type" {
-                if !resolvedValue.isEmpty {
-                    working = (try? NoteDocument(working).settingType(resolvedValue)) ?? working
-                }
-            } else if normKey == "icon" {
-                if !resolvedValue.isEmpty {
-                    working = (try? NoteDocument(working).settingRawIconProperty(resolvedValue)) ?? working
-                }
-            } else if normKey == "assigned to" {
-                if !resolvedValue.isEmpty {
-                    working = (try? NoteDocument(working).settingPerson(.assignedTo, reference: resolvedValue)) ?? working
-                }
-            } else if normKey == "created by" {
-                if !resolvedValue.isEmpty {
-                    working = (try? NoteDocument(working).settingPerson(.createdBy, reference: resolvedValue)) ?? working
-                }
-            } else {
-                // Keep empty scalar if allowedValues are defined so the picker row is immediately visible.
-                if !resolvedValue.isEmpty || !spec.allowedValues.isEmpty {
-                    working = applyProperty(key: trimmedKey, value: resolvedValue, to: working)
-                }
-            }
+            working = applyConfiguredProperty(
+                key: trimmedKey,
+                value: resolvedValue,
+                allowEmptyScalar: !spec.allowedValues.isEmpty,
+                roster: context.roster,
+                to: working
+            )
         }
 
         let slug = suggestedSlug(actionName: action.name, renderedTitle: finalTitle)
         return RenderedNote(markdown: working, title: finalTitle, suggestedSlug: slug)
+    }
+
+    private static func applyConfiguredProperty(
+        key: String,
+        value: String,
+        allowEmptyScalar: Bool,
+        roster: HouseholdRoster?,
+        to markdown: String
+    ) -> String {
+        let normKey = NoteDocument.normalizedKey(key)
+        if normKey == "type" {
+            if !value.isEmpty {
+                return (try? NoteDocument(markdown).settingType(value)) ?? markdown
+            }
+            if allowEmptyScalar {
+                return applyProperty(key: "type", value: "", to: markdown)
+            }
+            return markdown
+        }
+        if normKey == "icon" {
+            guard !value.isEmpty else { return markdown }
+            return (try? NoteDocument(markdown).settingRawIconProperty(value)) ?? markdown
+        }
+        if normKey == "assigned to" {
+            guard !value.isEmpty else { return markdown }
+            let resolvedRef = resolveMemberReference(value, roster: roster)
+            return (try? NoteDocument(markdown).settingPerson(.assignedTo, reference: resolvedRef)) ?? markdown
+        }
+        if NoteDocument.BuiltInField.isDueKey(key) {
+            guard !value.isEmpty, NoteDocument.isValidISODate(value) else { return markdown }
+            return (try? NoteDocument(markdown).settingDueDate(value)) ?? markdown
+        }
+        if NoteDocument.BuiltInField.isDateKey(key) {
+            guard !value.isEmpty, let iso = NoteDocument.extractCalendarISODate(from: value) else { return markdown }
+            return (try? NoteDocument(markdown).settingCalendarDate(iso)) ?? markdown
+        }
+        if NoteDocument.BuiltInField.isDateRangeKey(key) {
+            guard !value.isEmpty, let range = WorkspaceDateRange.parse(value) else { return markdown }
+            return (try? NoteDocument(markdown).settingDateRange(range)) ?? markdown
+        }
+        guard !NoteDocument.BuiltInField.isReserved(key) else { return markdown }
+        if !value.isEmpty || allowEmptyScalar {
+            return applyProperty(key: key, value: value, to: markdown)
+        }
+        return markdown
+    }
+
+    private static func resolveMemberReference(_ raw: String, roster: HouseholdRoster?) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let roster, !trimmed.isEmpty else { return trimmed }
+        if let member = roster.member(for: trimmed) {
+            return member.reference(in: roster)
+        }
+        if let match = roster.choices.first(where: {
+            $0.name.caseInsensitiveCompare(trimmed) == .orderedSame
+                || $0.choiceLabel(in: roster).caseInsensitiveCompare(trimmed) == .orderedSame
+        }) {
+            return match.reference(in: roster)
+        }
+        return trimmed
+    }
+
+    private static func extractTemplateFrontmatterAndBody(
+        from markdown: String,
+        parsed: NoteDocument
+    ) -> (yamlMap: [String: Any], body: String) {
+        if parsed.canEditProperties {
+            return ([:], parsed.body)
+        }
+        // Handle opaque/multiline YAML frontmatter cleanly so raw `---...---` never leaks into the created note body.
+        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let first = lines.first,
+              first.trimmingCharacters(in: .whitespacesAndNewlines) == "---"
+        else {
+            return ([:], markdown)
+        }
+        for idx in 1..<lines.count {
+            let trimmed = lines[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "---" || trimmed == "..." {
+                let yamlBlock = lines[1..<idx].joined(separator: "\n")
+                let loaded = (try? Yams.load(yaml: yamlBlock) as? [String: Any]) ?? [:]
+                let restLines = Array(lines.dropFirst(idx + 1))
+                return (loaded, restLines.joined(separator: "\n"))
+            }
+        }
+        return ([:], markdown)
+    }
+
+    private static func scalarString(from value: Any?) -> String? {
+        switch value {
+        case let str as String:
+            return str.contains("\n") ? nil : str
+        case let num as NSNumber:
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return num.boolValue ? "true" : "false"
+            }
+            return num.stringValue
+        default:
+            return nil
+        }
     }
 
     private static func applyProperty(key: String, value: String, to markdown: String) -> String {
@@ -964,6 +1182,10 @@ enum PathQuickActionResolver {
             return (nil, "")
         }
         let firstLine = lines[idx].trimmingCharacters(in: .whitespaces)
+        if firstLine == "#" {
+            let restLines = Array(lines.dropFirst(idx + 1))
+            return ("", restLines.joined(separator: "\n"))
+        }
         if firstLine.hasPrefix("# ") {
             let heading = String(firstLine.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
             let restLines = Array(lines.dropFirst(idx + 1))

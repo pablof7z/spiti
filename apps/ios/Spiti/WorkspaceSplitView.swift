@@ -644,6 +644,15 @@ struct WorkspaceSplitView: View {
             .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
                 { resolved in handler(resolved, nil) }
             })
+            .environment(\.workspaceConsumeAutoFocus, { path in
+                if pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {
+                    pendingAutoFocusPath = nil
+                }
+                if let controller = layoutController,
+                   controller.activePane.pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {
+                    controller.updatePane(id: controller.activePaneID) { $0.pendingAutoFocusPath = nil }
+                }
+            })
         }
     }
 
@@ -1711,6 +1720,14 @@ struct WorkspaceSplitView: View {
             )
             .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
                 { resolved in handler(resolved, pane.id) }
+            })
+            .environment(\.workspaceConsumeAutoFocus, { path in
+                if pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {
+                    pendingAutoFocusPath = nil
+                }
+                if pane.pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {
+                    controller.updatePane(id: pane.id) { $0.pendingAutoFocusPath = nil }
+                }
             })
 
         case .search:

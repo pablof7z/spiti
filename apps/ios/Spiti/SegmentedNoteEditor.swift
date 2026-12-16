@@ -580,7 +580,10 @@ struct SegmentedNoteEditor: View {
                     session.pruneEmptyChecklistItems(keeping: nil)
                     let focusTitle = pendingTapTitle
                     pendingTapTitle = false
-                    if focusTitle {
+                    if focusTitle
+                        || showsProperties
+                        || session.parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || session.parsed.blocks.isEmpty {
                         DispatchQueue.main.async {
                             activeField = .title
                         }
@@ -639,7 +642,9 @@ struct SegmentedNoteEditor: View {
             if autoFocus && allowsDocumentEditing {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     guard allowsDocumentEditing else { return }
-                    if session.parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.parsed.blocks.isEmpty {
+                    if showsProperties
+                        || session.parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || session.parsed.blocks.isEmpty {
                         activeField = .title
                     } else if let firstProse = session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
                         session.focusProseBlock(firstProse.id)

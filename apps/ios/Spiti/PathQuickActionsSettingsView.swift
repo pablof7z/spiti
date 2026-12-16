@@ -5,10 +5,19 @@ private struct WorkspaceRunQuickActionKey: EnvironmentKey {
     static let defaultValue: ((ResolvedPathQuickAction) -> Void)? = nil
 }
 
+private struct WorkspaceConsumeAutoFocusKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+
 extension EnvironmentValues {
     var workspaceRunQuickAction: ((ResolvedPathQuickAction) -> Void)? {
         get { self[WorkspaceRunQuickActionKey.self] }
         set { self[WorkspaceRunQuickActionKey.self] = newValue }
+    }
+
+    var workspaceConsumeAutoFocus: ((String) -> Void)? {
+        get { self[WorkspaceConsumeAutoFocusKey.self] }
+        set { self[WorkspaceConsumeAutoFocusKey.self] = newValue }
     }
 }
 
@@ -46,7 +55,12 @@ struct PathQuickActionsManagerView: View {
         self.target = target
         self.defaultScope = defaultScope
         let canEditSharedInitial = sync.isLinked ? sync.canRenameGroup : (store.folder != nil)
-        _onlyForMe = State(initialValue: !canEditSharedInitial || defaultScope == .onlyForMe)
+        let sharedExisting = store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup)
+        let personalExisting = store.definedQuickActions(forScopePath: target.scopePath, scope: .onlyForMe)
+        let initialPersonal = !canEditSharedInitial
+            || defaultScope == .onlyForMe
+            || (sharedExisting.isEmpty && !personalExisting.isEmpty)
+        _onlyForMe = State(initialValue: initialPersonal)
     }
 
     private var canEditShared: Bool {
@@ -62,6 +76,17 @@ struct PathQuickActionsManagerView: View {
 
     private var configuredActions: [PathQuickAction] {
         store.definedQuickActions(forScopePath: target.scopePath, scope: scope)
+    }
+
+    private var samePathSharedActionsWhenPersonal: [PathQuickAction] {
+        guard scope == .onlyForMe else { return [] }
+        return store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup)
+    }
+
+    private var combinedExistingIDs: Set<String> {
+        let sharedIDs = store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup).map(\.id)
+        let personalIDs = store.definedQuickActions(forScopePath: target.scopePath, scope: .onlyForMe).map(\.id)
+        return Set(sharedIDs + personalIDs)
     }
 
     private var inheritedActions: [ResolvedPathQuickAction] {
@@ -118,6 +143,27 @@ struct PathQuickActionsManagerView: View {
                         var updated = configuredActions
                         updated.move(fromOffsets: from, toOffset: to)
                         saveActions(updated)
+                    }
+                }
+            }
+
+            if !samePathSharedActionsWhenPersonal.isEmpty {
+                Section("Shared on This Path") {
+                    ForEach(samePathSharedActionsWhenPersonal) { action in
+                        HStack(spacing: 12) {
+                            Image(systemName: action.icon)
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(action.name)
+                                    .foregroundStyle(.primary)
+                                Text(summary(for: action))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                 }
             }
@@ -181,7 +227,7 @@ struct PathQuickActionsManagerView: View {
                 store: store,
                 scopePath: target.scopePath,
                 existing: existing,
-                existingIDs: Set(configuredActions.map(\.id)),
+                existingIDs: combinedExistingIDs,
                 onSave: { newAction in
                     var updated = configuredActions
                     if case .edit(let old) = editTarget,
@@ -312,10 +358,21 @@ struct PathQuickActionEditorSheet: View {
             .filter { !$0.hasSuffix(".settings.json") }
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
             .map { path in
-                let explicit = NoteSummary.explicitTitle(from: store.text(for: path))
+                let explicit = NoteSummary.explicitTitle(from: NoteDocument(store.text(for: path)).body)
                 let title = (explicit?.isEmpty == false) ? explicit! : WorkspacePath.displayName(for: path)
                 return (path: path, title: title)
             }
+    }
+
+    private var iconChoices: [String] {
+        if PathQuickAction.curatedIcons.contains(icon) {
+            return PathQuickAction.curatedIcons
+        }
+        return [icon] + PathQuickAction.curatedIcons
+    }
+
+    private var hasUnlistedTemplatePath: Bool {
+        !templatePath.isEmpty && !availableTemplateNotes.contains(where: { $0.path == templatePath })
     }
 
     private var resolvedExamplePath: String {
@@ -349,7 +406,7 @@ struct PathQuickActionEditorSheet: View {
                         .accessibilityIdentifier("quick-action-name-field")
 
                     Picker("Icon", selection: $icon) {
-                        ForEach(PathQuickAction.curatedIcons, id: \.self) { symbol in
+                        ForEach(iconChoices, id: \.self) { symbol in
                             Label(symbol, systemImage: symbol).tag(symbol)
                         }
                     }
@@ -384,6 +441,9 @@ struct PathQuickActionEditorSheet: View {
 
                     Picker("Template Note", selection: $templatePath) {
                         Text("None").tag("")
+                        if hasUnlistedTemplatePath {
+                            Text(templatePath).tag(templatePath)
+                        }
                         ForEach(availableTemplateNotes, id: \.path) { item in
                             Text("\(item.title) (\(item.path))").tag(item.path)
                         }
@@ -567,8 +627,14 @@ struct QuickActionPropertyEditorSheet: View {
         self.onDelete = onDelete
 
         _key = State(initialValue: existing?.key ?? "")
-        _defaultValue = State(initialValue: existing?.defaultValue ?? "")
-        _allowedValuesText = State(initialValue: existing?.allowedValues.joined(separator: ", ") ?? "")
+        let initialChoices = existing?.allowedValues ?? []
+        let rawDefault = existing?.defaultValue ?? ""
+        let normalizedInitialDefault: String = {
+            guard !initialChoices.isEmpty, !rawDefault.isEmpty else { return rawDefault }
+            return initialChoices.first(where: { $0.caseInsensitiveCompare(rawDefault) == .orderedSame }) ?? ""
+        }()
+        _defaultValue = State(initialValue: normalizedInitialDefault)
+        _allowedValuesText = State(initialValue: initialChoices.joined(separator: ", "))
     }
 
     private var trimmedKey: String {
@@ -586,8 +652,12 @@ struct QuickActionPropertyEditorSheet: View {
         return existingKeys.contains(norm)
     }
 
+    private var isReservedSystemKey: Bool {
+        !trimmedKey.isEmpty && !QuickActionPropertySpec.isSupportedKey(trimmedKey) && NoteDocument.isValidKey(trimmedKey)
+    }
+
     private var canSave: Bool {
-        !trimmedKey.isEmpty && NoteDocument.isValidKey(trimmedKey) && !isDuplicateKey
+        !trimmedKey.isEmpty && QuickActionPropertySpec.isSupportedKey(trimmedKey) && !isDuplicateKey
     }
 
     var body: some View {
@@ -603,6 +673,10 @@ struct QuickActionPropertyEditorSheet: View {
                         Text("This property is already configured on this action.")
                             .font(.caption)
                             .foregroundStyle(.red)
+                    } else if isReservedSystemKey {
+                        Text("This property name is managed automatically by Spiti+.")
+                            .font(.caption)
+                            .foregroundStyle(.red)
                     }
                 }
 
@@ -614,6 +688,17 @@ struct QuickActionPropertyEditorSheet: View {
                     )
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .onChange(of: allowedValuesText) { _, _ in
+                        let choices = parsedChoices
+                        guard !choices.isEmpty, !defaultValue.isEmpty else { return }
+                        if let exactMatch = choices.first(where: { $0.caseInsensitiveCompare(defaultValue) == .orderedSame }) {
+                            if defaultValue != exactMatch {
+                                defaultValue = exactMatch
+                            }
+                        } else {
+                            defaultValue = ""
+                        }
+                    }
                     .accessibilityIdentifier("quick-action-property-choices-field")
 
                     Text("Leave blank for free text. When set, notes show a picker with these choices.")

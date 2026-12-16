@@ -379,6 +379,15 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    func combinedDefinedQuickActionsCount(forScopePath scopePath: String) -> Int {
+        PathQuickActionResolver.combinedActionsDefined(
+            atScopePath: scopePath,
+            groupKey: settingsGroupKey,
+            local: localSettings,
+            shared: sharedPathSettings
+        ).count
+    }
+
     func inheritedQuickActions(forScopePath scopePath: String) -> [ResolvedPathQuickAction] {
         PathQuickActionResolver.resolveInheritedActions(
             forScopePath: scopePath,
@@ -446,12 +455,12 @@ final class WorkspaceStore: ObservableObject {
             }
             let readmeCandidate = "\(anchorDir)/README.md"
             if let matched = notePath(readmeCandidate), exists(matched),
-               let title = NoteSummary.explicitTitle(from: text(for: matched)), !title.isEmpty {
+               let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
                 return title
             }
             let noteCandidate = "\(anchorDir).md"
             if let matched = notePath(noteCandidate), exists(matched),
-               let title = NoteSummary.explicitTitle(from: text(for: matched)), !title.isEmpty {
+               let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
                 return title
             }
             return anchorSlug.isEmpty ? "Home" : anchorSlug
@@ -461,7 +470,8 @@ final class WorkspaceStore: ObservableObject {
             anchorDisplayName: anchorDisplayName,
             anchorSlug: anchorSlug,
             currentUserDisplayName: displayName,
-            currentMemberReference: currentMemberReference
+            currentMemberReference: currentMemberReference,
+            roster: roster
         )
         let rendered = PathQuickActionResolver.renderNote(
             resolved: resolved,

@@ -1203,6 +1203,7 @@ struct WorkspaceRootView: View {
                         autoFocus: autoFocus,
                         availableSize: size
                     ) {
+                        pendingAutoFocusPath = autoFocus ? createdPath : nil
                         layoutController.updatePane(id: paneID) {
                             $0.pendingAutoFocusPath = autoFocus ? createdPath : nil
                         }
@@ -1216,6 +1217,7 @@ struct WorkspaceRootView: View {
                         autoFocus: autoFocus,
                         availableSize: size
                     ) {
+                        pendingAutoFocusPath = autoFocus ? createdPath : nil
                         layoutController.updatePane(id: paneID) {
                             $0.pendingAutoFocusPath = autoFocus ? createdPath : nil
                         }
@@ -1224,6 +1226,7 @@ struct WorkspaceRootView: View {
                 case .newTab:
                     layoutController.createTab(opening: target, autoFocus: autoFocus)
                 case .currentPane:
+                    pendingAutoFocusPath = autoFocus ? createdPath : nil
                     layoutController.updatePane(id: paneID) {
                         $0.pendingAutoFocusPath = autoFocus ? createdPath : nil
                     }
@@ -1232,8 +1235,8 @@ struct WorkspaceRootView: View {
                 return
             }
             #endif
-            pendingAutoFocusPath = autoFocus ? createdPath : nil
             if usesSidebarNavigation {
+                pendingAutoFocusPath = autoFocus ? createdPath : nil
                 splitDetailNavPath = []
                 navigateSidebar(to: .note(path: createdPath))
             } else {
@@ -1948,6 +1951,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var lightboxItem: PhotoLightboxItem?
 
     @Environment(\.workspaceRunQuickAction) private var runQuickAction
+    @Environment(\.workspaceConsumeAutoFocus) private var consumeAutoFocus
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
     #endif
@@ -2257,10 +2261,11 @@ struct WorkspaceDocumentScreen: View {
             sync.showNote(nextActivePath, editing: false)
         }
         if autoFocus && !nextIsLocked && !nextIsView {
-            if nextActivePath == nil {
-                focusTitleTrigger += 1
-            } else {
+            if let nextActivePath {
                 focusEditorTrigger += 1
+                consumeAutoFocus?(nextActivePath)
+            } else {
+                focusTitleTrigger += 1
             }
         }
         if !nextIsView {
@@ -2784,6 +2789,12 @@ struct WorkspaceDocumentScreen: View {
                 scheduleBeginViewing(path: activePath)
                 if isActivePane && !isLocked {
                     sync.showNote(activePath, editing: isEditorFocused)
+                }
+                if autoFocus, let consumeAutoFocus {
+                    let pathToConsume = activePath
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        consumeAutoFocus(pathToConsume)
+                    }
                 }
             }
         }

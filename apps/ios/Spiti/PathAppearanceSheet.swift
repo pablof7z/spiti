@@ -57,10 +57,7 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                             Text("Quick Actions")
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 8)
-                            let count = store.definedQuickActions(
-                                forScopePath: target.scopePath,
-                                scope: defaultScope
-                            ).count
+                            let count = store.combinedDefinedQuickActionsCount(forScopePath: target.scopePath)
                             if count > 0 {
                                 Text("\(count)")
                                     .font(.subheadline)
@@ -496,8 +493,7 @@ struct PageSettingsSheet: View {
     }
 
     private var quickActionsCount: Int {
-        store.definedQuickActions(forScopePath: pathTarget.scopePath, scope: .everyoneInGroup).count
-            + store.definedQuickActions(forScopePath: pathTarget.scopePath, scope: .onlyForMe).count
+        store.combinedDefinedQuickActionsCount(forScopePath: pathTarget.scopePath)
     }
 
     private var generalDetail: some View {
