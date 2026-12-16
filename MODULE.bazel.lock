@@ -480,7 +480,7 @@
           "REPO_MAPPING:rules_rust+,rules_rust rules_rust+",
           "FILE:@@//Cargo.lock 4cd6b9b8e1ba640fbfc734ce6764a9a0b3810a75c98363a7954b9e375eefe9f1",
           "FILE:@@//Cargo.toml 7ee3dea3486ca5d197fbb20cf182db9ff835167049d13f6e43d7d3ea375a03aa",
-          "FILE:@@//apps/backend/Cargo.toml da08042204805b602cfe3e60bb65e0cc3a8086463ba1cd0f9d8555bcaab1a918",
+          "FILE:@@//apps/backend/Cargo.toml 98432e675903fbea213094020dd4d9568b50891f5ca3b0c91d1230edb6f30cd8",
           "FILE:@@//crates/notes-peer/Cargo.toml 0c1e11a1f33f9b9c30b5bf18750935d5d9604a2764b7146eb94759964ceb2035"
         ],
         "generatedRepoSpecs": {

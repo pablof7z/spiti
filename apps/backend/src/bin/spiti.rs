@@ -60,7 +60,7 @@ Global flags (--config, --state-dir, --socket, --group) must appear before the s
 Config defaults to ~/.spiti/daemon/config.json (state_dir: ~/spiti, socket_path: ~/.spiti/daemon/spiti.sock).
 Override with SPITI_DAEMON_CONFIG, SPITI_STATE_DIR, SPITI_PEER_SOCKET, or SPITI_GROUP.";
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main]
 async fn main() {
     if let Err(error) = run().await {
         eprintln!("spiti: {error:#}");

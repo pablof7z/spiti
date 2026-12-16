@@ -18,6 +18,7 @@ use notes_peer::{
 pub struct FolderWorkspace {
     store: Arc<Mutex<CheckpointStore>>,
     files: MarkdownRoot,
+    reconcile_lock: Mutex<()>,
 }
 
 impl FolderWorkspace {
@@ -25,6 +26,7 @@ impl FolderWorkspace {
         Ok(Self {
             store: Arc::new(Mutex::new(CheckpointStore::open(state)?)),
             files: MarkdownRoot::open(notes)?,
+            reconcile_lock: Mutex::new(()),
         })
     }
 
@@ -56,11 +58,14 @@ impl FolderWorkspace {
     }
 
     pub fn reconcile_files(&self) -> Result<()> {
-        self.with_projection(|projection| {
-            let notes = projection.reconcile_notes().map(|_| ());
-            let people = projection.reconcile_people();
-            notes.and(people)
-        })
+        let _reconcile_guard = self
+            .reconcile_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not serialize folder reconciliation"))?;
+        let notes = FolderProjection::reconcile_notes_chunked(&self.store, &self.files).map(|_| ());
+        std::thread::yield_now();
+        let people = self.with_projection(|projection| projection.reconcile_people());
+        notes.and(people)
     }
 
     pub fn reconcile_external(&self, path: &WorkspacePath) -> Result<()> {
