@@ -4,8 +4,13 @@ import XCTest
 @testable import Spiti
 
 final class MobilePeerExchangeTests: XCTestCase {
+    private let androidCompanion = "Android companion"
+    private let iphoneCompanion = "iPhone companion"
+    private let iphoneAvatar = Data([0xFF, 0xD8, 0x11, 0xFF, 0xD9])
+    private let androidAvatar = Data([0xFF, 0xD8, 0x12, 0xFF, 0xD9])
+
     @MainActor
-    func testAndroidAndIPhoneExchangeNoteSettingsAndAsset() async throws {
+    func testAndroidAndIPhoneExchangeAndPairDevices() async throws {
         guard let coordinationPath = ProcessInfo.processInfo.environment["SPITI_MOBILE_EXCHANGE_DIR"] else {
             throw XCTSkip("Run this test through scripts/verify-cross-platform-sync.sh --exchange-only.")
         }
@@ -29,11 +34,22 @@ final class MobilePeerExchangeTests: XCTestCase {
         try notes.saveAsset(path: assetPath, bytes: Data([0xFF, 0xD8, 0x01, 0xFF, 0xD9]))
         try notes.setPathSettings(path: "/", settingsJson: "{\"appearance\":{\"font_size\":\"s\"},\"exchange\":\"iphone\"}")
 
+        let inactivePath = workspace.appendingPathComponent("iphone-inactive.sqlite").path
+        let inactive = try LocalNotes.open(path: inactivePath)
+        try inactive.createGroup(name: "iPhone's second group", displayName: "iPhone", localFixture: false)
+        let inactiveGroup = try XCTUnwrap(try inactive.groupId())
+
         do {
             try await notes.startSync()
             let invite = try notes.issueInvite(name: "Android")
             let group = try XCTUnwrap(try notes.groupId())
-            try "\(group)\n\(invite)\n".write(
+            let host = try await DevicePairingHost.start(
+                activeGroup: notes, inactiveStatePaths: [inactivePath],
+                displayName: "iPhone", avatar: iphoneAvatar, localFixture: false
+            )
+            defer { host.cancel() }
+            let hostResult = Task { try await host.waitForPairing() }
+            try [group, invite, host.pairingToken(), inactiveGroup, ""].joined(separator: "\n").write(
                 to: coordination.appendingPathComponent("invite"),
                 atomically: true,
                 encoding: .utf8
@@ -47,6 +63,21 @@ final class MobilePeerExchangeTests: XCTestCase {
             try notes.saveNote(path: "Exchange/Verified.md", markdown: "# iPhone verified the Android changes\n")
             notes.nudgeSync()
 
+            try await waitFor("the paired Android device's note") {
+                try self.hasNote(notes, path: "Exchange/Android Companion.md", markdown: "# Android companion\n")
+            }
+            let pairedName = try await hostResult.value
+            XCTAssertEqual(pairedName, androidCompanion)
+            let device = try XCTUnwrap(try notes.linkedDevices().first { $0.deviceName == androidCompanion })
+            XCTAssertEqual(device.deviceClass, "android")
+            try revoke(device, active: notes, inactivePath: inactivePath)
+            try notes.saveNote(path: "Exchange/Android Companion Revoked.md", markdown: "# Android companion revoked\n")
+            notes.nudgeSync()
+
+            try await pairWithAndroid(
+                coordination: coordination, workspace: workspace, group: group, originalNotes: notes
+            )
+
             try await waitFor("Android's receipt of the iPhone acknowledgment") {
                 FileManager.default.fileExists(atPath: coordination.appendingPathComponent("android-passed").path)
             }
@@ -55,6 +86,97 @@ final class MobilePeerExchangeTests: XCTestCase {
             await notes.pause()
             throw error
         }
+    }
+
+    private func pairWithAndroid(
+        coordination: URL, workspace: URL, group: String, originalNotes: LocalNotes
+    ) async throws {
+        let offer = coordination.appendingPathComponent("android-pairing")
+        try await waitFor("Android's pairing offer") {
+            FileManager.default.fileExists(atPath: offer.path)
+        }
+        let fields = try String(contentsOf: offer, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: true)
+        guard fields.count == 2 else {
+            throw NSError(domain: "MobilePeerExchange", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Android's pairing offer is incomplete"
+            ])
+        }
+        try FileManager.default.removeItem(at: offer)
+
+        let deviceID = UUID().uuidString.lowercased()
+        let transfer = try await pairWithDevice(
+            token: String(fields[0]), deviceId: deviceID, deviceName: iphoneCompanion, deviceClass: "iphone",
+            existingGroupIds: [], localFixture: false
+        )
+        XCTAssertEqual(transfer.displayName, "Android")
+        XCTAssertEqual(transfer.avatar, androidAvatar)
+        XCTAssertTrue(transfer.skippedGroupIds.isEmpty)
+        XCTAssertEqual(Set(transfer.groups.map(\.groupId)), [group, String(fields[1])])
+        XCTAssertEqual(transfer.groups.count, 2)
+
+        let active = try XCTUnwrap(transfer.groups.first { $0.isActive })
+        let inactive = try XCTUnwrap(transfer.groups.first { !$0.isActive })
+        XCTAssertEqual(active.groupId, group)
+        XCTAssertEqual(active.groupName, "Synthetic mobile exchange")
+        XCTAssertEqual(inactive.groupId, String(fields[1]))
+        XCTAssertEqual(inactive.groupName, "Android's second group")
+        let inactiveVault = try LocalNotes.open(path: workspace.appendingPathComponent("paired-inactive.sqlite").path)
+        try enroll(inactive, in: inactiveVault, deviceID: deviceID)
+        let companion = try LocalNotes.open(path: workspace.appendingPathComponent("paired-active.sqlite").path)
+        try enroll(active, in: companion, deviceID: deviceID)
+
+        do {
+            try await companion.startSync()
+            try await waitFor("the paired iPhone's initial sync") {
+                try self.hasNote(companion, path: "Exchange/Verified.md", markdown: "# iPhone verified the Android changes\n")
+            }
+            try companion.saveNote(path: "Exchange/iPhone Companion.md", markdown: "# iPhone companion\n")
+            companion.nudgeSync()
+
+            try await waitFor("Android to revoke the paired iPhone") {
+                try self.hasNote(
+                    originalNotes, path: "Exchange/iPhone Companion Revoked.md", markdown: "# iPhone companion revoked\n"
+                ) && originalNotes.roster()?.members.contains {
+                    $0.endpoints.contains(companion.endpointId())
+                } == false
+            }
+            await companion.pause()
+            do {
+                try await companion.synchronize()
+                XCTFail("The revoked iPhone companion could still sync")
+            } catch WorkspaceError.ApprovalRequired {
+                // The remote peers denied this endpoint after revocation.
+            }
+            try originalNotes.saveNote(path: "Exchange/Revocation Verified.md", markdown: "# iPhone verified revocation\n")
+            originalNotes.nudgeSync()
+            await companion.pause()
+        } catch {
+            await companion.pause()
+            throw error
+        }
+    }
+
+    private func enroll(_ group: PairedGroupResult, in notes: LocalNotes, deviceID: String) throws {
+        try notes.enrollPaired(
+            secretKey: group.secretKey, peopleSnapshot: group.peopleSnapshot, deviceId: deviceID,
+            deviceName: iphoneCompanion, deviceClass: "iphone", localFixture: false
+        )
+        XCTAssertEqual(try notes.groupId(), group.groupId)
+        let roster = try XCTUnwrap(try notes.roster())
+        XCTAssertEqual(roster.members.first { $0.id == roster.currentMemberId }?.name, "Android")
+    }
+
+    private func revoke(_ device: PeerDevice, active: LocalNotes, inactivePath: String) throws {
+        let deviceID = try XCTUnwrap(device.deviceId)
+        XCTAssertTrue(try linkedDevicesAtStatePath(statePath: inactivePath).contains { $0.deviceId == deviceID })
+        XCTAssertTrue(try active.removeDevice(deviceId: deviceID, endpoint: nil))
+        XCTAssertTrue(try removeDeviceAtStatePath(statePath: inactivePath, deviceId: deviceID, endpoint: nil))
+        XCTAssertFalse(try active.linkedDevices().contains { $0.deviceId == deviceID })
+        XCTAssertFalse(try linkedDevicesAtStatePath(statePath: inactivePath).contains { $0.deviceId == deviceID })
+    }
+
+    private func hasNote(_ notes: LocalNotes, path: String, markdown: String) throws -> Bool {
+        try notes.notes().contains { $0.path == path && $0.markdown == markdown }
     }
 
     private func waitFor(_ phase: String, condition: () throws -> Bool) async throws {
