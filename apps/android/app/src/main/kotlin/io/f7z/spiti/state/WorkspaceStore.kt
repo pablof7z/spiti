@@ -27,6 +27,7 @@ import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
 import io.f7z.spiti.domain.views.SavedView
+import io.f7z.spiti.domain.views.AttachedViewSpec
 import io.f7z.spiti.domain.views.SavedViewDocument
 import io.f7z.spiti.domain.views.SavedViewEvaluationResult
 import io.f7z.spiti.domain.views.SavedViewEvaluator
@@ -101,7 +102,11 @@ sealed interface WorkspaceDestination {
     data object Home : WorkspaceDestination
     data object Agent : WorkspaceDestination
     data class SavedViewDest(val viewId: String) : WorkspaceDestination
-    data class Note(val path: String, val startInEditing: Boolean = false) : WorkspaceDestination
+    data class Note(
+        val path: String,
+        val startInEditing: Boolean = false,
+        val attachedViewId: String? = null,
+    ) : WorkspaceDestination
 
     val activeNotePath: String?
         get() = when (this) {
@@ -213,6 +218,8 @@ data class WorkspaceUiState(
 
     fun isPinned(path: String): Boolean = pinnedPaths.any { it.equals(path, ignoreCase = true) }
 
+    fun viewDefinition(path: String): SavedView? = fileViews[path.lowercase(Locale.ROOT)]
+
     fun resolvedAppearance(forNotePath: String? = destination.activeNotePath): AppearanceSettings {
         val scope = forNotePath?.let { LayeredSettingsResolver.scopePath(it) } ?: "/"
         val groupKey = activeGroupId ?: LocalSettingsDocument.LOCAL_GROUP_KEY
@@ -303,6 +310,8 @@ class WorkspaceStore(
     )
 
     private val warmGroups = LinkedHashMap<String, WarmGroup>()
+    private val navigationBack = ArrayDeque<WorkspaceDestination>()
+    private val navigationForward = ArrayDeque<WorkspaceDestination>()
     private var editorDraft: EditorDraft? = null
     private var draftAutosave: Job? = null
     private var editedSinceSave: EditorNote? = null
@@ -612,6 +621,8 @@ class WorkspaceStore(
         activeNotes = null
         activeGroupDir = null
         quickOpenHistoryStore = null
+        navigationBack.clear()
+        navigationForward.clear()
     }
 
     private suspend fun closePeer(notes: LocalNotes?, coordinator: WorkspaceSyncCoordinator?) {
@@ -1764,25 +1775,71 @@ class WorkspaceStore(
         scope.launch {
             storeMutex.withLock {
                 if (_uiState.value.activeGroupId != groupId) return@withLock
-                val path = dest.activeNotePath
-                val changingNote = path != _uiState.value.destination.activeNotePath
-                if (changingNote && !flushEditorLocked(leaving = true)) return@withLock
-                val editing = (dest as? WorkspaceDestination.Note)?.startInEditing == true
-                editingForPresence = editing && path != null &&
-                    !NoteDocument(_uiState.value.notesMap[path].orEmpty()).isLocked
-                _uiState.update { it.copy(destination = dest, isEditingNote = editingForPresence) }
-                if (path != null) {
-                    if (changingNote) {
-                        withContext(Dispatchers.IO) {
-                            runCatching { quickOpenHistoryStore?.recordOpen(path) }
-                        }
-                    }
-                    markNoteSeenLocked(path)
+                val previous = _uiState.value.destination
+                if (previous != dest && navigateLocked(dest)) {
+                    if (navigationBack.size >= 100) navigationBack.removeFirst()
+                    navigationBack.addLast(previous)
+                    navigationForward.clear()
                 }
-                openPathForPresence = path
-                updatePresenceLocked()
             }
         }
+    }
+
+    fun navigateBack() = traverseHistory(back = true)
+
+    fun navigateForward() = traverseHistory(back = false)
+
+    private fun traverseHistory(back: Boolean) {
+        val groupId = _uiState.value.activeGroupId
+        scope.launch {
+            storeMutex.withLock {
+                if (_uiState.value.activeGroupId != groupId) return@withLock
+                val source = if (back) navigationBack else navigationForward
+                val target = if (back) navigationForward else navigationBack
+                val entry = source.lastOrNull() ?: if (back) WorkspaceDestination.Home else return@withLock
+                val previous = _uiState.value.destination
+                if (entry == previous || !navigateLocked(entry)) return@withLock
+                source.removeLastOrNull()
+                target.addLast(previous)
+            }
+        }
+    }
+
+    private suspend fun navigateLocked(dest: WorkspaceDestination): Boolean {
+        val previousPath = _uiState.value.destination.activeNotePath
+        if (!flushEditorLocked(leaving = true)) return false
+        val path = dest.activeNotePath
+        val editing = (dest as? WorkspaceDestination.Note)?.startInEditing == true
+        editingForPresence = editing && path != null && !NoteDocument(_uiState.value.notesMap[path].orEmpty()).isLocked
+        _uiState.update { it.copy(destination = dest, isEditingNote = editingForPresence) }
+        if (path != null) {
+            if (path != previousPath) {
+                withContext(Dispatchers.IO) {
+                    runCatching { quickOpenHistoryStore?.recordOpen(path) }
+                }
+            }
+            markNoteSeenLocked(path)
+        }
+        openPathForPresence = if ((dest as? WorkspaceDestination.Note)?.attachedViewId == null) path else null
+        updatePresenceLocked()
+        return true
+    }
+
+    fun selectAttachedView(hostPath: String, viewId: String?) {
+        if (viewId == null && hostPath == WorkspacePath.ROOT_README) {
+            selectDestination(WorkspaceDestination.Home)
+        } else {
+            selectDestination(WorkspaceDestination.Note(hostPath, attachedViewId = viewId))
+        }
+    }
+
+    fun updateAttachedViews(
+        hostPath: String,
+        source: String,
+        attachments: List<AttachedViewSpec>,
+    ) {
+        val next = SavedViewDocument.settingAttachedViews(source, attachments)
+        saveNoteIfUnchanged(hostPath, source, next)
     }
 
     fun openNote(path: String, startInEditing: Boolean = false) {
@@ -2623,17 +2680,7 @@ class WorkspaceStore(
         }
         scope.launch {
             try {
-                storeMutex.withLock {
-                    if (_uiState.value.activeGroupId != groupId) return@withLock
-                    val notes = activeNotes ?: return@withLock
-                    val created = withContext(Dispatchers.IO) { notes.createNoteIfAbsent(normalized, markdown) }
-                    if (!created) {
-                        setError("A note already exists at $normalized.")
-                        return@withLock
-                    }
-                    withContext(Dispatchers.IO) { notes.nudgeSync() }
-                    reloadActiveStateLocked(notes, groupId, _uiState.value.activeGroupName)
-                }
+                if (!createNoteIfAbsent(groupId, normalized, markdown)) setError("A note already exists at $normalized.")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -2642,6 +2689,20 @@ class WorkspaceStore(
         }
         return null
     }
+
+    suspend fun createNoteIfAbsent(groupId: String, path: String, markdown: String): Boolean =
+        storeMutex.withLock {
+            val state = _uiState.value
+            check(state.activeGroupId == groupId && state.canMutateGroupSettings)
+            val normalized = normalizeNotePath(path) ?: error("Invalid note path")
+            val notes = checkNotNull(activeNotes)
+            val created = withContext(Dispatchers.IO) { notes.createNoteIfAbsent(normalized, markdown) }
+            if (created) {
+                withContext(Dispatchers.IO) { runCatching { notes.nudgeSync() } }
+                reloadActiveStateLocked(notes, groupId, state.activeGroupName)
+            }
+            created
+        }
 
     fun saveNoteIfUnchanged(path: String, expected: String, markdown: String) {
         val groupId = _uiState.value.activeGroupId ?: return
