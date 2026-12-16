@@ -499,8 +499,11 @@ internal fun SavedViewScreen(
         saveError = null
     }
 
-    LaunchedEffect(view, sourceMarkdown, saving, isDirty) {
-        if (!saving && !isDirty && (view != baseline || sourceMarkdown != baselineSource)) loadLatest()
+    val isEditingDetails = showRenameDialog || showIconPicker || showFilterSheet || showMetadataSheet || showKanbanColumns
+    LaunchedEffect(view, sourceMarkdown, saving, isDirty, isEditingDetails) {
+        if (!saving && !isDirty && !isEditingDetails && (view != baseline || sourceMarkdown != baselineSource)) {
+            loadLatest()
+        }
     }
 
     fun persist(draft: SavedView) {
