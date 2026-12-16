@@ -76,3 +76,9 @@ The `d9d8c8e` run on M1 is recorded under `/private/tmp/spiti-parity-d9d8c8e`, i
 - `d9d8c8e` landed on `master`. The signed build installed and ran on Pablo’s iPhone 17 Pro Max on iOS 27.3.
 - Kind2 restarted Spiti with `/opt/spiti/releases/d9d8c8e/bin/spiti` and logged live peer activity. The release includes the web handoff files and the scoped Caddy routes. Public `/invite`, `/pair`, `/invite.js` and the Apple association returned HTTP 200 after activation.
 - The signed Mac Catalyst app is staged for replacement when the Mac is idle. M1 did not enumerate a physical Daylight. Production Android HTTPS App Links still need an association for the release signer. The verified Android APK is a Debug artifact.
+
+## Android release identity
+
+No distribution signer was configured in the Android Gradle project, release history, or M1. The dedicated direct-distribution signer is backed up as an encrypted PKCS#12. The public association lists its certificate in the backend deployment tree, and Google's Digital Asset Links service fetched that exact statement from `notes.f7z.io`.
+
+On M1, the signed `10b4a1b` APK installed on the Android 15/API 35 Pixel 8 emulator. Android reported the domain `verified`. Package-independent HTTPS intents for `/invite` and `/pair` both opened the app and reached the expected screens for deliberately invalid synthetic tokens. A neighboring URL resolved to the browser. Direct custom-scheme intents also reached both screens. Physical Daylight and browser-button checks require separate observations.
