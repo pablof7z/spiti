@@ -19,6 +19,7 @@ use spiti::{
     cli_path::{
         ResolveOptions, display_cli_input_path, display_cli_path, resolve_cli_note_path_in_store,
     },
+    cli_session::{ResolvedCliSession, resolve_current_cli_session},
     config::{HookEvent, ResolvedConfig, slugify_group_name, sync_group_symlinks},
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
@@ -195,19 +196,11 @@ async fn run() -> Result<()> {
 }
 
 pub(crate) fn env_session() -> Option<EditSession> {
-    let id = env::var("SPITI_SESSION_ID").ok()?;
-    let trimmed = id.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let title = env::var("SPITI_SESSION_TITLE")
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty());
-    Some(EditSession {
-        id: trimmed.to_owned(),
-        title,
-    })
+    resolve_current_cli_session().and_then(|resolved| resolved.attribution)
+}
+
+fn resolved_cli_session() -> Option<ResolvedCliSession> {
+    resolve_current_cli_session()
 }
 
 pub(crate) async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<serde_json::Value> {
@@ -1093,7 +1086,7 @@ async fn run_read(socket: &Path, group: Option<String>, args: &[String]) -> Resu
         }
     }
     let path = path.context("read requires a note PATH")?;
-    let session_id = env_session().map(|s| s.id);
+    let session_id = resolved_cli_session().map(|s| s.baseline_session_id);
     let mut resp = rpc_call(
         socket,
         &ControlRequest::Read {
@@ -1142,7 +1135,9 @@ fn has_blocked_tree_result(resp: &serde_json::Value) -> bool {
 }
 
 async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Result<()> {
-    let session = env_session();
+    let resolved = resolved_cli_session();
+    let session = resolved.as_ref().and_then(|s| s.attribution.clone());
+    let baseline_session_id = resolved.map(|s| s.baseline_session_id);
 
     if args.iter().any(|a| a == "--json") {
         let mut dry_run = false;
@@ -1166,6 +1161,7 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
                 dry_run,
                 force,
                 session,
+                baseline_session_id,
             },
         )
         .await?;
@@ -1276,6 +1272,7 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
             dry_run,
             force,
             session,
+            baseline_session_id,
         },
     )
     .await?;

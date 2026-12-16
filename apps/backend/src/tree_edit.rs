@@ -852,6 +852,7 @@ pub async fn apply_tree_edit(
     dry_run: bool,
     force: bool,
     session: Option<&EditSession>,
+    baseline_session_id: Option<&str>,
 ) -> Result<TreeEditResponse> {
     if patches.0.is_empty() {
         bail!("edit patch map cannot be empty");
@@ -865,6 +866,10 @@ pub async fn apply_tree_edit(
 
     let display_name = presence_display_name(session);
     let commit_message = session.map(|s| format_agent_session_message(&s.id, s.title.as_deref()));
+    let effective_baseline_session_id = baseline_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| session.map(|s| s.id.trim()).filter(|s| !s.is_empty()));
 
     // Phase 1: Plan all mutations in-memory against the current checkpoint store.
     let plan_outcome = workspace.with_checkpoint(|store, files| -> Result<PlanResult> {
@@ -1267,8 +1272,10 @@ pub async fn apply_tree_edit(
                     .and_then(|n| n.original.as_deref())
                     .unwrap_or("");
                 let current_hash = sha256_hex(original_text);
-                let baseline = match session {
-                    Some(sess) => store.load_session_baseline(&sess.id, &note_path.comparison_key())?,
+                let baseline = match effective_baseline_session_id {
+                    Some(sid) => {
+                        store.load_session_baseline(sid, &note_path.comparison_key())?
+                    }
                     None => None,
                 };
                 match baseline {
@@ -1286,14 +1293,22 @@ pub async fn apply_tree_edit(
                         });
                     }
                     None => {
+                        let msg = if effective_baseline_session_id.is_some() {
+                            format!(
+                                "whole-note {op_kind} requires a prior `spiti read {}` in this session (or pass --force)",
+                                canonical_tree_path(note_path)
+                            )
+                        } else {
+                            format!(
+                                "whole-note {op_kind} requires a session identity (`SPITI_SESSION_ID` or a supported agent/terminal session) and a prior `spiti read {}` (or pass --force)",
+                                canonical_tree_path(note_path)
+                            )
+                        };
                         blocked.push(TreeEditResult {
                             path: note_path.cli_display_path(),
                             status: "conflict".into(),
                             change_id: None,
-                            message: Some(format!(
-                                "whole-note {op_kind} requires a prior `spiti read {}` in this session (or pass --force)",
-                                canonical_tree_path(note_path)
-                            )),
+                            message: Some(msg),
                             candidates: None,
                         });
                     }
@@ -1367,7 +1382,7 @@ pub async fn apply_tree_edit(
             files,
             &dirty_notes,
             commit_message.as_deref(),
-            session.map(|s| s.id.as_str()),
+            effective_baseline_session_id,
         )?;
         Ok(PlanResult::Committed {
             results,

@@ -4,8 +4,46 @@ use std::{
     time::Duration,
 };
 
+use iroh::SecretKey;
+use notes_peer::{
+    checkpoint::CheckpointStore,
+    history::extract_note_changes,
+    workspace::{CATALOG_ROOM, Catalog},
+    workspace_path::WorkspacePath,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+const ALL_SESSION_ENV_VARS: &[&str] = &[
+    "SPITI_SESSION_ID",
+    "SPITI_SESSION_TITLE",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+    "CODEX_THREAD_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_SESSION_ID",
+    "PI_SESSION_ID",
+    "GROK_SESSION_ID",
+    "OPENCODE_SESSION_ID",
+    "GOOSE_SESSION_ID",
+    "HERMES_SESSION_ID",
+    "KIMI_SESSION_ID",
+    "MOSAICO_OBSERVED_HARNESS",
+    "MOSAICO_PTY_SESSION",
+    "MOSAICO_ENDPOINT_ID",
+    "MOSAICO_PUBKEY",
+    "TMUX",
+    "TMUX_PANE",
+    "ZELLIJ_PANE_ID",
+    "ZELLIJ_SESSION_NAME",
+    "STY",
+    "WINDOW",
+    "WEZTERM_PANE",
+    "KITTY_WINDOW_ID",
+    "ITERM_SESSION_ID",
+    "TERM_SESSION_ID",
+    "WT_SESSION",
+];
 
 struct TestDaemon {
     _tmp: TempDir,
@@ -92,6 +130,20 @@ impl TestDaemon {
         stdin_body: Option<&str>,
         session_id: Option<&str>,
     ) -> (i32, String, String) {
+        let mut envs: Vec<(&str, &str)> = Vec::new();
+        if let Some(sid) = session_id {
+            envs.push(("SPITI_SESSION_ID", sid));
+            envs.push(("SPITI_SESSION_TITLE", "Test Agent"));
+        }
+        self.run_spiti_with_env(args, stdin_body, &envs)
+    }
+
+    fn run_spiti_with_env(
+        &self,
+        args: &[&str],
+        stdin_body: Option<&str>,
+        extra_env: &[(&str, &str)],
+    ) -> (i32, String, String) {
         let bin = env!("CARGO_BIN_EXE_spiti");
         let mut cmd = Command::new(bin);
         cmd.args([
@@ -103,12 +155,11 @@ impl TestDaemon {
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-        if let Some(sid) = session_id {
-            cmd.env("SPITI_SESSION_ID", sid)
-                .env("SPITI_SESSION_TITLE", "Test Agent");
-        } else {
-            cmd.env_remove("SPITI_SESSION_ID")
-                .env_remove("SPITI_SESSION_TITLE");
+        for var in ALL_SESSION_ENV_VARS {
+            cmd.env_remove(var);
+        }
+        for (k, v) in extra_env {
+            cmd.env(k, v);
         }
         if stdin_body.is_some() {
             cmd.stdin(Stdio::piped());
@@ -129,6 +180,28 @@ impl TestDaemon {
             String::from_utf8_lossy(&out.stdout).into_owned(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
+    }
+
+    fn note_change_session_ids(&self, rel: &str) -> Vec<Option<String>> {
+        let db_path = self
+            .state_dir
+            .join("groups")
+            .join(&self.group_id)
+            .join("workspace.sqlite");
+        let store = CheckpointStore::open(&db_path).expect("open workspace.sqlite");
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM).expect("catalog").document)
+            .expect("decode catalog");
+        let wp = WorkspacePath::parse(rel).expect("parse path");
+        let doc_id = catalog.claims()[&wp.comparison_key()][0].document;
+        let cp = store.load(&format!("note/{doc_id}")).expect("load note");
+        let changes = extract_note_changes(
+            &cp.document,
+            store.author(),
+            SecretKey::generate().public(),
+            None,
+        )
+        .expect("extract changes");
+        changes.into_iter().map(|c| c.agent_session_id).collect()
     }
 
     fn read_disk(&self, rel: &str) -> Option<String> {
@@ -776,4 +849,224 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
         !read_ambig_err.contains("README"),
         "must not leak README: {read_ambig_err}"
     );
+}
+
+#[test]
+fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribution() {
+    let mut d = TestDaemon::start();
+
+    // Seed a note using an explicit session.
+    let seed = json!({ "plan": { "title": "Plan", "content": "Initial draft." } });
+    assert_eq!(
+        d.run_spiti(&["edit", "--json"], Some(&seed.to_string()), Some("seed-1"))
+            .0,
+        0
+    );
+
+    // 1. Two sibling `agy` sessions hosted by Mosaico both inherit a stale `PI_SESSION_ID`.
+    //    Neither sets `SPITI_SESSION_ID`.
+    let agy_a: &[(&str, &str)] = &[
+        ("ANTIGRAVITY_CONVERSATION_ID", "conv-a"),
+        ("MOSAICO_OBSERVED_HARNESS", "agy"),
+        ("MOSAICO_ENDPOINT_ID", "agy-ep-a"),
+        ("PI_SESSION_ID", "leaked-parent-pi"),
+    ];
+    let agy_b: &[(&str, &str)] = &[
+        ("ANTIGRAVITY_CONVERSATION_ID", "conv-b"),
+        ("MOSAICO_OBSERVED_HARNESS", "agy"),
+        ("MOSAICO_ENDPOINT_ID", "agy-ep-b"),
+        ("PI_SESSION_ID", "leaked-parent-pi"),
+    ];
+
+    // Agent A reads `plan` and overwrites without `--force` -> succeeds!
+    assert_eq!(
+        d.run_spiti_with_env(&["read", "plan", "--json"], None, agy_a)
+            .0,
+        0
+    );
+    let edit_a1 = json!({ "plan": { "content": "Revised by agent A." } });
+    let (code, stdout, stderr) =
+        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_a1.to_string()), agy_a);
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+
+    // Follow-up overwrite by Agent A succeeds without re-reading because baseline advanced.
+    let edit_a2 = json!({ "plan": { "content": "Second revision by agent A." } });
+    let (code, stdout, stderr) =
+        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_a2.to_string()), agy_a);
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+
+    // Sibling Agent B has NOT read `plan`: must NOT inherit Agent A's baseline via leaked PI_SESSION_ID!
+    let edit_b_unseen = json!({ "plan": { "content": "Unseen overwrite by agent B." } });
+    let (code, stdout, _) =
+        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_b_unseen.to_string()), agy_b);
+    assert_eq!(code, 3, "expected conflict for unread sibling B: {stdout}");
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
+
+    // Agent B reads `plan`, then Agent A writes concurrently -> Agent B's stale overwrite conflicts!
+    assert_eq!(d.run_spiti_with_env(&["read", "plan"], None, agy_b).0, 0);
+    let edit_a3 = json!({ "plan": { "content": "Concurrent revision by agent A." } });
+    assert_eq!(
+        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_a3.to_string()), agy_a)
+            .0,
+        0
+    );
+    let edit_b_stale = json!({ "plan": { "content": "Stale revision by agent B." } });
+    let (code, stdout, _) =
+        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_b_stale.to_string()), agy_b);
+    assert_eq!(code, 3, "expected stale conflict for agent B: {stdout}");
+    assert!(
+        stdout.contains("note changed since last read"),
+        "got: {stdout}"
+    );
+
+    // Agent B re-reads `plan`, restarts daemon, and overwrites without `--force` -> succeeds!
+    assert_eq!(d.run_spiti_with_env(&["read", "plan"], None, agy_b).0, 0);
+    d.restart();
+    let edit_b_ok = json!({ "plan": { "content": "Fresh revision by agent B." } });
+    let (code, stdout, stderr) =
+        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_b_ok.to_string()), agy_b);
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+
+    // Verify exact Loro attribution: distinct `agy-conv-b` and `agy-conv-a`, never `leaked-parent-pi`.
+    let session_ids = d.note_change_session_ids("plan.md");
+    assert_eq!(
+        session_ids.first().and_then(|s| s.as_deref()),
+        Some("agy-conv-b"),
+        "changes: {session_ids:?}"
+    );
+    assert!(
+        session_ids
+            .iter()
+            .any(|s| s.as_deref() == Some("agy-conv-a")),
+        "changes: {session_ids:?}"
+    );
+    assert!(
+        !session_ids.iter().any(|s| s
+            .as_deref()
+            .is_some_and(|id| id.contains("leaked-parent-pi"))),
+        "must never attribute to leaked PI_SESSION_ID: {session_ids:?}"
+    );
+
+    // 2. Mosaico-hosted Claude Code without native session env var uses MOSAICO_PTY_SESSION
+    //    and ignores leaked PI_SESSION_ID.
+    let claude_mosaico: &[(&str, &str)] = &[
+        ("MOSAICO_OBSERVED_HARNESS", "claude-code"),
+        ("MOSAICO_PTY_SESSION", "pty-claude-77"),
+        ("PI_SESSION_ID", "leaked-parent-pi"),
+    ];
+    assert_eq!(
+        d.run_spiti_with_env(&["read", "plan"], None, claude_mosaico)
+            .0,
+        0
+    );
+    let edit_claude = json!({ "plan": { "content": "Updated by Mosaico Claude." } });
+    let (code, stdout, stderr) = d.run_spiti_with_env(
+        &["edit", "--json"],
+        Some(&edit_claude.to_string()),
+        claude_mosaico,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    let session_ids = d.note_change_session_ids("plan.md");
+    assert_eq!(
+        session_ids.first().and_then(|s| s.as_deref()),
+        Some("mosaico-pty-claude-77"),
+        "changes: {session_ids:?}"
+    );
+
+    // 3. Human interactive terminal (`TERM_SESSION_ID`) gets read-baseline optimistic concurrency
+    //    WITHOUT being misattributed as an agent (`agent_session_id == None`).
+    let human_note = json!({ "human": { "title": "Human", "content": "V1." } });
+    let term_1: &[(&str, &str)] = &[("TERM_SESSION_ID", "w0t0p0:tab-1")];
+    let term_2: &[(&str, &str)] = &[("TERM_SESSION_ID", "w0t0p0:tab-2")];
+    assert_eq!(
+        d.run_spiti_with_env(&["edit", "--json"], Some(&human_note.to_string()), term_1)
+            .0,
+        0
+    );
+    // Same terminal tab can read + overwrite without `--force`.
+    assert_eq!(d.run_spiti_with_env(&["read", "human"], None, term_1).0, 0);
+    let human_v2 = json!({ "human": { "content": "V2 from tab 1." } });
+    let (code, stdout, stderr) =
+        d.run_spiti_with_env(&["edit", "--json"], Some(&human_v2.to_string()), term_1);
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    // Another terminal tab cannot overwrite without reading first.
+    let human_tab2 = json!({ "human": { "content": "Unread tab 2." } });
+    let (code, stdout, _) =
+        d.run_spiti_with_env(&["edit", "--json"], Some(&human_tab2.to_string()), term_2);
+    assert_eq!(code, 3, "expected conflict for unread tab 2: {stdout}");
+    // Human terminal commits MUST NOT be attributed as `agent-session:...`.
+    let human_sessions = d.note_change_session_ids("human.md");
+    assert!(
+        human_sessions.iter().all(|s| s.is_none()),
+        "human terminal edits must have agent_session_id == None: {human_sessions:?}"
+    );
+
+    // 4. Two tmux panes in the same iTerm2 tab have isolated baselines.
+    let tmux_1: &[(&str, &str)] = &[
+        ("ITERM_SESSION_ID", "w0t0p0:shared-iterm"),
+        ("TMUX", "/tmp/tmux-501/default,999,0"),
+        ("TMUX_PANE", "%1"),
+    ];
+    let tmux_2: &[(&str, &str)] = &[
+        ("ITERM_SESSION_ID", "w0t0p0:shared-iterm"),
+        ("TMUX", "/tmp/tmux-501/default,999,0"),
+        ("TMUX_PANE", "%2"),
+    ];
+    assert_eq!(d.run_spiti_with_env(&["read", "human"], None, tmux_1).0, 0);
+    let tmux2_overwrite = json!({ "human": { "content": "Pane 2 unread overwrite." } });
+    let (code, stdout, _) = d.run_spiti_with_env(
+        &["edit", "--json"],
+        Some(&tmux2_overwrite.to_string()),
+        tmux_2,
+    );
+    assert_eq!(
+        code, 3,
+        "sibling tmux pane must not inherit pane 1 baseline: {stdout}"
+    );
+
+    // 5. Bare environment (no session/agent/terminal vars) and conflicting unresolvable harness
+    //    vars fail closed: whole-note overwrite requires `--force` even after `spiti read`.
+    let bare: &[(&str, &str)] = &[("SPITI_HOOK_ID", "cron-hook")];
+    assert_eq!(d.run_spiti_with_env(&["read", "human"], None, bare).0, 0);
+    let bare_overwrite = json!({ "human": { "content": "Bare overwrite." } });
+    let (code, stdout, _) =
+        d.run_spiti_with_env(&["edit", "--json"], Some(&bare_overwrite.to_string()), bare);
+    assert_eq!(code, 3, "bare env must still require --force: {stdout}");
+    assert!(
+        stdout.contains("session identity"),
+        "expected helpful session identity error: {stdout}"
+    );
+    // With `--force`, bare env succeeds with `agent_session_id == None`.
+    let (code, stdout, stderr) = d.run_spiti_with_env(
+        &["edit", "--json", "--force"],
+        Some(&bare_overwrite.to_string()),
+        bare,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+
+    // Conflicting native harness env vars with no active-harness signal fail closed.
+    let conflicting: &[(&str, &str)] = &[("PI_SESSION_ID", "pi-x"), ("CODEX_THREAD_ID", "codex-y")];
+    assert_eq!(
+        d.run_spiti_with_env(&["read", "human"], None, conflicting)
+            .0,
+        0
+    );
+    let (code, stdout, _) = d.run_spiti_with_env(
+        &["edit", "--json"],
+        Some(&bare_overwrite.to_string()),
+        conflicting,
+    );
+    assert_eq!(
+        code, 3,
+        "conflicting harness vars must fail closed: {stdout}"
+    );
+
+    // 6. Whole-note delete uses the fallback session baseline too.
+    let pi_env: &[(&str, &str)] = &[("PI_SESSION_ID", "pi-deleter")];
+    let (code, stdout, _) = d.run_spiti_with_env(&["edit", "human", "--delete"], None, pi_env);
+    assert_eq!(code, 3, "unread whole-note delete must conflict: {stdout}");
+    assert_eq!(d.run_spiti_with_env(&["read", "human"], None, pi_env).0, 0);
+    let (code, stdout, stderr) = d.run_spiti_with_env(&["edit", "human", "--delete"], None, pi_env);
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    assert!(d.read_disk("human.md").is_none());
 }
