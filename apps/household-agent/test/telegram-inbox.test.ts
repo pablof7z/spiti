@@ -30,9 +30,14 @@ test('debounces per topic, delivers tagged messages over WebSocket, and falls ba
     }),
   });
   const handled: number[][] = [];
+  let releaseTagged: (() => void) | undefined;
   const bridge = {
     async handleBatch(updates: TelegramUpdate[]) {
       handled.push(updates.map((item) => item.message!.message_id));
+      if (updates[0].message!.message_id === 4) {
+        await new Promise<void>((resolve) => { releaseTagged = resolve; });
+      }
+      if (updates[0].message!.message_id === 6) throw new Error('test gateway retry');
     },
   };
   async function check(expected: number[][]) {
@@ -49,9 +54,12 @@ test('debounces per topic, delivers tagged messages over WebSocket, and falls ba
   await post(3, 'Unmapped actor', 7);
   await post(4, '@transparent_bot Capture this immediately');
   await check([[4]]);
+  await post(7, '/stop@transparent_bot');
+  await check([[4], [7]]);
+  releaseTagged?.();
   const early = await fetch(`${base}/inbox?priority=batch`, { headers: auth });
   assert.deepEqual(await early.json(), []);
-  await check([[4], [1, 2]]);
+  await check([[4], [7], [1, 2]]);
   stopPush();
 
   const stopPoll = startTelegramInboxWorker({
@@ -60,8 +68,9 @@ test('debounces per topic, delivers tagged messages over WebSocket, and falls ba
   t.after(stopPoll);
   await post(4, '@transparent_bot Duplicate', 9, 2, 45);
   await post(1, 'Duplicate', 9, 2, 46);
+  await post(6, '@transparent_bot Test deferred delivery');
   await post(5, 'Fallback note', 9, 3);
-  await check([[4], [1, 2], [5]]);
+  await check([[4], [7], [1, 2], [6], [5]]);
   await delay(150);
-  assert.deepEqual(handled, [[4], [1, 2], [5]]);
+  assert.deepEqual(handled, [[4], [7], [1, 2], [6], [5]]);
 });

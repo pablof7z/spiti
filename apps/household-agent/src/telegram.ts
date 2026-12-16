@@ -40,6 +40,7 @@ export type TelegramTransport = {
 
 const MAX_VOICE_SECONDS = 300;
 const MAX_TELEGRAM_REPLY = 3900;
+const TELEGRAM_REQUEST_TIMEOUT_MS = 30_000;
 
 export function createTelegramTransport(botToken: string): TelegramTransport {
   const apiBase = `https://api.telegram.org/bot${botToken}`;
@@ -49,6 +50,7 @@ export function createTelegramTransport(botToken: string): TelegramTransport {
       const res = await fetch(`${apiBase}/sendMessage`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(TELEGRAM_REQUEST_TIMEOUT_MS),
         body: JSON.stringify({
           chat_id: chatId,
           text: clipped,
@@ -68,13 +70,16 @@ export function createTelegramTransport(botToken: string): TelegramTransport {
       const infoRes = await fetch(`${apiBase}/getFile`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(TELEGRAM_REQUEST_TIMEOUT_MS),
         body: JSON.stringify({ file_id: fileId }),
       });
       if (!infoRes.ok) throw new Error(`telegram_getfile_failed_${infoRes.status}`);
       const info = await infoRes.json() as { ok?: boolean; result?: { file_path?: string } };
       const filePath = info.result?.file_path;
       if (!info.ok || !filePath) throw new Error('telegram_file_path_missing');
-      const fileRes = await fetch(`https://api.telegram.org/file/bot${botToken}/${filePath}`);
+      const fileRes = await fetch(`https://api.telegram.org/file/bot${botToken}/${filePath}`, {
+        signal: AbortSignal.timeout(TELEGRAM_REQUEST_TIMEOUT_MS),
+      });
       if (!fileRes.ok) throw new Error(`telegram_download_failed_${fileRes.status}`);
       return Buffer.from(await fileRes.arrayBuffer());
     },
@@ -335,6 +340,9 @@ ${JSON.stringify(entries)}`;
       group,
       turnId,
       message: promptText,
+    }).catch(() => {
+      this.store.finishTurn(turnId, 'failed', [], 'telegram_agent_turn_failed');
+      return { status: 'failed' as const, assistantText: '', editedPaths: [] };
     });
 
     if (!isDm && this.config.inbox) {

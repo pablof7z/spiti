@@ -1,12 +1,12 @@
 import { WebSocket } from 'ws';
 import type { TelegramBridge } from './telegram.ts';
 import type { InboxEntry } from './telegram-inbox.ts';
+import { telegramPollMs } from './telegram-delivery.ts';
 
-type Priority = 'immediate' | 'batch';
-const pollMs = 15 * 60_000;
+type Priority = 'control' | 'immediate' | 'batch';
 
 export function startTelegramInboxWorker({
-  url, token, bridge, pollingInterval = pollMs, useWebSocket = true,
+  url, token, bridge, pollingInterval = telegramPollMs, useWebSocket = true,
 }: {
   url: string;
   token: string;
@@ -15,7 +15,7 @@ export function startTelegramInboxWorker({
   useWebSocket?: boolean;
 }) {
   const headers = { authorization: `Bearer ${token}` };
-  const priorities: Priority[] = ['immediate', 'batch'];
+  const priorities: Priority[] = ['control', 'immediate', 'batch'];
   const requested = new Set<Priority>();
   const running = new Set<Priority>();
   let stopped = false;
@@ -35,15 +35,21 @@ export function startTelegramInboxWorker({
           if (!res.ok) throw new Error('inbox_read_failed');
           const items = await res.json() as InboxEntry[];
           if (!items.length || stopped) break;
-          await bridge.handleBatch(items.map((item) => item.update));
-          const ack = await fetch(url, {
+          let retry = false;
+          try {
+            await bridge.handleBatch(items.map((item) => item.update));
+          } catch {
+            retry = true;
+            console.error(JSON.stringify({ event: 'telegram_batch_deferred', priority, size: items.length }));
+          }
+          const ack = await fetch(retry ? `${url}?retry=true` : url, {
             method: 'POST',
             headers: { ...headers, 'content-type': 'application/json' },
             body: JSON.stringify(items.map((item) => item.key)),
             signal: AbortSignal.timeout(15_000),
           });
           if (!ack.ok) throw new Error('inbox_ack_failed');
-          console.log(JSON.stringify({ event: 'telegram_batch_delivered', priority, size: items.length }));
+          if (!retry) console.log(JSON.stringify({ event: 'telegram_batch_delivered', priority, size: items.length }));
         }
       }
     } catch {

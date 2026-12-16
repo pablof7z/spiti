@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocket, WebSocketServer } from 'ws';
-import { isExplicitTelegramMessage, telegramMessageKey, telegramText } from './telegram-delivery.ts';
+import { isExplicitTelegramMessage, isTelegramControl, telegramMessageKey, telegramPollMs, telegramText } from './telegram-delivery.ts';
 import { verifyTelegramSecret, type TelegramUpdate } from './telegram.ts';
 
 const batchLimit = 12;
@@ -89,13 +89,15 @@ export function createTelegramInbox(dbPath: string, config: InboxConfig, quietMs
 
     const key = telegramMessageKey(chatId, message.message_id);
     const lane = `${chatId}:${message.message_thread_id ?? 0}:${message.from?.id ?? 0}`;
-    const immediate = isExplicitTelegramMessage(message, config.botUsername, config.botId);
+    const priority = update.message && isTelegramControl(message, config.botUsername) ? 2
+      : Number(isExplicitTelegramMessage(message, config.botUsername, config.botId));
+    const immediate = priority !== 0;
     const now = Date.now();
     const ready = immediate ? now : now + quietMs;
     db.exec('BEGIN IMMEDIATE');
     try {
       const result = db.prepare('INSERT OR IGNORE INTO inbox VALUES (?, ?, ?, ?, ?)')
-        .run(key, lane, Number(immediate), ready, JSON.stringify(update));
+        .run(key, lane, priority, ready, JSON.stringify(update));
       if (result.changes && !immediate) {
         db.prepare(`UPDATE inbox SET ready_at = ?
           WHERE lane = ? AND immediate = 0 AND payload IS NOT NULL AND ready_at > ?`)
@@ -129,7 +131,8 @@ export function createTelegramInbox(dbPath: string, config: InboxConfig, quietMs
       if (!authorized(req)) return end(401);
 
       if (req.method === 'GET') {
-        const immediate = url.searchParams.get('priority') === 'immediate' ? 1 : 0;
+        const priority = url.searchParams.get('priority');
+        const immediate = priority === 'control' ? 2 : priority === 'immediate' ? 1 : 0;
         const now = Date.now();
         const lane = db.prepare(`SELECT lane FROM inbox WHERE immediate = ? AND ready_at <= ?
           AND payload IS NOT NULL ORDER BY ready_at, rowid LIMIT 1`).get(immediate, now)?.lane;
@@ -146,15 +149,22 @@ export function createTelegramInbox(dbPath: string, config: InboxConfig, quietMs
         if (!Array.isArray(keys) || keys.length > batchLimit || !keys.every((key) => /^-?\d+:\d+$/.test(key))) {
           return end(400);
         }
+        const retry = url.searchParams.get('retry') === 'true';
+        const retryAt = Date.now() + telegramPollMs;
         const clear = db.prepare('UPDATE inbox SET payload = NULL WHERE key = ? AND payload IS NOT NULL');
+        const defer = db.prepare('UPDATE inbox SET ready_at = ? WHERE key = ? AND payload IS NOT NULL');
         db.exec('BEGIN IMMEDIATE');
         try {
-          for (const key of keys) clear.run(key);
+          for (const key of keys) {
+            if (retry) defer.run(retryAt, key);
+            else clear.run(key);
+          }
           db.exec('COMMIT');
         } catch (error) {
           db.exec('ROLLBACK');
           throw error;
         }
+        if (retry) scheduleWake();
         return end(204);
       }
       end(405);
