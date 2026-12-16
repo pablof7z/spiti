@@ -373,7 +373,7 @@ impl<'a> FolderProjection<'a> {
                         path: path.as_str().to_owned(),
                         job: Uuid::new_v4(),
                         expected: Some(hash),
-                        expected_version: Vec::new(),
+                        expected_version: checkpoint.document.oplog_vv().encode(),
                         pending: false,
                     };
                     self.store.save_with_projection(
@@ -389,6 +389,22 @@ impl<'a> FolderProjection<'a> {
                 }
                 (Some(disk_bytes), Some(entry)) => {
                     let room = format!("asset/{}", entry.document);
+                    let disk_hash = blake3::hash(&disk_bytes);
+                    let existing_job = self.store.projection(&room)?;
+                    let expected_hash = existing_job
+                        .as_ref()
+                        .and_then(|j| j.expected.as_deref())
+                        .and_then(|hex| blake3::Hash::from_hex(hex).ok());
+                    if let Some(job) = existing_job.as_ref()
+                        && !job.pending
+                        && expected_hash == Some(disk_hash)
+                        && !job.expected_version.is_empty()
+                        && let Some((applied_version, false)) =
+                            self.store.applied_version_and_pending(&room)?
+                        && job.expected_version == applied_version
+                    {
+                        continue;
+                    }
                     let checkpoint = self.store.load(&room)?;
                     let crdt_bytes = match checkpoint.document.get_map("asset").get("data") {
                         Some(loro::ValueOrContainer::Value(LoroValue::Binary(data))) => {
@@ -396,21 +412,20 @@ impl<'a> FolderProjection<'a> {
                         }
                         _ => None,
                     };
-                    let disk_hash = blake3::hash(&disk_bytes);
-                    let existing_job = self.store.projection(&room)?;
-                    let expected_hash = existing_job
-                        .as_ref()
-                        .and_then(|j| j.expected.as_deref())
-                        .and_then(|hex| blake3::Hash::from_hex(hex).ok());
 
                     if crdt_bytes.as_deref() == Some(disk_bytes.as_slice()) {
-                        if expected_hash != Some(disk_hash) {
+                        let current_version = checkpoint.document.oplog_vv().encode();
+                        if expected_hash != Some(disk_hash)
+                            || existing_job
+                                .as_ref()
+                                .is_none_or(|j| j.expected_version != current_version)
+                        {
                             let job = FileProjection {
                                 room: room.clone(),
                                 path: entry.path.as_str().to_owned(),
                                 job: existing_job.map(|j| j.job).unwrap_or_else(Uuid::new_v4),
                                 expected: Some(disk_hash.to_hex().to_string()),
-                                expected_version: Vec::new(),
+                                expected_version: current_version,
                                 pending: false,
                             };
                             self.store.save_with_projection(&[], Some(&job))?;
@@ -1054,8 +1069,24 @@ impl<'a> FolderProjection<'a> {
             return Ok(false);
         };
         let room = format!("note/{}", entry.document);
-        let checkpoint = self.store.load(&room)?;
         let projection = self.store.projection(&room)?;
+        // Fast path: unchanged file on disk and unchanged checkpoint version in SQLite.
+        // Avoids fetching and deserializing the Loro CRDT snapshot on idle reconciles.
+        if entry.path == *path
+            && let Some(text) = contents.as_deref()
+            && let Some(previous) = projection.as_ref()
+            && !previous.pending
+        {
+            let observed = blake3::hash(text.as_bytes()).to_hex().to_string();
+            if previous.expected.as_ref() == Some(&observed)
+                && let Some((applied_version, false)) =
+                    self.store.applied_version_and_pending(&room)?
+                && previous.expected_version == applied_version
+            {
+                return Ok(false);
+            }
+        }
+        let checkpoint = self.store.load(&room)?;
         if entry.path != *path {
             if let Some(disk_text) = contents {
                 // Case-only rename on disk (e.g. APFS `Notes.md` -> `notes.md`).

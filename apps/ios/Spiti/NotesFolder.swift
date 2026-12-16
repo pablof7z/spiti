@@ -131,6 +131,43 @@ final class FolderWatcher: @unchecked Sendable {
         }
     }
 
+    /// Updates `lastSnapshot` with the post-write signature of a path written by Spiti itself
+    /// so the subsequent FSEvent/vnode notification does not trigger a redundant `reconcileFolder()`.
+    /// Stats the file synchronously on the caller's thread (verifying `expectedByteCount` when
+    /// provided) so a concurrent external edit occurring before `queue.async` runs is never swallowed.
+    func recordLocalWrite(relativePath: String, expectedByteCount: Int? = nil) {
+        let fileURL = rootURL.appendingPathComponent(relativePath, isDirectory: false)
+        let fullPath = fileURL.standardizedFileURL.path
+        let keys: Set<URLResourceKey> = [
+            .isRegularFileKey,
+            .contentModificationDateKey,
+            .fileSizeKey,
+            .fileResourceIdentifierKey
+        ]
+        guard let values = try? fileURL.resourceValues(forKeys: keys),
+              values.isRegularFile == true else {
+            return
+        }
+        if let expectedByteCount, values.fileSize != expectedByteCount {
+            return
+        }
+        let signature = EntrySignature(
+            isDirectory: false,
+            modificationTime: values.contentModificationDate?.timeIntervalSinceReferenceDate,
+            fileSize: values.fileSize,
+            resourceIdentifier: values.fileResourceIdentifier as? NSObject
+        )
+        queue.async { [weak self] in
+            guard let self, !self.isStopped, let currentSnapshot = self.lastSnapshot else { return }
+            var updatedEntries = currentSnapshot.entries
+            updatedEntries[fullPath] = signature
+            self.lastSnapshot = FolderSnapshot(
+                entries: updatedEntries,
+                directories: currentSnapshot.directories
+            )
+        }
+    }
+
     private func startPollTimer() {
         guard !isStopped, pollInterval > 0 else { return }
         pollTimer?.cancel()

@@ -171,6 +171,7 @@ final class WorkspaceStore: ObservableObject {
 
     deinit {
         reconcileTask?.cancel()
+        pendingPinnedViewSummariesTask?.cancel()
         folderWatcher?.stop()
     }
 
@@ -525,8 +526,102 @@ final class WorkspaceStore: ObservableObject {
         localSettings = next
     }
 
-    func reload() throws {
+    private struct ReloadSnapshot: Sendable {
+        let saved: [PeerNote]
+        let remoteRoster: HouseholdRoster?
+        let remoteGroupID: UUID?
+        let groupName: String?
+        let hiddenProperties: [String]
+        let decodedPathSettings: [String: SettingsNode]
+        let peerAssets: [PeerAsset]?
+        let syncSnapshot: PeerSyncSnapshot
+    }
+
+    private nonisolated static func fetchReloadSnapshot(notes: LocalNotes) throws -> ReloadSnapshot {
         let saved = try notes.notes()
+        let remoteRoster = try notes.roster().map { replica in
+            HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(UUID.init(uuidString:)),
+                            members: replica.members.compactMap { person in
+                guard let id = UUID(uuidString: person.id) else { return nil }
+                return HouseholdMember(
+                    id: id,
+                    name: person.name,
+                    detail: person.detail,
+                    active: person.active,
+                    hidden: person.hidden,
+                    avatarData: person.avatar,
+                    endpoints: person.endpoints
+                )
+            })
+        }
+        let remoteGroupID = try notes.groupId().flatMap(UUID.init(uuidString:))
+        let name = try notes.groupName()
+        let hiddenProperties = (try? notes.autoHideProperties()) ?? Self.defaultAutoHidePropertyKeys
+        let rawPathSettings = (try? notes.pathSettings()) ?? [:]
+        var decodedPathSettings: [String: SettingsNode] = [:]
+        for (path, json) in rawPathSettings {
+            if let node = SettingsNode.fromJSON(json), !node.isEmpty {
+                decodedPathSettings[path] = node
+            }
+        }
+        let peerAssets = try? notes.assets()
+        let syncSnapshot = notes.syncSnapshot()
+        return ReloadSnapshot(
+            saved: saved,
+            remoteRoster: remoteRoster,
+            remoteGroupID: remoteGroupID,
+            groupName: name,
+            hiddenProperties: hiddenProperties,
+            decodedPathSettings: decodedPathSettings,
+            peerAssets: peerAssets,
+            syncSnapshot: syncSnapshot
+        )
+    }
+
+    func reload() throws {
+        let snapshot = try Self.fetchReloadSnapshot(notes: notes)
+        applyReloadSnapshot(snapshot)
+    }
+
+    private var localWriteGeneration: UInt64 = 0
+
+    /// Runs all Rust/SQLite FFI reads for a workspace reload off `@MainActor`, then applies
+    /// the resulting snapshot on `@MainActor`. Retries if a local `@MainActor` write occurred
+    /// while the background fetch was in flight so fresh user edits are never clobbered.
+    func reloadAsync() async throws {
+        let localNotes = notes
+        while !Task.isCancelled {
+            let startGen = localWriteGeneration
+            let snapshot = try await Task.detached(priority: .utility) {
+                try Self.fetchReloadSnapshot(notes: localNotes)
+            }.value
+            guard !Task.isCancelled else { return }
+            if localWriteGeneration == startGen {
+                applyReloadSnapshot(snapshot)
+                return
+            }
+        }
+    }
+
+    /// Lightweight coverage-only refresh used when a peer acknowledges our edits without
+    /// delivering new content. Avoids `reconcileFolder()`, `notes()`, and `assets()`.
+    func refreshPendingPathsAsync() async {
+        let localNotes = notes
+        let startGen = localWriteGeneration
+        guard let pendingList = try? await Task.detached(priority: .utility, operation: {
+            try localNotes.pendingNotePaths()
+        }).value else {
+            return
+        }
+        guard !Task.isCancelled, localWriteGeneration == startGen else { return }
+        let pending = Set(pendingList)
+        if pendingPaths != pending {
+            pendingPaths = pending
+        }
+    }
+
+    private func applyReloadSnapshot(_ snapshot: ReloadSnapshot) {
+        let saved = snapshot.saved
         let previous = markdown
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
         var dates: [String: Date] = [:]
@@ -544,36 +639,12 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         let pending = Set(saved.filter(\.pending).map(\.path))
-        let remoteRoster = try notes.roster().map { replica in
-            HouseholdRoster(currentMemberID: replica.currentMemberId.flatMap(UUID.init(uuidString:)),
-                            members: replica.members.compactMap { person in
-                guard let id = UUID(uuidString: person.id) else { return nil }
-                return HouseholdMember(
-                    id: id,
-                    name: person.name,
-                    detail: person.detail,
-                    active: person.active,
-                    hidden: person.hidden,
-                    avatarData: person.avatar,
-                    endpoints: person.endpoints
-                )
-            })
-        }
-        let remoteGroupID = try notes.groupId().flatMap(UUID.init(uuidString:))
-        if groupID != remoteGroupID { groupID = remoteGroupID }
-        let name = try notes.groupName()
-        if groupName != name { groupName = name }
-        let hiddenProperties = (try? notes.autoHideProperties()) ?? Self.defaultAutoHidePropertyKeys
-        if autoHidePropertyKeys != hiddenProperties { autoHidePropertyKeys = hiddenProperties }
-        let rawPathSettings = (try? notes.pathSettings()) ?? [:]
-        var decodedPathSettings: [String: SettingsNode] = [:]
-        for (path, json) in rawPathSettings {
-            if let node = SettingsNode.fromJSON(json), !node.isEmpty {
-                decodedPathSettings[path] = node
-            }
-        }
-        if sharedPathSettings != decodedPathSettings {
-            sharedPathSettings = decodedPathSettings
+        let remoteRoster = snapshot.remoteRoster
+        if groupID != snapshot.remoteGroupID { groupID = snapshot.remoteGroupID }
+        if groupName != snapshot.groupName { groupName = snapshot.groupName }
+        if autoHidePropertyKeys != snapshot.hiddenProperties { autoHidePropertyKeys = snapshot.hiddenProperties }
+        if sharedPathSettings != snapshot.decodedPathSettings {
+            sharedPathSettings = snapshot.decodedPathSettings
             quickActionsRevisionTick += 1
         }
         let latestLocal = localSettingsStore.load()
@@ -586,7 +657,7 @@ final class WorkspaceStore: ObservableObject {
         if changed {
             didReloadFromRemote?(previous, files)
         }
-        if let peerAssets = try? notes.assets() {
+        if let peerAssets = snapshot.peerAssets {
             var assetUpdated = false
             let liveAssetPaths = Set(peerAssets.map(\.path))
             for stalePath in cachedAssets.keys where !liveAssetPaths.contains(stalePath) {
@@ -619,7 +690,7 @@ final class WorkspaceStore: ObservableObject {
             fingerprints.map { ($0.path.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let syncSnapshot = notes.syncSnapshot()
+        let syncSnapshot = snapshot.syncSnapshot
         var nextUnseen = seenStore.reconcile(
             notes: fingerprints,
             isInitialSyncComplete: syncSnapshot.isInitialSyncComplete,
@@ -763,7 +834,7 @@ final class WorkspaceStore: ObservableObject {
                 guard !Task.isCancelled else { return }
                 folderUnavailable = false
                 if changed || forceReload {
-                    try reload()
+                    try await reloadAsync()
                 }
                 if changed && notifyExternalEdit {
                     didReconcileExternalEdit?()
@@ -1205,6 +1276,7 @@ final class WorkspaceStore: ObservableObject {
         do {
             try beforeSave?(newText)
             try notes.saveNote(path: path, markdown: newText)
+            folderWatcher?.recordLocalWrite(relativePath: path, expectedByteCount: newText.utf8.count)
             let savedText = resolvedSavedText(for: path, fallback: newText)
             didWrite([path: savedText])
         } catch {
@@ -1284,7 +1356,10 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func didWrite(_ updates: [String: String]) {
-        let now = Date()
+        localWriteGeneration &+= 1
+        // Normalize to millisecond precision to match Rust `updated_at_ms` so subsequent
+        // reloads do not see spurious sub-millisecond timestamp diffs.
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 * 1000.0) / 1000.0)
         var sidebarChanged = false
         var todosChanged = false
         var viewsMetadataChanged = false
@@ -1304,8 +1379,13 @@ final class WorkspaceStore: ObservableObject {
                 }
             }
             if !todosChanged {
-                if (oldSig?.hasChecklistItems ?? false)
-                    || newSig.hasChecklistItems
+                let checklistLinesChanged: Bool
+                if (oldSig?.hasChecklistItems ?? false) || newSig.hasChecklistItems {
+                    checklistLinesChanged = Self.checklistLinesSignature(for: previousText) != Self.checklistLinesSignature(for: text)
+                } else {
+                    checklistLinesChanged = false
+                }
+                if checklistLinesChanged
                     || Self.todoFrontmatterSignature(for: previousText) != Self.todoFrontmatterSignature(for: text) {
                     todosChanged = true
                 }
@@ -1340,6 +1420,10 @@ final class WorkspaceStore: ObservableObject {
                     viewsMetadataChanged = true
                 }
             }
+            if !todosChanged && (sidebarChanged || viewsMetadataChanged)
+                && ((oldSig?.hasChecklistItems ?? false) || newSig.hasChecklistItems) {
+                todosChanged = true
+            }
             sidebarSignatureByPath[path] = newSig
             markdown[path] = text
             modifiedAtByPath[path] = now
@@ -1360,6 +1444,11 @@ final class WorkspaceStore: ObservableObject {
         }
         if sidebarChanged || todosChanged || viewsMetadataChanged {
             pinnedViewSummariesTick += 1
+            if sidebarChanged || todosChanged {
+                refreshDebouncedPinnedViewSummariesImmediately()
+            } else {
+                scheduleDebouncedPinnedViewSummariesRefresh()
+            }
         }
         revisionTick += 1
         didSave?()
@@ -2361,22 +2450,131 @@ final class WorkspaceStore: ObservableObject {
         return nil
     }
 
-    var pinnedViewSummariesByPath: [String: SavedViewSidebarSummary] {
-        let pinnedViews: [SavedView] = pinnedPaths.compactMap { path in
-            guard isViewNote(path), let res = resolveSavedView(at: path) else { return nil }
-            return res.resolvedView
+    private struct PinnedViewSummariesFastKey: Equatable {
+        let pinnedViewSummariesTick: Int
+        let pinnedPaths: [String]
+        let currentMemberID: UUID?
+        let rosterSignature: WorkspaceMentions.RosterSignature
+        let currentMemberNames: Set<String>
+        let unseenPaths: Set<String>
+        let todayStart: Date
+    }
+
+    private var cachedPinnedViewSummariesFastKey: PinnedViewSummariesFastKey?
+    private var cachedPinnedViewSummariesDict: [String: SavedViewSidebarSummary] = [:]
+    private var debouncedPinnedViewSummariesDict: [String: SavedViewSidebarSummary]?
+    private var debouncedPinnedViewSummariesPaths: [String] = []
+    private var pendingPinnedViewSummariesTask: Task<Void, Never>?
+    var pinnedViewSummariesDebounceMilliseconds: Int = 2500
+
+    private static func checklistLinesSignature(for markdown: String?) -> [String] {
+        guard let markdown, !markdown.isEmpty else { return [] }
+        var lines: [String] = []
+        var activeFence: Character? = nil
+        var activeFenceCount = 0
+        for rawLine in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = rawLine.drop(while: { $0 == " " || $0 == "\t" })
+            if let first = trimmed.first, first == "`" || first == "~" {
+                let runCount = trimmed.prefix(while: { $0 == first }).count
+                if runCount >= 3 {
+                    if let current = activeFence {
+                        if current == first && runCount >= activeFenceCount {
+                            activeFence = nil
+                            activeFenceCount = 0
+                        }
+                    } else {
+                        activeFence = first
+                        activeFenceCount = runCount
+                    }
+                    continue
+                }
+            }
+            guard activeFence == nil else { continue }
+            guard let marker = trimmed.first, marker == "-" || marker == "*" || marker == "+" else { continue }
+            let afterMarker = trimmed.dropFirst()
+            guard let firstWS = afterMarker.first, firstWS == " " || firstWS == "\t" else { continue }
+            let afterSpaces = afterMarker.drop(while: { $0 == " " || $0 == "\t" })
+            guard afterSpaces.hasPrefix("[ ]") || afterSpaces.hasPrefix("[x]") || afterSpaces.hasPrefix("[X]") else {
+                continue
+            }
+            lines.append(String(rawLine))
         }
-        let key = SavedViewSidebarSummariesCacheKey(
-            revisionTick: pinnedViewSummariesTick,
-            pinnedViews: pinnedViews,
+        return lines
+    }
+
+    private func refreshDebouncedPinnedViewSummariesImmediately() {
+        pendingPinnedViewSummariesTask?.cancel()
+        pendingPinnedViewSummariesTask = nil
+        debouncedPinnedViewSummariesDict = nil
+    }
+
+    private func scheduleDebouncedPinnedViewSummariesRefresh() {
+        let delayMs = pinnedViewSummariesDebounceMilliseconds
+        guard delayMs > 0 else {
+            refreshDebouncedPinnedViewSummariesImmediately()
+            return
+        }
+        pendingPinnedViewSummariesTask?.cancel()
+        pendingPinnedViewSummariesTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingPinnedViewSummariesTask = nil
+            let updated = self.pinnedViewSummariesByPath
+            if self.debouncedPinnedViewSummariesDict != updated {
+                self.debouncedPinnedViewSummariesDict = updated
+                self.debouncedPinnedViewSummariesPaths = self.pinnedPaths
+                self.objectWillChange.send()
+            }
+        }
+    }
+
+    /// Sidebar-facing pinned view summaries that avoid synchronous re-evaluation during active
+    /// typing (deferring body-only updates until typing settles).
+    var sidebarPinnedViewSummariesByPath: [String: SavedViewSidebarSummary] {
+        let currentPinned = pinnedPaths
+        if pendingPinnedViewSummariesTask != nil,
+           let cached = debouncedPinnedViewSummariesDict,
+           debouncedPinnedViewSummariesPaths == currentPinned {
+            return cached
+        }
+        let fresh = pinnedViewSummariesByPath
+        debouncedPinnedViewSummariesDict = fresh
+        debouncedPinnedViewSummariesPaths = currentPinned
+        return fresh
+    }
+
+    var pinnedViewSummariesByPath: [String: SavedViewSidebarSummary] {
+        let currentPinned = pinnedPaths
+        let fastKey = PinnedViewSummariesFastKey(
+            pinnedViewSummariesTick: pinnedViewSummariesTick,
+            pinnedPaths: currentPinned,
             currentMemberID: roster?.currentMember?.id,
             rosterSignature: WorkspaceMentions.RosterSignature(roster: roster),
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: unseenPaths,
             todayStart: Calendar.current.startOfDay(for: Date())
         )
+        if cachedPinnedViewSummariesFastKey == fastKey {
+            return cachedPinnedViewSummariesDict
+        }
+        let pinnedViews: [SavedView] = currentPinned.compactMap { path in
+            guard isViewNote(path), let res = resolveSavedView(at: path) else { return nil }
+            return res.resolvedView
+        }
+        let key = SavedViewSidebarSummariesCacheKey(
+            revisionTick: fastKey.pinnedViewSummariesTick,
+            pinnedViews: pinnedViews,
+            currentMemberID: fastKey.currentMemberID,
+            rosterSignature: fastKey.rosterSignature,
+            currentMemberNames: fastKey.currentMemberNames,
+            unseenPaths: fastKey.unseenPaths,
+            todayStart: fastKey.todayStart
+        )
         if cachedSavedViewSidebarSummariesKey == key {
-            return Dictionary(uniqueKeysWithValues: cachedSavedViewSidebarSummaries.map { ($0.view.id.lowercased(), $0) })
+            let dict: [String: SavedViewSidebarSummary] = Dictionary(uniqueKeysWithValues: cachedSavedViewSidebarSummaries.map { ($0.view.id.lowercased(), $0) })
+            cachedPinnedViewSummariesFastKey = fastKey
+            cachedPinnedViewSummariesDict = dict
+            return dict
         }
         let context = SavedViewEvaluator.Context(
             index: index,
@@ -2387,9 +2585,12 @@ final class WorkspaceStore: ObservableObject {
             unseenPaths: key.unseenPaths
         )
         let summaries = pinnedViews.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }
+        let dict: [String: SavedViewSidebarSummary] = Dictionary(uniqueKeysWithValues: summaries.map { ($0.view.id.lowercased(), $0) })
         cachedSavedViewSidebarSummariesKey = key
         cachedSavedViewSidebarSummaries = summaries
-        return Dictionary(uniqueKeysWithValues: summaries.map { ($0.view.id.lowercased(), $0) })
+        cachedPinnedViewSummariesFastKey = fastKey
+        cachedPinnedViewSummariesDict = dict
+        return dict
     }
 
     private var pendingCalendarMirrorReconcileTask: Task<Void, Never>?

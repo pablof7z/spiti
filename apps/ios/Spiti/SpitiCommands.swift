@@ -158,12 +158,82 @@ private final class MacShiftTrackingGestureRecognizer: UIGestureRecognizer, UIGe
 }
 #endif
 
+/// Stable reference box so `.focusedSceneValue` can carry an `Equatable` capability snapshot
+/// without re-evaluating `SpitiCommands` (and rebuilding the macOS menu bar) on every body render.
+@MainActor
+final class WorkspaceCommandActionsBox {
+    var actions: WorkspaceCommandActions?
+}
+
+struct FocusedWorkspaceCommands: Equatable {
+    let boxID: ObjectIdentifier
+    let hasShowAgent: Bool
+    let canGoBack: Bool
+    let canGoForward: Bool
+    let hasNewTab: Bool
+    let hasNewBrowserTab: Bool
+    let hasSplitVertically: Bool
+    let hasSplitHorizontally: Bool
+    let hasClosePaneOrTab: Bool
+    let hasFocusPane: Bool
+    let hasPreviousTab: Bool
+    let hasNextTab: Bool
+    let hasSelectTabAtIndex: Bool
+    let hasToggleSidebar: Bool
+    let hasFocusLocationBar: Bool
+    private let box: WorkspaceCommandActionsBox
+
+    @MainActor
+    init(box: WorkspaceCommandActionsBox, actions: WorkspaceCommandActions) {
+        box.actions = actions
+        self.box = box
+        self.boxID = ObjectIdentifier(box)
+        self.hasShowAgent = actions.showAgent != nil
+        self.canGoBack = actions.goBack != nil
+        self.canGoForward = actions.goForward != nil
+        self.hasNewTab = actions.newTab != nil
+        self.hasNewBrowserTab = actions.newBrowserTab != nil
+        self.hasSplitVertically = actions.splitVertically != nil
+        self.hasSplitHorizontally = actions.splitHorizontally != nil
+        self.hasClosePaneOrTab = actions.closePaneOrTab != nil
+        self.hasFocusPane = actions.focusPane != nil
+        self.hasPreviousTab = actions.previousTab != nil
+        self.hasNextTab = actions.nextTab != nil
+        self.hasSelectTabAtIndex = actions.selectTabAtIndex != nil
+        self.hasToggleSidebar = actions.toggleSidebar != nil
+        self.hasFocusLocationBar = actions.focusLocationBar != nil
+    }
+
+    @MainActor
+    var actions: WorkspaceCommandActions? {
+        box.actions
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.boxID == rhs.boxID
+            && lhs.hasShowAgent == rhs.hasShowAgent
+            && lhs.canGoBack == rhs.canGoBack
+            && lhs.canGoForward == rhs.canGoForward
+            && lhs.hasNewTab == rhs.hasNewTab
+            && lhs.hasNewBrowserTab == rhs.hasNewBrowserTab
+            && lhs.hasSplitVertically == rhs.hasSplitVertically
+            && lhs.hasSplitHorizontally == rhs.hasSplitHorizontally
+            && lhs.hasClosePaneOrTab == rhs.hasClosePaneOrTab
+            && lhs.hasFocusPane == rhs.hasFocusPane
+            && lhs.hasPreviousTab == rhs.hasPreviousTab
+            && lhs.hasNextTab == rhs.hasNextTab
+            && lhs.hasSelectTabAtIndex == rhs.hasSelectTabAtIndex
+            && lhs.hasToggleSidebar == rhs.hasToggleSidebar
+            && lhs.hasFocusLocationBar == rhs.hasFocusLocationBar
+    }
+}
+
 private struct WorkspaceCommandActionsKey: FocusedValueKey {
-    typealias Value = WorkspaceCommandActions
+    typealias Value = FocusedWorkspaceCommands
 }
 
 extension FocusedValues {
-    var workspaceActions: WorkspaceCommandActions? {
+    var workspaceCommands: FocusedWorkspaceCommands? {
         get { self[WorkspaceCommandActionsKey.self] }
         set { self[WorkspaceCommandActionsKey.self] = newValue }
     }
@@ -175,7 +245,7 @@ struct SpitiCommands: Commands {
     var openNewWindow: (() -> Void)? = nil
     var joinedGroups: [JoinedGroupEntry] = []
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
-    @FocusedValue(\.workspaceActions) private var focusedActions
+    @FocusedValue(\.workspaceCommands) private var focusedCommands
     @ObservedObject private var hotkeys = HotkeysStore.shared
     #if targetEnvironment(macCatalyst)
     @ObservedObject private var commandRouter = MacWorkspaceCommandRouter.shared
@@ -183,9 +253,9 @@ struct SpitiCommands: Commands {
 
     private var actions: WorkspaceCommandActions? {
         #if targetEnvironment(macCatalyst)
-        focusedActions ?? commandRouter.actions
+        focusedCommands?.actions ?? commandRouter.actions
         #else
-        focusedActions
+        focusedCommands?.actions
         #endif
     }
 

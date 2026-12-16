@@ -376,6 +376,13 @@ enum SavedViewEvaluator {
         for view: SavedView,
         context: Context
     ) -> SavedViewSidebarSummary {
+        if !view.showMatchingCount && (!view.showUnreadIndicator || context.unseenPaths.isEmpty) {
+            return SavedViewSidebarSummary(
+                view: view,
+                matchingCount: 0,
+                hasUnread: false
+            )
+        }
         let result = evaluate(view: view, context: context)
         return SavedViewSidebarSummary(
             view: view,

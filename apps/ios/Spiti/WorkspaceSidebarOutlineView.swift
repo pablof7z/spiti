@@ -530,8 +530,23 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         iv.isAccessibilityElement = false
         return iv
     }()
+    private struct DisclosureAccessoryKey: Equatable {
+        let isVisible: Bool
+        let isExpanded: Bool
+        let title: String
+        let notePath: String
+        let isSelected: Bool
+        let isAccessibility: Bool
+        let quickActionSignatures: [String]
+    }
+
     private var isPickerAccessoryMode = false
     private var lastPickerSelected = false
+    private var lastMatchingCount: Int?
+    private var lastMatchingCountCategory: UIContentSizeCategory?
+    private var lastDisclosureKey: DisclosureAccessoryKey?
+    private var currentQuickActions: [ResolvedPathQuickAction] = []
+    private var currentOnRunQuickAction: ((ResolvedPathQuickAction) -> Void)?
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
@@ -561,6 +576,11 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
         setUnread(false)
         isPickerAccessoryMode = false
         lastPickerSelected = false
+        lastMatchingCount = nil
+        lastMatchingCountCategory = nil
+        lastDisclosureKey = nil
+        currentQuickActions = []
+        currentOnRunQuickAction = nil
         accessories = []
         accessibilityValue = nil
         accessibilityCustomActions = nil
@@ -575,6 +595,21 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
             clearAccessories()
             return
         }
+        let category = traitCollection.preferredContentSizeCategory
+        if lastMatchingCount == count,
+           lastMatchingCountCategory == category,
+           !hasDisclosureAccessory,
+           !hasQuickActionAccessory,
+           !isPickerAccessoryMode,
+           !accessories.isEmpty {
+            return
+        }
+        lastDisclosureKey = nil
+        hasDisclosureAccessory = false
+        hasQuickActionAccessory = false
+        isPickerAccessoryMode = false
+        lastMatchingCount = count
+        lastMatchingCountCategory = category
 
         let font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
             for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular),
@@ -589,14 +624,31 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
     }
 
     func clearAccessories() {
+        if !hasDisclosureAccessory,
+           !hasQuickActionAccessory,
+           !isPickerAccessoryMode,
+           lastMatchingCount == nil,
+           lastDisclosureKey == nil,
+           accessories.isEmpty {
+            onDisclosureTap = nil
+            onSingleQuickActionTap = nil
+            return
+        }
         onDisclosureTap = nil
         hasDisclosureAccessory = false
         onSingleQuickActionTap = nil
+        if hasQuickActionAccessory {
+            quickActionButton.menu = nil
+            quickActionButton.showsMenuAsPrimaryAction = false
+            quickActionButton.toolTip = nil
+        }
         hasQuickActionAccessory = false
-        quickActionButton.menu = nil
-        quickActionButton.showsMenuAsPrimaryAction = false
-        quickActionButton.toolTip = nil
         isPickerAccessoryMode = false
+        lastMatchingCount = nil
+        lastMatchingCountCategory = nil
+        lastDisclosureKey = nil
+        currentQuickActions = []
+        currentOnRunQuickAction = nil
         if !accessories.isEmpty {
             accessories = []
         }
@@ -715,6 +767,38 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
             return
         }
 
+        let nextKey = DisclosureAccessoryKey(
+            isVisible: isVisible,
+            isExpanded: isExpanded,
+            title: title,
+            notePath: notePath,
+            isSelected: isSelected,
+            isAccessibility: isAccessibility,
+            quickActionSignatures: showQuickAction
+                ? quickActions.map { "\($0.action.id)|\($0.action.icon)|\($0.action.name)" }
+                : []
+        )
+        if !isPickerAccessoryMode,
+           lastMatchingCount == nil,
+           lastDisclosureKey == nextKey {
+            if isVisible {
+                onDisclosureTap = onTap
+            }
+            currentQuickActions = showQuickAction ? quickActions : []
+            currentOnRunQuickAction = showQuickAction ? onRunQuickAction : nil
+            if showQuickAction, let onRunQuickAction, quickActions.count == 1, let single = quickActions.first {
+                onSingleQuickActionTap = {
+                    onRunQuickAction(single)
+                }
+            }
+            return
+        }
+        lastMatchingCount = nil
+        lastMatchingCountCategory = nil
+        lastDisclosureKey = nextKey
+        currentQuickActions = showQuickAction ? quickActions : []
+        currentOnRunQuickAction = showQuickAction ? onRunQuickAction : nil
+
         let pointSize: CGFloat
         let buttonSize: CGSize
         let trailingInset: CGFloat
@@ -770,12 +854,13 @@ final class WorkspaceSidebarTreeCell: UICollectionViewListCell {
                 qaConfig.image = UIImage(systemName: "bolt", withConfiguration: qaSymbolConfig)?
                     .withTintColor(iconColor, renderingMode: .alwaysOriginal)
                 onSingleQuickActionTap = nil
-                let items = quickActions.map { resolved in
+                let items = quickActions.enumerated().map { idx, resolved in
                     UIAction(
                         title: resolved.action.name,
                         image: UIImage(systemName: resolved.action.icon)
-                    ) { _ in
-                        onRunQuickAction(resolved)
+                    ) { [weak self] _ in
+                        guard let self, idx < self.currentQuickActions.count else { return }
+                        self.currentOnRunQuickAction?(self.currentQuickActions[idx])
                     }
                 }
                 quickActionButton.menu = UIMenu(children: items)
@@ -1184,6 +1269,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
+        let previousNodeByID = nodeByID
+        let previousDepthByNodeID = depthByNodeID
+        let previousPinnedByPath = pinnedByPath
+        let previousPinnedSummaries = self.pinnedViewSummariesByPath
+        let homeChanged = (rootIcon != self.rootIcon) || assetsChanged || quickActionsChanged
         if treeChanged {
             currentTree = tree
             rebuildNodeIndex(from: tree)
@@ -1249,7 +1339,48 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             collectionView.dragInteractionEnabled = (mode == .fullSidebar)
         }
         if modeChanged || agentVisibilityChanged || treeChanged || pinnedChanged || expandedChanged {
-            applySnapshots(treeChanged: treeChanged, pinnedChanged: pinnedChanged)
+            var changedNodeIDs: [String] = []
+            if treeChanged {
+                if assetsChanged || quickActionsChanged || modeChanged {
+                    changedNodeIDs = Array(nodeByID.keys)
+                } else {
+                    for (nodeID, node) in nodeByID {
+                        guard let prev = previousNodeByID[nodeID] else { continue }
+                        if prev.title != node.title
+                            || prev.icon != node.icon
+                            || prev.iconKind != node.iconKind
+                            || (prev.children?.count ?? 0) != (node.children?.count ?? 0)
+                            || prev.notePath != node.notePath
+                            || previousDepthByNodeID[nodeID] != depthByNodeID[nodeID] {
+                            changedNodeIDs.append(nodeID)
+                        }
+                    }
+                }
+            }
+            var changedPinnedPaths: [String] = []
+            if pinnedChanged {
+                if assetsChanged || modeChanged {
+                    changedPinnedPaths = currentPinnedItems.map(\.path)
+                } else {
+                    for item in currentPinnedItems {
+                        let lower = item.path.lowercased()
+                        let prevItem = previousPinnedByPath[item.path]
+                        let prevSummary = previousPinnedSummaries[lower]
+                        let nextSummary = self.pinnedViewSummariesByPath[lower]
+                        if prevItem != item || prevSummary != nextSummary {
+                            changedPinnedPaths.append(item.path)
+                        }
+                    }
+                }
+            }
+            applySnapshots(
+                treeChanged: treeChanged,
+                pinnedChanged: pinnedChanged,
+                expandedChanged: expandedChanged || modeChanged,
+                changedNodeIDs: changedNodeIDs,
+                changedPinnedPaths: changedPinnedPaths,
+                homeChanged: homeChanged || modeChanged || agentVisibilityChanged
+            )
         }
         if unseenChanged || expandedChanged {
             reconfigureUnseenRows(
@@ -2314,7 +2445,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
     }
 
-    private func applySnapshots(treeChanged: Bool, pinnedChanged: Bool) {
+    private func applySnapshots(
+        treeChanged: Bool,
+        pinnedChanged: Bool,
+        expandedChanged: Bool = true,
+        changedNodeIDs: [String]? = nil,
+        changedPinnedPaths: [String]? = nil,
+        homeChanged: Bool = true
+    ) {
         isApplyingProgrammaticState = true
         defer { isApplyingProgrammaticState = false }
 
@@ -2325,16 +2463,19 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         desiredSections.append(.notes)
 
         var mainSnapshot = dataSource.snapshot()
+        var sectionsReset = false
         if mainSnapshot.sectionIdentifiers.isEmpty {
             mainSnapshot.appendSections(desiredSections)
             dataSource.apply(mainSnapshot, animatingDifferences: false)
+            sectionsReset = true
         } else if mainSnapshot.sectionIdentifiers != desiredSections {
             mainSnapshot.deleteAllItems()
             mainSnapshot.appendSections(desiredSections)
             dataSource.apply(mainSnapshot, animatingDifferences: false)
+            sectionsReset = true
         }
 
-        if showsTopSection {
+        if showsTopSection && (sectionsReset || homeChanged || treeChanged) {
             var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
             topSnapshot.append([.home])
             if showsAgent { topSnapshot.append([.agent]) }
@@ -2342,7 +2483,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
         }
 
-        if showPinned {
+        if showPinned && (sectionsReset || pinnedChanged) {
             var pinnedSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
             if currentPinnedItems.isEmpty {
                 pinnedSnapshot.append([.pinnedDropPlaceholder])
@@ -2352,13 +2493,22 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             dataSource.apply(pinnedSnapshot, to: .pinned, animatingDifferences: false)
         }
 
-        applyNotesSectionSnapshot()
+        if sectionsReset || treeChanged || expandedChanged {
+            applyNotesSectionSnapshot()
+        }
 
-        if treeChanged || pinnedChanged {
-            var itemsToReconfigure: [RowID] = showsTopSection ? [.home] : []
-            itemsToReconfigure.append(contentsOf: currentPinnedItems.map { RowID.pinned($0.path) })
+        if treeChanged || pinnedChanged || homeChanged {
+            var itemsToReconfigure: [RowID] = []
+            if showsTopSection && homeChanged {
+                itemsToReconfigure.append(.home)
+            }
+            if pinnedChanged {
+                let pathsToReconfigure = changedPinnedPaths ?? currentPinnedItems.map(\.path)
+                itemsToReconfigure.append(contentsOf: pathsToReconfigure.map { RowID.pinned($0) })
+            }
             if treeChanged {
-                itemsToReconfigure.append(contentsOf: nodeByID.keys.map { RowID.note($0) })
+                let nodesToReconfigure = changedNodeIDs ?? Array(nodeByID.keys)
+                itemsToReconfigure.append(contentsOf: nodesToReconfigure.map { RowID.note($0) })
             }
             if !itemsToReconfigure.isEmpty {
                 var current = dataSource.snapshot()

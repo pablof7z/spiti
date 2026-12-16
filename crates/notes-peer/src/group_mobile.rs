@@ -48,6 +48,7 @@ pub enum PeerSyncPhase {
 pub struct PeerSyncSnapshot {
     pub revision: u64,
     pub data_revision: u64,
+    pub coverage_revision: u64,
     pub phase: PeerSyncPhase,
     pub connected_peers: u32,
     pub download: Option<PeerNoteDownload>,
@@ -79,6 +80,7 @@ impl Default for SyncHub {
             state: watch::Sender::new(PeerSyncSnapshot {
                 revision: 0,
                 data_revision: 0,
+                coverage_revision: 0,
                 phase: PeerSyncPhase::Waiting,
                 connected_peers: 0,
                 download: None,
@@ -140,18 +142,22 @@ impl SyncHub {
                 peers.entry(*id).or_insert(PeerLinkState::Connecting);
             }
         }
-        self.recompute(store, false);
+        self.recompute(store, false, false);
     }
 
     fn set_peer_state(&self, id: EndpointId, next: PeerLinkState, store: &Mutex<CheckpointStore>) {
         if let Ok(mut peers) = self.peers.lock() {
             peers.insert(id, next);
         }
-        self.recompute(store, false);
+        self.recompute(store, false, false);
     }
 
     fn note_remote_data(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, true);
+        self.recompute(store, true, true);
+    }
+
+    fn note_coverage_changed(&self, store: &Mutex<CheckpointStore>) {
+        self.recompute(store, false, true);
     }
 
     fn peer_inbound_connected(&self, id: EndpointId) {
@@ -180,7 +186,12 @@ impl SyncHub {
         self.interrupt_wait();
     }
 
-    fn recompute(&self, store: &Mutex<CheckpointStore>, bump_data_revision: bool) {
+    fn recompute(
+        &self,
+        store: &Mutex<CheckpointStore>,
+        bump_data_revision: bool,
+        bump_coverage_revision: bool,
+    ) {
         let download = read_note_download(store).ok().flatten();
         let is_initial_sync_complete =
             compute_initial_sync_complete(store, download.as_ref()).unwrap_or(false);
@@ -219,6 +230,7 @@ impl SyncHub {
 
         self.state.send_if_modified(|snapshot| {
             let changed = bump_data_revision
+                || bump_coverage_revision
                 || snapshot.phase != phase
                 || snapshot.connected_peers != connected_peers
                 || snapshot.download != download
@@ -230,6 +242,9 @@ impl SyncHub {
             snapshot.revision = snapshot.revision.wrapping_add(1);
             if bump_data_revision {
                 snapshot.data_revision = snapshot.data_revision.wrapping_add(1);
+            }
+            if bump_coverage_revision {
+                snapshot.coverage_revision = snapshot.coverage_revision.wrapping_add(1);
             }
             snapshot.phase = phase;
             snapshot.connected_peers = connected_peers;
@@ -1630,10 +1645,10 @@ impl RoomStore for SharedRooms<'_> {
                 store.save(room, &current)?;
             }
             drop(store);
-            if (content_changed || coverage_changed)
-                && let Some(sync) = &self.sync
-            {
+            if content_changed && let Some(sync) = &self.sync {
                 sync.note_remote_data(self.store);
+            } else if coverage_changed && let Some(sync) = &self.sync {
+                sync.note_coverage_changed(self.store);
             }
         }
         Ok(())

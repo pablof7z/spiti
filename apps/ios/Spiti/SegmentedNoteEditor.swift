@@ -254,7 +254,7 @@ struct SegmentedNoteEditor: View {
                                     accentUIColor: UIColor(accent),
                                     appearance: appearance,
                                     requestFocusToken: session.proseFocusTokens[blockID] ?? 0,
-                                    workspaceRevisionTick: store.revisionTick,
+                                    workspaceRevisionTick: store.linkMetadataTick,
                                     resolveLinkedEntry: { target in
                                         store.index.checklistLinkedNote(target, from: path)
                                     },
@@ -848,6 +848,8 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
         tv.smartQuotesType = .no
         tv.smartDashesType = .no
         tv.smartInsertDeleteType = .no
+        tv.writingToolsBehavior = .none
+        tv.mathExpressionCompletionType = .no
         tv.accessibilityIdentifier = "segmented-note-title"
         tv.text = text
 

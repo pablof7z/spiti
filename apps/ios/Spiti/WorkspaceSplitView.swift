@@ -270,7 +270,7 @@ struct WorkspaceSplitView: View {
 
         let outline = WorkspaceSidebarOutlineView(
             tree: tree,
-            pinnedViewSummariesByPath: store.pinnedViewSummariesByPath,
+            pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
             pinnedItems: store.pinnedEntries,
             rootIcon: rootIcon,
             assetRevisionTick: store.assetRevisionTick,
@@ -449,7 +449,7 @@ struct WorkspaceSplitView: View {
         return .file(path: path, autoFocus: false)
     }
 
-    private func macBreadcrumbView(for destination: WorkspaceDestination?) -> AnyView? {
+    private func macBreadcrumbView(for destination: WorkspaceDestination?) -> EquatableToolbarContent? {
         guard let destination else { return nil }
         let path: String?
         let draftDirectory: String?
@@ -468,7 +468,7 @@ struct WorkspaceSplitView: View {
         }
 
         let index = store.index
-        let _ = store.assetRevisionTick
+        let assetTick = store.assetRevisionTick
         let rootPath = WorkspacePath.rootReadme
         let rootEntry = index.entry(forPath: rootPath)
         let rootTitle = rootEntry?.title ?? "Home"
@@ -478,7 +478,11 @@ struct WorkspaceSplitView: View {
             iconImage: store.noteIconImage(forPath: rootPath, frontmatterIcon: rootEntry?.icon)
         ) { onOpenEntry(rootPath) }]
         if path?.caseInsensitiveCompare(rootPath) == .orderedSame {
-            return AnyView(macBreadcrumbTitle(crumbs, maxWidth: macMaxBreadcrumbWidth))
+            let identity = "crumb|\(rootTitle)|\(rootEntry?.icon ?? "")|w=\(Int(macMaxBreadcrumbWidth))|a=\(assetTick)"
+            return EquatableToolbarContent(
+                identity: identity,
+                view: AnyView(macBreadcrumbTitle(crumbs, maxWidth: macMaxBreadcrumbWidth))
+            )
         }
 
         let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
@@ -512,7 +516,12 @@ struct WorkspaceSplitView: View {
             let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
             crumbs.append(MacBreadcrumb(title: title, icon: icon, iconImage: iconImage) { onOpenEntry(path) })
         }
-        return AnyView(macBreadcrumbTitle(crumbs, maxWidth: macMaxBreadcrumbWidth))
+        let targetIdentity = path ?? draftDirectory ?? ""
+        let identity = "crumb|\(targetIdentity)|" + crumbs.map { "\($0.title)|\($0.icon ?? "")" }.joined(separator: "/") + "|w=\(Int(macMaxBreadcrumbWidth))|a=\(assetTick)"
+        return EquatableToolbarContent(
+            identity: identity,
+            view: AnyView(macBreadcrumbTitle(crumbs, maxWidth: macMaxBreadcrumbWidth))
+        )
     }
 
     static func measuredBreadcrumbWidth(_ breadcrumbs: [MacBreadcrumb], maxWidth: CGFloat) -> CGFloat {
@@ -1780,14 +1789,18 @@ struct WorkspaceSplitView: View {
         for pane: WorkspacePaneState,
         controller: WorkspaceLayoutController,
         maxWidth: CGFloat
-    ) -> AnyView? {
+    ) -> EquatableToolbarContent? {
         if let webURL = pane.selection.webURLString.flatMap({ WorkspacePath.browserPaneURL(from: $0) }) {
-            return AnyView(
-                macWebLocationBar(
-                    for: pane,
-                    url: webURL,
-                    controller: controller,
-                    maxWidth: maxWidth
+            let identity = "web|\(pane.id.uuidString)|\(webURL.absoluteString)|\(pane.webTitle ?? "")|w=\(Int(maxWidth))"
+            return EquatableToolbarContent(
+                identity: identity,
+                view: AnyView(
+                    macWebLocationBar(
+                        for: pane,
+                        url: webURL,
+                        controller: controller,
+                        maxWidth: maxWidth
+                    )
                 )
             )
         }
@@ -1876,8 +1889,17 @@ private struct MacWorkspaceDetailObserver<Content: View>: View {
     }
 }
 
+struct EquatableToolbarContent: Equatable {
+    let identity: String
+    let view: AnyView
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
+    }
+}
+
 extension EnvironmentValues {
-    @Entry var workspaceBreadcrumbTitle: AnyView? = nil
+    @Entry var workspaceBreadcrumbTitle: EquatableToolbarContent? = nil
 }
 #endif
 
@@ -1916,7 +1938,7 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
                     if canGoBack || canGoForward {
                         ToolbarSpacer(.fixed, placement: .topBarLeading)
                     }
-                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle }
+                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle.view }
                         .sharedBackgroundVisibility(.hidden)
                 }
             }

@@ -93,7 +93,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                 WorkspaceSidebarOutlineView(
                     mode: .compactDrawer,
                     tree: tree,
-                    pinnedViewSummariesByPath: store.pinnedViewSummariesByPath,
+                    pinnedViewSummariesByPath: store.sidebarPinnedViewSummariesByPath,
                     pinnedItems: store.pinnedEntries,
                     rootIcon: rootIcon,
                     assetRevisionTick: store.assetRevisionTick,
