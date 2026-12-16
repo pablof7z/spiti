@@ -15,7 +15,6 @@ final class PathQuickActionsTests: XCTestCase {
             bodyTemplate: nil,
             defaultTitle: nil,
             openMode: .splitRight,
-            openInEditMode: true,
             properties: [
                 QuickActionPropertySpec(key: "type", defaultValue: "bug"),
                 QuickActionPropertySpec(
@@ -185,7 +184,6 @@ final class PathQuickActionsTests: XCTestCase {
         XCTAssertEqual(action.targetPath, "work-items")
         XCTAssertEqual(action.templatePath, "templates/bug.md")
         XCTAssertEqual(action.openMode, .splitRight)
-        XCTAssertTrue(action.openInEditMode)
         XCTAssertEqual(action.properties.count, 2)
         XCTAssertEqual(action.properties[1].allowedValues, ["low", "medium", "high", "critical"])
 

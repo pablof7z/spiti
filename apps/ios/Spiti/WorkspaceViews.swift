@@ -1186,7 +1186,6 @@ struct WorkspaceRootView: View {
     ) {
         do {
             let createdPath = try store.executeQuickAction(resolved)
-            let autoFocus = resolved.action.openInEditMode
             #if targetEnvironment(macCatalyst)
             if usesSidebarNavigation {
                 let target: WorkspaceSidebarSelection = createdPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
@@ -1200,12 +1199,12 @@ struct WorkspaceRootView: View {
                         id: paneID,
                         axis: .vertical,
                         opening: target,
-                        autoFocus: autoFocus,
+                        autoFocus: true,
                         availableSize: size
                     ) {
-                        pendingAutoFocusPath = autoFocus ? createdPath : nil
+                        pendingAutoFocusPath = createdPath
                         layoutController.updatePane(id: paneID) {
-                            $0.pendingAutoFocusPath = autoFocus ? createdPath : nil
+                            $0.pendingAutoFocusPath = createdPath
                         }
                         layoutController.navigatePane(id: paneID, to: target)
                     }
@@ -1214,21 +1213,21 @@ struct WorkspaceRootView: View {
                         id: paneID,
                         axis: .horizontal,
                         opening: target,
-                        autoFocus: autoFocus,
+                        autoFocus: true,
                         availableSize: size
                     ) {
-                        pendingAutoFocusPath = autoFocus ? createdPath : nil
+                        pendingAutoFocusPath = createdPath
                         layoutController.updatePane(id: paneID) {
-                            $0.pendingAutoFocusPath = autoFocus ? createdPath : nil
+                            $0.pendingAutoFocusPath = createdPath
                         }
                         layoutController.navigatePane(id: paneID, to: target)
                     }
                 case .newTab:
-                    layoutController.createTab(opening: target, autoFocus: autoFocus)
+                    layoutController.createTab(opening: target, autoFocus: true)
                 case .currentPane:
-                    pendingAutoFocusPath = autoFocus ? createdPath : nil
+                    pendingAutoFocusPath = createdPath
                     layoutController.updatePane(id: paneID) {
-                        $0.pendingAutoFocusPath = autoFocus ? createdPath : nil
+                        $0.pendingAutoFocusPath = createdPath
                     }
                     layoutController.navigatePane(id: paneID, to: target)
                 }
@@ -1236,11 +1235,11 @@ struct WorkspaceRootView: View {
             }
             #endif
             if usesSidebarNavigation {
-                pendingAutoFocusPath = autoFocus ? createdPath : nil
+                pendingAutoFocusPath = createdPath
                 splitDetailNavPath = []
                 navigateSidebar(to: .note(path: createdPath))
             } else {
-                compactNavPath.append(.file(path: createdPath, autoFocus: autoFocus))
+                compactNavPath.append(.file(path: createdPath, autoFocus: true))
             }
         } catch {
             commandPaletteAlertMessage = error.localizedDescription

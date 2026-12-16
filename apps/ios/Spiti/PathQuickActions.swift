@@ -158,7 +158,6 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
     var bodyTemplate: String?
     var defaultTitle: String?
     var openMode: QuickActionOpenMode
-    var openInEditMode: Bool
     var properties: [QuickActionPropertySpec]
     var order: Int
 
@@ -172,7 +171,6 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         bodyTemplate: String? = nil,
         defaultTitle: String? = nil,
         openMode: QuickActionOpenMode = .splitRight,
-        openInEditMode: Bool = true,
         properties: [QuickActionPropertySpec] = [],
         order: Int = 0
     ) {
@@ -189,7 +187,6 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         let trimmedTitle = defaultTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.defaultTitle = (trimmedTitle?.isEmpty == false) ? trimmedTitle : nil
         self.openMode = openMode
-        self.openInEditMode = openInEditMode
         self.properties = Self.deduplicatedProperties(properties)
         self.order = order
     }
@@ -204,7 +201,6 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         case bodyTemplate = "body_template"
         case defaultTitle = "default_title"
         case openMode = "open_mode"
-        case openInEditMode = "open_in_edit_mode"
         case properties
         case order
     }
@@ -220,7 +216,6 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
         let bodyTemplate = try container.decodeIfPresent(String.self, forKey: .bodyTemplate)
         let defaultTitle = try container.decodeIfPresent(String.self, forKey: .defaultTitle)
         let openMode = try container.decodeIfPresent(QuickActionOpenMode.self, forKey: .openMode) ?? .splitRight
-        let openInEditMode = try container.decodeIfPresent(Bool.self, forKey: .openInEditMode) ?? true
         let properties = try container.decodeIfPresent([QuickActionPropertySpec].self, forKey: .properties) ?? []
         let order = try container.decodeIfPresent(Int.self, forKey: .order) ?? 0
         self.init(
@@ -233,7 +228,6 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
             bodyTemplate: bodyTemplate,
             defaultTitle: defaultTitle,
             openMode: openMode,
-            openInEditMode: openInEditMode,
             properties: properties,
             order: order
         )
@@ -259,9 +253,6 @@ struct PathQuickAction: Codable, Equatable, Hashable, Identifiable, Sendable {
             try container.encode(defaultTitle, forKey: .defaultTitle)
         }
         try container.encode(openMode, forKey: .openMode)
-        if !openInEditMode {
-            try container.encode(openInEditMode, forKey: .openInEditMode)
-        }
         if !properties.isEmpty {
             try container.encode(properties, forKey: .properties)
         }
