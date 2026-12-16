@@ -85,9 +85,9 @@ class KanbanParityTests {
         val owner = roots.single { it.entry.path == "foo.md" }
         assertEquals(setOf("foo/README.md", "foo/bar.md"), owner.children.map { it.entry.path }.toSet())
         assertEquals(listOf("done", "done"), owner.children.map { it.propertyValue })
-        assertEquals(setOf("README.md", "foo.md", "invisible/child.md", "foo/README.md", "foo/bar.md"), result.matchingNotePaths)
+        assertEquals(setOf("readme.md", "foo.md", "invisible/child.md", "foo/readme.md", "foo/bar.md"), result.matchingNotePaths)
         val hidden = view.copy(kanbanConfig = view.effectiveKanbanConfig.copy(childNotes = KanbanChildNotesMode.HIDDEN))
-        assertEquals(setOf("README.md", "foo.md", "invisible/child.md"),
+        assertEquals(setOf("readme.md", "foo.md", "invisible/child.md"),
             SavedViewEvaluator.evaluate(hidden, context = context).matchingNotePaths)
         assertEquals(setOf("foo/bar.md"), SavedViewEvaluator.evaluate(view, "Bar task", context).matchingNotePaths)
         val saved = checkNotNull(SavedViewDocument.parse(view.id, SavedViewDocument.serialize(view)))
