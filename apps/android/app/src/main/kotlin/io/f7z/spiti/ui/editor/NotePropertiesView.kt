@@ -82,8 +82,6 @@ import androidx.compose.ui.unit.sp
 import io.f7z.spiti.domain.markdown.FrontmatterProperty
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.markdown.RosterLookup
-import io.f7z.spiti.domain.markdown.RosterMember
 import io.f7z.spiti.domain.markdown.WorkspaceDateRange
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
@@ -94,18 +92,6 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
-
-internal fun HouseholdRoster.asRosterLookup(): RosterLookup = RosterLookup(
-    currentMemberId = currentMemberId,
-    members = members.map { m ->
-        RosterMember(
-            id = m.id,
-            name = m.name,
-            detail = m.detail,
-            active = m.active,
-        )
-    },
-)
 
 sealed interface NotePropertyChange {
     data class Save(val key: String, val value: String, val renaming: String? = null) : NotePropertyChange

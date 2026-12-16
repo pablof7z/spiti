@@ -1,6 +1,8 @@
 package io.f7z.spiti.domain.workspace
 
 import io.f7z.spiti.domain.markdown.MemberReference
+import io.f7z.spiti.domain.markdown.RosterLookup
+import io.f7z.spiti.domain.markdown.RosterMember
 
 data class HouseholdMember(
     val id: String,
@@ -8,7 +10,8 @@ data class HouseholdMember(
     val detail: String?,
     val active: Boolean,
     val avatarBytes: ByteArray? = null,
-    val endpoints: List<String> = emptyList()
+    val endpoints: List<String> = emptyList(),
+    val hidden: Boolean = false,
 ) {
     val reference: String
         get() = formatReference(name)
@@ -49,6 +52,7 @@ data class HouseholdMember(
             name == other.name &&
             detail == other.detail &&
             active == other.active &&
+            hidden == other.hidden &&
             (avatarBytes contentEquals other.avatarBytes) &&
             endpoints == other.endpoints
     }
@@ -58,6 +62,7 @@ data class HouseholdMember(
         result = 31 * result + name.hashCode()
         result = 31 * result + (detail?.hashCode() ?: 0)
         result = 31 * result + active.hashCode()
+        result = 31 * result + hidden.hashCode()
         result = 31 * result + (avatarBytes?.contentHashCode() ?: 0)
         result = 31 * result + endpoints.hashCode()
         return result
@@ -95,7 +100,7 @@ data class HouseholdRoster(
 ) {
     val choices: List<HouseholdMember>
         get() = members
-            .filter { it.active }
+            .filter { it.active && !it.hidden }
             .sortedWith { lhs, rhs ->
                 val cmp = DomainCollator.compareStandard(lhs.name, rhs.name)
                 if (cmp != 0) cmp else lhs.id.compareTo(rhs.id, ignoreCase = true)
@@ -117,6 +122,11 @@ data class HouseholdRoster(
 
     fun memberForEndpoint(endpoint: String): HouseholdMember? =
         members.firstOrNull { endpoint in it.endpoints }
+
+    fun asRosterLookup(): RosterLookup = RosterLookup(
+        currentMemberId = currentMemberId,
+        members = members.map { RosterMember(it.id, it.name, it.detail, it.active, it.hidden) },
+    )
 
     fun avatarBytesForAuthor(
         authorId: String?,
@@ -152,6 +162,7 @@ data class HouseholdRoster(
 
         for (peer in rawPeers) {
             val resolved = memberForEndpoint(peer.endpoint)
+            if (resolved != null && (!resolved.active || resolved.hidden)) continue
             if (currentMemberId != null && resolved?.id?.equals(currentMemberId, ignoreCase = true) == true) {
                 continue
             }

@@ -88,6 +88,7 @@ data class RosterMember(
     val name: String,
     val detail: String? = null,
     val active: Boolean = true,
+    val hidden: Boolean = false,
 ) {
     val reference: String get() = MemberReference.format(id = id, name = name)
 
@@ -118,7 +119,7 @@ data class RosterLookup(
 
     val choices: List<RosterMember>
         get() = members
-            .filter { it.active }
+            .filter { it.active && !it.hidden }
             .sortedWith(
                 compareBy<RosterMember> { it.name.lowercase(Locale.ROOT) }
                     .thenBy { normalizeUuidOrNull(it.id) ?: it.id.lowercase(Locale.ROOT) }

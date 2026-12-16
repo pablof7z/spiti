@@ -40,12 +40,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -718,7 +720,7 @@ private fun GroupDetailPage(
     }
     var confirmLeave by remember { mutableStateOf(false) }
 
-    val activeMemberCount = state.roster?.members?.count { it.active } ?: 0
+    val activeMemberCount = state.roster?.choices?.size ?: 0
     val dirtyName = groupNameInput.trim().isNotEmpty() && groupNameInput.trim() != state.resolvedGroupTitle
 
     Scaffold(
@@ -868,11 +870,12 @@ private fun GroupMembersPage(
     onBack: () -> Unit,
 ) {
     val roster = state.roster
-    val activeMembers = remember(roster) {
-        roster?.members?.filter { it.active } ?: emptyList()
+    var showHidden by remember(state.activeGroupId) { mutableStateOf(false) }
+    val activeMembers = remember(roster, showHidden) {
+        roster?.members.orEmpty().filter { it.active && (showHidden || !it.hidden) }
     }
-    var showInviteDialog by remember { mutableStateOf(false) }
-    var removeTarget by remember { mutableStateOf<HouseholdMember?>(null) }
+    var showInviteDialog by remember(state.activeGroupId) { mutableStateOf(false) }
+    var removeTarget by remember(state.activeGroupId) { mutableStateOf<HouseholdMember?>(null) }
 
     Scaffold(
         topBar = {
@@ -884,6 +887,14 @@ private fun GroupMembersPage(
                     }
                 },
                 actions = {
+                    if (showHidden || roster?.members?.any { it.active && it.hidden } == true) {
+                        IconButton(onClick = { showHidden = !showHidden }) {
+                            Icon(
+                                imageVector = if (showHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showHidden) "Hide hidden members" else "Show hidden members",
+                            )
+                        }
+                    }
                     if (state.canIssueInvite) {
                         IconButton(
                             onClick = { showInviteDialog = true },
@@ -903,19 +914,6 @@ private fun GroupMembersPage(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (state.canIssueInvite) {
-                item(key = "invite-cta") {
-                    FilledTonalButton(
-                        onClick = { showInviteDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(8.dp))
-                        Text("Invite Member")
-                    }
-                }
-            }
-
             items(items = activeMembers, key = { it.id }) { member ->
                 val isCurrent = roster?.currentMemberId?.equals(member.id, ignoreCase = true) == true
                 Card(
@@ -941,6 +939,7 @@ private fun GroupMembersPage(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             val subtitle = listOfNotNull(
+                                "Hidden".takeIf { member.hidden },
                                 member.detail?.takeIf { it.isNotBlank() },
                                 if (member.endpoints.isEmpty()) "Pending" else "${member.endpoints.size} device(s)",
                             ).joinToString(" \u00b7 ")
@@ -953,15 +952,27 @@ private fun GroupMembersPage(
                             }
                         }
                         if (!isCurrent && state.canMutateGroupSettings) {
-                            IconButton(
-                                onClick = { removeTarget = member },
-                                modifier = Modifier.testTag("member-remove-${member.id}"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PersonRemove,
-                                    contentDescription = "Remove ${member.name}",
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
+                            var showActions by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(onClick = { showActions = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Actions for ${member.name}")
+                                }
+                                DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (member.hidden) "Unhide" else "Hide") },
+                                        onClick = {
+                                            showActions = false
+                                            store.setMemberHidden(member.id, !member.hidden)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Remove", color = MaterialTheme.colorScheme.error) },
+                                        onClick = {
+                                            showActions = false
+                                            removeTarget = member
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

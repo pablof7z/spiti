@@ -62,8 +62,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.markdown.RosterLookup
-import io.f7z.spiti.domain.markdown.RosterMember
 import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -420,14 +418,7 @@ private fun ShellMainContent(
                                     )
                                 }
                                 val rosterLookup = remember(state.roster) {
-                                    state.roster?.let {
-                                        RosterLookup(
-                                            currentMemberId = it.currentMemberId,
-                                            members = it.members.map { m ->
-                                                RosterMember(m.id, m.name, m.detail, m.active)
-                                            },
-                                        )
-                                    }
+                                    state.roster?.asRosterLookup()
                                 }
                                 if (!parsedDoc.isLocked || parsedDoc.canBeUnlocked(rosterLookup, state.resolvedDisplayName)) {
                                     DropdownMenuItem(

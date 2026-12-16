@@ -13,8 +13,6 @@ import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.invites.ParsedSpitiLink
 import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.markdown.RosterLookup
-import io.f7z.spiti.domain.markdown.RosterMember
 import io.f7z.spiti.domain.markdown.SegmentedDocument
 import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
 import io.f7z.spiti.domain.views.AppearanceSettings
@@ -64,6 +62,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -372,7 +371,6 @@ class WorkspaceStore(
 
             _uiState.update {
                 it.copy(
-                    isInitialized = true,
                     deviceIdentity = identity,
                     displayName = profile.displayName,
                     avatarBytes = avatar,
@@ -396,6 +394,7 @@ class WorkspaceStore(
                     }
                 }
             }
+            _uiState.update { it.copy(isInitialized = true) }
         }
     }
 
@@ -760,6 +759,10 @@ class WorkspaceStore(
                 displayName = snapshotData.profile.displayName,
                 avatarBytes = snapshotData.avatar,
                 roster = snapshotData.roster,
+                collaborators = current.collaborators.filter { presence ->
+                    val member = snapshotData.roster?.memberById(presence.endpoint)
+                    member == null || (member.active && !member.hidden)
+                },
                 syncStatus = nextStatus,
                 syncSnapshot = snapshotData.syncSnapshot,
                 notesMap = notesMap,
@@ -909,10 +912,13 @@ class WorkspaceStore(
 
     fun handleIncomingLink(rawUrl: String) {
         val parsed = NotesInviteLinkParser.parse(rawUrl) ?: return
-        when (parsed) {
-            is ParsedSpitiLink.NoteDeepLink -> handleNoteDeepLink(parsed)
-            is ParsedSpitiLink.DevicePairing -> pairWithToken(parsed.token)
-            is ParsedSpitiLink.GroupInvite -> handleExternalInviteToken(parsed.token)
+        scope.launch {
+            uiState.first { it.isInitialized }
+            when (parsed) {
+                is ParsedSpitiLink.NoteDeepLink -> handleNoteDeepLink(parsed)
+                is ParsedSpitiLink.DevicePairing -> pairWithToken(parsed.token)
+                is ParsedSpitiLink.GroupInvite -> handleExternalInviteToken(parsed.token)
+            }
         }
     }
 
@@ -964,6 +970,10 @@ class WorkspaceStore(
     private fun handleNoteDeepLink(link: ParsedSpitiLink.NoteDeepLink) {
         scope.launch {
             val targetGroupId = link.groupId
+            if (targetGroupId.equals("local", ignoreCase = true)) {
+                setError("This note belongs to a workspace on another device.")
+                return@launch
+            }
             val currentGroupId = _uiState.value.activeGroupId
             if (targetGroupId != null && !targetGroupId.equals(currentGroupId, ignoreCase = true)) {
                 val entry = _uiState.value.joinedGroups.firstOrNull {
@@ -974,11 +984,18 @@ class WorkspaceStore(
                     return@launch
                 }
                 switchGroupInternal(entry.id)
+                if (_uiState.value.activeGroupId != entry.id) return@launch
+            }
+            if (_uiState.value.syncStatus == SyncStatus.APPROVAL_REQUIRED) {
+                setError("You no longer have access to that household.")
+                return@launch
             }
             val normalized = normalizeNotePath(link.path) ?: link.path
-            val exists = _uiState.value.notesMap.containsKey(normalized)
-            if (exists) {
-                openNote(normalized)
+            val existingPath = _uiState.value.notesMap.keys.firstOrNull {
+                it.equals(normalized, ignoreCase = true)
+            }
+            if (existingPath != null) {
+                openNote(existingPath)
             } else {
                 setError("That note is no longer in this workspace.")
             }
@@ -1447,6 +1464,28 @@ class WorkspaceStore(
         }
     }
 
+    fun setMemberHidden(personId: String, hidden: Boolean) {
+        val groupId = _uiState.value.activeGroupId ?: return
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val state = _uiState.value
+                    if (state.activeGroupId != groupId || !state.canMutateGroupSettings) return@withLock
+                    val roster = state.roster ?: return@withLock
+                    val member = roster.memberById(personId) ?: return@withLock
+                    if (!member.active || member.id == roster.currentMemberId || member.hidden == hidden) return@withLock
+                    val notes = activeNotes ?: return@withLock
+                    withContext(Dispatchers.IO) { notes.setMemberHidden(personId, hidden) }
+                    reloadActiveStateLocked(notes, groupId, state.activeGroupName)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                setError("Couldn't update member visibility. Try again.")
+            }
+        }
+    }
+
     fun setAutoHidePropertyKeys(keys: List<String>) {
         val cleaned = keys.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase(Locale.ROOT) }
         scope.launch {
@@ -1906,7 +1945,7 @@ class WorkspaceStore(
         val currentText = _uiState.value.notesMap[path] ?: return
         val doc = NoteDocument(currentText)
         val roster = _uiState.value.roster
-        val lookup = roster?.toRosterLookup()
+        val lookup = roster?.asRosterLookup()
         if (doc.isLocked && !doc.canBeUnlocked(lookup, _uiState.value.resolvedDisplayName)) {
             setError("Only the member who locked this note can unlock it.")
             return
@@ -2594,18 +2633,7 @@ private fun PeerRoster.toDomainRoster(): HouseholdRoster = HouseholdRoster(
             active = p.active,
             avatarBytes = p.avatar,
             endpoints = p.endpoints,
-        )
-    },
-)
-
-private fun HouseholdRoster.toRosterLookup(): RosterLookup = RosterLookup(
-    currentMemberId = currentMemberId,
-    members = members.map { m ->
-        RosterMember(
-            id = m.id,
-            name = m.name,
-            detail = m.detail,
-            active = m.active,
+            hidden = p.hidden,
         )
     },
 )

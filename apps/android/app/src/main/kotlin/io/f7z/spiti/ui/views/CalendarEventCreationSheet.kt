@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.f7z.spiti.ui.theme.spitiPrimaryActionColors
 import io.f7z.spiti.domain.views.CalendarDestinationOption
 import io.f7z.spiti.domain.views.CalendarDestinationPickerModel
 import io.f7z.spiti.domain.views.CalendarEventCreationKind
@@ -521,6 +522,7 @@ private fun CalendarEventCreationBody(
                 Text("Cancel")
             }
             Button(
+                colors = spitiPrimaryActionColors(),
                 onClick = attemptSave,
                 enabled = draft.canSave,
                 modifier = Modifier.testTag("calendar-event-save-button"),

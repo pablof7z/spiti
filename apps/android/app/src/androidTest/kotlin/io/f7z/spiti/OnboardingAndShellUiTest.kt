@@ -18,10 +18,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
@@ -149,6 +151,26 @@ class OnboardingAndShellUiTest {
     }
 
     @Test
+    fun noteLinkWaitsForTheSavedGroupRegistry() {
+        createGroupFromOnboarding(groupName = "Linked Group", displayName = "Elena")
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
+        val store = app.workspaceStore
+        val targetGroup = requireNotNull(store.uiState.value.activeGroupId)
+        store.createGroup("Other Group", "Elena")
+        composeRule.waitUntil(10_000) { store.uiState.value.activeGroupName == "Other Group" }
+
+        runBlocking { store.resetForTest(localFixture = true) }
+        val link = requireNotNull(NotesInviteLinkParser.buildNoteDeepLinkUrl(targetGroup, "README.md"))
+        composeRule.runOnIdle {
+            store.handleIncomingLink(link)
+            assertNull(store.uiState.value.errorMessage)
+        }
+        runBlocking { store.reloadAfterTestReset() }
+        composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == targetGroup }
+        assertEquals("# Linked Group\n", store.uiState.value.notesMap["README.md"])
+    }
+
+    @Test
     fun settingsProfileMembersInvitePropertiesAndDevices() {
         createGroupFromOnboarding(groupName = "Studio", displayName = "Pablo")
 
@@ -179,6 +201,21 @@ class OnboardingAndShellUiTest {
         }
         composeRule.onNodeWithTag("invite-qr-image").assertIsDisplayed()
         composeRule.onNodeWithText("Done").performClick()
+
+        composeRule.onNodeWithContentDescription("Actions for Maria").performClick()
+        composeRule.onNodeWithText("Hide").performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("Maria").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText("Maria").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Show hidden members").performClick()
+        composeRule.onNodeWithContentDescription("Actions for Maria").performClick()
+        composeRule.onNodeWithText("Unhide").performClick()
+        composeRule.onNodeWithContentDescription("Hide hidden members").performClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("Maria").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Maria").assertIsDisplayed()
 
         // Back to Group Detail -> Group Properties (auto_hide_properties)
         composeRule.onNodeWithContentDescription("Back").performClick()

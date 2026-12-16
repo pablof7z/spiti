@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.f7z.spiti.ui.theme.spitiPrimaryActionColors
 import io.f7z.spiti.state.WorkspaceStore
 
 private enum class OnboardingStep {
@@ -171,6 +172,7 @@ private fun WelcomeStep(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Button(
+                        colors = spitiPrimaryActionColors(),
                         onClick = onSelectCreate,
                         enabled = !isBusy,
                         modifier = Modifier
