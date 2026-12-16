@@ -310,24 +310,26 @@ object FilterFieldSerializer : KSerializer<FilterField> {
             }
             return
         }
-        val raw = when (value) {
-            FilterField.Type -> "type"
-            FilterField.Status -> "status"
-            FilterField.Assigned -> "assigned"
-            FilterField.Mentions -> "mentions"
-            FilterField.Path -> "path"
-            FilterField.Tags -> "tags"
-            FilterField.Due -> "due"
-            FilterField.Date -> "date"
-            FilterField.DateRange -> "date_range"
-            FilterField.CreatedAt -> "created_at"
-            FilterField.UpdatedAt -> "updated_at"
-            FilterField.Text -> "text"
-            is FilterField.Property -> error("unreachable")
-        }
-        encoder.encodeString(raw)
+        encoder.encodeString(value.wireName)
     }
 }
+
+internal val FilterField.wireName: String
+    get() = when (this) {
+        FilterField.Type -> "type"
+        FilterField.Status -> "status"
+        FilterField.Assigned -> "assigned"
+        FilterField.Mentions -> "mentions"
+        FilterField.Path -> "path"
+        FilterField.Tags -> "tags"
+        FilterField.Due -> "due"
+        FilterField.Date -> "date"
+        FilterField.DateRange -> "date_range"
+        FilterField.CreatedAt -> "created_at"
+        FilterField.UpdatedAt -> "updated_at"
+        FilterField.Text -> "text"
+        is FilterField.Property -> "property:$key"
+    }
 
 @Serializable
 enum class FilterOperator(val rawValue: String, val label: String) {

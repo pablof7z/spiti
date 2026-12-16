@@ -7,7 +7,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.longOrNull
 import kotlin.math.abs
 
@@ -121,8 +120,7 @@ object SavedViewQueryWire {
     }
 
     private fun encodeRule(rule: FilterRule): JsonArray {
-        val field = if (rule.field is FilterField.Property) "property:${rule.field.key}"
-            else SettingsNode.settingsJson.encodeToJsonElement(rule.field).requiredString("field")
+        val field = rule.field.wireName
         val op = operators.entries.firstOrNull { it.value == rule.op }?.key ?: rule.op.rawValue
         val value = when (val wire = rule.value) {
             FilterValue.None -> null
