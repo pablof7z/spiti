@@ -24,6 +24,7 @@ struct WorkspaceCommandActions {
     var nextTab: (() -> Void)? = nil
     var selectTabAtIndex: ((Int) -> Void)? = nil
     var toggleSidebar: (() -> Void)? = nil
+    var toggleProperties: (() -> Void)? = nil
     var focusLocationBar: (() -> Void)? = nil
 }
 
@@ -199,6 +200,7 @@ struct FocusedWorkspaceCommands: Equatable {
     let hasNextTab: Bool
     let hasSelectTabAtIndex: Bool
     let hasToggleSidebar: Bool
+    let hasToggleProperties: Bool
     let hasFocusLocationBar: Bool
     private let box: WorkspaceCommandActionsBox
 
@@ -220,6 +222,7 @@ struct FocusedWorkspaceCommands: Equatable {
         self.hasNextTab = actions.nextTab != nil
         self.hasSelectTabAtIndex = actions.selectTabAtIndex != nil
         self.hasToggleSidebar = actions.toggleSidebar != nil
+        self.hasToggleProperties = actions.toggleProperties != nil
         self.hasFocusLocationBar = actions.focusLocationBar != nil
     }
 
@@ -243,6 +246,7 @@ struct FocusedWorkspaceCommands: Equatable {
             && lhs.hasNextTab == rhs.hasNextTab
             && lhs.hasSelectTabAtIndex == rhs.hasSelectTabAtIndex
             && lhs.hasToggleSidebar == rhs.hasToggleSidebar
+            && lhs.hasToggleProperties == rhs.hasToggleProperties
             && lhs.hasFocusLocationBar == rhs.hasFocusLocationBar
     }
 }
@@ -431,6 +435,12 @@ struct SpitiCommands: Commands {
             }
             .hotkeyShortcut(hotkeys.activeShortcut(for: .toggleSidebar))
             .disabled(actions?.toggleSidebar == nil)
+
+            Button("Toggle Properties") {
+                actions?.toggleProperties?()
+            }
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .toggleProperties))
+            .disabled(actions?.toggleProperties == nil)
 
             Divider()
 

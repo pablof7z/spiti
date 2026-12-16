@@ -278,6 +278,11 @@ struct InlinePropertiesSummaryBar: View {
 }
 
 struct InlinePropertiesPanel: View {
+    enum LayoutStyle {
+        case inline
+        case inspector
+    }
+
     let source: String
     let roster: HouseholdRoster?
     let isContact: Bool
@@ -285,6 +290,7 @@ struct InlinePropertiesPanel: View {
     var allowsArchiving: Bool = true
     var workspacePropertyKeys: [String] = []
     var allowedPropertyValues: [String: [String]] = [:]
+    var layoutStyle: LayoutStyle = .inline
     let onChange: (NotePropertiesView.Change) throws -> Void
     let onHide: () -> Void
 
@@ -332,7 +338,12 @@ struct InlinePropertiesPanel: View {
     }
 
     private var effectiveKeyColumnWidth: CGFloat {
-        PropertyPanelMetrics.isMac ? max(116, keyColumnWidth) : keyColumnWidth
+        switch layoutStyle {
+        case .inline:
+            return PropertyPanelMetrics.isMac ? max(116, keyColumnWidth) : keyColumnWidth
+        case .inspector:
+            return PropertyPanelMetrics.isMac ? min(max(82, keyColumnWidth * 0.75), 96) : min(max(84, keyColumnWidth * 0.78), 100)
+        }
     }
 
     var body: some View {
@@ -340,7 +351,7 @@ struct InlinePropertiesPanel: View {
         let rows = orderedRows(for: document)
         let matchingSuggestions = filteredSuggestions(for: document)
 
-        VStack(alignment: .leading, spacing: PropertyPanelMetrics.rowSpacing) {
+        VStack(alignment: .leading, spacing: layoutStyle == .inspector ? 6 : PropertyPanelMetrics.rowSpacing) {
             if !document.canEditProperties {
                 Text("This note’s properties can’t be edited.")
                     .font(.footnote)
@@ -348,6 +359,14 @@ struct InlinePropertiesPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 4)
             } else {
+                if rows.isEmpty && isReadOnly && layoutStyle == .inspector {
+                    Text("No properties")
+                        .font(.subheadline)
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                }
+
                 ForEach(rows) { row in
                     rowView(for: row, document: document)
                 }
@@ -356,7 +375,7 @@ struct InlinePropertiesPanel: View {
                     addPropertyDraftRow(document: document, matchingSuggestions: matchingSuggestions)
                 }
 
-                if !rows.isEmpty || !isReadOnly {
+                if layoutStyle == .inline && (!rows.isEmpty || !isReadOnly) {
                     Divider()
                         .opacity(0.45)
                         .padding(.top, 4)
@@ -673,7 +692,8 @@ struct InlinePropertiesPanel: View {
         return propertyRowLayout(
             key: keyLabel,
             value: valueControl,
-            trailing: canDelete ? AnyView(removeRowButton(title: "Date range", id: "date-range") { apply(.setDateRange(nil)) }) : nil
+            trailing: canDelete ? AnyView(removeRowButton(title: "Date range", id: "date-range") { apply(.setDateRange(nil)) }) : nil,
+            forceStacked: layoutStyle == .inspector
         )
     }
 
@@ -782,9 +802,10 @@ struct InlinePropertiesPanel: View {
     private func propertyRowLayout<K: View, V: View>(
         key: K,
         value: V,
-        trailing: AnyView?
+        trailing: AnyView?,
+        forceStacked: Bool = false
     ) -> some View {
-        if typeSize.isAccessibilitySize {
+        if typeSize.isAccessibilitySize || forceStacked {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .center, spacing: 6) {
                     key
@@ -797,7 +818,7 @@ struct InlinePropertiesPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 2)
         } else {
-            HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .center, spacing: layoutStyle == .inspector ? 8 : 10) {
                 key
                     .frame(width: effectiveKeyColumnWidth, alignment: .leading)
                 value
@@ -806,7 +827,7 @@ struct InlinePropertiesPanel: View {
                     trailing
                 }
             }
-            .frame(minHeight: PropertyPanelMetrics.rowMinHeight)
+            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
         }
     }
 
@@ -1113,7 +1134,12 @@ struct InlinePropertiesPanel: View {
             .accessibilityIdentifier("property-cancel-button")
         ) : nil
 
-        return propertyRowLayout(key: keyControl, value: valueArea, trailing: clearDraftButton)
+        return propertyRowLayout(
+            key: keyControl,
+            value: valueArea,
+            trailing: clearDraftButton,
+            forceStacked: layoutStyle == .inspector && kind == .dateRange
+        )
     }
 
     private func selectSuggestion(_ suggestion: String) {
@@ -1926,6 +1952,236 @@ struct NoteIconEditor: View {
             dismiss()
         } catch {
             issue = error.localizedDescription
+        }
+    }
+}
+
+struct NotePropertiesInspectorView: View {
+    let source: String
+    let roster: HouseholdRoster?
+    let isContact: Bool
+    var isReadOnly: Bool = false
+    var allowsArchiving: Bool = true
+    var pageIcon: String? = nil
+    var pageIconImage: UIImage? = nil
+    var workspacePropertyKeys: [String] = []
+    var allowedPropertyValues: [String: [String]] = [:]
+    var isSheetPresentation: Bool = false
+    let onSaveIcon: (String?) throws -> Void
+    let onChange: (NotePropertiesView.Change) throws -> Void
+    let onDismiss: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var iconKeyWidth: CGFloat = 92
+    @State private var showsIconEditor = false
+
+    private var iconText: String? {
+        pageIcon.flatMap {
+            $0.isEmpty || WorkspacePath.isSupportedImagePath($0) ? nil : $0
+        }
+    }
+
+    private var hasIcon: Bool {
+        pageIconImage != nil || iconText != nil
+    }
+
+    private var showsIconRow: Bool {
+        !isReadOnly || hasIcon
+    }
+
+    private var effectiveKeyColumnWidth: CGFloat {
+        PropertyPanelMetrics.isMac ? min(max(82, iconKeyWidth * 0.88), 96) : min(max(84, iconKeyWidth * 0.9), 100)
+    }
+
+    var body: some View {
+        Group {
+            if isSheetPresentation {
+                sheetBody
+            } else {
+                sidebarBody
+            }
+        }
+        .sheet(isPresented: $showsIconEditor) {
+            NoteIconEditor(icon: pageIcon, onSave: onSaveIcon)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("note-properties-inspector")
+    }
+
+    private var sheetBody: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if showsIconRow {
+                        VStack(alignment: .leading, spacing: 0) {
+                            iconRow
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(
+                            Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        InlinePropertiesPanel(
+                            source: source,
+                            roster: roster,
+                            isContact: isContact,
+                            isReadOnly: isReadOnly,
+                            allowsArchiving: allowsArchiving,
+                            workspacePropertyKeys: workspacePropertyKeys,
+                            allowedPropertyValues: allowedPropertyValues,
+                            layoutStyle: .inspector,
+                            onChange: onChange,
+                            onHide: onDismiss
+                        )
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("Properties")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: onDismiss)
+                        .accessibilityIdentifier("note-properties-close")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var sidebarBody: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("Properties")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(.label))
+                Spacer(minLength: 4)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .frame(width: PropertyPanelMetrics.isMac ? 24 : 36, height: PropertyPanelMetrics.isMac ? 24 : 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Close Properties")
+                .accessibilityLabel("Close Properties")
+                .accessibilityIdentifier("note-properties-close")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, PropertyPanelMetrics.isMac ? 10 : 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if showsIconRow {
+                        iconRow
+                        Divider()
+                            .opacity(0.45)
+                    }
+
+                    InlinePropertiesPanel(
+                        source: source,
+                        roster: roster,
+                        isContact: isContact,
+                        isReadOnly: isReadOnly,
+                        allowsArchiving: allowsArchiving,
+                        workspacePropertyKeys: workspacePropertyKeys,
+                        allowedPropertyValues: allowedPropertyValues,
+                        layoutStyle: .inspector,
+                        onChange: onChange,
+                        onHide: onDismiss
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var iconRow: some View {
+        let keyLabel = Text("Icon")
+            .font(.subheadline)
+            .foregroundStyle(HighContrastTint.secondaryText)
+            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+
+        let valueView = Group {
+            if isReadOnly {
+                iconPreviewLabel
+                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+            } else {
+                Button {
+                    showsIconEditor = true
+                } label: {
+                    HStack(spacing: 6) {
+                        iconPreviewLabel
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(hasIcon ? "Change page icon" : "Add page icon")
+                .accessibilityIdentifier("property-page-icon-button")
+            }
+        }
+
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                keyLabel
+                valueView
+            }
+            .padding(.vertical, 2)
+        } else {
+            HStack(alignment: .center, spacing: 8) {
+                keyLabel
+                    .frame(width: effectiveKeyColumnWidth, alignment: .leading)
+                valueView
+            }
+            .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var iconPreviewLabel: some View {
+        if let pageIconImage {
+            HStack(spacing: 6) {
+                Image(uiImage: pageIconImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 22, height: 22)
+                Text("Custom")
+                    .font(.subheadline)
+                    .foregroundStyle(Color(.label))
+            }
+        } else if let iconText {
+            Text(iconText)
+                .font(.title3)
+        } else {
+            Text("Add icon…")
+                .font(.subheadline)
+                .foregroundStyle(HighContrastTint.secondaryText)
         }
     }
 }

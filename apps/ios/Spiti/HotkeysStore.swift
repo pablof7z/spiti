@@ -469,6 +469,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
     case back
     case forward
     case toggleSidebar
+    case toggleProperties
     case goHome
     case goAgent
     case goSearch
@@ -513,6 +514,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
         case .back: return "Back"
         case .forward: return "Forward"
         case .toggleSidebar: return "Toggle Sidebar"
+        case .toggleProperties: return "Toggle Properties"
         case .goHome: return "Home"
         case .goAgent: return "Agent"
         case .goSearch: return "Search"
@@ -553,7 +555,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
             return .general
         case .quickOpen, .searchWorkspace, .findInAllNotes, .quickOpenTogglePin:
             return .search
-        case .commandPalette, .back, .forward, .toggleSidebar, .goHome, .goAgent, .goSearch, .calendarToday:
+        case .commandPalette, .back, .forward, .toggleSidebar, .toggleProperties, .goHome, .goAgent, .goSearch, .calendarToday:
             return .navigation
         case .newTab, .newBrowserTab, .previousTab, .nextTab,
              .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
@@ -574,7 +576,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
 
     var isMacOnly: Bool {
         switch self {
-        case .close, .toggleSidebar,
+        case .close, .toggleSidebar, .toggleProperties,
              .newTab, .newBrowserTab, .previousTab, .nextTab,
              .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
              .selectTab6, .selectTab7, .selectTab8, .selectTab9,
@@ -651,6 +653,8 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
             return HotkeyBinding(key: .character("]"), modifiers: .command)
         case .toggleSidebar:
             return isMac ? HotkeyBinding(key: .character("b"), modifiers: [.command, .shift]) : nil
+        case .toggleProperties:
+            return isMac ? HotkeyBinding(key: .character("i"), modifiers: [.command, .option]) : nil
         case .goHome:
             return isMac ? nil : HotkeyBinding(key: .character("1"), modifiers: .command)
         case .goAgent:

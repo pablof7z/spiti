@@ -150,6 +150,26 @@ final class HotkeysTests: XCTestCase {
         XCTAssertFalse(iosStore.actions(in: .general).contains(.close))
         XCTAssertTrue(iosStore.actions(in: .general).contains(.saveNote))
         XCTAssertFalse(iosStore.actions(in: .navigation).contains(.toggleSidebar))
+        XCTAssertFalse(iosStore.actions(in: .navigation).contains(.toggleProperties))
+    }
+
+    func testTogglePropertiesHotkeyDefaultBindingAndScope() {
+        let expected = HotkeyBinding(key: .character("i"), modifiers: [.command, .option])
+        XCTAssertEqual(HotkeyAction.toggleProperties.title, "Toggle Properties")
+        XCTAssertEqual(HotkeyAction.toggleProperties.category, .navigation)
+        XCTAssertEqual(HotkeyAction.toggleProperties.scope, .global)
+        XCTAssertTrue(HotkeyAction.toggleProperties.isMacOnly)
+
+        let (macDefaults, macSuite) = makeDefaults()
+        defer { macDefaults.removePersistentDomain(forName: macSuite) }
+        let macStore = HotkeysStore(defaults: macDefaults, isMac: true)
+        XCTAssertEqual(macStore.binding(for: .toggleProperties), expected)
+        XCTAssertNil(macStore.conflictingAction(for: expected, excluding: .toggleProperties))
+
+        let (iosDefaults, iosSuite) = makeDefaults()
+        defer { iosDefaults.removePersistentDomain(forName: iosSuite) }
+        let iosStore = HotkeysStore(defaults: iosDefaults, isMac: false)
+        XCTAssertNil(iosStore.binding(for: .toggleProperties))
     }
 
     func testSaveNoteHotkeyDefaultBindingAndScope() {

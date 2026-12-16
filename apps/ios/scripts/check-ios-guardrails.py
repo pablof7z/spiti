@@ -78,7 +78,7 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
         (
             "no-legacy-editor-or-outline",
             re.compile(r"\b(?:BlockNoteEditor|PageOutlineEngine)\b|\"note-outline-mode\"|\"note-properties\""),
-            "BlockNoteEditor, Outline Mode, and the '...' Properties menu item were removed; use SegmentedNoteEditor + SegmentedEditorSession (title focus opens Properties).",
+            "BlockNoteEditor, Outline Mode, and the '...' Properties menu item were removed; use SegmentedNoteEditor + SegmentedEditorSession and the toolbar Properties inspector sidebar (Mac/iPad) or sheet (iPhone).",
             lambda p: True,
         ),
         (

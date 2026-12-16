@@ -1719,6 +1719,7 @@ struct WorkspaceSplitView: View {
                 },
                 onDraftCommitted: route.onDraftCommitted,
                 isActivePane: isActive,
+                sharesWindowInspectorState: !controller.hasMultiplePanesInActiveTab,
                 onRegisterFlush: { token, handler in
                     controller.registerFlushHandler(for: pane.id, token: token, handler: handler)
                 },

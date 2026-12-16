@@ -321,6 +321,107 @@ final class ArchiveItemsTests: XCTestCase {
     }
 
     @MainActor
+    func testNotePropertiesInspectorViewRendersSidebarAndSheetWithIconAndProperties() {
+        let source = "---\ndue: 2026-12-20\nstatus: planning\nicon: 🏠\n---\n# Kitchen\n"
+
+        let sidebar = NotePropertiesInspectorView(
+            source: source,
+            roster: nil,
+            isContact: false,
+            isReadOnly: false,
+            allowsArchiving: true,
+            pageIcon: "🏠",
+            isSheetPresentation: false,
+            onSaveIcon: { _ in },
+            onChange: { _ in },
+            onDismiss: {}
+        )
+        let (w1, h1) = mountInWindow(sidebar)
+        defer { w1.isHidden = true }
+        let sidebarSize = h1.sizeThatFits(in: CGSize(width: 310, height: 700))
+        XCTAssertGreaterThan(sidebarSize.height, 80)
+        XCTAssertTrue(
+            allDescendants(of: h1.view).contains(where: { $0 is UITextField }),
+            "Expected editable UITextField controls inside NotePropertiesInspectorView sidebar"
+        )
+
+        let sheet = NotePropertiesInspectorView(
+            source: source,
+            roster: nil,
+            isContact: false,
+            isReadOnly: false,
+            allowsArchiving: true,
+            pageIcon: "🏠",
+            isSheetPresentation: true,
+            onSaveIcon: { _ in },
+            onChange: { _ in },
+            onDismiss: {}
+        )
+        let (w2, h2) = mountInWindow(sheet)
+        defer { w2.isHidden = true }
+        let sheetSize = h2.sizeThatFits(in: CGSize(width: 390, height: 500))
+        XCTAssertGreaterThan(sheetSize.height, 80)
+        XCTAssertNotNil(h2.view.window)
+    }
+
+    @MainActor
+    func testSegmentedNoteEditorOmitsInlinePropertiesForRegularNotes() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("editor-no-inline-props-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = try WorkspaceStore(rootDirectory: tmp)
+        let source = "---\ndue: 2026-12-20\nstatus: planning\n---\n# Kitchen\n\nBody text\n"
+        let doc = NoteDocument(source)
+
+        let editor = SegmentedNoteEditor(
+            store: store,
+            path: "kitchen.md",
+            bodyText: doc.body,
+            allowsEditing: true,
+            autoFocus: false,
+            focusTitleTrigger: 0,
+            focusEditorTrigger: 0,
+            liveMarkers: [],
+            liveHighlights: [],
+            pendingInsertToken: 0,
+            pendingInsertText: nil,
+            showsProperties: true,
+            canShowProperties: true,
+            propertiesSource: doc.propertiesSource,
+            workspacePropertyKeys: ["status"],
+            roster: nil,
+            isContact: false,
+            pageIcon: nil,
+            onTapIcon: {},
+            onShowProperties: {},
+            onHideProperties: {},
+            onPropertyChange: { _ in },
+            imageProvider: { _ in nil },
+            onEdit: { _, _ in true },
+            onOpenLinkedTarget: { _, _ in },
+            onOpenCreatedPage: { _ in },
+            onOpenPendingSubNote: { _ in },
+            onOpenTag: { _ in },
+            onTapImage: { _, _ in },
+            onInsertPhoto: {},
+            onDismissKeyboard: {},
+            onFocusChange: { _ in },
+            onSelectionChange: { _ in }
+        )
+        let (window, host) = mountInWindow(editor)
+        defer { window.isHidden = true }
+        let allViews = allDescendants(of: host.view)
+        XCTAssertFalse(
+            allViews.contains(where: { $0.accessibilityIdentifier == "property-key" }),
+            "Regular note SegmentedNoteEditor must not render inline property-key field under the title"
+        )
+        XCTAssertFalse(
+            allViews.contains(where: { $0.accessibilityIdentifier == "inline-properties-summary" }),
+            "Regular note SegmentedNoteEditor must not render inline-properties-summary under the title"
+        )
+    }
+
+    @MainActor
     func testFilterBuilderPopoverArchivedPickerRuntimeUIKitHierarchy() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("archive-filter-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)

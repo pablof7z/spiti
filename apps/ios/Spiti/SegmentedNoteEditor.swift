@@ -144,7 +144,7 @@ struct SegmentedNoteEditor: View {
                                 let iconText = pageIcon.flatMap {
                                     $0.isEmpty || WorkspacePath.isSupportedImagePath($0) ? nil : $0
                                 }
-                                if pageIconImage != nil || iconText != nil || (showsProperties && allowsEditing) {
+                                if pageIconImage != nil || iconText != nil || (isContact && showsProperties && allowsEditing) {
                                     PageIconButton(
                                         text: iconText,
                                         image: pageIconImage,
@@ -197,35 +197,25 @@ struct SegmentedNoteEditor: View {
                             .padding(.top, 8)
                         }
 
-                        // Frontmatter / Properties as its own native segmented block
-                        if canShowProperties {
-                            if showsProperties {
-                                InlinePropertiesPanel(
-                                    source: propertiesSource,
-                                    roster: roster,
-                                    isContact: isContact,
-                                    isReadOnly: !allowsEditing,
-                                    allowsArchiving: path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
-                                    workspacePropertyKeys: workspacePropertyKeys,
-                                    allowedPropertyValues: store.allowedPropertyValues(
-                                        forNotePath: path,
-                                        noteType: NoteDocument(propertiesSource).noteType
-                                    ),
-                                    onChange: onPropertyChange,
-                                    onHide: onHideProperties
-                                )
-                                .padding(.horizontal, 20)
-                                .padding(.bottom, 4)
-                            } else {
-                                InlinePropertiesSummaryBar(
-                                    source: propertiesSource,
-                                    roster: roster,
-                                    autoHiddenKeys: autoHiddenPropertyKeys,
-                                    isReadOnly: !allowsEditing,
-                                    onTap: onShowProperties
-                                )
-                                .padding(.horizontal, 20)
-                            }
+                        // Inline contact properties stay below the title while editing a Contact;
+                        // regular note properties live in the trailing inspector sidebar (Mac/iPad) or sheet (iPhone).
+                        if isContact && canShowProperties && showsProperties {
+                            InlinePropertiesPanel(
+                                source: propertiesSource,
+                                roster: roster,
+                                isContact: isContact,
+                                isReadOnly: !allowsEditing,
+                                allowsArchiving: path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
+                                workspacePropertyKeys: workspacePropertyKeys,
+                                allowedPropertyValues: store.allowedPropertyValues(
+                                    forNotePath: path,
+                                    noteType: NoteDocument(propertiesSource).noteType
+                                ),
+                                onChange: onPropertyChange,
+                                onHide: onHideProperties
+                            )
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 4)
                         }
 
                         // Alternating Rich Prose, Native Checklist, and Image Blocks
@@ -263,11 +253,6 @@ struct SegmentedNoteEditor: View {
                                         if focused {
                                             session.commitQuickNoteIfNeeded()
                                             session.pruneEmptyChecklistItems(keeping: nil)
-                                            if showsProperties {
-                                                withAnimation(.easeOut(duration: 0.2)) {
-                                                    onHideProperties()
-                                                }
-                                            }
                                             session.setWidgetFocus(.prose(blockID))
                                             onFocusChange(true)
                                         } else {
@@ -591,11 +576,6 @@ struct SegmentedNoteEditor: View {
                     revealedSwipeRow = nil
                     switch newField {
                     case .checklistItem(let itemID), .quickNote(let itemID):
-                        if showsProperties {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                onHideProperties()
-                            }
-                        }
                         if session.focusedItemID != itemID {
                             session.activateChecklistFocus(itemID: itemID, proxy: proxy)
                         }
@@ -604,11 +584,6 @@ struct SegmentedNoteEditor: View {
                         session.commitQuickNoteIfNeeded()
                         session.pruneEmptyChecklistItems(keeping: nil)
                         session.setWidgetFocus(.title)
-                        if canShowProperties && !showsProperties {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                onShowProperties()
-                            }
-                        }
                         onFocusChange(true)
                     case nil:
                         session.flushPendingPersist()

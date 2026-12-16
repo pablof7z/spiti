@@ -93,6 +93,7 @@ struct PendingSubNote: Hashable {
 extension Notification.Name {
     static let spitiCreateNewNote = Notification.Name("app.pfer.spiti.createNewNote")
     static let spitiToggleSidebar = Notification.Name("app.pfer.spiti.toggleSidebar")
+    static let spitiToggleProperties = Notification.Name("app.pfer.spiti.toggleProperties")
     static let spitiOpenCommandPalette = Notification.Name("app.pfer.spiti.openCommandPalette")
     static let spitiSaveActiveNote = Notification.Name("app.pfer.spiti.saveActiveNote")
 }
@@ -297,6 +298,7 @@ struct WorkspaceRootView: View {
             nextTab: macNextTabAction,
             selectTabAtIndex: macSelectTabAtIndexAction,
             toggleSidebar: macToggleSidebarAction,
+            toggleProperties: macTogglePropertiesAction,
             focusLocationBar: macFocusLocationBarAction
         )
         let focusedCommands = FocusedWorkspaceCommands(box: commandActionsBox, actions: commandActions)
@@ -1045,6 +1047,16 @@ struct WorkspaceRootView: View {
         #endif
     }
 
+    private var macTogglePropertiesAction: (() -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        {
+            NotificationCenter.default.post(name: .spitiToggleProperties, object: nil)
+        }
+        #else
+        nil
+        #endif
+    }
+
     private var macFocusLocationBarAction: (() -> Void)? {
         #if targetEnvironment(macCatalyst)
         guard layoutController.activeSelection.isWeb,
@@ -1679,6 +1691,18 @@ struct WorkspaceRootView: View {
             ))
         }
 
+        if let toggleProperties = macTogglePropertiesAction {
+            items.append(WorkspaceCommandItem(
+                id: "toggle-properties",
+                title: "Toggle Properties",
+                category: .window,
+                systemImage: "sidebar.right",
+                keywords: ["properties", "inspector", "metadata", "frontmatter", "sidebar", "hide", "show"],
+                hotkeyAction: .toggleProperties,
+                perform: toggleProperties
+            ))
+        }
+
         if let newTab = macNewTabAction {
             items.append(WorkspaceCommandItem(
                 id: "new-tab",
@@ -1980,6 +2004,7 @@ struct WorkspaceDocumentScreen: View {
     let onOpenTreeSheet: (() -> Void)?
     let onOpenSearch: (() -> Void)?
     let isActivePane: Bool
+    let sharesWindowInspectorState: Bool
     let onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)?
     let onUnregisterFlush: ((UUID) -> Void)?
     let shouldKeepPresenceOpen: ((String) -> Bool)?
@@ -2001,7 +2026,9 @@ struct WorkspaceDocumentScreen: View {
     @State private var viewVisibilityToken = UUID()
     @State private var flushRegistrationToken = UUID()
     @State private var isEditorFocused = false
-    @State private var showsProperties = false
+    @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
+    @State private var localPropertiesOpen = false
+    private let initialAutoExpandProperties: Bool
     @State private var showsIconEditor = false
     @State private var showsPageSettings = false
     @State private var selectedAttachedViewID: String? = nil
@@ -2033,6 +2060,8 @@ struct WorkspaceDocumentScreen: View {
     #endif
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         path: String?,
@@ -2051,6 +2080,7 @@ struct WorkspaceDocumentScreen: View {
         onOpenTreeSheet: (() -> Void)? = nil,
         onOpenSearch: (() -> Void)? = nil,
         isActivePane: Bool = true,
+        sharesWindowInspectorState: Bool = true,
         onRegisterFlush: ((UUID, @escaping () -> Void) -> Void)? = nil,
         onUnregisterFlush: ((UUID) -> Void)? = nil,
         shouldKeepPresenceOpen: ((String) -> Bool)? = nil,
@@ -2075,6 +2105,7 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenTreeSheet = onOpenTreeSheet
         self.onOpenSearch = onOpenSearch
         self.isActivePane = isActivePane
+        self.sharesWindowInspectorState = sharesWindowInspectorState
         self.onRegisterFlush = onRegisterFlush
         self.onUnregisterFlush = onUnregisterFlush
         self.shouldKeepPresenceOpen = shouldKeepPresenceOpen
@@ -2109,7 +2140,44 @@ struct WorkspaceDocumentScreen: View {
         _activePath = State(initialValue: resolvedInitialPath)
         _draftSource = State(initialValue: initialDraftSource)
         _isEditing = State(initialValue: autoFocus || path == nil || isUnwrittenSubNote)
-        _showsProperties = State(initialValue: initialAutoExpandProperties)
+        self.initialAutoExpandProperties = initialAutoExpandProperties
+    }
+
+    private var usesInspectorSidebar: Bool {
+        #if targetEnvironment(macCatalyst)
+        return true
+        #else
+        return horizontalSizeClass == .regular
+        #endif
+    }
+
+    private var usesPersistedInspectorState: Bool {
+        usesInspectorSidebar && sharesWindowInspectorState
+    }
+
+    private var isPropertiesPresented: Bool {
+        usesPersistedInspectorState ? persistedInspectorOpen : localPropertiesOpen
+    }
+
+    private func setPropertiesPresented(_ presented: Bool) {
+        if usesPersistedInspectorState {
+            persistedInspectorOpen = presented
+        } else {
+            localPropertiesOpen = presented
+        }
+    }
+
+    private func handlePropertyChange(_ change: NotePropertiesView.Change) throws {
+        if let activePath {
+            try saveMetadata(change.applying(to: currentSource), at: activePath)
+        } else if draft != nil {
+            draftSource = try change.applying(to: draftSource)
+            hasEditedSinceLastExplicitSave = true
+        }
+    }
+
+    private func handleIconSave(_ icon: String?) throws {
+        try handlePropertyChange(.setIcon(icon))
     }
 
     private var draftDirectory: String? {
@@ -2329,7 +2397,9 @@ struct WorkspaceDocumentScreen: View {
             markExplicitSave(for: oldPath, force: false)
             sync.hideNote(oldPath)
         }
-        showsProperties = false
+        if !usesPersistedInspectorState {
+            localPropertiesOpen = false
+        }
         showsIconEditor = false
         if onSelectAttachedView == nil {
             selectedAttachedViewID = nil
@@ -2374,8 +2444,8 @@ struct WorkspaceDocumentScreen: View {
         activePath = nextActivePath
         draftSource = nextDraftSource
         isEditing = nextIsEditing
-        if shouldAutoExpandProperties {
-            showsProperties = true
+        if shouldAutoExpandProperties && usesInspectorSidebar {
+            setPropertiesPresented(true)
         }
         hasEditedSinceLastExplicitSave = false
         if let nextActivePath, isActivePane, !nextIsLocked, !nextIsView {
@@ -2465,58 +2535,103 @@ struct WorkspaceDocumentScreen: View {
                 selectAttachedView(nextID, recordHistory: true)
             }
         )
-        Group {
-            if let activePath, let activeAttachedSpec {
-                SavedViewDetailView(
-                    store: store,
-                    sync: sync,
-                    source: .attached(hostPath: activePath, spec: activeAttachedSpec),
-                    onOpenPage: { targetPath in
-                        onNavigate(.file(path: targetPath, autoFocus: false))
-                    },
-                    onOpenPageInEditMode: { targetPath in
-                        onNavigate(.file(path: targetPath, autoFocus: true))
-                    },
-                    onOpenPageInSplit: onOpenInSplit,
-                    onOpenSubNote: { draft in
-                        onNavigate(.file(
-                            path: store.proposedSubNotePath(for: draft),
-                            autoFocus: true,
-                            pendingSubNote: draft
-                        ))
-                    },
-                    onJumpToHome: {
-                        onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
-                    },
-                    onOpenTagSearch: onOpenTagSearch,
-                    onOpenTreeSheet: onOpenTreeSheet,
-                    hostViewSwitcher: viewSwitcher
-                )
-            } else if showsContactRenderer {
-                ContactDetailView(
-                    store: store,
-                    path: effectivePath,
-                    document: document,
-                    appearance: resolvedAppearance,
-                    isLocked: isLocked,
+        let supportsProperties = activePath != nil || draft != nil
+        let canShowPropertiesInspector = supportsProperties && activeAttachedSpec == nil
+        let showsTrailingInspector = usesInspectorSidebar && canShowPropertiesInspector && isPropertiesPresented
+        let compactPropertiesSheetBinding = Binding<Bool>(
+            get: { !usesInspectorSidebar && canShowPropertiesInspector && isPropertiesPresented },
+            set: { newValue in
+                if !usesInspectorSidebar {
+                    setPropertiesPresented(newValue)
+                }
+            }
+        )
+
+        HStack(spacing: 0) {
+            Group {
+                if let activePath, let activeAttachedSpec {
+                    SavedViewDetailView(
+                        store: store,
+                        sync: sync,
+                        source: .attached(hostPath: activePath, spec: activeAttachedSpec),
+                        onOpenPage: { targetPath in
+                            onNavigate(.file(path: targetPath, autoFocus: false))
+                        },
+                        onOpenPageInEditMode: { targetPath in
+                            onNavigate(.file(path: targetPath, autoFocus: true))
+                        },
+                        onOpenPageInSplit: onOpenInSplit,
+                        onOpenSubNote: { draft in
+                            onNavigate(.file(
+                                path: store.proposedSubNotePath(for: draft),
+                                autoFocus: true,
+                                pendingSubNote: draft
+                            ))
+                        },
+                        onJumpToHome: {
+                            onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
+                        },
+                        onOpenTagSearch: onOpenTagSearch,
+                        onOpenTreeSheet: onOpenTreeSheet,
+                        hostViewSwitcher: viewSwitcher
+                    )
+                } else if showsContactRenderer {
+                    ContactDetailView(
+                        store: store,
+                        path: effectivePath,
+                        document: document,
+                        appearance: resolvedAppearance,
+                        isLocked: isLocked,
+                        pageIconImage: pageIconImage,
+                        liveMarkers: isLocked ? [] : sync.liveMarkers,
+                        liveHighlights: isLocked ? [] : sync.liveHighlights,
+                        onOpenLinkedTarget: handleOpenLinkedTarget,
+                        onOpenTag: onOpenTagSearch,
+                        onRequestEdit: {
+                            guard !isLocked else { return }
+                            isEditing = true
+                            focusEditorTrigger += 1
+                        }
+                    )
+                } else {
+                    segmentedEditor(
+                        body: editorBody, allowsEditing: allowsEditing, document: document,
+                        hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
+                        showsDocumentTitle: !usesNativeLargeTitle
+                    )
+                    .ignoresSafeArea(.container, edges: .bottom)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if showsTrailingInspector {
+                Divider()
+                    .ignoresSafeArea(edges: .vertical)
+                NotePropertiesInspectorView(
+                    source: document.propertiesSource,
+                    roster: store.roster,
+                    isContact: documentIsContact,
+                    isReadOnly: isLocked,
+                    allowsArchiving: effectivePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
+                    pageIcon: document.icon,
                     pageIconImage: pageIconImage,
-                    liveMarkers: isLocked ? [] : sync.liveMarkers,
-                    liveHighlights: isLocked ? [] : sync.liveHighlights,
-                    onOpenLinkedTarget: handleOpenLinkedTarget,
-                    onOpenTag: onOpenTagSearch,
-                    onRequestEdit: {
-                        guard !isLocked else { return }
-                        isEditing = true
-                        focusEditorTrigger += 1
+                    workspacePropertyKeys: store.index.allPropertyKeys,
+                    allowedPropertyValues: store.allowedPropertyValues(
+                        forNotePath: effectivePath,
+                        noteType: document.noteType
+                    ),
+                    isSheetPresentation: false,
+                    onSaveIcon: handleIconSave,
+                    onChange: handlePropertyChange,
+                    onDismiss: {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                            setPropertiesPresented(false)
+                        }
                     }
                 )
-            } else {
-                segmentedEditor(
-                    body: editorBody, allowsEditing: allowsEditing, document: document,
-                    hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
-                    showsDocumentTitle: !usesNativeLargeTitle
-                )
-                .ignoresSafeArea(.container, edges: .bottom)
+                .frame(width: typeSize.isAccessibilitySize ? 330 : 310)
+                .background(Color(.secondarySystemBackground))
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -2670,6 +2785,18 @@ struct WorkspaceDocumentScreen: View {
                             .buttonStyle(.glassProminent)
                             .accessibilityIdentifier("note-edit-toggle")
                         }
+                        if !usesInspectorSidebar && (activePath != nil || draft != nil) {
+                            Button {
+                                withAnimation {
+                                    setPropertiesPresented(!isPropertiesPresented)
+                                }
+                            } label: {
+                                Label("Properties", systemImage: "info.circle")
+                            }
+                            .accessibilityLabel("Properties")
+                            .accessibilityHint("Shows note properties")
+                            .accessibilityIdentifier("note-properties-toggle")
+                        }
                         if let path = activePath {
                             Menu {
                                 #if DEBUG && targetEnvironment(simulator)
@@ -2725,19 +2852,52 @@ struct WorkspaceDocumentScreen: View {
                             .accessibilityValue(isLocked ? "Locked" : "")
                             .accessibilityIdentifier("note-actions")
                         }
+                        if usesInspectorSidebar && (activePath != nil || draft != nil) {
+                            Button {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                                    setPropertiesPresented(!isPropertiesPresented)
+                                }
+                            } label: {
+                                Label("Properties", systemImage: "sidebar.right")
+                            }
+                            .help("Toggle Properties (⌥⌘I)")
+                            .accessibilityLabel(isPropertiesPresented ? "Hide Properties" : "Show Properties")
+                            .accessibilityIdentifier("note-properties-toggle")
+                        }
                     }
                 }
             }
         }
-        .sheet(isPresented: $showsIconEditor) {
-            NoteIconEditor(icon: document.icon) { icon in
-                if let activePath {
-                    try saveMetadata(NotePropertiesView.Change.setIcon(icon).applying(to: currentSource), at: activePath)
-                } else if draft != nil {
-                    draftSource = try NotePropertiesView.Change.setIcon(icon).applying(to: draftSource)
-                    hasEditedSinceLastExplicitSave = true
+        .sheet(isPresented: compactPropertiesSheetBinding) {
+            NotePropertiesInspectorView(
+                source: document.propertiesSource,
+                roster: store.roster,
+                isContact: documentIsContact,
+                isReadOnly: isLocked,
+                allowsArchiving: effectivePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
+                pageIcon: document.icon,
+                pageIconImage: pageIconImage,
+                workspacePropertyKeys: store.index.allPropertyKeys,
+                allowedPropertyValues: store.allowedPropertyValues(
+                    forNotePath: effectivePath,
+                    noteType: document.noteType
+                ),
+                isSheetPresentation: true,
+                onSaveIcon: handleIconSave,
+                onChange: handlePropertyChange,
+                onDismiss: {
+                    setPropertiesPresented(false)
                 }
+            )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiToggleProperties)) { _ in
+            guard isActivePane, canShowPropertiesInspector else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                setPropertiesPresented(!isPropertiesPresented)
             }
+        }
+        .sheet(isPresented: $showsIconEditor) {
+            NoteIconEditor(icon: document.icon, onSave: handleIconSave)
         }
         .sheet(isPresented: $showsPageSettings) {
             if let activePath {
@@ -2794,6 +2954,9 @@ struct WorkspaceDocumentScreen: View {
                 if isDraft { commitDraftIfReady(force: true) }
             }
             reconcileUnlinkedDescendants()
+            if initialAutoExpandProperties && usesInspectorSidebar {
+                setPropertiesPresented(true)
+            }
             if let activePath {
                 scheduleBeginViewing(path: activePath)
                 if isActivePane && !isLocked {
@@ -2850,11 +3013,6 @@ struct WorkspaceDocumentScreen: View {
             if shouldFocus && !isLocked {
                 isEditing = true
                 focusEditorTrigger += 1
-            }
-        }
-        .onChange(of: isEditing) { _, editing in
-            if !editing && !isContact {
-                showsProperties = false
             }
         }
         .onDisappear {
@@ -2955,7 +3113,7 @@ struct WorkspaceDocumentScreen: View {
         let isLocked = document.isLocked
         let isArchivedNote = activePath.map { store.isArchived(path: $0) } ?? false
         let supportsProperties = activePath != nil || draft != nil
-        let showsInlineProperties = supportsProperties && (document.isContact || (showsProperties && !isLocked))
+        let showsInlineProperties = supportsProperties && document.isContact
         return SegmentedNoteEditor(
             store: store,
             path: effectivePath,
@@ -2970,7 +3128,7 @@ struct WorkspaceDocumentScreen: View {
             pendingInsertText: pendingInsertText,
             flushHandle: editorFlushHandle,
             showsProperties: showsInlineProperties,
-            canShowProperties: supportsProperties,
+            canShowProperties: supportsProperties && document.isContact,
             propertiesSource: document.propertiesSource,
             workspacePropertyKeys: showsInlineProperties ? store.index.allPropertyKeys : [],
             autoHiddenPropertyKeys: store.autoHidePropertyKeys,
@@ -2985,19 +3143,12 @@ struct WorkspaceDocumentScreen: View {
                 if !isLocked { showsIconEditor = true }
             },
             onShowProperties: {
-                if !isLocked { showsProperties = true }
-            },
-            onHideProperties: {
-                showsProperties = false
-            },
-            onPropertyChange: { change in
-                if let activePath {
-                    try saveMetadata(change.applying(to: currentSource), at: activePath)
-                } else if draft != nil {
-                    draftSource = try change.applying(to: draftSource)
-                    hasEditedSinceLastExplicitSave = true
+                withAnimation {
+                    setPropertiesPresented(true)
                 }
             },
+            onHideProperties: {},
+            onPropertyChange: handlePropertyChange,
             imageProvider: { store.image(for: $0) },
             onEdit: { original, body in
                 let latest = NoteDocument(currentSource)
@@ -3123,7 +3274,6 @@ struct WorkspaceDocumentScreen: View {
         do {
             try saveMetadata(document.settingLocked(nextLocked, by: locker), at: path)
             if nextLocked {
-                if !document.isContact { showsProperties = false }
                 isEditing = false
             }
             lockToggleTrigger += 1
