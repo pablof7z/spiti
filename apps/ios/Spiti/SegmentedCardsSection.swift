@@ -263,7 +263,9 @@ private struct CardLinkPickerSheet: View {
 
     private var matchingEntries: [WorkspaceEntrySummary] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let candidates = store.index.entries.filter { $0.path != parentPath && !$0.isView && !$0.isArchived }
+        let candidates = store.index.entries.filter {
+            $0.path != parentPath && !$0.isView && !$0.isArchived && (store.showHiddenPaths || !$0.isHidden)
+        }
         if query.isEmpty {
             return Array(candidates.sorted { $0.updatedAt > $1.updatedAt }.prefix(25))
         }

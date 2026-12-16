@@ -718,6 +718,8 @@ struct ViewDisplayToolbarControls: View {
     var onToggleAppleCalendarMirror: (() -> Void)? = nil
     var icsExportItem: ICalendarExportItem? = nil
     var onEditKanbanColumns: (() -> Void)? = nil
+    var showHiddenPathsToggle: Bool = false
+    @Binding var showHiddenPaths: Bool
 
     init(
         sort: Binding<SavedViewSort>,
@@ -738,7 +740,9 @@ struct ViewDisplayToolbarControls: View {
         appleCalendarStatus: String? = nil,
         onToggleAppleCalendarMirror: (() -> Void)? = nil,
         icsExportItem: ICalendarExportItem? = nil,
-        onEditKanbanColumns: (() -> Void)? = nil
+        onEditKanbanColumns: (() -> Void)? = nil,
+        showHiddenPathsToggle: Bool = false,
+        showHiddenPaths: Binding<Bool> = .constant(false)
     ) {
         self._sort = sort
         self._viewAs = viewAs
@@ -759,6 +763,8 @@ struct ViewDisplayToolbarControls: View {
         self.onToggleAppleCalendarMirror = onToggleAppleCalendarMirror
         self.icsExportItem = icsExportItem
         self.onEditKanbanColumns = onEditKanbanColumns
+        self.showHiddenPathsToggle = showHiddenPathsToggle
+        self._showHiddenPaths = showHiddenPaths
     }
 
     var body: some View {
@@ -766,6 +772,13 @@ struct ViewDisplayToolbarControls: View {
             if showFilterPillsToggle {
                 Toggle(isOn: $isShowingFilterPills) {
                     Label("Show Filter Bar", systemImage: "slider.horizontal.3")
+                }
+                Divider()
+            }
+
+            if showHiddenPathsToggle {
+                Toggle(isOn: $showHiddenPaths) {
+                    Label("Show Hidden Paths", systemImage: showHiddenPaths ? "eye" : "eye.slash")
                 }
                 Divider()
             }

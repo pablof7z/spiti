@@ -25,6 +25,15 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:]
     @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument()
     @Published private(set) var quickActionsRevisionTick = 0
+    @Published var showHiddenPaths: Bool = false {
+        didSet {
+            guard oldValue != showHiddenPaths else { return }
+            sidebarRevisionTick += 1
+            todosRevisionTick += 1
+            pinnedViewSummariesTick += 1
+            revisionTick += 1
+        }
+    }
     @Published private(set) var recentSearches: [RecentSearchEntry] = []
     @Published private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
@@ -69,6 +78,7 @@ final class WorkspaceStore: ObservableObject {
     private var indexPages = WorkspaceIndex.PageCache()
     private var cachedIndexTick = -1
     private var cachedIndexRosterSignature: WorkspaceMentions.RosterSignature?
+    private var cachedIndexHiddenSignature: LayeredSettingsResolver.HiddenSettingsSignature?
     private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], contactTags: [])
     private struct SavedViewSidebarSummariesCacheKey: Equatable {
         let revisionTick: Int
@@ -78,6 +88,7 @@ final class WorkspaceStore: ObservableObject {
         let currentMemberNames: Set<String>
         let unseenPaths: Set<String>
         let todayStart: Date
+        let showHiddenPaths: Bool
     }
 
     private var cachedSidebarTick = -1
@@ -345,6 +356,73 @@ final class WorkspaceStore: ObservableObject {
         )
         try localSettingsStore.save(next)
         localSettings = next
+    }
+
+    // MARK: - Hidden Paths
+
+    var hiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature {
+        LayeredSettingsResolver.HiddenSettingsSignature(
+            groupKey: settingsGroupKey,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
+    var hasAnyHiddenPaths: Bool {
+        hiddenSettingsSignature.hasAnyHiddenPath
+    }
+
+    var explicitHiddenPathOverrides: [LayeredSettingsResolver.HiddenPathOverride] {
+        LayeredSettingsResolver.explicitHiddenPathOverrides(
+            groupKey: settingsGroupKey,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
+    func resolvedHidden(forScopePath scopePath: String) -> ResolvedSetting<Bool> {
+        LayeredSettingsResolver.resolveHidden(
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
+    func isHidden(scopePath: String) -> Bool {
+        resolvedHidden(forScopePath: scopePath).value
+    }
+
+    func isHidden(notePath: String) -> Bool {
+        if let entry = index.entry(forPath: notePath) {
+            return entry.isHidden
+        }
+        let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: index.pathCatalog)
+        return isHidden(scopePath: scope)
+    }
+
+    func setPersonalPathHidden(_ hidden: Bool, forScopePath scopePath: String) throws {
+        let previousSig = hiddenSettingsSignature
+        var next = localSettings
+        LayeredSettingsResolver.setPersonalPathHidden(
+            hidden,
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: &next,
+            shared: sharedPathSettings
+        )
+        try localSettingsStore.save(next)
+        localSettings = next
+        if hiddenSettingsSignature != previousSig {
+            sidebarRevisionTick += 1
+            todosRevisionTick += 1
+            pinnedViewSummariesTick += 1
+            revisionTick += 1
+        }
+    }
+
+    func toggleShowHiddenPaths() {
+        showHiddenPaths.toggle()
     }
 
     // MARK: - Path Quick Actions
@@ -708,6 +786,7 @@ final class WorkspaceStore: ObservableObject {
         if groupID != snapshot.remoteGroupID { groupID = snapshot.remoteGroupID }
         if groupName != snapshot.groupName { groupName = snapshot.groupName }
         if autoHidePropertyKeys != snapshot.hiddenProperties { autoHidePropertyKeys = snapshot.hiddenProperties }
+        let previousHiddenSig = hiddenSettingsSignature
         if sharedPathSettings != snapshot.decodedPathSettings {
             sharedPathSettings = snapshot.decodedPathSettings
             quickActionsRevisionTick += 1
@@ -717,8 +796,15 @@ final class WorkspaceStore: ObservableObject {
             localSettings = latestLocal
             quickActionsRevisionTick += 1
         }
+        let hiddenSettingsChanged = (hiddenSettingsSignature != previousHiddenSig)
         let changed = (previous != files)
         updateFiles(files, modifiedAt: dates)
+        if hiddenSettingsChanged {
+            sidebarRevisionTick += 1
+            todosRevisionTick += 1
+            pinnedViewSummariesTick += 1
+            revisionTick += 1
+        }
         if changed {
             didReloadFromRemote?(previous, files)
         }
@@ -1007,23 +1093,46 @@ final class WorkspaceStore: ObservableObject {
 
     var index: WorkspaceIndex {
         let currentRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
-        if cachedIndexTick != revisionTick || cachedIndexRosterSignature != currentRosterSignature {
+        let currentHiddenSignature = hiddenSettingsSignature
+        if cachedIndexTick != revisionTick
+            || cachedIndexRosterSignature != currentRosterSignature
+            || cachedIndexHiddenSignature != currentHiddenSignature {
+            let groupKey = settingsGroupKey
+            let local = localSettings
+            let shared = sharedPathSettings
+            let hasAnyHidden = currentHiddenSignature.hasAnyHiddenPath
             cachedIndex = indexPages.build(
                 paths: paths,
                 textForPath: { self.failedDrafts[$0] ?? self.markdown[$0] ?? "" },
                 modifiedAtForPath: { self.modifiedAtByPath[$0] ?? .distantPast },
-                roster: roster
+                roster: roster,
+                isHiddenScope: hasAnyHidden ? { scopePath in
+                    LayeredSettingsResolver.resolveHidden(
+                        groupKey: groupKey,
+                        path: scopePath,
+                        local: local,
+                        shared: shared
+                    ).value
+                } : nil
             )
             cachedIndexTick = revisionTick
             cachedIndexRosterSignature = currentRosterSignature
+            cachedIndexHiddenSignature = currentHiddenSignature
         }
         return cachedIndex
     }
 
     var sidebarTree: [WorkspaceSidebarNode] {
         if cachedSidebarTick != sidebarRevisionTick {
+            let includeHidden = showHiddenPaths
+            let hasAnyHidden = hasAnyHiddenPaths
             cachedSidebarTree = WorkspaceSidebarTree.build(
-                from: index.entries, textForPath: { self.text(for: $0) }
+                from: index.entries,
+                textForPath: { self.text(for: $0) },
+                includeHidden: includeHidden,
+                isHiddenDirectory: hasAnyHidden ? { dir in
+                    self.isHidden(scopePath: "/\(dir)")
+                } : nil
             )
             cachedSidebarTick = sidebarRevisionTick
         }
@@ -2282,7 +2391,9 @@ final class WorkspaceStore: ObservableObject {
             && cachedActiveUnseenSource == currentUnseen {
             return cachedActiveUnseenPaths
         }
-        let filtered = currentUnseen.filter { !isArchived(path: $0) }
+        let filtered = currentUnseen.filter {
+            !isArchived(path: $0) && (showHiddenPaths || !isHidden(notePath: $0))
+        }
         cachedActiveUnseenTick = pinnedViewSummariesTick
         cachedActiveUnseenSidebarTick = sidebarRevisionTick
         cachedActiveUnseenSource = currentUnseen
@@ -2420,7 +2531,9 @@ final class WorkspaceStore: ObservableObject {
             roster: roster,
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: unseenPaths,
-            now: now
+            now: now,
+            includeHidden: showHiddenPaths,
+            isScopeHidden: { self.isHidden(scopePath: $0) }
         )
         return SavedViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
     }
@@ -2668,6 +2781,7 @@ final class WorkspaceStore: ObservableObject {
         let currentMemberNames: Set<String>
         let unseenPaths: Set<String>
         let todayStart: Date
+        let showHiddenPaths: Bool
     }
 
     private var cachedPinnedViewSummariesFastKey: PinnedViewSummariesFastKey?
@@ -2762,7 +2876,8 @@ final class WorkspaceStore: ObservableObject {
             rosterSignature: WorkspaceMentions.RosterSignature(roster: roster),
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: unseenPaths,
-            todayStart: Calendar.current.startOfDay(for: Date())
+            todayStart: Calendar.current.startOfDay(for: Date()),
+            showHiddenPaths: showHiddenPaths
         )
         if cachedPinnedViewSummariesFastKey == fastKey {
             return cachedPinnedViewSummariesDict
@@ -2778,7 +2893,8 @@ final class WorkspaceStore: ObservableObject {
             rosterSignature: fastKey.rosterSignature,
             currentMemberNames: fastKey.currentMemberNames,
             unseenPaths: fastKey.unseenPaths,
-            todayStart: fastKey.todayStart
+            todayStart: fastKey.todayStart,
+            showHiddenPaths: fastKey.showHiddenPaths
         )
         if cachedSavedViewSidebarSummariesKey == key {
             let dict: [String: SavedViewSidebarSummary] = Dictionary(uniqueKeysWithValues: cachedSavedViewSidebarSummaries.map { ($0.view.id.lowercased(), $0) })
@@ -2792,7 +2908,9 @@ final class WorkspaceStore: ObservableObject {
             currentMemberID: key.currentMemberID,
             roster: roster,
             currentMemberNames: currentMemberMatchNames,
-            unseenPaths: key.unseenPaths
+            unseenPaths: key.unseenPaths,
+            includeHidden: showHiddenPaths,
+            isScopeHidden: { self.isHidden(scopePath: $0) }
         )
         let summaries = pinnedViews.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }
         let dict: [String: SavedViewSidebarSummary] = Dictionary(uniqueKeysWithValues: summaries.map { ($0.view.id.lowercased(), $0) })

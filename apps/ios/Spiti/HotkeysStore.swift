@@ -470,6 +470,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
     case forward
     case toggleSidebar
     case toggleProperties
+    case toggleHiddenPaths
     case goHome
     case goAgent
     case goSearch
@@ -515,6 +516,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
         case .forward: return "Forward"
         case .toggleSidebar: return "Toggle Sidebar"
         case .toggleProperties: return "Toggle Properties"
+        case .toggleHiddenPaths: return "Show Hidden Paths"
         case .goHome: return "Home"
         case .goAgent: return "Agent"
         case .goSearch: return "Search"
@@ -555,7 +557,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
             return .general
         case .quickOpen, .searchWorkspace, .findInAllNotes, .quickOpenTogglePin:
             return .search
-        case .commandPalette, .back, .forward, .toggleSidebar, .toggleProperties, .goHome, .goAgent, .goSearch, .calendarToday:
+        case .commandPalette, .back, .forward, .toggleSidebar, .toggleProperties, .toggleHiddenPaths, .goHome, .goAgent, .goSearch, .calendarToday:
             return .navigation
         case .newTab, .newBrowserTab, .previousTab, .nextTab,
              .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
@@ -655,6 +657,8 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
             return isMac ? HotkeyBinding(key: .character("b"), modifiers: [.command, .shift]) : nil
         case .toggleProperties:
             return isMac ? HotkeyBinding(key: .character("i"), modifiers: [.command, .option]) : nil
+        case .toggleHiddenPaths:
+            return HotkeyBinding(key: .character("."), modifiers: [.command, .shift])
         case .goHome:
             return isMac ? nil : HotkeyBinding(key: .character("1"), modifiers: .command)
         case .goAgent:

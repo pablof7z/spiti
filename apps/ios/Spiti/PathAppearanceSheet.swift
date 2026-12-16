@@ -65,6 +65,30 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                         }
                     }
                     .accessibilityIdentifier("path-settings-quick-actions-row")
+
+                    if LayeredSettingsResolver.normalizePath(target.scopePath) != "/" {
+                        NavigationLink {
+                            PathAdvancedContentView(
+                                store: store,
+                                sync: sync,
+                                target: target,
+                                defaultScope: defaultScope
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 26)
+                                Text("Advanced")
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                if store.isHidden(scopePath: target.scopePath) {
+                                    Text("Hidden")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("path-settings-advanced-row")
+                    }
                     additionalRows()
                 }
             }
@@ -266,6 +290,150 @@ enum PageSettingsSection: Hashable {
     case appearance
     case views
     case quickActions
+    case advanced
+}
+
+struct PathAdvancedContentView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let target: SettingsPathTarget
+    let defaultScope: SettingsWriteScope
+
+    @State private var onlyForMe: Bool
+    @State private var errorMessage: String?
+
+    init(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        target: SettingsPathTarget,
+        defaultScope: SettingsWriteScope = .everyoneInGroup
+    ) {
+        self.store = store
+        self.sync = sync
+        self.target = target
+        self.defaultScope = defaultScope
+        let canEditSharedInitial = sync.isLinked ? sync.canRenameGroup : (store.folder != nil)
+        _onlyForMe = State(initialValue: !canEditSharedInitial || defaultScope == .onlyForMe)
+    }
+
+    private var normalizedScopePath: String {
+        LayeredSettingsResolver.normalizePath(target.scopePath)
+    }
+
+    private var isRootPath: Bool {
+        normalizedScopePath == "/"
+    }
+
+    private var canEditShared: Bool {
+        if sync.isLinked {
+            return sync.canRenameGroup
+        }
+        return store.folder != nil
+    }
+
+    private var scope: SettingsWriteScope {
+        (onlyForMe || !canEditShared) ? .onlyForMe : .everyoneInGroup
+    }
+
+    private var resolved: ResolvedSetting<Bool> {
+        store.resolvedHidden(forScopePath: target.scopePath)
+    }
+
+    private var selectedHiddenForScope: Bool {
+        switch scope {
+        case .everyoneInGroup:
+            return resolved.explicitShared ?? resolved.inheritedForShared
+        case .onlyForMe:
+            return resolved.explicitPersonal ?? resolved.inheritedForPersonal
+        }
+    }
+
+    private var inheritedFromPath: String? {
+        switch scope {
+        case .everyoneInGroup:
+            guard resolved.explicitShared == nil, resolved.inheritedForShared else { return nil }
+        case .onlyForMe:
+            guard resolved.explicitPersonal == nil, resolved.inheritedForPersonal else { return nil }
+        }
+        switch resolved.source {
+        case .sharedPath(let p), .personalPath(let p):
+            return p.caseInsensitiveCompare(normalizedScopePath) == .orderedSame ? nil : p
+        case .systemDefault, .appPersonal:
+            return nil
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Toggle(isOn: Binding(
+                    get: { selectedHiddenForScope },
+                    set: { newValue in
+                        guard newValue != selectedHiddenForScope else { return }
+                        applyHidden(newValue)
+                    }
+                )) {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(
+                            systemImage: selectedHiddenForScope ? "eye.slash.fill" : "eye",
+                            color: .gray,
+                            size: 24
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Hide Path")
+                                .foregroundStyle(.primary)
+                            if let inherited = inheritedFromPath {
+                                Text("Inherited from \(inherited)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .toggleStyle(.switch)
+                .disabled(isRootPath)
+                .accessibilityIdentifier("path-advanced-hidden-toggle")
+            } footer: {
+                Text("Hides this path and its subpaths from the sidebar, Quick Open, and search unless Show Hidden Paths is enabled.")
+            }
+
+            if canEditShared && !isRootPath {
+                Section {
+                    Toggle("Change only for me", isOn: $onlyForMe)
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("path-advanced-scope-toggle")
+                }
+            }
+
+            if let errorMessage {
+                Section {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Advanced")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func applyHidden(_ hidden: Bool) {
+        guard !isRootPath else { return }
+        errorMessage = nil
+        do {
+            switch scope {
+            case .onlyForMe:
+                try store.setPersonalPathHidden(hidden, forScopePath: target.scopePath)
+            case .everyoneInGroup:
+                try sync.setSharedPathHidden(hidden, for: target)
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorMessage = "Couldn’t update path visibility."
+        }
+    }
 }
 
 /// System-Settings-style Page Settings modal matching App Settings (`SettingsView`),
@@ -364,6 +532,23 @@ struct PageSettingsSheet: View {
                         }
                     }
                     .accessibilityIdentifier("page-settings-quick-actions-row")
+
+                    if LayeredSettingsResolver.normalizePath(pathTarget.scopePath) != "/" {
+                        NavigationLink(value: PageSettingsSection.advanced) {
+                            HStack(spacing: 10) {
+                                SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 24)
+                                Text("Advanced")
+                                    .foregroundStyle(Color(.label))
+                                Spacer(minLength: 8)
+                                if store.isHidden(scopePath: pathTarget.scopePath) {
+                                    Text("Hidden")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color(.secondaryLabel))
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("page-settings-advanced-row")
+                    }
                 }
             }
             .listStyle(.sidebar)
@@ -453,6 +638,25 @@ struct PageSettingsSheet: View {
                         }
                     }
                     .accessibilityIdentifier("page-settings-quick-actions-row")
+
+                    if LayeredSettingsResolver.normalizePath(pathTarget.scopePath) != "/" {
+                        NavigationLink {
+                            advancedDetail
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 26)
+                                Text("Advanced")
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                if store.isHidden(scopePath: pathTarget.scopePath) {
+                                    Text("Hidden")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("page-settings-advanced-row")
+                    }
                 }
             }
             .listStyle(.insetGrouped)
@@ -483,6 +687,8 @@ struct PageSettingsSheet: View {
             viewsDetail
         case .quickActions:
             quickActionsDetail
+        case .advanced:
+            advancedDetail
         }
     }
 
@@ -578,6 +784,15 @@ struct PageSettingsSheet: View {
             store: store,
             sync: sync,
             target: pathTarget
+        )
+    }
+
+    private var advancedDetail: some View {
+        PathAdvancedContentView(
+            store: store,
+            sync: sync,
+            target: pathTarget,
+            defaultScope: .everyoneInGroup
         )
     }
 }

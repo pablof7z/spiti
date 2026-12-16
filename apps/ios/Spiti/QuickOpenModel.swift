@@ -332,6 +332,7 @@ struct QuickOpenItem: Identifiable, Equatable {
     let matchedTitleIndices: Set<Int>
     let logicalPath: String?
     let isFolderReadme: Bool
+    let isHidden: Bool
 
     init(
         kind: Kind,
@@ -340,7 +341,8 @@ struct QuickOpenItem: Identifiable, Equatable {
         matchedPathIndices: Set<Int>,
         matchedTitleIndices: Set<Int> = [],
         logicalPath: String? = nil,
-        isFolderReadme: Bool = false
+        isFolderReadme: Bool = false,
+        isHidden: Bool = false
     ) {
         self.kind = kind
         self.splitPath = splitPath
@@ -349,6 +351,7 @@ struct QuickOpenItem: Identifiable, Equatable {
         self.matchedTitleIndices = matchedTitleIndices
         self.logicalPath = logicalPath
         self.isFolderReadme = isFolderReadme
+        self.isHidden = isHidden
     }
 
     var id: String {
@@ -479,14 +482,18 @@ enum QuickOpenRanker {
         entries: [WorkspaceEntrySummary],
         history: [String: QuickOpenHistoryEntry],
         activeFolder: String? = nil,
-        limit: Int = 50
+        limit: Int = 50,
+        includeHidden: Bool = false,
+        isHiddenFolder: ((String) -> Bool)? = nil
     ) -> [QuickOpenItem] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedActiveFolder = activeFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() ?? ""
+        let visibleEntries = includeHidden ? entries : entries.filter { !$0.isHidden }
 
         if query.isEmpty {
             return rankEmptyQuery(
-                entries: entries,
+                entries: visibleEntries,
+                allEntries: entries,
                 history: history,
                 activeFolder: normalizedActiveFolder,
                 limit: limit
@@ -516,9 +523,9 @@ enum QuickOpenRanker {
 
         let pathCatalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         var scored: [ScoredCandidate] = []
-        scored.reserveCapacity(entries.count + 8)
+        scored.reserveCapacity(visibleEntries.count + 8)
 
-        for entry in entries {
+        for entry in visibleEntries {
             let isReadme = pathCatalog.isFolderReadme(forStorage: entry.path)
             let parentDir = WorkspacePath.parentDirectory(of: entry.path)
             let entryLogical = pathCatalog.logicalPath(forStorage: entry.path)
@@ -654,7 +661,8 @@ enum QuickOpenRanker {
                 matchedPathIndices: matchedIndices,
                 matchedTitleIndices: titleMatchIndices,
                 logicalPath: entryLogical,
-                isFolderReadme: isReadme
+                isFolderReadme: isReadme,
+                isHidden: entry.isHidden
             )
             scored.append(ScoredCandidate(
                 item: item,
@@ -673,7 +681,7 @@ enum QuickOpenRanker {
         // and so matching a folder name (e.g. "former" -> "Archive/Former Contacts/") ranks above arbitrary
         // child notes inside that folder (like "Archive/Former Contacts/_a.md").
         var folders = Set<String>()
-        for entry in entries {
+        for entry in visibleEntries {
             var dir = WorkspacePath.parentDirectory(of: entry.path)
             while !dir.isEmpty {
                 folders.insert(dir + "/")
@@ -682,6 +690,10 @@ enum QuickOpenRanker {
         }
         for folder in folders {
             let folderDir = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let folderHidden = isHiddenFolder?(folderDir) ?? false
+            if !includeHidden && folderHidden {
+                continue
+            }
             // Skip folder rows when that folder already has a README note, because opening either opens the same page.
             if existingLowerPaths.contains("\(folderDir.lowercased())/readme.md") {
                 continue
@@ -747,7 +759,8 @@ enum QuickOpenRanker {
                 splitPath: split,
                 breadcrumbs: makeBreadcrumbs(forDirectory: folderDir, readmeByDir: readmeByDir),
                 matchedPathIndices: matchedIndices,
-                matchedTitleIndices: folderTitleIndices
+                matchedTitleIndices: folderTitleIndices,
+                isHidden: folderHidden
             )
             scored.append(ScoredCandidate(
                 item: item,
@@ -803,11 +816,12 @@ enum QuickOpenRanker {
 
     private static func rankEmptyQuery(
         entries: [WorkspaceEntrySummary],
+        allEntries: [WorkspaceEntrySummary],
         history: [String: QuickOpenHistoryEntry],
         activeFolder: String,
         limit: Int
     ) -> [QuickOpenItem] {
-        let readmeByDir = makeReadmeDirectoryMap(from: entries)
+        let readmeByDir = makeReadmeDirectoryMap(from: allEntries)
         let sorted = entries.sorted { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
             let lh = history[lhs.path.lowercased()]
@@ -839,7 +853,8 @@ enum QuickOpenRanker {
                 ),
                 splitPath: QuickOpenPathFormatting.split(notePath: entry.path),
                 breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
-                matchedPathIndices: []
+                matchedPathIndices: [],
+                isHidden: entry.isHidden
             )
         }
     }

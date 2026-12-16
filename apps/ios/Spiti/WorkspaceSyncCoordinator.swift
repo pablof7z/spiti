@@ -230,6 +230,17 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         try commitSharedPathSettingsUpdate(update)
     }
 
+    func setSharedPathHidden(_ hidden: Bool, for target: SettingsPathTarget) throws {
+        guard let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(
+            hidden,
+            target: target,
+            shared: store.sharedPathSettings
+        ) else {
+            return
+        }
+        try commitSharedPathSettingsUpdate(update)
+    }
+
     func setSharedPathQuickActions(_ actions: [PathQuickAction], for target: SettingsPathTarget) throws {
         if isLinked && !canRenameGroup {
             throw WorkspaceError.ApprovalRequired

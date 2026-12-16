@@ -314,6 +314,22 @@ struct SettingsNode: Equatable, Sendable {
         appearanceFont != nil || appearanceHeadingFont != nil || appearanceFontSize != nil
     }
 
+    var isHidden: Bool? {
+        get {
+            if case .bool(let flag) = raw["hidden"] {
+                return flag
+            }
+            return nil
+        }
+        set {
+            if let newValue {
+                raw["hidden"] = .bool(newValue)
+            } else {
+                raw.removeValue(forKey: "hidden")
+            }
+        }
+    }
+
     var defaultViewsSeeded: Bool {
         get {
             if case .bool(let flag) = raw["default_views_seeded"] {
@@ -1102,5 +1118,269 @@ enum LayeredSettingsResolver {
         var node = existing
         node.defaultViewsSeeded = true
         return (key, node)
+    }
+
+    // MARK: - Hidden Paths
+
+    struct HiddenPathOverride: Equatable, Identifiable, Sendable {
+        let scopePath: String
+        let isSharedHidden: Bool
+        let isPersonalHidden: Bool
+
+        var id: String { scopePath }
+    }
+
+    struct HiddenSettingsSignature: Equatable, Sendable {
+        let sharedFlags: [String: Bool]
+        let personalFlags: [String: Bool]
+
+        init(groupKey: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) {
+            var sFlags: [String: Bool] = [:]
+            for (dirPath, node) in shared {
+                let normDir = LayeredSettingsResolver.normalizePath(dirPath)
+                if normDir != "/", let flag = node.isHidden {
+                    sFlags[normDir.lowercased()] = flag
+                }
+                for (stem, child) in node.childrenMap {
+                    if let flag = child.isHidden {
+                        let childPath = normDir == "/" ? "/\(stem)" : "\(normDir)/\(stem)"
+                        let normChild = LayeredSettingsResolver.normalizePath(childPath)
+                        if normChild != "/" {
+                            sFlags[normChild.lowercased()] = flag
+                        }
+                    }
+                }
+            }
+            var pFlags: [String: Bool] = [:]
+            if let personalMap = local.groupPaths[groupKey] {
+                for (path, node) in personalMap {
+                    let norm = LayeredSettingsResolver.normalizePath(path)
+                    if norm != "/", let flag = node.isHidden {
+                        pFlags[norm.lowercased()] = flag
+                    }
+                }
+            }
+            self.sharedFlags = sFlags
+            self.personalFlags = pFlags
+        }
+
+        var hasAnyHiddenPath: Bool {
+            sharedFlags.values.contains(true) || personalFlags.values.contains(true)
+        }
+    }
+
+    /// Resolves whether `path` is hidden (inherited from non-root ancestor paths).
+    /// Group root `"/"` is never hidden.
+    static func resolveHidden(
+        groupKey: String,
+        path: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) -> ResolvedSetting<Bool> {
+        let normalized = normalizePath(path)
+        guard normalized != "/" else {
+            return ResolvedSetting(
+                value: false,
+                source: .systemDefault,
+                inheritedForPersonal: false,
+                inheritedForShared: false,
+                explicitPersonal: nil,
+                explicitShared: nil
+            )
+        }
+
+        let explicitPersonal = explicitPersonalValue(keyPath: \.isHidden, groupKey: groupKey, at: normalized, in: local)
+        let explicitShared = explicitSharedValue(keyPath: \.isHidden, at: normalized, in: shared)
+
+        let (value, source) = resolveHiddenEffective(
+            groupKey: groupKey,
+            normalizedPath: normalized,
+            local: local,
+            shared: shared,
+            skipPersonalAtLeaf: false
+        )
+        let (inheritedForPersonal, _) = resolveHiddenEffective(
+            groupKey: groupKey,
+            normalizedPath: normalized,
+            local: local,
+            shared: shared,
+            skipPersonalAtLeaf: true
+        )
+        let inheritedForShared = resolveHiddenSharedOnly(
+            normalizedPath: normalized,
+            shared: shared,
+            skipSharedAtLeaf: true
+        )
+
+        return ResolvedSetting(
+            value: value,
+            source: source,
+            inheritedForPersonal: inheritedForPersonal,
+            inheritedForShared: inheritedForShared,
+            explicitPersonal: explicitPersonal,
+            explicitShared: explicitShared
+        )
+    }
+
+    private static func resolveHiddenEffective(
+        groupKey: String,
+        normalizedPath: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode],
+        skipPersonalAtLeaf: Bool
+    ) -> (Bool, FontSettingSource) {
+        let chain = ancestors(of: normalizedPath)
+        guard chain.count > 1 else { return (false, .systemDefault) }
+        for index in stride(from: chain.count - 1, through: 1, by: -1) {
+            let current = chain[index]
+            let isLeaf = (index == chain.count - 1)
+            if !(isLeaf && skipPersonalAtLeaf),
+               let personal = explicitPersonalValue(keyPath: \.isHidden, groupKey: groupKey, at: current, in: local)
+            {
+                return (personal, .personalPath(current))
+            }
+            if let sharedVal = explicitSharedValue(keyPath: \.isHidden, at: current, in: shared) {
+                return (sharedVal, .sharedPath(current))
+            }
+        }
+        return (false, .systemDefault)
+    }
+
+    private static func resolveHiddenSharedOnly(
+        normalizedPath: String,
+        shared: [String: SettingsNode],
+        skipSharedAtLeaf: Bool
+    ) -> Bool {
+        let chain = ancestors(of: normalizedPath)
+        guard chain.count > 1 else { return false }
+        for index in stride(from: chain.count - 1, through: 1, by: -1) {
+            if skipSharedAtLeaf && index == chain.count - 1 { continue }
+            if let sharedVal = explicitSharedValue(keyPath: \.isHidden, at: chain[index], in: shared) {
+                return sharedVal
+            }
+        }
+        return false
+    }
+
+    static func setPersonalPathHidden(
+        _ hidden: Bool,
+        groupKey: String,
+        path: String,
+        local: inout LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) {
+        let normalized = normalizePath(path)
+        guard normalized != "/" else { return }
+        let resolved = resolveHidden(
+            groupKey: groupKey,
+            path: normalized,
+            local: local,
+            shared: shared
+        )
+        let shouldPrune = (hidden == resolved.inheritedForPersonal)
+
+        var groupMap = local.groupPaths[groupKey] ?? [:]
+        let targetKey = normalized.lowercased()
+        let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
+        let storageKey = existingKey ?? normalized
+        var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
+
+        node.isHidden = shouldPrune ? nil : hidden
+
+        if node.isEmpty {
+            if let existingKey {
+                groupMap.removeValue(forKey: existingKey)
+            }
+        } else {
+            groupMap[storageKey] = node
+        }
+
+        if groupMap.isEmpty {
+            local.groupPaths.removeValue(forKey: groupKey)
+        } else {
+            local.groupPaths[groupKey] = groupMap
+        }
+    }
+
+    static func updatedSharedDirectoryNodeForHidden(
+        _ hidden: Bool,
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode?)? {
+        let normalized = normalizePath(target.scopePath)
+        guard normalized != "/" else { return nil }
+        let inherited = resolveHiddenSharedOnly(
+            normalizedPath: normalized,
+            shared: shared,
+            skipSharedAtLeaf: true
+        )
+        let shouldPrune = (hidden == inherited)
+
+        let existingDirKey = shared.keys.first { normalizePath($0).lowercased() == normalized.lowercased() }
+        let writeToOwnDirectory = target.isDirectory || existingDirKey != nil
+
+        if writeToOwnDirectory {
+            let dirPath = existingDirKey ?? normalized
+            var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
+            node.isHidden = shouldPrune ? nil : hidden
+            return (dirPath, node.isEmpty ? nil : node)
+        }
+
+        guard let (parentDir, stem) = parentAndStem(of: normalized) else { return nil }
+        let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
+        let dirPath = existingParentKey ?? parentDir
+        var parentNode = existingParentKey.flatMap { shared[$0] } ?? SettingsNode()
+        var childNode = parentNode.child(named: stem) ?? SettingsNode()
+        childNode.isHidden = shouldPrune ? nil : hidden
+        parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
+        return (dirPath, parentNode.isEmpty ? nil : parentNode)
+    }
+
+    /// Returns all non-root paths explicitly marked hidden (shared or personal) in sorted order.
+    static func explicitHiddenPathOverrides(
+        groupKey: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) -> [HiddenPathOverride] {
+        var displayByLower: [String: String] = [:]
+        var sharedHidden: Set<String> = []
+        var personalHidden: Set<String> = []
+
+        for (dirPath, node) in shared {
+            let normDir = normalizePath(dirPath)
+            if normDir != "/", node.isHidden == true {
+                let lower = normDir.lowercased()
+                displayByLower[lower] = displayByLower[lower] ?? normDir
+                sharedHidden.insert(lower)
+            }
+            for (stem, child) in node.childrenMap where child.isHidden == true {
+                let childPath = normDir == "/" ? "/\(stem)" : "\(normDir)/\(stem)"
+                let normChild = normalizePath(childPath)
+                guard normChild != "/" else { continue }
+                let lower = normChild.lowercased()
+                displayByLower[lower] = displayByLower[lower] ?? normChild
+                sharedHidden.insert(lower)
+            }
+        }
+
+        if let personalMap = local.groupPaths[groupKey] {
+            for (path, node) in personalMap where node.isHidden == true {
+                let norm = normalizePath(path)
+                guard norm != "/" else { continue }
+                let lower = norm.lowercased()
+                displayByLower[lower] = displayByLower[lower] ?? norm
+                personalHidden.insert(lower)
+            }
+        }
+
+        return displayByLower
+            .sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
+            .map { lower, displayPath in
+                HiddenPathOverride(
+                    scopePath: displayPath,
+                    isSharedHidden: sharedHidden.contains(lower),
+                    isPersonalHidden: personalHidden.contains(lower)
+                )
+            }
     }
 }

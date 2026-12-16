@@ -28,6 +28,7 @@ Commands:
         split-panes
         command-palette
         archive-items
+        hidden-paths
         android-iphone-parity (on M1, requires --simulator-id)
   snapshot-db <source-sqlite> [dest-dir]
       Create an isolated read-only SQLite backup (never modifies the live Spiti container).
@@ -271,9 +272,15 @@ cmd_drive() {
         "-only-testing:SpitiTests/MarkdownReadParserTests"
       )
       ;;
+    hidden-paths)
+      only_testing=(
+        "-only-testing:SpitiTests/HiddenPathsTests"
+        "-only-testing:SpitiTests/LayeredSettingsTests"
+      )
+      ;;
     *)
       echo "Unknown feature: $feature" >&2
-      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, split-panes, command-palette, archive-items, android-iphone-parity" >&2
+      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, split-panes, command-palette, archive-items, hidden-paths, android-iphone-parity" >&2
       return 2
       ;;
   esac

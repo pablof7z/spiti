@@ -121,6 +121,8 @@ enum SavedViewEvaluator {
         let unseenPaths: Set<String>
         let now: Date
         let calendar: Calendar
+        let includeHidden: Bool
+        let isScopeHidden: ((String) -> Bool)?
 
         init(
             index: WorkspaceIndex,
@@ -130,7 +132,9 @@ enum SavedViewEvaluator {
             currentMemberNames: Set<String> = [],
             unseenPaths: Set<String> = [],
             now: Date = Date(),
-            calendar: Calendar = .current
+            calendar: Calendar = .current,
+            includeHidden: Bool = false,
+            isScopeHidden: ((String) -> Bool)? = nil
         ) {
             self.index = index
             self.textForPath = textForPath
@@ -144,6 +148,8 @@ enum SavedViewEvaluator {
             self.unseenPaths = Set(unseenPaths.map { $0.lowercased() })
             self.now = now
             self.calendar = calendar
+            self.includeHidden = includeHidden
+            self.isScopeHidden = isScopeHidden
         }
     }
 
@@ -208,6 +214,46 @@ enum SavedViewEvaluator {
         case .include: return true
         case .only: return isArchived
         }
+    }
+
+    private static func shouldIncludeHidden(for group: FilterGroup, context: Context) -> Bool {
+        if context.includeHidden { return true }
+        guard let isScopeHidden = context.isScopeHidden else { return false }
+        return explicitlyTargetsHiddenPath(group, isScopeHidden: isScopeHidden)
+    }
+
+    private static func explicitlyTargetsHiddenPath(
+        _ group: FilterGroup,
+        isScopeHidden: (String) -> Bool
+    ) -> Bool {
+        for node in group.children {
+            switch node {
+            case .rule(let rule):
+                guard rule.field == .path else { continue }
+                switch rule.op {
+                case .equals, .startsWith, .inList:
+                    let targets: [String]
+                    switch rule.value {
+                    case .string(let s): targets = [s]
+                    case .stringList(let list): targets = list
+                    default: targets = []
+                    }
+                    for raw in targets {
+                        let normalized = LayeredSettingsResolver.normalizePath(raw)
+                        if normalized != "/", isScopeHidden(normalized) {
+                            return true
+                        }
+                    }
+                default:
+                    break
+                }
+            case .group(let sub):
+                if explicitlyTargetsHiddenPath(sub, isScopeHidden: isScopeHidden) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private static func explicitlyQueriesArchivedProperty(_ group: FilterGroup) -> Bool {
@@ -659,11 +705,13 @@ enum SavedViewEvaluator {
             context: context
         )
         let sourceGroups = context.index.todos.sourceGroups
+        let includeHidden = shouldIncludeHidden(for: group, context: context)
         let typoCache = TypoQueryCache()
         for gid in candidateGroupIDs {
             let pageGroup = sourceGroups[Int(gid)]
             let entry = context.index.entry(forPath: pageGroup.pagePath)
             guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
+            guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let createdAt = entry?.createdAt
             let calendarDate = entry?.calendarDate
             let dateRange = entry?.dateRange
@@ -788,11 +836,13 @@ enum SavedViewEvaluator {
             context: context
         )
         let allCalendarItems = context.index.calendar.items
+        let includeHidden = shouldIncludeHidden(for: group, context: context)
         let typoCache = TypoQueryCache()
         for cid in candidateItemIDs {
             let item = allCalendarItems[Int(cid)]
             let entry = context.index.entry(forPath: item.pagePath)
             guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
+            guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let target = EvalTarget(
                 itemKind: "calendar",
                 isContact: item.isContact,
@@ -897,10 +947,14 @@ enum SavedViewEvaluator {
         }
 
         let entries = context.index.entries
+        let includeHidden = shouldIncludeHidden(for: group, context: context)
         let typoCache = TypoQueryCache()
         for docID in candidateIDs {
             let entry = entries[Int(docID)]
             if !matchesArchiveMode(entry.isArchived, mode: archived) {
+                continue
+            }
+            if !includeHidden && entry.isHidden {
                 continue
             }
             if entry.isView && !includeViewNotes {

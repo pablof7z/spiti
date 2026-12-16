@@ -201,6 +201,7 @@ struct WorkspaceRootView: View {
     @State private var commandPaletteToast: String? = nil
     @State private var commandPaletteToastTask: Task<Void, Never>? = nil
     @State private var commandPalettePageSettingsPath: String? = nil
+    @State private var drawerPathSettingsTarget: SettingsPathTarget? = nil
     @State private var commandPaletteDeletePath: String? = nil
     @State private var commandPaletteAlertMessage: String? = nil
     @State private var searchQuery = ""
@@ -319,6 +320,10 @@ struct WorkspaceRootView: View {
             selectTabAtIndex: macSelectTabAtIndexAction,
             toggleSidebar: macToggleSidebarAction,
             toggleProperties: macTogglePropertiesAction,
+            toggleHiddenPaths: {
+                store.toggleShowHiddenPaths()
+            },
+            isShowingHiddenPaths: store.showHiddenPaths,
             focusLocationBar: macFocusLocationBarAction
         )
         let focusedCommands = FocusedWorkspaceCommands(box: commandActionsBox, actions: commandActions)
@@ -423,6 +428,9 @@ struct WorkspaceRootView: View {
                         },
                         onRunQuickAction: { resolved in
                             executeAndOpenQuickAction(resolved)
+                        },
+                        onOpenAppearance: { path, title in
+                            drawerPathSettingsTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
                         },
                         onOpenSettings: {
                             showingTreeSheet = false
@@ -597,6 +605,19 @@ struct WorkspaceRootView: View {
                 },
                 onDismiss: { showingCommandPalette = false }
             )
+        }
+        .sheet(isPresented: Binding(
+            get: { drawerPathSettingsTarget != nil },
+            set: { if !$0 { drawerPathSettingsTarget = nil } }
+        )) {
+            if let target = drawerPathSettingsTarget {
+                PathAppearanceSheet(
+                    store: store,
+                    sync: sync,
+                    target: target,
+                    defaultScope: .everyoneInGroup
+                )
+            }
         }
         .sheet(isPresented: Binding(
             get: { commandPalettePageSettingsPath != nil },
@@ -1708,6 +1729,19 @@ struct WorkspaceRootView: View {
                 }
             ))
         }
+
+        items.append(WorkspaceCommandItem(
+            id: "toggle-hidden-paths",
+            title: store.showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths",
+            subtitle: store.showHiddenPaths ? "Hide paths marked as hidden" : "Temporarily show paths marked as hidden",
+            category: .views,
+            systemImage: store.showHiddenPaths ? "eye.slash" : "eye",
+            keywords: ["hidden", "paths", "views", "dotfiles", "show", "hide", "sidebar", "quick open"],
+            hotkeyAction: .toggleHiddenPaths,
+            perform: {
+                store.toggleShowHiddenPaths()
+            }
+        ))
 
         items.append(WorkspaceCommandItem(
             id: "open-settings",

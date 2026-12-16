@@ -43,6 +43,7 @@ struct WorkspaceEntrySummary: Equatable, Identifiable, Hashable {
     var frontmatterProperties: [String: String] = [:]
     var isDirectlyArchived: Bool = false
     var archivedAncestorPath: String? = nil
+    var isHidden: Bool = false
 
     var id: String { path }
 
@@ -274,10 +275,17 @@ struct WorkspaceIndex {
         paths: [String],
         textForPath: (String) -> String,
         modifiedAtForPath: (String) -> Date,
-        roster: HouseholdRoster? = nil
+        roster: HouseholdRoster? = nil,
+        isHiddenScope: ((String) -> Bool)? = nil
     ) -> WorkspaceIndex {
         var cache = PageCache()
-        return cache.build(paths: paths, textForPath: textForPath, modifiedAtForPath: modifiedAtForPath, roster: roster)
+        return cache.build(
+            paths: paths,
+            textForPath: textForPath,
+            modifiedAtForPath: modifiedAtForPath,
+            roster: roster,
+            isHiddenScope: isHiddenScope
+        )
     }
 
     struct PageCache {
@@ -289,7 +297,8 @@ struct WorkspaceIndex {
             paths: [String],
             textForPath: (String) -> String,
             modifiedAtForPath: (String) -> Date,
-            roster: HouseholdRoster? = nil
+            roster: HouseholdRoster? = nil,
+            isHiddenScope: ((String) -> Bool)? = nil
         ) -> WorkspaceIndex {
             let currentCalendar = Calendar.current
             let currentRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
@@ -313,7 +322,7 @@ struct WorkspaceIndex {
                 return page
             }
             pages = livePages
-            return WorkspaceIndex.assemble(ordered)
+            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope)
         }
     }
 
@@ -388,7 +397,10 @@ struct WorkspaceIndex {
         }
     }
 
-    private static func assemble(_ pages: [Page]) -> WorkspaceIndex {
+    private static func assemble(
+        _ pages: [Page],
+        isHiddenScope: ((String) -> Bool)? = nil
+    ) -> WorkspaceIndex {
         let pathCatalog = LogicalPathCatalog(storagePaths: pages.map(\.summary.path))
         // Pass 1: collect companion directories of all directly archived non-root notes.
         var archivedDirsByLowerPrefix: [String: String] = [:]
@@ -431,6 +443,10 @@ struct WorkspaceIndex {
                     }
                 }
             }
+            if let isHiddenScope {
+                let scopePath = LayeredSettingsResolver.scopePath(forNotePath: summary.path, in: pathCatalog)
+                summary.isHidden = isHiddenScope(scopePath)
+            }
             resolvedEntries.append(summary)
 
             for prop in page.customPropertyKeys where propertyKeysByID[prop.id] == nil {
@@ -440,7 +456,7 @@ struct WorkspaceIndex {
                 let id = NoteDocument.normalizedKey(key)
                 if builtInKeysByID[id] == nil { builtInKeysByID[id] = key }
             }
-            if !summary.isArchived {
+            if !summary.isArchived && !summary.isHidden {
                 for tag in summary.tags {
                     globalTagCounts[tag, default: 0] += 1
                     if summary.isContact {
@@ -488,13 +504,15 @@ struct WorkspaceIndex {
     func upcomingDueItems(
         withinDays days: Int = 7,
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        includeHidden: Bool = false
     ) -> [WorkspaceEntrySummary] {
         let startOfToday = calendar.startOfDay(for: now)
         guard let cutoff = calendar.date(byAdding: .day, value: days, to: startOfToday) else { return [] }
         return entries
             .filter { entry in
                 guard !entry.isArchived else { return false }
+                guard includeHidden || !entry.isHidden else { return false }
                 guard let due = entry.dueDate else { return false }
                 let dueDay = calendar.startOfDay(for: due)
                 return dueDay <= cutoff
@@ -518,11 +536,13 @@ struct WorkspaceIndex {
         limit: Int = 30,
         excludingPinned: Bool = false,
         excludingContacts: Bool = false,
-        scope: WorkspaceScope = .home
+        scope: WorkspaceScope = .home,
+        includeHidden: Bool = false
     ) -> [WorkspaceEntrySummary] {
         entries
             .filter { entry in
                 if entry.isArchived { return false }
+                if !includeHidden && entry.isHidden { return false }
                 if !scope.contains(path: entry.path) { return false }
                 if excludingPinned && entry.isPinned { return false }
                 if excludingContacts && entry.isContact { return false }
@@ -540,16 +560,16 @@ struct WorkspaceIndex {
         contacts(in: .home)
     }
 
-    func contacts(in scope: WorkspaceScope) -> [WorkspaceEntrySummary] {
+    func contacts(in scope: WorkspaceScope, includeHidden: Bool = false) -> [WorkspaceEntrySummary] {
         entries
-            .filter { $0.isContact && !$0.isArchived && scope.contains(path: $0.path) }
+            .filter { $0.isContact && !$0.isArchived && (includeHidden || !$0.isHidden) && scope.contains(path: $0.path) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    func tags(in scope: WorkspaceScope) -> [WorkspaceTagSummary] {
-        if scope.isHome { return allTags }
+    func tags(in scope: WorkspaceScope, includeHidden: Bool = false) -> [WorkspaceTagSummary] {
+        if scope.isHome && !includeHidden { return allTags }
         var counts: [String: Int] = [:]
-        for entry in entries where !entry.isArchived && scope.contains(path: entry.path) {
+        for entry in entries where !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path) {
             for tag in entry.tags {
                 counts[tag, default: 0] += 1
             }
@@ -559,10 +579,10 @@ struct WorkspaceIndex {
             .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
     }
 
-    func contactTags(in scope: WorkspaceScope) -> [WorkspaceTagSummary] {
-        if scope.isHome { return contactTags }
+    func contactTags(in scope: WorkspaceScope, includeHidden: Bool = false) -> [WorkspaceTagSummary] {
+        if scope.isHome && !includeHidden { return contactTags }
         var counts: [String: Int] = [:]
-        for entry in entries where entry.isContact && !entry.isArchived && scope.contains(path: entry.path) {
+        for entry in entries where entry.isContact && !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path) {
             for tag in entry.tags {
                 counts[tag, default: 0] += 1
             }
@@ -579,7 +599,8 @@ struct WorkspaceIndex {
     /// - For `something.md` -> child files in `something/` and `something/<subdir>/README.md`.
     func directoryCards(
         forDocumentPath documentPath: String,
-        excludingLinkedInBody body: String? = nil
+        excludingLinkedInBody body: String? = nil,
+        includeHidden: Bool = false
     ) -> [WorkspaceEntrySummary] {
         guard !isContact(path: documentPath) else { return [] }
         let dir = pathCatalog.companionDirectory(forStorage: documentPath)
@@ -589,6 +610,7 @@ struct WorkspaceIndex {
         return entries
             .filter { entry in
                 guard !entry.isArchived else { return false }
+                guard includeHidden || !entry.isHidden else { return false }
                 guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { return false }
                 guard !entry.isContact else { return false }
                 guard !linkedLowerPaths.contains(entry.path.lowercased()) else { return false }
@@ -605,9 +627,9 @@ struct WorkspaceIndex {
     }
 
     /// Direct files in the directory of a README.md (sorted by most recent activity).
-    func directoryCards(forReadmePath readmePath: String) -> [WorkspaceEntrySummary] {
+    func directoryCards(forReadmePath readmePath: String, includeHidden: Bool = false) -> [WorkspaceEntrySummary] {
         guard WorkspacePath.isReadme(readmePath) else { return [] }
-        return directoryCards(forDocumentPath: readmePath)
+        return directoryCards(forDocumentPath: readmePath, includeHidden: includeHidden)
     }
 
     func search(
@@ -615,6 +637,7 @@ struct WorkspaceIndex {
         selectedTag: String? = nil,
         contactsOnly: Bool = false,
         scope: WorkspaceScope = .home,
+        includeHidden: Bool = false,
         textForPath: (String) -> String
     ) -> [WorkspaceEntrySummary] {
         let tags: Set<String> = selectedTag.map { [$0] } ?? []
@@ -623,6 +646,7 @@ struct WorkspaceIndex {
             selectedTags: tags,
             contactsOnly: contactsOnly,
             scope: scope,
+            includeHidden: includeHidden,
             textForPath: textForPath
         )
     }
@@ -632,6 +656,7 @@ struct WorkspaceIndex {
         selectedTags: Set<String>,
         contactsOnly: Bool = false,
         scope: WorkspaceScope = .home,
+        includeHidden: Bool = false,
         textForPath: (String) -> String
     ) -> [WorkspaceEntrySummary] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -646,6 +671,7 @@ struct WorkspaceIndex {
         return entries
             .compactMap { entry -> (entry: WorkspaceEntrySummary, literal: Bool)? in
                 if entry.isArchived { return nil }
+                if !includeHidden && entry.isHidden { return nil }
                 if !scope.contains(path: entry.path) { return nil }
                 if contactsOnly && !entry.isContact { return nil }
                 if !normalizedTags.isEmpty && normalizedTags.isDisjoint(with: entry.tags) {

@@ -53,6 +53,7 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
     let iconKind: WorkspaceSidebarIconKind
     let icon: String?
     let isInsideChecklist: Bool
+    let isHidden: Bool
     let children: [WorkspaceSidebarNode]?
 
     init(
@@ -64,6 +65,7 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         iconKind: WorkspaceSidebarIconKind,
         icon: String?,
         isInsideChecklist: Bool = false,
+        isHidden: Bool = false,
         children: [WorkspaceSidebarNode]?
     ) {
         self.id = id
@@ -74,6 +76,7 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         self.iconKind = iconKind
         self.icon = icon
         self.isInsideChecklist = isInsideChecklist
+        self.isHidden = isHidden
         self.children = children
     }
 
@@ -244,13 +247,16 @@ enum WorkspaceSidebarTree {
 
     static func build(
         from entries: [WorkspaceEntrySummary],
-        textForPath: ((String) -> String)? = nil
+        textForPath: ((String) -> String)? = nil,
+        includeHidden: Bool = false,
+        isHiddenDirectory: ((String) -> Bool)? = nil
     ) -> [WorkspaceSidebarNode] {
         let root = FolderBucket(segment: "", fullDirPath: "")
         var contactPaths: Set<String> = []
 
         for entry in entries {
             if entry.isArchived { continue }
+            if !includeHidden && entry.isHidden { continue }
             if entry.isContact {
                 contactPaths.insert(entry.path.lowercased())
                 continue
@@ -291,7 +297,8 @@ enum WorkspaceSidebarTree {
             in: root,
             textForPath: textForPath,
             contactPaths: contactPaths,
-            parentChecklistLinks: rootChecklistLinks
+            parentChecklistLinks: rootChecklistLinks,
+            isHiddenDirectory: isHiddenDirectory
         )
     }
 
@@ -556,6 +563,7 @@ enum WorkspaceSidebarTree {
                             iconKind: node.iconKind,
                             icon: node.icon,
                             isInsideChecklist: node.isInsideChecklist,
+                            isHidden: node.isHidden,
                             children: keptChildren
                         )
                     )
@@ -571,6 +579,7 @@ enum WorkspaceSidebarTree {
                             iconKind: node.iconKind,
                             icon: node.icon,
                             isInsideChecklist: node.isInsideChecklist,
+                            isHidden: node.isHidden,
                             children: prunedChildren
                         )
                     )
@@ -744,7 +753,8 @@ enum WorkspaceSidebarTree {
         textForPath: ((String) -> String)?,
         contactPaths: Set<String>,
         insideChecklist: Bool = false,
-        parentChecklistLinks: Set<String> = []
+        parentChecklistLinks: Set<String> = [],
+        isHiddenDirectory: ((String) -> Bool)? = nil
     ) -> [WorkspaceSidebarNode] {
         var nodes: [WorkspaceSidebarNode] = []
         var absorbedSubfolders: Set<String> = []
@@ -799,6 +809,7 @@ enum WorkspaceSidebarTree {
                                     iconKind: nestedIcon,
                                     icon: nestedReadme.icon,
                                     isInsideChecklist: childInsideChecklist,
+                                    isHidden: nestedReadme.isHidden,
                                     children: nil
                                 )
                             )
@@ -809,7 +820,8 @@ enum WorkspaceSidebarTree {
                                 textForPath: textForPath,
                                 contactPaths: contactPaths,
                                 insideChecklist: childInsideChecklist,
-                                parentChecklistLinks: nestedLinks
+                                parentChecklistLinks: nestedLinks,
+                                isHiddenDirectory: isHiddenDirectory
                             )
                         )
                         extraChildren.sort(by: sortNodes)
@@ -831,6 +843,7 @@ enum WorkspaceSidebarTree {
                             iconKind: extraIcon,
                             icon: extraReadme.icon,
                             isInsideChecklist: childInsideChecklist,
+                            isHidden: extraReadme.isHidden,
                             children: extraChildren.isEmpty ? nil : extraChildren
                         )
                     )
@@ -842,7 +855,8 @@ enum WorkspaceSidebarTree {
                         textForPath: textForPath,
                         contactPaths: contactPaths,
                         insideChecklist: childInsideChecklist,
-                        parentChecklistLinks: parentChecklistLinks
+                        parentChecklistLinks: parentChecklistLinks,
+                        isHiddenDirectory: isHiddenDirectory
                     )
                 )
                 childNodes.sort(by: sortNodes)
@@ -865,6 +879,7 @@ enum WorkspaceSidebarTree {
                     iconKind: icon,
                     icon: leaf.icon,
                     isInsideChecklist: insideChecklist,
+                    isHidden: leaf.isHidden,
                     children: childNodes.isEmpty ? nil : childNodes
                 )
             )
@@ -895,8 +910,11 @@ enum WorkspaceSidebarTree {
                 textForPath: textForPath,
                 contactPaths: contactPaths,
                 insideChecklist: childInsideChecklist,
-                parentChecklistLinks: subParentChecklistLinks
+                parentChecklistLinks: subParentChecklistLinks,
+                isHiddenDirectory: isHiddenDirectory
             )
+            let folderIsHidden = subfolder.readmeEntry?.isHidden
+                ?? (isHiddenDirectory?(subfolder.fullDirPath) ?? false)
 
             nodes.append(
                 WorkspaceSidebarNode(
@@ -908,6 +926,7 @@ enum WorkspaceSidebarTree {
                     iconKind: icon,
                     icon: subfolder.readmeEntry?.icon,
                     isInsideChecklist: insideChecklist,
+                    isHidden: folderIsHidden,
                     children: subChildren.isEmpty ? nil : subChildren
                 )
             )

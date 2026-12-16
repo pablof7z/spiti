@@ -401,7 +401,8 @@ extension WorkspaceIndex {
             while let parent = parentByID[root.id].flatMap({ itemsByID[$0] }) {
                 if let allowedItemIDs,
                    !allowedItemIDs.contains(parent.id),
-                   entry(forPath: parent.pagePath)?.isArchived == true {
+                   let parentEntry = entry(forPath: parent.pagePath),
+                   parentEntry.isArchived || parentEntry.isHidden {
                     break
                 }
                 root = parent

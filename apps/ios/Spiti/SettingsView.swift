@@ -1397,6 +1397,23 @@ struct GroupAdvancedView: View {
                 }
                 .accessibilityIdentifier("group-properties-row")
 
+                NavigationLink {
+                    GroupHiddenPathsSettingsView(store: store, sync: sync)
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemImage: "eye.slash.fill", color: .gray, size: 26)
+                        Text("Hidden Paths")
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 8)
+                        let hiddenCount = store.explicitHiddenPathOverrides.count
+                        if hiddenCount > 0 {
+                            Text("\(hiddenCount)")
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("group-hidden-paths-row")
+
                 if let agentStore, let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
                     NavigationLink {
                         GroupAgentSettingsView(
@@ -1419,6 +1436,118 @@ struct GroupAdvancedView: View {
         .formStyle(.grouped)
         .navigationTitle("Advanced")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct GroupHiddenPathsSettingsView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    @State private var errorMessage: String?
+
+    private var hiddenOverrides: [LayeredSettingsResolver.HiddenPathOverride] {
+        store.explicitHiddenPathOverrides
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("Show Hidden Paths", isOn: $store.showHiddenPaths)
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings-show-hidden-paths-toggle")
+            }
+
+            if hiddenOverrides.isEmpty {
+                Section {
+                    ContentUnavailableView {
+                        Label("No Hidden Paths", systemImage: "eye.slash")
+                    } description: {
+                        Text("Open Settings → Advanced on any note or folder to hide it from listings.")
+                    }
+                    .listRowBackground(Color.clear)
+                }
+            } else {
+                Section("Hidden Paths") {
+                    ForEach(hiddenOverrides) { entry in
+                        let isDir = isScopePathDirectory(entry.scopePath)
+                        let target = SettingsPathTarget(
+                            scopePath: entry.scopePath,
+                            isDirectory: isDir,
+                            displayTitle: entry.scopePath
+                        )
+                        NavigationLink {
+                            PathAdvancedContentView(
+                                store: store,
+                                sync: sync,
+                                target: target,
+                                defaultScope: (entry.isPersonalHidden && !entry.isSharedHidden) ? .onlyForMe : .everyoneInGroup
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text(entry.scopePath)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text(scopeLabel(for: entry))
+                                    .font(.subheadline)
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                            }
+                        }
+                        .accessibilityIdentifier("hidden-path-row-\(entry.scopePath)")
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button("Unhide") {
+                                unhide(entry, target: target)
+                            }
+                            .tint(.secondary)
+                        }
+                    }
+                }
+            }
+
+            if let errorMessage {
+                Section {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Hidden Paths")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func scopeLabel(for entry: LayeredSettingsResolver.HiddenPathOverride) -> String {
+        if entry.isPersonalHidden && !entry.isSharedHidden {
+            return "Only for Me"
+        }
+        return "Shared"
+    }
+
+    private func isScopePathDirectory(_ scopePath: String) -> Bool {
+        if scopePath == "/" { return true }
+        let normalized = LayeredSettingsResolver.normalizePath(scopePath).lowercased()
+        if store.sharedPathSettings.keys.contains(where: {
+            LayeredSettingsResolver.normalizePath($0).lowercased() == normalized
+        }) {
+            return true
+        }
+        let dirPrefix = normalized.dropFirst() + "/"
+        return store.paths.contains { $0.lowercased().hasPrefix(dirPrefix) }
+    }
+
+    private func unhide(_ entry: LayeredSettingsResolver.HiddenPathOverride, target: SettingsPathTarget) {
+        errorMessage = nil
+        do {
+            if entry.isPersonalHidden {
+                try store.setPersonalPathHidden(false, forScopePath: entry.scopePath)
+            }
+            if entry.isSharedHidden {
+                try sync.setSharedPathHidden(false, for: target)
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorMessage = "Couldn’t unhide \(entry.scopePath)."
+        }
     }
 }
 

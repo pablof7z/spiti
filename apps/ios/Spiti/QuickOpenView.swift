@@ -16,6 +16,7 @@ struct QuickOpenView: View {
     @State private var rankedItems: [QuickOpenItem] = []
     @State private var selectedItemID: String? = nil
     @State private var historySnapshot: [String: QuickOpenHistoryEntry] = [:]
+    @State private var showHiddenPaths: Bool = false
 
     private var showsKeyboardHints: Bool {
         DevicePlatform.supportsHotkeysUI
@@ -46,11 +47,20 @@ struct QuickOpenView: View {
         .frame(minWidth: 540, idealWidth: 600, minHeight: 400, idealHeight: 480)
         #endif
         .onAppear {
+            showHiddenPaths = store.showHiddenPaths
             historySnapshot = historyStore.allEntries()
             refreshRankedItems(resetSelection: true)
         }
         .onChange(of: query) { _, _ in
             refreshRankedItems(resetSelection: true)
+        }
+        .onChange(of: showHiddenPaths) { _, _ in
+            refreshRankedItems(resetSelection: false)
+        }
+        .onChange(of: store.showHiddenPaths) { _, newValue in
+            if showHiddenPaths != newValue {
+                showHiddenPaths = newValue
+            }
         }
         .onChange(of: store.revisionTick) { _, _ in
             refreshRankedItems(resetSelection: false)
@@ -65,7 +75,11 @@ struct QuickOpenView: View {
             entries: store.index.entries.filter { !$0.isArchived },
             history: historySnapshot,
             activeFolder: activeFolder,
-            limit: 50
+            limit: 50,
+            includeHidden: showHiddenPaths,
+            isHiddenFolder: { dir in
+                store.isHidden(scopePath: "/\(dir)")
+            }
         )
         rankedItems = updated
         if resetSelection {
@@ -94,6 +108,22 @@ struct QuickOpenView: View {
                 onCancel: onDismiss
             )
             .fixedSize(horizontal: false, vertical: true)
+
+            if store.hasAnyHiddenPaths || showHiddenPaths {
+                Button {
+                    showHiddenPaths.toggle()
+                } label: {
+                    Image(systemName: showHiddenPaths ? "eye" : "eye.slash")
+                        .font(.subheadline)
+                        .foregroundStyle(showHiddenPaths ? Color(.label) : Color(.secondaryLabel))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths")
+                .accessibilityLabel(showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths")
+                .accessibilityIdentifier("quick-open-toggle-hidden")
+            }
 
             if !query.isEmpty {
                 Button {
@@ -369,8 +399,15 @@ private struct QuickOpenRowView: View {
                     HStack(spacing: 6) {
                         if let icon {
                             QuickOpenIconView(icon: icon, size: 18)
+                                .opacity(item.isHidden ? 0.55 : 1)
                         }
                         titleView
+                        if item.isHidden {
+                            Image(systemName: "eye.slash")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityLabel("Hidden")
+                        }
                     }
 
                     if !breadcrumbs.isEmpty || item.isCreate || item.isFolder {
@@ -449,7 +486,7 @@ private struct QuickOpenRowView: View {
         let titleText = attributedSegment(
             item.displayTitle,
             baseOffset: 0,
-            color: .primary,
+            color: item.isHidden ? .secondary : .primary,
             matches: item.matchedTitleIndices
         )
         return Text(titleText)

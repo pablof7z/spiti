@@ -182,7 +182,9 @@ struct WorkspaceSearchView: View {
                     showSidebarToggles: false,
                     onEditKanbanColumns: viewAs == .kanban
                         ? { showingKanbanColumnsEditor = true }
-                        : nil
+                        : nil,
+                    showHiddenPathsToggle: store.hasAnyHiddenPaths || store.showHiddenPaths,
+                    showHiddenPaths: $store.showHiddenPaths
                 )
             }
             if hasActiveSearch {

@@ -58,7 +58,9 @@ struct SegmentedLinkListSection: View {
     private func matchingNotes(for rawQuery: String) -> [WorkspaceEntrySummary] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, !WorkspacePath.isExternalURL(query) else { return [] }
-        let candidates = store.index.entries.filter { $0.path != parentPath && !$0.isView }
+        let candidates = store.index.entries.filter {
+            $0.path != parentPath && !$0.isView && !$0.isArchived && (store.showHiddenPaths || !$0.isHidden)
+        }
         return Array(candidates.filter {
             $0.title.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query)
         }.prefix(8))
@@ -400,7 +402,9 @@ final class SegmentedLinkListController {
         guard let store else { return [] }
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, !WorkspacePath.isExternalURL(query) else { return [] }
-        let candidates = store.index.entries.filter { $0.path != parentPath && !$0.isView }
+        let candidates = store.index.entries.filter {
+            $0.path != parentPath && !$0.isView && !$0.isArchived && (store.showHiddenPaths || !$0.isHidden)
+        }
         return Array(candidates.filter {
             $0.title.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query)
         }.prefix(8))

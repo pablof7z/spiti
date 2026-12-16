@@ -25,6 +25,8 @@ struct WorkspaceCommandActions {
     var selectTabAtIndex: ((Int) -> Void)? = nil
     var toggleSidebar: (() -> Void)? = nil
     var toggleProperties: (() -> Void)? = nil
+    var toggleHiddenPaths: (() -> Void)? = nil
+    var isShowingHiddenPaths: Bool = false
     var focusLocationBar: (() -> Void)? = nil
 }
 
@@ -201,6 +203,8 @@ struct FocusedWorkspaceCommands: Equatable {
     let hasSelectTabAtIndex: Bool
     let hasToggleSidebar: Bool
     let hasToggleProperties: Bool
+    let hasToggleHiddenPaths: Bool
+    let isShowingHiddenPaths: Bool
     let hasFocusLocationBar: Bool
     private let box: WorkspaceCommandActionsBox
 
@@ -223,6 +227,8 @@ struct FocusedWorkspaceCommands: Equatable {
         self.hasSelectTabAtIndex = actions.selectTabAtIndex != nil
         self.hasToggleSidebar = actions.toggleSidebar != nil
         self.hasToggleProperties = actions.toggleProperties != nil
+        self.hasToggleHiddenPaths = actions.toggleHiddenPaths != nil
+        self.isShowingHiddenPaths = actions.isShowingHiddenPaths
         self.hasFocusLocationBar = actions.focusLocationBar != nil
     }
 
@@ -247,6 +253,8 @@ struct FocusedWorkspaceCommands: Equatable {
             && lhs.hasSelectTabAtIndex == rhs.hasSelectTabAtIndex
             && lhs.hasToggleSidebar == rhs.hasToggleSidebar
             && lhs.hasToggleProperties == rhs.hasToggleProperties
+            && lhs.hasToggleHiddenPaths == rhs.hasToggleHiddenPaths
+            && lhs.isShowingHiddenPaths == rhs.isShowingHiddenPaths
             && lhs.hasFocusLocationBar == rhs.hasFocusLocationBar
     }
 }
@@ -441,6 +449,15 @@ struct SpitiCommands: Commands {
             }
             .hotkeyShortcut(hotkeys.activeShortcut(for: .toggleProperties))
             .disabled(actions?.toggleProperties == nil)
+            #endif
+
+            Button(actions?.isShowingHiddenPaths == true ? "Hide Hidden Paths" : "Show Hidden Paths") {
+                actions?.toggleHiddenPaths?()
+            }
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .toggleHiddenPaths))
+            .disabled(actions?.toggleHiddenPaths == nil)
+
+            #if targetEnvironment(macCatalyst)
 
             Divider()
 
