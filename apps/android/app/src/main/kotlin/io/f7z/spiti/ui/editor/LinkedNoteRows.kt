@@ -1,6 +1,7 @@
 package io.f7z.spiti.ui.editor
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,16 +14,28 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import io.f7z.spiti.domain.markdown.ItemLink
@@ -46,6 +59,9 @@ internal fun LinkedNoteRows(
     onOpenExternalUrl: (String) -> Unit,
     onReplace: ((String) -> Unit)?,
     onCreateCompanion: (suspend (String, (String) -> String) -> Boolean)?,
+    focusDirection: Int? = null,
+    onFocusConsumed: () -> Unit = {},
+    onMoveOutside: ((Int) -> Boolean)? = null,
 ) {
     var editIndex by remember { mutableStateOf<Int?>(null) }
     var draft by remember { mutableStateOf("") }
@@ -59,10 +75,22 @@ internal fun LinkedNoteRows(
         onReplace?.invoke(lines.joinToString(newline))
     }
 
+    val visibleRows = rows.mapIndexedNotNull { index, row ->
+        val linkedPath = row.item.target?.let(resolveNote)
+        if (linkedPath != null && isArchivedNote(linkedPath)) null else Triple(index, row, linkedPath)
+    }
+    val visibleIndices = visibleRows.map { it.first }
+    val rowFocus = remember(visibleIndices) { visibleIndices.map { FocusRequester() } }
+    LaunchedEffect(focusDirection) {
+        if (focusDirection != null && onReplace != null) {
+            onFocusConsumed()
+            val target = if (focusDirection > 0) rowFocus.firstOrNull() else rowFocus.lastOrNull()
+            if (target == null) onMoveOutside?.invoke(focusDirection) else target.requestFocus()
+        }
+    }
+
     Column(Modifier.fillMaxWidth().testTag("markdown-link-list")) {
-        rows.forEachIndexed { index, row ->
-            val linkedPath = row.item.target?.let(resolveNote)
-            if (linkedPath != null && isArchivedNote(linkedPath)) return@forEachIndexed
+        visibleRows.forEachIndexed { position, (index, row, linkedPath) ->
             val linkedSource = linkedPath?.let(notesMap::get)
             val linked = remember(linkedSource) { linkedSource?.let(::NoteDocument) }
             val title = if (row.item.label == WorkspacePath.displayName(row.item.target.orEmpty())) {
@@ -77,6 +105,19 @@ internal fun LinkedNoteRows(
                 else -> null
             }
             val icon = linked?.icon?.takeUnless(WorkspacePath::isSupportedImagePath)
+            var focused by remember(index) { mutableStateOf(false) }
+            val keyboardNavigation = if (onReplace == null) Modifier else Modifier
+                .focusRequester(rowFocus[position])
+                .onFocusChanged { focused = it.isFocused }
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown || event.isShiftPressed) return@onPreviewKeyEvent false
+                    val direction = when (event.key) {
+                        Key.DirectionUp -> -1
+                        Key.DirectionDown -> 1
+                        else -> return@onPreviewKeyEvent false
+                    }
+                    rowFocus.getOrNull(position + direction)?.requestFocus() ?: (onMoveOutside?.invoke(direction) == true)
+                }
             ListItem(
                 headlineContent = { Text(title) },
                 supportingContent = if (subtitle != null) {
@@ -97,8 +138,13 @@ internal fun LinkedNoteRows(
                         )
                     }
                 },
-                modifier = (if (activate == null) Modifier else Modifier.clickable(onClick = activate))
-                    .testTag("markdown-link-row-$index"),
+                colors = if (focused) ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                    else ListItemDefaults.colors(),
+                modifier = keyboardNavigation.then(when {
+                    activate != null -> Modifier.clickable(onClick = activate)
+                    onReplace != null -> Modifier.focusable()
+                    else -> Modifier
+                }).testTag("markdown-link-row-$index"),
             )
         }
         if (onReplace != null) {

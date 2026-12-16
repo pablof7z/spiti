@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasSetTextAction
@@ -276,6 +277,61 @@ class EditorAndHistoryUiTest {
             assertTrue(saved.contains("- [ ] Keep this"))
             assertTrue(saved.lineSequence().none { it.isNotEmpty() && it.isBlank() })
         }
+    }
+
+    @Test
+    fun hardwareArrowsTraverseProseTableAndLinks() {
+        val markdown = """
+            # Plan
+
+            Before table
+
+            | Item | Count |
+            | --- | --- |
+            | Apple | 2 |
+
+            Between table and links
+
+            - [First](first.md)
+            - [Second](second.md)
+
+            After links
+        """.trimIndent()
+        val notes = mapOf("plan.md" to markdown, "first.md" to "# First", "second.md" to "# Second")
+        composeRule.setContent {
+            SpitiTheme {
+                SegmentedNoteEditorScreen(
+                    notePath = "plan.md",
+                    markdown = markdown,
+                    isEditing = true,
+                    isPendingSync = false,
+                    roster = null,
+                    collaborators = emptyList(),
+                    autoHidePropertyKeys = emptyList(),
+                    workspaceIndex = WorkspaceIndex.build(notes.keys.toList(), textForPath = { notes.getValue(it) }),
+                    notesMap = notes,
+                    onSaveNote = { _, _ -> },
+                    onSaveLinkedNote = {},
+                    onSaveAsset = { _, _ -> true },
+                    readAssetBytes = { null },
+                    onEditingModeChange = {},
+                    onOpenNote = {},
+                    onOpenTag = {},
+                )
+            }
+        }
+        val prose = composeRule.onNodeWithTag("note-editor-field")
+        val cell = composeRule.onNodeWithTag("table-cell-editor")
+        composeRule.onNodeWithTag("note-reading-title").performKeyInput { pressKey(Key.DirectionDown) }
+        prose.assertIsFocused().assertTextContains("Before table").performKeyInput { pressKey(Key.DirectionDown) }
+        cell.assertIsFocused().assertTextContains("Item").performKeyInput { pressKey(Key.DirectionDown) }
+        cell.assertIsFocused().assertTextContains("Apple").performKeyInput { pressKey(Key.DirectionDown) }
+        prose.assertIsFocused().assertTextContains("Between table and links").performKeyInput { pressKey(Key.DirectionUp) }
+        cell.assertIsFocused().assertTextContains("2").performKeyInput { pressKey(Key.DirectionDown) }
+        prose.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        composeRule.onNodeWithTag("markdown-link-row-0").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        composeRule.onNodeWithTag("markdown-link-row-1").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        prose.assertIsFocused().assertTextContains("After links")
     }
 
     @Test

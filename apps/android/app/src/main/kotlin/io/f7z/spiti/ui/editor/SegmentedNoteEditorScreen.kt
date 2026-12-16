@@ -119,6 +119,7 @@ import io.f7z.spiti.domain.markdown.MarkdownTable
 import io.f7z.spiti.domain.markdown.MarkdownTableAlignment
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.markdown.NoteSegment
 import io.f7z.spiti.domain.markdown.ProseSegment
 import io.f7z.spiti.domain.markdown.SegmentedDocument
 import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
@@ -488,6 +489,7 @@ private fun LiveDocumentContent(
     var focusedItemId by remember(notePath) { mutableStateOf<String?>(null) }
     var titleFocused by remember(notePath) { mutableStateOf(false) }
     var widgetFocused by remember(notePath) { mutableStateOf(false) }
+    var requestedWidget by remember(notePath) { mutableStateOf<Pair<Int, Int>?>(null) }
     var titleDraft by remember(notePath) { mutableStateOf("") }
     val activeProse = editingProse?.takeIf { !isLocked && it.range.endExclusive <= doc.body.length }
     val segmentCache = remember(notePath) { arrayOfNulls<SegmentedDocument>(1) }
@@ -500,6 +502,7 @@ private fun LiveDocumentContent(
         segmentCache[0] = parsed
         parsed
     }
+    val visibleSegments = remember(segmented, activeProse) { segmented.editorSegments(activeProse?.id) }
     val displayTitle = segmented.title.ifBlank { WorkspacePath.displayName(notePath) }
     val titleFocus = remember(notePath) { FocusRequester() }
     val listState = rememberLazyListState()
@@ -552,12 +555,23 @@ private fun LiveDocumentContent(
         val hasProperties = doc.hasDisplayableProperties || doc.isContact || propertiesExpanded
         val firstBlock = if (hasProperties) 2 else 1
         var index = from + direction
-        while (index in segmented.segments.indices) {
-            when (val target = segmented.segments[index]) {
-                is ProseSegment -> {
-                    focusProse(target.id, segmented.segmentRanges[index], atEnd = direction < 0)
-                    reveal(target.id, firstBlock + index)
-                    return true
+        while (index in visibleSegments.indices) {
+            val visible = visibleSegments[index]
+            when (val target = visible.segment) {
+                is ProseSegment -> when (visible.widget) {
+                    EditorWidget.Cards -> Unit
+                    EditorWidget.Table, EditorWidget.Links -> {
+                        val removed = blurProse()
+                        focusedItemId = null
+                        requestedWidget = visible.range.afterRemoval(removed).start to direction
+                        reveal(target.id, firstBlock + index)
+                        return true
+                    }
+                    null -> {
+                        focusProse(target.id, visible.range, atEnd = direction < 0)
+                        reveal(target.id, firstBlock + index)
+                        return true
+                    }
                 }
                 is ChecklistSegment -> {
                     blurProse()
@@ -574,9 +588,9 @@ private fun LiveDocumentContent(
             reveal("note-header", 0) { titleFocus.requestFocus() }
             return true
         }
-        if (direction > 0 && allowTrailing && segmented.segments.lastOrNull() !is ProseSegment) {
+        if (direction > 0 && allowTrailing && visibleSegments.lastOrNull()?.isEditableProse != true) {
             focusProse("trailing-prose-field", Utf16Range.ofLength(doc.body.length, 0), atEnd = false)
-            reveal("trailing-prose", firstBlock + segmented.segments.size)
+            reveal("trailing-prose", firstBlock + visibleSegments.size)
             return true
         }
         return false
@@ -588,6 +602,7 @@ private fun LiveDocumentContent(
         keyboard?.hide()
         focusedItemId = null
         widgetFocused = false
+        requestedWidget = null
         editingProse = null
         onEditingModeChange(false)
     }
@@ -830,28 +845,24 @@ private fun LiveDocumentContent(
                 }
             } else {
                 itemsIndexed(
-                    items = segmented.segments,
-                    key = { _, seg -> seg.id },
-                ) { index, segment ->
-                    when (segment) {
+                    items = visibleSegments,
+                    key = { _, visible -> visible.segment.id },
+                ) { index, visible ->
+                    when (val segment = visible.segment) {
                         is ProseSegment -> {
-                            val segmentRange = segmented.segmentRanges.getOrNull(index)
+                            val segmentRange = visible.range
                             val segmentCollaborators = remember(collaborators, segmentRange) {
-                                if (segmentRange == null) {
-                                    emptyList()
-                                } else {
-                                    collaborators.mapNotNull { peer ->
-                                        val start = peer.selectionStart ?: return@mapNotNull null
-                                        val end = maxOf(start, peer.selectionEnd ?: start)
-                                        if (start in segmentRange.start..segmentRange.endExclusive ||
-                                            end in segmentRange.start..segmentRange.endExclusive
-                                        ) {
-                                            val localStart = (start - segmentRange.start).coerceIn(0, segment.markdown.length)
-                                            val localEnd = (end - segmentRange.start).coerceIn(localStart, segment.markdown.length)
-                                            peer.copy(selectionStart = localStart, selectionEnd = localEnd)
-                                        } else {
-                                            null
-                                        }
+                                collaborators.mapNotNull { peer ->
+                                    val start = peer.selectionStart ?: return@mapNotNull null
+                                    val end = maxOf(start, peer.selectionEnd ?: start)
+                                    if (start in segmentRange.start..segmentRange.endExclusive ||
+                                        end in segmentRange.start..segmentRange.endExclusive
+                                    ) {
+                                        val localStart = (start - segmentRange.start).coerceIn(0, segment.markdown.length)
+                                        val localEnd = (end - segmentRange.start).coerceIn(localStart, segment.markdown.length)
+                                        peer.copy(selectionStart = localStart, selectionEnd = localEnd)
+                                    } else {
+                                        null
                                     }
                                 }
                             }
@@ -953,18 +964,18 @@ private fun LiveDocumentContent(
                                     onOpenNote = onOpenNote,
                                     onOpenTag = onOpenTag,
                                     collaborators = segmentCollaborators,
-                                    onEdit = if (!isLocked && segmentRange != null) {
+                                    onEdit = if (!isLocked && visible.isEditableProse) {
                                         { focusProse(segment.id, segmentRange) }
                                     } else {
                                         null
                                     },
-                                    onEditAt = if (!isLocked && segmentRange != null) {
+                                    onEditAt = if (!isLocked && visible.isEditableProse) {
                                         { offset -> focusProse(segment.id, segmentRange, offset = offset) }
                                     } else {
                                         null
                                     },
                                     isArchivedNote = { path -> workspaceIndex.entry(path)?.isArchived == true },
-                                    onReplaceBlock = if (!isLocked && segmentRange != null) {
+                                    onReplaceBlock = if (!isLocked) {
                                         { tableRange, replacement ->
                                             val start = segmentRange.start + tableRange.start
                                             val end = segmentRange.start + tableRange.endExclusive
@@ -984,6 +995,11 @@ private fun LiveDocumentContent(
                                             }
                                         }
                                     } else null,
+                                    widgetFocusDirection = requestedWidget?.takeIf {
+                                        visible.widget != null && it.first == segmentRange.start
+                                    }?.second,
+                                    onWidgetFocusConsumed = { requestedWidget = null },
+                                    onMoveOutsideWidget = if (isLocked) null else { direction -> moveFocus(index, direction) },
                                     onWidgetFocus = { focused ->
                                         widgetFocused = focused
                                         if (focused) {
@@ -997,7 +1013,7 @@ private fun LiveDocumentContent(
                         is ChecklistSegment -> {
                             ChecklistSection(
                                 segment = segment,
-                                segmentIndex = index,
+                                segmentIndex = visible.sourceIndex,
                                 parentPath = notePath,
                                 parentDocument = doc,
                                 persistedDocument = segmented,
@@ -1035,7 +1051,7 @@ private fun LiveDocumentContent(
                 }
             }
 
-            if (!isLocked && segmented.segments.lastOrNull() !is ProseSegment) {
+            if (!isLocked && visibleSegments.lastOrNull()?.isEditableProse != true) {
                 item(key = "trailing-prose") {
                     Text(
                         text = "Write here",
@@ -1343,6 +1359,9 @@ fun MarkdownReadContent(
     onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
     onCreateCompanion: (suspend (Utf16Range, String, (String) -> String) -> Boolean)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
+    widgetFocusDirection: Int? = null,
+    onWidgetFocusConsumed: () -> Unit = {},
+    onMoveOutsideWidget: ((Int) -> Boolean)? = null,
     modifier: Modifier = Modifier,
 ) {
     val blocks = remember(markdown) { GfmReadParser.parse(markdown) }
@@ -1376,11 +1395,14 @@ fun MarkdownReadContent(
                     onReplaceBlock = onReplaceBlock,
                     onCreateCompanion = onCreateCompanion,
                     onWidgetFocus = onWidgetFocus,
+                    widgetFocusDirection = widgetFocusDirection,
+                    onWidgetFocusConsumed = onWidgetFocusConsumed,
+                    onMoveOutsideWidget = onMoveOutsideWidget,
                 )
             }
         }
     }
-    if (onEdit == null) SelectionContainer { content() } else content()
+    if (onEdit == null && onReplaceBlock == null) SelectionContainer { content() } else content()
 }
 
 @Composable
@@ -1401,6 +1423,9 @@ private fun RenderGfmBlock(
     onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
     onCreateCompanion: (suspend (Utf16Range, String, (String) -> String) -> Boolean)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
+    widgetFocusDirection: Int? = null,
+    onWidgetFocusConsumed: () -> Unit = {},
+    onMoveOutsideWidget: ((Int) -> Boolean)? = null,
 ) {
     when (block) {
         is GfmBlock.Heading -> {
@@ -1536,6 +1561,9 @@ private fun RenderGfmBlock(
             onReplace = onReplaceBlock?.let { replace ->
                 { source -> replace(block.range, source) }
             },
+            focusDirection = widgetFocusDirection,
+            onFocusConsumed = onWidgetFocusConsumed,
+            onMoveOutside = onMoveOutsideWidget,
         )
         is GfmBlock.ListItem -> {
             Row(
@@ -1575,6 +1603,9 @@ private fun RenderGfmBlock(
                 { source -> replace(block.range, source) }
             },
             onFocusChange = onWidgetFocus,
+            focusDirection = widgetFocusDirection,
+            onFocusConsumed = onWidgetFocusConsumed,
+            onMoveOutside = onMoveOutsideWidget,
         )
         GfmBlock.HorizontalRule -> {
             HorizontalDivider(
@@ -1751,11 +1782,30 @@ private fun LiveTable(
     onOpenExternalUrl: (String) -> Unit,
     onReplace: ((String) -> Unit)?,
     onFocusChange: (Boolean) -> Unit,
+    focusDirection: Int?,
+    onFocusConsumed: () -> Unit,
+    onMoveOutside: ((Int) -> Boolean)?,
 ) {
     var activeCell by remember { mutableStateOf<TableCell?>(null) }
     val latestFocusChanged by rememberUpdatedState(onFocusChange)
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(activeCell) { latestFocusChanged(activeCell != null) }
+    LaunchedEffect(focusDirection) {
+        if (focusDirection != null && onReplace != null) {
+            activeCell = if (focusDirection > 0) TableCell(-1, 0) else TableCell(table.rowCount - 1, table.columnCount - 1)
+            onFocusConsumed()
+        }
+    }
+
+    fun moveCell(row: Int, column: Int, direction: Int): Boolean {
+        if (row in -1 until table.rowCount && column in 0 until table.columnCount) {
+            activeCell = TableCell(row, column)
+            return true
+        }
+        if (onMoveOutside?.invoke(direction) != true) return false
+        activeCell = null
+        return true
+    }
     DisposableEffect(Unit) { onDispose { if (activeCell != null) latestFocusChanged(false) } }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1808,6 +1858,21 @@ private fun LiveTable(
                                         textStyle = style,
                                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                         modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                                            .onPreviewKeyEvent { event ->
+                                                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                                when (event.key) {
+                                                    Key.Tab -> if (event.isShiftPressed) {
+                                                        if (column > 0) moveCell(row, column - 1, -1)
+                                                        else moveCell(row - 1, table.columnCount - 1, -1)
+                                                    } else {
+                                                        if (column < table.columnCount - 1) moveCell(row, column + 1, 1)
+                                                        else moveCell(row + 1, 0, 1)
+                                                    }
+                                                    Key.DirectionUp -> !event.isShiftPressed && moveCell(row - 1, column, -1)
+                                                    Key.DirectionDown, Key.Enter -> !event.isShiftPressed && moveCell(row + 1, column, 1)
+                                                    else -> false
+                                                }
+                                            }
                                             .onFocusChanged {
                                                 if (hasFocused && !it.isFocused && activeCell == cell) {
                                                     activeCell = null
@@ -1986,7 +2051,12 @@ private sealed interface GfmBlock {
     data class Paragraph(val text: String, val offset: Int, val crlf: Boolean) : GfmBlock
     data class Blockquote(val children: List<GfmBlock>) : GfmBlock
     data class CodeBlock(val language: String?, val code: String) : GfmBlock
-    data class Cards(val spec: MarkdownCards, val code: String, val range: Utf16Range) : GfmBlock
+    data class Cards(
+        val spec: MarkdownCards,
+        val code: String,
+        val range: Utf16Range,
+        val fenceRange: Utf16Range,
+    ) : GfmBlock
     data class LinkList(
         val rows: List<LinkedRow>,
         val range: Utf16Range,
@@ -1996,6 +2066,55 @@ private sealed interface GfmBlock {
     data class Table(val table: MarkdownTable, val range: Utf16Range) : GfmBlock
     data object HorizontalRule : GfmBlock
     data class InlineImage(val alt: String, val target: String) : GfmBlock
+}
+
+private enum class EditorWidget { Table, Links, Cards }
+
+private data class EditorSegment(
+    val segment: NoteSegment,
+    val range: Utf16Range,
+    val sourceIndex: Int,
+    val widget: EditorWidget? = null,
+) {
+    val isEditableProse: Boolean get() = segment is ProseSegment && widget == null
+}
+
+private fun SegmentedDocument.editorSegments(activeId: String?): List<EditorSegment> = buildList {
+    segments.forEachIndexed { index, segment ->
+        val range = segmentRanges[index]
+        if (segment !is ProseSegment || segment.id == activeId) {
+            add(EditorSegment(segment, range, index))
+            return@forEachIndexed
+        }
+        val widgets = GfmReadParser.parse(segment.markdown).mapNotNull { block ->
+            when (block) {
+                is GfmBlock.Table -> block.range to EditorWidget.Table
+                is GfmBlock.LinkList -> block.range to EditorWidget.Links
+                is GfmBlock.Cards -> block.fenceRange to EditorWidget.Cards
+                else -> null
+            }
+        }
+        if (widgets.isEmpty()) {
+            add(EditorSegment(segment, range, index))
+            return@forEachIndexed
+        }
+        fun addSlice(slice: Utf16Range, widget: EditorWidget? = null) {
+            val markdown = slice.substring(segment.markdown)
+            if (markdown.isBlank()) return
+            val leadingBreaks = markdown.takeWhile { it == '\n' || it == '\r' }.length
+            val trailingBreaks = markdown.takeLastWhile { it == '\n' || it == '\r' }.length
+            val absolute = Utf16Range(range.start + slice.start + leadingBreaks, range.start + slice.endExclusive - trailingBreaks)
+            val id = if (widget == null) "prose-${segment.id}-${slice.start}" else "widget-${absolute.start}"
+            add(EditorSegment(ProseSegment(id, markdown.substring(leadingBreaks, markdown.length - trailingBreaks)), absolute, index, widget))
+        }
+        var cursor = 0
+        for ((widgetRange, widget) in widgets) {
+            addSlice(Utf16Range(cursor, widgetRange.start))
+            addSlice(widgetRange, widget)
+            cursor = widgetRange.endExclusive
+        }
+        addSlice(Utf16Range(cursor, segment.markdown.length))
+    }
 }
 
 private object GfmReadParser {
@@ -2046,6 +2165,7 @@ private object GfmReadParser {
             val fence = FENCE_REGEX.matchEntire(line)
             if (fence != null) {
                 flushParagraph()
+                val fenceStart = i
                 val marker = fence.groupValues[1]
                 val lang = fence.groupValues[2].trim().ifEmpty { null }
                 val codeLines = mutableListOf<String>()
@@ -2075,7 +2195,8 @@ private object GfmReadParser {
                 val rawCode = range?.substring(markdown)
                 val cards = if (lang.equals("cards", ignoreCase = true)) rawCode?.let { MarkdownCards.parse(it) } else null
                 if (cards != null && rawCode != null && range != null) {
-                    out.add(GfmBlock.Cards(cards, rawCode, range))
+                    val fenceRange = Utf16Range(offsets[fenceStart], offsets[i - 1] + lines[i - 1].length)
+                    out.add(GfmBlock.Cards(cards, rawCode, range, fenceRange))
                 } else {
                     out.add(GfmBlock.CodeBlock(lang, code))
                 }
