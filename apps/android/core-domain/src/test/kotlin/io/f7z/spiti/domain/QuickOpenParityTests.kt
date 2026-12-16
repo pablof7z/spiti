@@ -5,6 +5,7 @@ import io.f7z.spiti.domain.views.QuickOpenHistoryStore
 import io.f7z.spiti.domain.views.QuickOpenItem
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.domain.workspace.WorkspacePath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -45,6 +46,7 @@ class QuickOpenParityTests {
         assertEquals("Former Contacts", result.displayTitle)
         assertEquals(listOf("Projects and Plans"), result.breadcrumbs.map { it.title })
         assertFalse(rank("former").any { it.kind == QuickOpenItem.Kind.Folder("projects/former/") })
+        assertFalse(rank("/Projects/Former/").any { it.kind is QuickOpenItem.Kind.Create })
         val recent = QuickOpenRanker.rank(
             rawQuery = "",
             entries = index.entries,
@@ -52,6 +54,20 @@ class QuickOpenParityTests {
         )
         assertEquals("projects/former/readme.MD", recent.first().notePath)
         assertEquals(3, (recent.first().kind as QuickOpenItem.Kind.Note).openCount)
+    }
+
+    @Test
+    fun logicalNoteLinksResolveSoloAndShadowedReadmesWithoutBreakingStorageLinks() {
+        val existing = WorkspacePath.Catalog(listOf(
+            "README.md", "projects/README.md", "today.md", "today/README.md", "workout.md.md",
+        ))
+        assertEquals("README.md", existing.existingLink("/", "today/README.md"))
+        assertEquals("projects/README.md", existing.existingLink("/Projects", "today/README.md"))
+        assertEquals("today.md", existing.existingLink("today/", "README.md"))
+        assertEquals("today/README.md", existing.existingLink("/today/README", "README.md"))
+        assertEquals("today/README.md", existing.existingLink("/today/README.md", "README.md"))
+        assertEquals("workout.md.md", existing.existingLink("/workout.md", "README.md"))
+        assertEquals("today/README", existing.companionDirectory("today/README.md"))
     }
 
     @Test

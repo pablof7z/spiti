@@ -163,7 +163,7 @@ object SavedViewEvaluator {
             val matchedCompleted = mutableListOf<WorkspaceTodoItem>()
 
             for (item in pageGroup.allItems) {
-                val child = item.linkTarget?.let { WorkspacePath.resolveLink(it, pageGroup.pagePath) }
+                val child = item.linkTarget?.let { context.index.notePaths.existingLink(it, pageGroup.pagePath) }
                     ?.let(context.index::entry)
                 val target = EvalTarget(
                     itemKind = "todo",

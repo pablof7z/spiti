@@ -10,7 +10,6 @@ import io.f7z.spiti.domain.workspace.DomainPlainSummary
 import io.f7z.spiti.domain.workspace.DueLabel
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
-import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceScope
 import io.f7z.spiti.domain.workspace.WorkspaceTagSummary
 import java.time.LocalDate
@@ -414,7 +413,7 @@ data class WorkspaceTodoOutline(
 
 fun WorkspaceIndex.checklistLinkedNote(target: String?, fromPath: String): WorkspaceEntrySummary? {
     if (target == null) return null
-    val resolved = WorkspacePath.resolveLink(target, fromPath) ?: return null
+    val resolved = notePaths.existingLink(target, fromPath) ?: return null
     val note = entry(resolved) ?: return null
     return if (note.path != fromPath) note else null
 }
@@ -449,7 +448,7 @@ fun WorkspaceIndex.todoOutline(
     val parentById = items.associate { it.id to it.parentId }.toMutableMap()
 
     fun companionDepth(item: WorkspaceTodoItem): Int {
-        val directory = WorkspacePath.companionDirectory(item.pagePath)
+        val directory = notePaths.companionDirectory(item.pagePath)
         val target = linkedNotes[item.id]?.path?.lowercase(Locale.ROOT) ?: ""
         if (directory.isEmpty()) return 0
         return if (target.startsWith("${directory.lowercase(Locale.ROOT)}/")) directory.length else -1

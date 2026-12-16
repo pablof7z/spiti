@@ -1411,6 +1411,7 @@ fun MarkdownReadContent(
     onMoveOutsideWidget: ((Int) -> Boolean)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val notePaths = remember(notesMap.keys) { WorkspacePath.Catalog(notesMap.keys) }
     val blocks = remember(markdown) { GfmReadParser.parse(markdown) }
     val uriHandler = LocalUriHandler.current
 
@@ -1429,6 +1430,7 @@ fun MarkdownReadContent(
                     block = block,
                     sourcePath = sourcePath,
                     notesMap = notesMap,
+                    notePaths = notePaths,
                     roster = roster,
                     assetRevision = assetRevision,
                     readAssetBytes = readAssetBytes,
@@ -1457,6 +1459,7 @@ private fun RenderGfmBlock(
     block: GfmBlock,
     sourcePath: String,
     notesMap: Map<String, String>,
+    notePaths: WorkspacePath.Catalog,
     roster: HouseholdRoster?,
     assetRevision: Int,
     readAssetBytes: (assetPath: String) -> ByteArray?,
@@ -1486,7 +1489,7 @@ private fun RenderGfmBlock(
                 text = block.text,
                 style = style.copy(color = MaterialTheme.colorScheme.onSurface),
                 sourcePath = sourcePath,
-                notesMap = notesMap,
+                notePaths = notePaths,
                 roster = roster,
                 onOpenNote = onOpenNote,
                 onOpenTag = onOpenTag,
@@ -1499,7 +1502,7 @@ private fun RenderGfmBlock(
                 text = block.text,
                 style = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 sourcePath = sourcePath,
-                notesMap = notesMap,
+                notePaths = notePaths,
                 roster = roster,
                 onOpenNote = onOpenNote,
                 onOpenTag = onOpenTag,
@@ -1534,6 +1537,7 @@ private fun RenderGfmBlock(
                             block = child,
                             sourcePath = sourcePath,
                             notesMap = notesMap,
+                            notePaths = notePaths,
                             roster = roster,
                             assetRevision = assetRevision,
                             readAssetBytes = readAssetBytes,
@@ -1552,6 +1556,7 @@ private fun RenderGfmBlock(
             markdown = block.code,
             sourcePath = sourcePath,
             notesMap = notesMap,
+            notePaths = notePaths,
             onOpenNote = onOpenNote,
             onOpenExternalUrl = onOpenExternalUrl,
             onReplace = onReplaceBlock?.let { replace ->
@@ -1598,7 +1603,7 @@ private fun RenderGfmBlock(
             newline = block.newline,
             notesMap = notesMap,
             sourcePath = sourcePath,
-            resolveNote = { resolveNoteLinkPath(it, sourcePath, notesMap.keys) },
+            resolveNote = { notePaths.linkedNote(it, sourcePath) },
             isArchivedNote = isArchivedNote,
             onOpenNote = onOpenNote,
             onOpenExternalUrl = onOpenExternalUrl,
@@ -1629,7 +1634,7 @@ private fun RenderGfmBlock(
                     text = block.text,
                     style = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                     sourcePath = sourcePath,
-                    notesMap = notesMap,
+                    notePaths = notePaths,
                     roster = roster,
                     onOpenNote = onOpenNote,
                     onOpenTag = onOpenTag,
@@ -1641,7 +1646,7 @@ private fun RenderGfmBlock(
         is GfmBlock.Table -> LiveTable(
             table = block.table,
             sourcePath = sourcePath,
-            notesMap = notesMap,
+            notePaths = notePaths,
             roster = roster,
             onOpenNote = onOpenNote,
             onOpenTag = onOpenTag,
@@ -1684,6 +1689,7 @@ private fun LinkedCards(
     markdown: String,
     sourcePath: String,
     notesMap: Map<String, String>,
+    notePaths: WorkspacePath.Catalog,
     onOpenNote: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onReplace: ((String) -> Unit)?,
@@ -1697,8 +1703,8 @@ private fun LinkedCards(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         spec.items.forEachIndexed { index, item ->
-            val linkedPath = remember(item.target, sourcePath, notesMap) {
-                resolveNoteLinkPath(item.target, sourcePath, notesMap.keys)
+            val linkedPath = remember(item.target, sourcePath, notePaths) {
+                notePaths.linkedNote(item.target, sourcePath)
             }
             val linkedSource = linkedPath?.let(notesMap::get)
             val note = remember(linkedSource) { linkedSource?.let(::NoteDocument) }
@@ -1822,7 +1828,7 @@ private data class TableCell(val row: Int, val column: Int)
 private fun LiveTable(
     table: MarkdownTable,
     sourcePath: String,
-    notesMap: Map<String, String>,
+    notePaths: WorkspacePath.Catalog,
     roster: HouseholdRoster?,
     onOpenNote: (String) -> Unit,
     onOpenTag: (String) -> Unit,
@@ -1934,7 +1940,7 @@ private fun LiveTable(
                                         text = text.ifBlank { " " },
                                         style = style,
                                         sourcePath = sourcePath,
-                                        notesMap = notesMap,
+                                        notePaths = notePaths,
                                         roster = roster,
                                         onOpenNote = onOpenNote,
                                         onOpenTag = onOpenTag,
@@ -1968,7 +1974,7 @@ private fun InlineMarkdownText(
     text: String,
     style: TextStyle,
     sourcePath: String,
-    notesMap: Map<String, String>,
+    notePaths: WorkspacePath.Catalog,
     roster: HouseholdRoster?,
     onOpenNote: (path: String) -> Unit,
     onOpenTag: (tag: String) -> Unit,
@@ -1979,11 +1985,11 @@ private fun InlineMarkdownText(
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val inline = remember(text, sourcePath, notesMap, roster, primaryColor, codeBg, onEditAt != null) {
+    val inline = remember(text, sourcePath, notePaths, roster, primaryColor, codeBg, onEditAt != null) {
         buildInlineMarkdownAnnotatedString(
             text = text,
             sourcePath = sourcePath,
-            notesMap = notesMap,
+            notePaths = notePaths,
             roster = roster,
             primaryColor = primaryColor,
             codeBg = codeBg,
@@ -2419,7 +2425,7 @@ private data class InlinePresentation(val text: AnnotatedString, val offsets: In
 private fun buildInlineMarkdownAnnotatedString(
     text: String,
     sourcePath: String,
-    notesMap: Map<String, String>,
+    notePaths: WorkspacePath.Catalog,
     roster: HouseholdRoster?,
     primaryColor: Color,
     codeBg: Color,
@@ -2506,7 +2512,7 @@ private fun buildInlineMarkdownAnnotatedString(
                 } else {
                     WorkspacePath.displayName(rawTarget)
                 }
-                val resolved = resolveNoteLinkPath(rawTarget, sourcePath, notesMap.keys)
+                val resolved = notePaths.linkedNote(rawTarget, sourcePath)
                 val s = builder.length
                 if (resolved != null) {
                     builder.pushLink(
@@ -2560,7 +2566,7 @@ private fun buildInlineMarkdownAnnotatedString(
                     appendToken(rawLabel)
                     builder.pop()
                 } else {
-                    val resolved = resolveNoteLinkPath(target, sourcePath, notesMap.keys)
+                    val resolved = notePaths.linkedNote(target, sourcePath)
                     if (resolved != null) {
                         builder.pushLink(
                             LinkAnnotation.Clickable(
@@ -2586,7 +2592,7 @@ private fun buildInlineMarkdownAnnotatedString(
             token.startsWith("[") && token.endsWith("]") && token.lowercase(Locale.ROOT).endsWith(".md]") -> {
                 val rawTarget = token.substring(1, token.length - 1).trim()
                 val label = WorkspacePath.displayName(rawTarget)
-                val resolved = resolveNoteLinkPath(rawTarget, sourcePath, notesMap.keys)
+                val resolved = notePaths.linkedNote(rawTarget, sourcePath)
                 val s = builder.length
                 if (resolved != null) {
                     builder.pushLink(
@@ -2660,15 +2666,4 @@ private fun buildInlineMarkdownAnnotatedString(
     }
 
     return InlinePresentation(builder.toAnnotatedString(), sourceOffsets?.toIntArray())
-}
-
-private fun resolveNoteLinkPath(
-    rawTarget: String,
-    sourcePath: String,
-    existingPaths: Set<String>,
-): String? {
-    val resolved = WorkspacePath.resolveLink(rawTarget, sourcePath) ?: return null
-    existingPaths.firstOrNull { it.equals(resolved, ignoreCase = true) }?.let { return it }
-    val stem = rawTarget.trim().removeSuffix(".md")
-    return existingPaths.firstOrNull { WorkspacePath.fileStem(it).equals(stem, ignoreCase = true) }
 }

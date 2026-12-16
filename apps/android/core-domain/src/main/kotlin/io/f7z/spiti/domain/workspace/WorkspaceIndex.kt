@@ -114,6 +114,10 @@ class WorkspaceIndex(
         }
     }
 
+    val notePaths: WorkspacePath.Catalog by lazy {
+        WorkspacePath.Catalog(entries.asSequence().map { it.path }.asIterable())
+    }
+
     fun entry(forPath: String): WorkspaceEntrySummary? =
         entriesByLowerPath[forPath.lowercase(Locale.ROOT)]
 

@@ -228,12 +228,7 @@ object QuickOpenPathFormatting {
         text = text.trimStart('/')
         if (text.isEmpty()) return null
 
-        val endsWithSlash = text.endsWith("/")
-        val parts = text.split('/').toMutableList()
-        if (endsWithSlash) {
-            parts.removeAt(parts.lastIndex)
-            parts.add("README")
-        }
+        val parts = text.removeSuffix("/").split('/')
 
         val cleaned = mutableListOf<String>()
         for (part in parts) {
@@ -245,11 +240,7 @@ object QuickOpenPathFormatting {
             cleaned.add(hyphenated)
         }
         if (cleaned.isEmpty()) return null
-        var joined = cleaned.joinToString("/")
-        if (!joined.lowercase(Locale.ROOT).endsWith(".md")) {
-            joined += ".md"
-        }
-        return joined
+        return WorkspacePath.normalize(cleaned.joinToString("/") + ".md")
     }
 
     fun initialTitle(notePath: String): String {
@@ -327,17 +318,16 @@ object QuickOpenRanker {
         val query = rawQuery.trim()
         val normalizedActiveFolder = activeFolder?.trim('/')?.lowercase(Locale.ROOT).orEmpty()
 
-        val readmes = entries.filter { WorkspacePath.isReadme(it.path) }
-            .associateBy { WorkspacePath.parentDirectory(it.path).lowercase(Locale.ROOT) }
+        val notePaths = WorkspacePath.Catalog(entries.asSequence().map { it.path }.asIterable())
+        val readmes = entries.associateBy { notePaths.logicalPath(it.path).trim('/').lowercase(Locale.ROOT) }
         if (query.isEmpty()) {
-            return rankEmptyQuery(entries, history, normalizedActiveFolder, limit, readmes)
+            return rankEmptyQuery(entries, history, normalizedActiveFolder, limit, readmes, notePaths)
         }
 
         val foldedQuery = query.lowercase(Locale.ROOT)
         val strippedQuery = QuickOpenPathFormatting.stripMarkdownExtension(query.trim('/'))
             .ifEmpty { query }
         val foldedStrippedQuery = strippedQuery.lowercase(Locale.ROOT)
-        val existingLowerPaths = entries.mapTo(mutableSetOf()) { it.path.lowercase(Locale.ROOT) }
 
         data class ScoredCandidate(
             val item: QuickOpenItem,
@@ -355,9 +345,8 @@ object QuickOpenRanker {
 
         for (entry in entries) {
             val parent = WorkspacePath.parentDirectory(entry.path)
-            val isReadme = WorkspacePath.isReadme(entry.path)
-            val displayPath = if (isReadme) parent.ifEmpty { "/" }
-                else QuickOpenPathFormatting.stripMarkdownExtension(entry.path)
+            val isReadme = notePaths.isFolderReadme(entry.path)
+            val displayPath = notePaths.logicalPath(entry.path).removePrefix("/").ifEmpty { "/" }
             val foldedPath = displayPath.lowercase(Locale.ROOT)
             val filename = displayPath.substringAfterLast('/')
             val foldedFilename = filename.lowercase(Locale.ROOT)
@@ -523,7 +512,10 @@ object QuickOpenRanker {
 
         val results = scored.take(limit).map { it.item }.toMutableList()
         val createPath = QuickOpenPathFormatting.normalizedCreatePath(query)
-        if (createPath != null && createPath.lowercase(Locale.ROOT) !in existingLowerPaths) {
+        val exactStorage = WorkspacePath.normalize(query)?.let(notePaths::containsStorage) == true
+        if (createPath != null && !exactStorage && !notePaths.containsStorage(createPath) &&
+            notePaths.resolveLogical(QuickOpenPathFormatting.stripMarkdownExtension(createPath)) == null
+        ) {
             val createItem = QuickOpenItem(
                 kind = QuickOpenItem.Kind.Create(createPath),
                 breadcrumbs = breadcrumbs(WorkspacePath.parentDirectory(createPath), readmes)
@@ -546,7 +538,8 @@ object QuickOpenRanker {
         history: Map<String, QuickOpenHistoryEntry>,
         activeFolder: String,
         limit: Int,
-        readmes: Map<String, WorkspaceEntrySummary>
+        readmes: Map<String, WorkspaceEntrySummary>,
+        notePaths: WorkspacePath.Catalog,
     ): List<QuickOpenItem> {
         val sorted = entries.sortedWith { lhs, rhs ->
             if (lhs.isPinned != rhs.isPinned) return@sortedWith if (lhs.isPinned) -1 else 1
@@ -568,7 +561,7 @@ object QuickOpenRanker {
         }
         return sorted.take(limit).map { entry ->
             val parent = WorkspacePath.parentDirectory(entry.path)
-            val directory = if (WorkspacePath.isReadme(entry.path)) WorkspacePath.parentDirectory(parent) else parent
+            val directory = if (notePaths.isFolderReadme(entry.path)) WorkspacePath.parentDirectory(parent) else parent
             QuickOpenItem(
                 kind = QuickOpenItem.Kind.Note(
                     path = entry.path,

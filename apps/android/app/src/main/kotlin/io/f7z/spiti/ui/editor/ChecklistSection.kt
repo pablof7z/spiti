@@ -229,7 +229,7 @@ fun ChecklistSection(
         initialQuickNote: String? = null,
     ): String? {
         if (isLocked) return null
-        val existingTarget = item.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+        val existingTarget = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
         if (existingTarget != null && existingTarget in notesMap) {
             return existingTarget
         }
@@ -275,7 +275,7 @@ fun ChecklistSection(
     fun updateDueDate(item: ChecklistItem, date: LocalDate?, titleOverride: String? = null) {
         if (isLocked) return
         val iso = date?.let { NoteDocument.formatISODate(it) }
-        val existingPath = item.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+        val existingPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (existingPath != null) {
             val childText = notesMap[existingPath].orEmpty()
@@ -293,7 +293,7 @@ fun ChecklistSection(
     fun updateAssignee(item: ChecklistItem, member: HouseholdMember?, titleOverride: String? = null) {
         if (isLocked) return
         val ref = if (member != null && roster != null) member.reference(roster) else null
-        val existingPath = item.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+        val existingPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (existingPath != null) {
             val childText = notesMap[existingPath].orEmpty()
@@ -331,7 +331,7 @@ fun ChecklistSection(
     fun commitTitle(item: ChecklistItem, newTitle: String) {
         if (isLocked) return
         val sanitized = newTitle.replace("\r\n", " ").replace('\n', ' ')
-        val childPath = item.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+        val childPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (childPath != null) {
             val childText = notesMap[childPath].orEmpty()
@@ -356,7 +356,7 @@ fun ChecklistSection(
         if (isLocked) return
         val sanitized = strippedTitle.replace("\r\n", " ").replace('\n', ' ')
         val ref = roster?.let { member.reference(it) }
-        val existingPath = item.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+        val existingPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (existingPath != null) {
             val childText = notesMap[existingPath].orEmpty()
@@ -398,7 +398,7 @@ fun ChecklistSection(
         if (isLocked) return
         val trimmed = draft.trim()
         if (trimmed == baseline) return
-        val existingPath = item.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+        val existingPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (existingPath != null) {
             val childText = notesMap[existingPath].orEmpty()
@@ -418,7 +418,7 @@ fun ChecklistSection(
     }
 
     fun openSubNote(item: ChecklistItem, titleOverride: String? = null) {
-        val targetPath = item.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+        val targetPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
         if (targetPath != null && targetPath in notesMap) {
             onOpenNote(targetPath)
             return
@@ -450,7 +450,7 @@ fun ChecklistSection(
     ) {
         segment.items.forEachIndexed { itemIdx, item ->
             val resolvedChildPath = remember(item.linkTarget, parentPath) {
-                item.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+                item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             }
             val linkedEntry: WorkspaceEntrySummary? = remember(resolvedChildPath, workspaceIndex) {
                 resolvedChildPath?.let { workspaceIndex.entry(it) }
@@ -611,7 +611,7 @@ fun ChecklistSection(
 
     val dueItem = dueDateTargetItem
     if (dueItem != null) {
-        val childPath = dueItem.linkTarget?.let { WorkspacePath.resolveLink(it, parentPath) }
+        val childPath = dueItem.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
         val existingDue = childPath?.let { notesMap[it] }?.let { NoteDocument(it).dueDate }
         IsoDatePickerDialog(
             initialDate = existingDue ?: LocalDate.now(),

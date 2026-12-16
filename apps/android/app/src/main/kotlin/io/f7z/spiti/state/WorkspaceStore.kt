@@ -2604,7 +2604,7 @@ class WorkspaceStore(
         val latest = _uiState.value
         if (latest.notesMap[parentPath] != expectedParent) return@withLock false
         val peer = activeNotes ?: return@withLock false
-        val childPath = availablePath(WorkspacePath.companionDirectory(parentPath), WorkspacePath.slugify(title), latest.notesMap.keys)
+        val childPath = availablePath(latest.index.notePaths.companionDirectory(parentPath), WorkspacePath.slugify(title), latest.notesMap.keys)
         val relativePath = WorkspacePath.relativeLink(parentPath, childPath)
         val created = withContext(Dispatchers.IO) {
             peer.createLinkedNoteIfUnchanged(

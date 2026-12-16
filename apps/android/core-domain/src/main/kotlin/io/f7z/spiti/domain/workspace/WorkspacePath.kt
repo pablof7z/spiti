@@ -4,6 +4,7 @@ import io.f7z.spiti.domain.markdown.NoteDocument
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.text.Normalizer
+import java.util.Locale
 
 object WorkspacePath {
     const val ROOT_README = "README.md"
@@ -166,7 +167,64 @@ object WorkspacePath {
         return scheme in externalSchemes
     }
 
+    /** Existing paths in the shared logical namespace, including the two forms of a folder README. */
+    class Catalog(paths: Iterable<String>) {
+        private val storage = paths.associateBy { comparisonKey(it) }
+        private val logical = storage.values.associateBy { comparisonKey(logicalPath(it)) }
+        private val storageByStem by lazy {
+            buildMap<String, String> {
+                storage.values.forEach { path -> putIfAbsent(comparisonKey(fileStem(path)), path) }
+            }
+        }
+
+        fun containsStorage(path: String): Boolean = comparisonKey(path) in storage
+
+        fun isFolderReadme(path: String): Boolean =
+            isReadme(path) && (path.equals(ROOT_README, ignoreCase = true) || !containsStorage("${parentDirectory(path)}.md"))
+
+        fun logicalPath(path: String): String = when {
+            isFolderReadme(path) -> "/${parentDirectory(path)}"
+            else -> "/${path.dropLast(3)}"
+        }
+
+        fun companionDirectory(path: String): String = logicalPath(path).trimStart('/')
+
+        fun resolveLogical(path: String): String? = logical[comparisonKey("/${path.trim('/')}")]
+
+        fun resolveLink(rawTarget: String, fromSourcePath: String): String? {
+            val target = relativeNoteTarget(rawTarget, fromSourcePath) ?: return null
+            if (target.path.isEmpty()) return resolveLogical("/") ?: ROOT_README
+            val storageLink = !target.trailingSlash && target.path.endsWith(".md", ignoreCase = true)
+            if (storageLink) storage[comparisonKey(target.path)]?.let { return it }
+            resolveLogical(target.path)?.let { return it }
+            return normalize(if (storageLink) target.path else "${target.path}.md")
+        }
+
+        fun existingLink(rawTarget: String, fromSourcePath: String): String? =
+            resolveLink(rawTarget, fromSourcePath)?.let { storage[comparisonKey(it)] }
+
+        fun linkedNote(rawTarget: String, fromSourcePath: String): String? =
+            existingLink(rawTarget, fromSourcePath)
+                ?: rawTarget.trim().takeIf { '/' !in it && !isExternalURL(it) }
+                    ?.removeSuffix(".md")?.let { storageByStem[comparisonKey(it)] }
+
+        private fun comparisonKey(value: String): String =
+            Normalizer.normalize(value, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+    }
+
     fun resolveLink(rawTarget: String, fromSourcePath: String): String? {
+        val target = relativeNoteTarget(rawTarget, fromSourcePath) ?: return null
+        if (target.path.isEmpty()) return ROOT_README
+        return normalize(when {
+            target.trailingSlash -> "${target.path}/$ROOT_README"
+            target.path.endsWith(".md", ignoreCase = true) -> target.path
+            else -> "${target.path}.md"
+        })
+    }
+
+    private data class RelativeNoteTarget(val path: String, val trailingSlash: Boolean)
+
+    private fun relativeNoteTarget(rawTarget: String, fromSourcePath: String): RelativeNoteTarget? {
         var target = rawTarget.trim()
         if (target.isEmpty() || isExternalURL(target)) return null
         if (target.startsWith("<") && target.endsWith(">") && target.length >= 2) {
@@ -202,21 +260,7 @@ object WorkspacePath {
             }
         }
 
-        if (stack.isEmpty()) {
-            return ROOT_README
-        }
-
-        var last = stack.removeAt(stack.lastIndex)
-        if (trailingSlash) {
-            stack.add(last)
-            stack.add(ROOT_README)
-        } else if (!last.lowercase().endsWith(".md")) {
-            last += ".md"
-            stack.add(last)
-        } else {
-            stack.add(last)
-        }
-        return normalize(stack.joinToString("/"))
+        return RelativeNoteTarget(stack.joinToString("/"), trailingSlash)
     }
 
     fun relativeLink(from: String, to: String): String {
@@ -265,7 +309,7 @@ object WorkspacePath {
 
     fun proposeChildPath(label: String, fromParentPath: String, existingPaths: Set<String>): String {
         val slug = slugify(label)
-        val dir = companionDirectory(fromParentPath)
+        val dir = Catalog(existingPaths).companionDirectory(fromParentPath)
         val lowerExisting = existingPaths.map { it.lowercase() }.toSet()
 
         fun candidate(name: String): String =
