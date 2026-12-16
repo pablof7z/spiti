@@ -21,6 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Assert.assertEquals
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
@@ -120,6 +121,31 @@ class OnboardingAndShellUiTest {
         composeRule.onNode(
             hasText("Groceries") and androidx.compose.ui.test.hasTestTag("sidebar-note-new-note.md")
         ).assertIsDisplayed()
+    }
+
+    @Test
+    fun dirtyNoteBelongsToTheGroupWhereItWasEdited() {
+        createGroupFromOnboarding(groupName = "First Group", displayName = "Elena")
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
+        val store = app.workspaceStore
+        val firstGroup = requireNotNull(store.uiState.value.activeGroupId)
+        store.createGroup("Second Group", "Elena")
+        composeRule.waitUntil(10_000) { store.uiState.value.activeGroupName == "Second Group" }
+        val secondGroup = requireNotNull(store.uiState.value.activeGroupId)
+        val secondOriginal = store.uiState.value.notesMap["README.md"]
+        store.switchGroup(firstGroup)
+        composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == firstGroup }
+
+        composeRule.onNodeWithTag("note-edit-toggle").performClick()
+        val draft = "# First Group\n\nEdited in the first group"
+        composeRule.onNodeWithTag("note-editor-field").performTextReplacement(draft)
+        composeRule.runOnIdle { store.switchGroup(secondGroup) }
+        composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == secondGroup }
+        assertEquals(secondOriginal, store.uiState.value.notesMap["README.md"])
+
+        store.switchGroup(firstGroup)
+        composeRule.waitUntil(10_000) { store.uiState.value.activeGroupId == firstGroup }
+        assertEquals(draft, store.uiState.value.notesMap["README.md"])
     }
 
     @Test

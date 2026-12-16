@@ -240,6 +240,27 @@ fn agent_session_attribution_separates_distinct_sessions_and_signs_auth() -> Res
 }
 
 #[test]
+fn conditional_editor_write_preserves_a_newer_note() -> Result<()> {
+    let fixture = tempdir()?;
+    let db_path = fixture.path().join("draft.sqlite");
+    let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+    peer.create_group("Home".into(), "Pablo".into(), true)?;
+    let path = "projects/plan.md";
+    let original = "# Plan\n\nOriginal\n";
+    let newer = "# Plan\n\nNewer copy\n";
+    let draft = "# Plan\n\nLocal draft\n";
+    peer.save_note(path.into(), original.into())?;
+    peer.save_note(path.into(), newer.into())?;
+
+    assert!(!peer.save_note_if_unchanged(path.into(), original.into(), draft.into())?);
+    assert!(!peer.save_note_if_unchanged("missing.md".into(), "".into(), draft.into())?);
+    assert_eq!(peer.notes()?[0].markdown, newer);
+    assert!(peer.save_note_if_unchanged(path.into(), newer.into(), draft.into())?);
+    assert_eq!(peer.notes()?[0].markdown, draft);
+    Ok(())
+}
+
+#[test]
 fn mark_note_saved_advances_monotonically_without_spurious_history_entries() -> Result<()> {
     let fixture = tempdir()?;
     let db_path = fixture.path().join("saved.sqlite");

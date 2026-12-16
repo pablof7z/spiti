@@ -716,6 +716,17 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
+    /// Commits an editor draft only if the existing note still matches its base.
+    pub fn save_note_if_unchanged(
+        &self,
+        path: String,
+        expected_markdown: String,
+        markdown: String,
+    ) -> Result<bool, WorkspaceError> {
+        self.save_notes_inner(&[(path, markdown)], &[], None, Some(&expected_markdown))
+            .map_err(|_| WorkspaceError::Save)
+    }
+
     pub fn mark_note_saved(&self, path: String) -> Result<(), WorkspaceError> {
         self.mark_note_saved_inner(&path)
             .map_err(|_| WorkspaceError::Save)
@@ -1135,6 +1146,17 @@ impl LocalNotes {
         deletes: &[String],
         commit_message: Option<&str>,
     ) -> Result<()> {
+        self.save_notes_inner(notes, deletes, commit_message, None)?;
+        Ok(())
+    }
+
+    fn save_notes_inner(
+        &self,
+        notes: &[(String, String)],
+        deletes: &[String],
+        commit_message: Option<&str>,
+        expected_markdown: Option<&str>,
+    ) -> Result<bool> {
         let parsed_deletes: Vec<WorkspacePath> = deletes
             .iter()
             .map(|raw_path| WorkspacePath::parse(raw_path))
@@ -1156,6 +1178,27 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let mut catalog = Catalog::load(&catalog_doc.document)?;
+        if let Some(expected) = expected_markdown {
+            let [(path, _)] = parsed_notes.as_slice() else {
+                anyhow::bail!("editor write must update a single note");
+            };
+            let key = path.comparison_key();
+            let mut matching = catalog
+                .entries()
+                .filter(|entry| entry.path.comparison_key() == key);
+            let Some(entry) = matching.next() else {
+                return Ok(false);
+            };
+            if &entry.path != path || matching.next().is_some() {
+                return Ok(false);
+            }
+            let room = format!("note/{}", entry.document);
+            if !store.contains(&room)?
+                || store.load(&room)?.document.get_text("content").to_string() != expected
+            {
+                return Ok(false);
+            }
+        }
         let _ = crate::folder::resolve_catalog_conflicts_in_doc(
             &mut store,
             &catalog_doc,
@@ -1242,7 +1285,7 @@ impl LocalNotes {
             writes.push((CATALOG_ROOM, &catalog_doc));
         }
         if writes.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         store.save_all(&writes)?;
         if let Some(folder) = &self.folder {
@@ -1260,7 +1303,7 @@ impl LocalNotes {
                 projection.project_or_reconcile_room_at_path(room, path, checkpoint)?;
             }
         }
-        Ok(())
+        Ok(true)
     }
     pub(crate) fn prepare_paired_bundle(
         &self,

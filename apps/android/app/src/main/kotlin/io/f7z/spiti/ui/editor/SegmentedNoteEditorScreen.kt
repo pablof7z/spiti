@@ -148,6 +148,7 @@ fun SegmentedNoteEditorScreen(
     onOpenTag: (tag: String) -> Unit,
     onOpenPendingSubNote: (PendingSubNote) -> Unit = {},
     onPresenceSelectionChange: (start: Int?, end: Int?) -> Unit = { _, _ -> },
+    onDraftChange: (path: String, base: String, markdown: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SegmentedNoteEditorScreen(
@@ -171,6 +172,7 @@ fun SegmentedNoteEditorScreen(
         onOpenTag = onOpenTag,
         onOpenPendingSubNote = onOpenPendingSubNote,
         onPresenceSelectionChange = onPresenceSelectionChange,
+        onDraftChange = onDraftChange,
         modifier = modifier,
     )
 }
@@ -198,6 +200,9 @@ fun SegmentedNoteEditorScreen(
     onOpenTag: (tag: String) -> Unit,
     onOpenPendingSubNote: (PendingSubNote) -> Unit = {},
     onPresenceSelectionChange: (start: Int?, end: Int?) -> Unit = { _, _ -> },
+    onDraftChange: (path: String, base: String, markdown: String) -> Unit = { path, _, source ->
+        onSaveNote(path, source)
+    },
     modifier: Modifier = Modifier,
 ) {
     val doc = remember(markdown) { NoteDocument(markdown) }
@@ -251,7 +256,6 @@ fun SegmentedNoteEditorScreen(
             if (interactionMode == EditorInteractionMode.Editing) {
                 EditingModeContent(
                     notePath = notePath,
-                    markdown = markdown,
                     doc = doc,
                     isPendingSync = isPendingSync,
                     roster = roster,
@@ -262,16 +266,10 @@ fun SegmentedNoteEditorScreen(
                     onTogglePropertiesExpanded = { propertiesExpanded = !propertiesExpanded },
                     onOpenIconPicker = { showIconPicker = true },
                     onPropertyChange = ::applyPropertyChange,
-                    onSaveNote = { nextSource -> onSaveNote(notePath, nextSource) },
+                    onDraftChange = { base, nextSource -> onDraftChange(notePath, base, nextSource) },
                     onSaveAsset = onSaveAsset,
                     onMediaError = { mediaError = it },
-                    onFinishEditing = { nextSource ->
-                        if (nextSource != markdown) {
-                            onSaveNote(notePath, nextSource)
-                        }
-                        onPresenceSelectionChange(null, null)
-                        onEditingModeChange(false)
-                    },
+                    onFinishEditing = { onEditingModeChange(false) },
                     onPresenceSelectionChange = onPresenceSelectionChange,
                     modifier = Modifier.weight(1f),
                 )
@@ -718,7 +716,6 @@ private fun ReadingModeContent(
 @Composable
 private fun EditingModeContent(
     notePath: String,
-    markdown: String,
     doc: NoteDocument,
     isPendingSync: Boolean,
     roster: HouseholdRoster?,
@@ -729,10 +726,10 @@ private fun EditingModeContent(
     onTogglePropertiesExpanded: () -> Unit,
     onOpenIconPicker: () -> Unit,
     onPropertyChange: (NotePropertyChange) -> Unit,
-    onSaveNote: (String) -> Unit,
+    onDraftChange: (base: String, markdown: String) -> Unit,
     onSaveAsset: suspend (assetPath: String, bytes: ByteArray) -> Boolean,
     onMediaError: (String) -> Unit,
-    onFinishEditing: (String) -> Unit,
+    onFinishEditing: () -> Unit,
     onPresenceSelectionChange: (start: Int?, end: Int?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -751,10 +748,16 @@ private fun EditingModeContent(
     var activeTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
     val latestDoc by rememberUpdatedState(doc)
-    val latestFieldValue by rememberUpdatedState(fieldValue)
-    val latestHasDirtyEdit by rememberUpdatedState(hasDirtyEdit)
-    val latestOnSaveNote by rememberUpdatedState(onSaveNote)
     val latestOnPresenceSelectionChange by rememberUpdatedState(onPresenceSelectionChange)
+
+    fun applyDraft(value: TextFieldValue, source: String? = null) {
+        val changed = value.text != fieldValue.text || source != null
+        fieldValue = value
+        if (changed) {
+            hasDirtyEdit = true
+            onDraftChange(latestDoc.source, source ?: latestDoc.replacingBody(value.text))
+        }
+    }
 
     val photoPicker = rememberPhotoAttachmentPicker(
         notePath = notePath,
@@ -769,32 +772,21 @@ private fun EditingModeContent(
                 if (latestDoc.isLocked) return@launch
                 val prefix = if (fieldValue.text.isNotEmpty() && !fieldValue.text.endsWith("\n")) "\n\n" else ""
                 val updated = MarkdownFormattingActions.insertSnippet(fieldValue, "$prefix$markdownSnippet\n")
-                fieldValue = updated
-                hasDirtyEdit = false
-                latestOnSaveNote(latestDoc.replacingBody(updated.text))
+                applyDraft(updated)
             }
         },
         onError = onMediaError,
     )
 
     // Accept remote/external updates when there are no local unpersisted edits.
-    LaunchedEffect(doc.body) {
-        if (!hasDirtyEdit && fieldValue.text != doc.body) {
+    LaunchedEffect(doc.body, fieldValue.text) {
+        if (fieldValue.text == doc.body) {
+            hasDirtyEdit = false
+        } else if (!hasDirtyEdit) {
             fieldValue = TextFieldValue(
                 text = doc.body,
                 selection = TextRange(fieldValue.selection.start.coerceIn(0, doc.body.length)),
             )
-        }
-    }
-
-    // Debounced save during typing.
-    LaunchedEffect(fieldValue.text, notePath) {
-        if (hasDirtyEdit && !latestDoc.isLocked && fieldValue.text != latestDoc.body) {
-            delay(400)
-            if (!latestDoc.isLocked && fieldValue.text != latestDoc.body) {
-                latestOnSaveNote(latestDoc.replacingBody(fieldValue.text))
-            }
-            hasDirtyEdit = false
         }
     }
 
@@ -807,9 +799,6 @@ private fun EditingModeContent(
 
     DisposableEffect(notePath) {
         onDispose {
-            if (latestHasDirtyEdit && !latestDoc.isLocked && latestFieldValue.text != latestDoc.body) {
-                latestOnSaveNote(latestDoc.replacingBody(latestFieldValue.text))
-            }
             latestOnPresenceSelectionChange(null, null)
         }
     }
@@ -827,9 +816,7 @@ private fun EditingModeContent(
         if (promoted != null) {
             val promotedDoc = NoteDocument(promoted.source)
             val caret = promotedDoc.body.length
-            fieldValue = TextFieldValue(text = promotedDoc.body, selection = TextRange(caret))
-            hasDirtyEdit = false
-            onSaveNote(promoted.source)
+            applyDraft(TextFieldValue(text = promotedDoc.body, selection = TextRange(caret)), promoted.source)
             return
         }
 
@@ -839,14 +826,12 @@ private fun EditingModeContent(
             when (pasteDecision) {
                 is SmartURLPaste.PasteDecision.WrapSelection -> {
                     val wrapped = MarkdownFormattingActions.applyMarkdownEdit(previous, pasteDecision.edit)
-                    fieldValue = wrapped
-                    hasDirtyEdit = true
+                    applyDraft(wrapped)
                     return
                 }
                 is SmartURLPaste.PasteDecision.InsertBareURL -> {
                     val inserted = MarkdownFormattingActions.applyMarkdownEdit(previous, pasteDecision.edit)
-                    fieldValue = inserted
-                    hasDirtyEdit = true
+                    applyDraft(inserted)
                     if (SmartURLPaste.isPublicFetchableUrl(pasteDecision.url)) {
                         val originalUrl = pasteDecision.url
                         val preferredRange = pasteDecision.urlRange
@@ -864,8 +849,7 @@ private fun EditingModeContent(
                                 title = title,
                                 currentSelection = curSel,
                             ) ?: return@launch
-                            fieldValue = MarkdownFormattingActions.applyMarkdownEdit(current, upgrade)
-                            hasDirtyEdit = true
+                            applyDraft(MarkdownFormattingActions.applyMarkdownEdit(current, upgrade))
                         }
                     }
                     return
@@ -874,8 +858,7 @@ private fun EditingModeContent(
             }
         }
 
-        fieldValue = next
-        hasDirtyEdit = true
+        applyDraft(next)
     }
 
     val caretOffset = fieldValue.selection.min.coerceIn(0, fieldValue.text.length)
@@ -1023,12 +1006,13 @@ private fun EditingModeContent(
                 trigger = autocompleteTrigger,
                 items = autocompleteItems,
                 onSelect = { chosen ->
-                    fieldValue = EditorAutocompleteProvider.applySelection(
-                        currentValue = fieldValue,
-                        trigger = autocompleteTrigger,
-                        item = chosen,
+                    applyDraft(
+                        EditorAutocompleteProvider.applySelection(
+                            currentValue = fieldValue,
+                            trigger = autocompleteTrigger,
+                            item = chosen,
+                        ),
                     )
-                    hasDirtyEdit = true
                 },
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             )
@@ -1036,15 +1020,9 @@ private fun EditingModeContent(
 
         EditorFormattingToolbar(
             value = fieldValue,
-            onApplyValue = { next ->
-                fieldValue = next
-                hasDirtyEdit = true
-            },
+            onApplyValue = { next -> applyDraft(next) },
             onInsertPhoto = { photoPicker.openPicker() },
-            onDone = {
-                hasDirtyEdit = false
-                onFinishEditing(doc.replacingBody(fieldValue.text))
-            },
+            onDone = onFinishEditing,
         )
     }
 }

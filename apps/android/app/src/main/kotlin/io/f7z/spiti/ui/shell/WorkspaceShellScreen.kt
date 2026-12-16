@@ -559,6 +559,9 @@ private fun ShellMainContent(
                             onOpenNote = { path -> store.openNote(path) },
                             onOpenTag = onOpenSearchTag,
                             onOpenPendingSubNote = { pending -> pendingSubNote = pending },
+                            onDraftChange = { path, base, markdown ->
+                                store.stageEditorDraft(state.activeGroupId, path, base, markdown)
+                            },
                             onPresenceSelectionChange = { start, end ->
                                 store.updatePresenceSelection(start, end)
                             },

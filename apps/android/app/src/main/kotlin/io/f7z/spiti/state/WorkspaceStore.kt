@@ -53,10 +53,12 @@ import io.f7z.spiti.peer.JoinedGroupEntry
 import io.f7z.spiti.peer.LocalStorageLayout
 import io.f7z.spiti.peer.UserProfile
 import io.f7z.spiti.peer.WorkspaceSyncCoordinator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -282,6 +284,13 @@ class WorkspaceStore(
     private val _uiState = MutableStateFlow(WorkspaceUiState())
     val uiState: StateFlow<WorkspaceUiState> = _uiState.asStateFlow()
 
+    private data class EditorNote(val groupId: String, val path: String)
+    private data class EditorDraft(val note: EditorNote, val base: String, val markdown: String)
+
+    private var editorDraft: EditorDraft? = null
+    private var draftAutosave: Job? = null
+    private var editedSinceSave: EditorNote? = null
+
     @Volatile
     var localFixture: Boolean = false
         private set
@@ -331,6 +340,9 @@ class WorkspaceStore(
 
     suspend fun resetForTest(localFixture: Boolean) {
         storeMutex.withLock {
+            draftAutosave?.cancel()
+            editorDraft = null
+            editedSinceSave = null
             this.localFixture = localFixture
             closeActiveSessionLocked()
             cachedAssets.clear()
@@ -801,6 +813,7 @@ class WorkspaceStore(
             _uiState.update { it.copy(isBusy = true, errorMessage = null) }
             try {
                 storeMutex.withLock {
+                    if (!flushEditorLocked(leaving = true)) return@launch
                     val identity = _uiState.value.deviceIdentity
                         ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
                     val stagingId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
@@ -971,6 +984,7 @@ class WorkspaceStore(
             _uiState.update { it.copy(isBusy = true, errorMessage = null) }
             try {
                 storeMutex.withLock {
+                    if (!flushEditorLocked(leaving = true)) return@launch
                     val info = withContext(Dispatchers.IO) { runCatching { inspectInvite(token) }.getOrNull() }
                     val existing = info?.groupId?.let { gid ->
                         _uiState.value.joinedGroups.firstOrNull { it.id.equals(gid, ignoreCase = true) }
@@ -1077,6 +1091,7 @@ class WorkspaceStore(
             try {
                 var addedCount = 0
                 storeMutex.withLock {
+                    if (!flushEditorLocked(leaving = true)) return@launch
                     val identity = _uiState.value.deviceIdentity
                         ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
                     val existingIds = _uiState.value.joinedGroups.map { it.id }
@@ -1189,6 +1204,7 @@ class WorkspaceStore(
         storeMutex.withLock {
             if (groupId == _uiState.value.activeGroupId) return
             val entry = _uiState.value.joinedGroups.firstOrNull { it.id == groupId } ?: return
+            if (!flushEditorLocked(leaving = true)) return
             val identity = _uiState.value.deviceIdentity
                 ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
             withContext(Dispatchers.IO) {
@@ -1214,6 +1230,7 @@ class WorkspaceStore(
                     val target = registry.groups.firstOrNull { it.id == groupId } ?: return@withLock
                     val remaining = registry.groups.filterNot { it.id == groupId }
                     val wasActive = groupId == _uiState.value.activeGroupId
+                    if (wasActive && !flushEditorLocked(leaving = true)) return@launch
                     val nextActive = if (wasActive) remaining.firstOrNull() else {
                         remaining.firstOrNull { it.id == _uiState.value.activeGroupId } ?: remaining.firstOrNull()
                     }
@@ -1574,30 +1591,20 @@ class WorkspaceStore(
     }
 
     fun selectDestination(dest: WorkspaceDestination) {
-        val editing = (dest as? WorkspaceDestination.Note)?.startInEditing == true
-        _uiState.update {
-            it.copy(
-                destination = dest,
-                isEditingNote = editing,
-            )
-        }
-        val path = dest.activeNotePath
-        if (path != null) {
-            scope.launch {
-                storeMutex.withLock {
-                    markNoteSeenLocked(path)
-                    openPathForPresence = path
-                    editingForPresence = editing && !NoteDocument(_uiState.value.notesMap[path].orEmpty()).isLocked
-                    updatePresenceLocked()
-                }
-            }
-        } else {
-            scope.launch {
-                storeMutex.withLock {
-                    openPathForPresence = null
-                    editingForPresence = false
-                    updatePresenceLocked()
-                }
+        val groupId = _uiState.value.activeGroupId
+        scope.launch {
+            storeMutex.withLock {
+                if (_uiState.value.activeGroupId != groupId) return@withLock
+                val path = dest.activeNotePath
+                val changingNote = path != _uiState.value.destination.activeNotePath
+                if (changingNote && !flushEditorLocked(leaving = true)) return@withLock
+                val editing = (dest as? WorkspaceDestination.Note)?.startInEditing == true
+                editingForPresence = editing && path != null &&
+                    !NoteDocument(_uiState.value.notesMap[path].orEmpty()).isLocked
+                _uiState.update { it.copy(destination = dest, isEditingNote = editingForPresence) }
+                if (path != null) markNoteSeenLocked(path)
+                openPathForPresence = path
+                updatePresenceLocked()
             }
         }
     }
@@ -1613,16 +1620,99 @@ class WorkspaceStore(
     }
 
     fun setEditingMode(editing: Boolean) {
-        val path = _uiState.value.destination.activeNotePath ?: return
-        val doc = NoteDocument(_uiState.value.notesMap[path].orEmpty())
-        val effectiveEditing = editing && !doc.isLocked
-        _uiState.update { it.copy(isEditingNote = effectiveEditing) }
+        val note = activeEditorNote() ?: return
         scope.launch {
             storeMutex.withLock {
-                openPathForPresence = path
-                editingForPresence = effectiveEditing
+                if (activeEditorNote() != note) return@withLock
+                if (!editing && !flushEditorLocked(leaving = true, explicit = true)) return@withLock
+                setEditorModeLocked(editing)
                 updatePresenceLocked()
             }
+        }
+    }
+
+    private fun setEditorModeLocked(editing: Boolean) {
+        val path = _uiState.value.destination.activeNotePath
+        openPathForPresence = path
+        editingForPresence = editing && path != null &&
+            !NoteDocument(_uiState.value.notesMap[path].orEmpty()).isLocked
+        _uiState.update { it.copy(isEditingNote = editingForPresence) }
+    }
+
+    private fun activeEditorNote(): EditorNote? {
+        val state = _uiState.value
+        val groupId = state.activeGroupId ?: return null
+        val path = state.destination.activeNotePath ?: return null
+        return EditorNote(groupId, path)
+    }
+
+    fun stageEditorDraft(groupId: String?, path: String, base: String, markdown: String) {
+        val note = activeEditorNote() ?: return
+        if (note.groupId != groupId || note.path != path || _uiState.value.isBusy) return
+        val previous = editorDraft?.takeIf { it.note == note }
+        val draft = EditorDraft(note, previous?.base ?: base, markdown)
+        if (draft == previous) return
+        editorDraft = draft
+        draftAutosave?.cancel()
+        draftAutosave = scope.launch {
+            delay(400)
+            scope.launch {
+                storeMutex.withLock {
+                    if (editorDraft == draft) flushEditorLocked()
+                }
+            }
+        }
+    }
+
+    private suspend fun flushEditorLocked(leaving: Boolean = false, explicit: Boolean = false): Boolean {
+        val note = activeEditorNote() ?: return editorDraft == null
+        val peer = activeNotes ?: return editorDraft == null
+        try {
+            while (true) {
+                val draft = editorDraft
+                if (draft != null) {
+                    check(draft.note == note)
+                    if (draft.markdown == draft.base) {
+                        editorDraft = null
+                        continue
+                    }
+                    if (_uiState.value.syncStatus == SyncStatus.APPROVAL_REQUIRED ||
+                        NoteDocument(draft.base).isLocked
+                    ) {
+                        setError("This note is read-only. Your draft is still open.")
+                        return false
+                    }
+                    val saved = withContext(Dispatchers.IO) {
+                        peer.saveNoteIfUnchanged(note.path, draft.base, draft.markdown)
+                    }
+                    if (!saved) {
+                        setError("This note changed on another device. Your draft is still open.")
+                        return false
+                    }
+                    editedSinceSave = note
+                    editorDraft = editorDraft?.takeUnless { it === draft }?.copy(base = draft.markdown)
+                    withContext(Dispatchers.IO) { runCatching { peer.nudgeSync() } }
+                    reloadActiveStateLocked(peer, note.groupId, _uiState.value.activeGroupName)
+                    continue
+                }
+                if (leaving && (explicit || editedSinceSave == note) &&
+                    _uiState.value.syncStatus != SyncStatus.APPROVAL_REQUIRED &&
+                    !NoteDocument(_uiState.value.notesMap[note.path].orEmpty()).isLocked
+                ) {
+                    withContext(Dispatchers.IO) {
+                        peer.markNoteSaved(note.path)
+                        runCatching { peer.nudgeSync() }
+                    }
+                    editedSinceSave = null
+                    if (editorDraft != null) continue
+                }
+                return true
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            setError("Couldn't save note. Your draft is still open.")
+            return false
         }
     }
 
@@ -1718,6 +1808,7 @@ class WorkspaceStore(
             try {
                 var createdPath: String? = null
                 storeMutex.withLock {
+                    if (!flushEditorLocked(leaving = true)) return@launch
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
                     val slug = WorkspacePath.slugify(cleanTitle)
