@@ -101,6 +101,7 @@ class EditorAndHistoryUiTest {
             |- [ ] Bring the map
             |
             |- [[groceries.md|Groceries list]]
+            |- [[archived/child.md|Archived child]]
             |
             || Item | Qty |
             || --- | --- |
@@ -117,6 +118,8 @@ class EditorAndHistoryUiTest {
         val initialNotes = mapOf(
             "family-plan.md" to initialMarkdown,
             "groceries.md" to "# Groceries\n\n- [ ] Milk #shop\n",
+            "archived/README.md" to "---\narchived: true\n---\n# Archived\n",
+            "archived/child.md" to "# Child\n",
         )
         val index = WorkspaceIndex.build(
             paths = initialNotes.keys.toList(),
@@ -174,6 +177,7 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("note-editor-field").assertDoesNotExist()
 
         composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasTestTag("markdown-link-row-0"))
+        composeRule.onNodeWithText("Archived child").assertDoesNotExist()
         composeRule.onNodeWithTag("markdown-link-row-0").performClick()
         assertEquals("groceries.md", openedNote)
         composeRule.onNodeWithTag("note-editor-field").assertDoesNotExist()

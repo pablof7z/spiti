@@ -921,6 +921,7 @@ private fun LiveDocumentContent(
                                     } else {
                                         null
                                     },
+                                    isArchivedNote = { path -> workspaceIndex.entry(path)?.isArchived == true },
                                     onReplaceBlock = if (!isLocked && segmentRange != null) {
                                         { tableRange, replacement ->
                                             val start = segmentRange.start + tableRange.start
@@ -1271,6 +1272,7 @@ fun MarkdownReadContent(
     collaborators: List<PresenceInput> = emptyList(),
     onEdit: (() -> Unit)? = null,
     onEditAt: ((Int) -> Unit)? = null,
+    isArchivedNote: (String) -> Boolean = { false },
     onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -1302,6 +1304,7 @@ fun MarkdownReadContent(
                     onOpenExternalUrl = { url -> runCatching { uriHandler.openUri(url) } },
                     collaborators = collaborators,
                     onEditAt = onEditAt,
+                    isArchivedNote = isArchivedNote,
                     onReplaceBlock = onReplaceBlock,
                     onWidgetFocus = onWidgetFocus,
                 )
@@ -1325,6 +1328,7 @@ private fun RenderGfmBlock(
     onOpenExternalUrl: (String) -> Unit,
     collaborators: List<PresenceInput>,
     onEditAt: ((Int) -> Unit)? = null,
+    isArchivedNote: (String) -> Boolean = { false },
     onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
 ) {
@@ -1452,6 +1456,7 @@ private fun RenderGfmBlock(
             newline = block.newline,
             notesMap = notesMap,
             resolveNote = { resolveNoteLinkPath(it, sourcePath, notesMap.keys) },
+            isArchivedNote = isArchivedNote,
             onOpenNote = onOpenNote,
             onOpenExternalUrl = onOpenExternalUrl,
             onReplace = onReplaceBlock?.let { replace ->

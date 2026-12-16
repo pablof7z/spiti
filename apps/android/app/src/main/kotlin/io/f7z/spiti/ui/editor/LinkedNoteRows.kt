@@ -36,6 +36,7 @@ internal fun LinkedNoteRows(
     newline: String,
     notesMap: Map<String, String>,
     resolveNote: (String) -> String?,
+    isArchivedNote: (String) -> Boolean,
     onOpenNote: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onReplace: ((String) -> Unit)?,
@@ -52,11 +53,9 @@ internal fun LinkedNoteRows(
     Column(Modifier.fillMaxWidth().testTag("markdown-link-list")) {
         rows.forEachIndexed { index, row ->
             val linkedPath = row.item.target?.let(resolveNote)
+            if (linkedPath != null && isArchivedNote(linkedPath)) return@forEachIndexed
             val linkedSource = linkedPath?.let(notesMap::get)
             val linked = remember(linkedSource) { linkedSource?.let(::NoteDocument) }
-            if (linked?.propertyValue("archived")?.equals("true", ignoreCase = true) == true) {
-                return@forEachIndexed
-            }
             val title = if (row.item.label == WorkspacePath.displayName(row.item.target.orEmpty())) {
                 linked?.title ?: row.item.label
             } else {
