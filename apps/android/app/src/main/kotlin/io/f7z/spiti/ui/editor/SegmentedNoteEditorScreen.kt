@@ -934,6 +934,7 @@ private fun LiveDocumentContent(
                                     }
                                     focusedItemId = it
                                 },
+                                onMoveOutsideSegment = { direction -> moveFocus(index, direction) },
                                 onBodyChanged = ::editBody,
                                 onSaveNote = onSaveNote,
                                 onSaveLinkedNote = onSaveLinkedNote,

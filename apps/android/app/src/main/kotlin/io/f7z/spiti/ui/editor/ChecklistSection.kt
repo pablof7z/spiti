@@ -52,7 +52,16 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
@@ -186,6 +195,7 @@ fun ChecklistSection(
     roster: HouseholdRoster?,
     focusedItemId: String?,
     onFocusItem: (String?) -> Unit,
+    onMoveOutsideSegment: (direction: Int) -> Boolean,
     onBodyChanged: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
     onSaveLinkedNote: (PromotedSubNoteResult) -> Unit,
@@ -486,6 +496,15 @@ fun ChecklistSection(
                 onCommitTitle = { updatedTitle ->
                     commitTitle(item, updatedTitle)
                 },
+                onMoveFocus = { direction ->
+                    val sibling = segment.items.getOrNull(itemIdx + direction)
+                    if (sibling != null) {
+                        onFocusItem(sibling.id)
+                        true
+                    } else {
+                        onMoveOutsideSegment(direction)
+                    }
+                },
                 onEnterPressed = { currentTitle ->
                     if (!isLocked) {
                         val effectiveBody = effectiveBodyWithTitle(item, currentTitle)
@@ -625,6 +644,7 @@ private fun ChecklistItemRow(
     onToggle: () -> Unit,
     onFocus: () -> Unit,
     onCommitTitle: (String) -> Unit,
+    onMoveFocus: (direction: Int) -> Boolean,
     onEnterPressed: (String) -> Unit,
     onSelectMention: (HouseholdMember, String) -> Unit,
     onSetAssignee: (HouseholdMember?, String) -> Unit,
@@ -637,7 +657,14 @@ private fun ChecklistItemRow(
     onDelete: () -> Unit,
     onOpenSubNote: (String) -> Unit,
 ) {
-    var draftTitle by remember(item.id, displayTitle) { mutableStateOf(displayTitle) }
+    var titleValue by remember(item.id) { mutableStateOf(TextFieldValue(displayTitle, TextRange(displayTitle.length))) }
+    val draftTitle = titleValue.text
+    var titleLayout by remember(item.id) { mutableStateOf<TextLayoutResult?>(null) }
+    LaunchedEffect(displayTitle) {
+        if (!isFocused && draftTitle != displayTitle) {
+            titleValue = TextFieldValue(displayTitle, TextRange(displayTitle.length))
+        }
+    }
     var draftQuickNote by remember(item.id, childLeadNote) { mutableStateOf(childLeadNote) }
     var isDeleted by remember(item.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -656,7 +683,7 @@ private fun ChecklistItemRow(
     DisposableEffect(item.id) {
         onDispose {
             if (!latestIsLocked && !isDeleted) {
-                if (latestDraftTitle != latestDisplayTitle) {
+                if (hasLinkedTarget && latestDraftTitle != latestDisplayTitle) {
                     latestOnCommitTitle(latestDraftTitle)
                 }
                 if (latestDraftQuickNote.trim() != latestChildLeadNote) {
@@ -726,7 +753,7 @@ private fun ChecklistItemRow(
                     .padding(top = 10.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (isLocked) {
+                if (isLocked || (hasLinkedTarget && !isFocused)) {
                     Text(
                         text = displayTitle.ifBlank { "To-do" },
                         style = MaterialTheme.typography.bodyLarge.copy(
@@ -747,16 +774,19 @@ private fun ChecklistItemRow(
                     )
                 } else {
                     BasicTextField(
-                        value = draftTitle,
+                        value = titleValue,
                         onValueChange = { next ->
-                            if (next.contains('\n')) {
-                                val cleaned = next.replace('\n', ' ').trimEnd()
-                                draftTitle = cleaned
+                            if (next.text.contains('\n')) {
+                                val cleaned = next.text.replace('\n', ' ').trimEnd()
+                                titleValue = TextFieldValue(cleaned, TextRange(cleaned.length))
                                 onEnterPressed(cleaned)
                             } else {
-                                draftTitle = next
+                                val changed = next.text != titleValue.text
+                                titleValue = next
+                                if (changed && !hasLinkedTarget) onCommitTitle(next.text)
                             }
                         },
+                        onTextLayout = { titleLayout = it },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                             color = if (item.isChecked) {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -785,10 +815,24 @@ private fun ChecklistItemRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown || event.isShiftPressed ||
+                                    titleValue.selection.min != titleValue.selection.max
+                                ) return@onPreviewKeyEvent false
+                                val caret = titleValue.selection.min
+                                val layout = titleLayout
+                                val line = layout?.getLineForOffset(caret.coerceIn(0, layout.layoutInput.text.length))
+                                when (event.key) {
+                                    Key.DirectionUp -> line == 0 && onMoveFocus(-1)
+                                    Key.DirectionDown -> line != null && line == (layout?.lineCount ?: 0) - 1 && onMoveFocus(1)
+                                    Key.Backspace -> caret == 0 && onMoveFocus(-1)
+                                    else -> false
+                                }
+                            }
                             .onFocusChanged { focusState ->
                                 if (focusState.isFocused) {
                                     onFocus()
-                                } else if (draftTitle != displayTitle) {
+                                } else if (hasLinkedTarget && draftTitle != displayTitle) {
                                     onCommitTitle(draftTitle)
                                 }
                             }
@@ -869,7 +913,7 @@ private fun ChecklistItemRow(
                                                 draftTitle.substring(0, mentionTrigger.range.start) +
                                                     draftTitle.substring(mentionTrigger.range.endExclusive)
                                                 ).trim()
-                                            draftTitle = stripped
+                                            titleValue = TextFieldValue(stripped, TextRange(stripped.length))
                                             onSelectMention(member, stripped)
                                         }
                                         .testTag("checklist-mention-chip-${member.id}"),
@@ -1106,6 +1150,15 @@ private fun ChecklistItemRow(
                                 onOpenSubNote(draftTitle)
                             },
                         )
+                        if (hasLinkedTarget && !isFocused) {
+                            DropdownMenuItem(
+                                text = { Text("Edit title") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onFocus()
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Due Date\u2026") },
                             leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
