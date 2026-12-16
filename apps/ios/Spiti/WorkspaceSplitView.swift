@@ -8,6 +8,7 @@ enum WorkspaceSidebarSelection: Hashable {
     case newDraft(NewNoteDraft)
     case web(url: String)
     case whatsNew(markdown: String)
+    case pendingUpdates
 
     var activeNotePath: String? {
         switch self {
@@ -15,7 +16,7 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootReadme
         case .note(let path):
             return path
-        case .agent, .search, .newDraft, .web, .whatsNew:
+        case .agent, .search, .newDraft, .web, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -28,6 +29,15 @@ enum WorkspaceSidebarSelection: Hashable {
     var isTransientWhatsNew: Bool {
         if case .whatsNew = self { return true }
         return false
+    }
+
+    var isTransientUpdatePane: Bool {
+        switch self {
+        case .whatsNew, .pendingUpdates:
+            return true
+        case .home, .agent, .search, .note, .newDraft, .web:
+            return false
+        }
     }
 
     var webURLString: String? {
@@ -635,8 +645,43 @@ struct WorkspaceSplitView: View {
             canGoBack: canGoBack,
             canGoForward: canGoForward,
             onGoBack: onGoBack,
-            onGoForward: onGoForward
+            onGoForward: onGoForward,
+            onOpenPendingChanges: openPendingChangesPane
         )
+    }
+
+    private func openPendingChangesPane() {
+        #if targetEnvironment(macCatalyst)
+        guard let controller = layoutController else {
+            selection = .pendingUpdates
+            return
+        }
+        if let existingPane = controller.activeTab.root.allLeaves.first(where: { $0.selection == .pendingUpdates }) {
+            controller.focusPane(id: existingPane.id)
+            selection = controller.activeSelection
+            return
+        }
+        if let existingTab = controller.tabs.first(where: { tab in
+            tab.root.allLeaves.contains(where: { $0.selection == .pendingUpdates })
+        }) {
+            controller.selectTab(id: existingTab.id)
+            if let existingPane = existingTab.root.allLeaves.first(where: { $0.selection == .pendingUpdates }) {
+                controller.focusPane(id: existingPane.id)
+            }
+            selection = controller.activeSelection
+            return
+        }
+        let openedInSplit = controller.splitActivePane(
+            axis: .vertical,
+            placement: .after,
+            opening: .pendingUpdates,
+            availableSize: macSplitContainerSize
+        )
+        if !openedInSplit {
+            controller.createTab(opening: .pendingUpdates)
+        }
+        selection = controller.activeSelection
+        #endif
     }
 
     @ViewBuilder
@@ -662,6 +707,9 @@ struct WorkspaceSplitView: View {
                         }(),
                         onOpenNote: handleEntryOpen
                     )
+                    #if targetEnvironment(macCatalyst)
+                    .modifier(MacRestartToolbarModifier(onOpenPendingChanges: openPendingChangesPane))
+                    #endif
                 }
             }
         } else {
@@ -831,6 +879,13 @@ struct WorkspaceSplitView: View {
             #else
             EmptyView()
             #endif
+
+        case .pendingUpdates:
+            #if targetEnvironment(macCatalyst)
+            MacPendingUpdatesPaneView(store: store)
+            #else
+            EmptyView()
+            #endif
         }
     }
 
@@ -851,6 +906,7 @@ struct WorkspaceSplitView: View {
         )
         #if targetEnvironment(macCatalyst)
         .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: destination))
+        .modifier(MacRestartToolbarModifier(onOpenPendingChanges: openPendingChangesPane))
         #endif
     }
 
@@ -1093,6 +1149,8 @@ struct WorkspaceSplitView: View {
             return ("globe", nil, nil, nil)
         case .whatsNew:
             return ("sparkles", nil, nil, nil)
+        case .pendingUpdates:
+            return ("arrow.trianglehead.2.clockwise", nil, nil, nil)
         }
     }
 
@@ -1262,6 +1320,7 @@ struct WorkspaceSplitView: View {
                             .sharedBackgroundVisibility(.hidden)
                         }
                     }
+                    .modifier(MacRestartToolbarModifier(onOpenPendingChanges: openPendingChangesPane))
                 }
             }
         }
@@ -1342,6 +1401,7 @@ struct WorkspaceSplitView: View {
                     onShowSearch(tag, false)
                 }
             )
+            .modifier(MacRestartToolbarModifier(onOpenPendingChanges: openPendingChangesPane))
         }
         .id(pane.id)
     }
@@ -1798,6 +1858,9 @@ struct WorkspaceSplitView: View {
 
         case .whatsNew(let markdown):
             MacWhatsNewTabView(markdown: markdown, store: store)
+
+        case .pendingUpdates:
+            MacPendingUpdatesPaneView(store: store)
         }
     }
 
@@ -1932,6 +1995,7 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
     let canGoForward: Bool
     let onGoBack: () -> Void
     let onGoForward: () -> Void
+    let onOpenPendingChanges: () -> Void
 
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
@@ -1966,6 +2030,7 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
                         .sharedBackgroundVisibility(.hidden)
                 }
             }
+            .modifier(MacRestartToolbarModifier(onOpenPendingChanges: onOpenPendingChanges))
         #else
         content
         #endif

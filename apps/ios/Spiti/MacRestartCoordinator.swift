@@ -43,7 +43,7 @@ struct MacRestartStatusPayload: Codable, Equatable, Sendable {
 
 enum MacRestartBannerState: Equatable, Sendable {
     case idle
-    case countdown(deadline: Date)
+    case countdown(startedAt: Date, deadline: Date)
     case snoozed(until: Date)
     case cancelled
     case restarting
@@ -97,9 +97,47 @@ final class MacRestartCoordinator: ObservableObject {
         scheduledTask?.cancel()
     }
 
+    nonisolated static func countdownProgress(startedAt: Date, deadline: Date, at now: Date) -> Double {
+        let total = deadline.timeIntervalSince(startedAt)
+        guard total > 0 else { return 1 }
+        let elapsed = now.timeIntervalSince(startedAt)
+        return min(1, max(0, elapsed / total))
+    }
+
+    nonisolated static func renderPendingChangesMarkdown(_ changes: [MacRestartChangeEntry]) -> String {
+        guard !changes.isEmpty else {
+            return "# Pending Updates\n\nNo pending updates.\n"
+        }
+        var lines: [String] = [
+            changes.count == 1 ? "# Pending Update" : "# Pending Updates (\(changes.count))",
+            ""
+        ]
+        for entry in changes {
+            let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            lines.append("## \(title.isEmpty ? "Update" : title)")
+            if let ts = entry.timestamp?.trimmingCharacters(in: .whitespacesAndNewlines), !ts.isEmpty {
+                lines.append("*\(ts)*")
+            }
+            lines.append("")
+            let notes = entry.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !notes.isEmpty {
+                lines.append(notes)
+                lines.append("")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     func startIfNeeded() {
         #if targetEnvironment(macCatalyst)
         guard !started else { return }
+        #if DEBUG
+        if let previewMode = ProcessInfo.processInfo.environment["SPITI_DEBUG_RESTART_PREVIEW"] {
+            started = true
+            applyDebugPreview(mode: previewMode)
+            return
+        }
+        #endif
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"] != nil {
             return
         }
@@ -112,6 +150,44 @@ final class MacRestartCoordinator: ObservableObject {
         }
         #endif
     }
+
+    #if DEBUG && targetEnvironment(macCatalyst)
+    private func applyDebugPreview(mode: String) {
+        let sampleChanges = [
+            MacRestartChangeEntry(
+                id: "preview-1",
+                title: "Native toolbar restart indicator",
+                notes: "- Moved update status into the top-right window chrome toolbar.\n- Added a smooth countdown progress bar and compact icon cues.\n- Pending changes now open in a read-only pane instead of a popup.",
+                timestamp: "2026-12-16T22:45:00+02:00"
+            ),
+            MacRestartChangeEntry(
+                id: "preview-2",
+                title: "Image drag-and-drop improvements",
+                notes: "Fixed relative asset links and positional image insertion in the segmented editor.",
+                timestamp: "2026-12-16T22:30:00+02:00"
+            ),
+        ]
+        changes = sampleChanges
+        lastSeenGeneration = 1
+        let now = nowProvider()
+        switch mode.lowercased() {
+        case "countdown":
+            state = .countdown(
+                startedAt: now.addingTimeInterval(-6),
+                deadline: now.addingTimeInterval(9)
+            )
+        case "snoozed":
+            state = .snoozed(until: now.addingTimeInterval(snoozeDuration))
+        case "cancelled":
+            state = .cancelled
+        case "restarting":
+            state = .restarting
+        default:
+            state = .idle
+            changes = []
+        }
+    }
+    #endif
 
     func refreshStatus() async {
         guard let payload = await fetchStatusAction() else { return }
@@ -153,8 +229,9 @@ final class MacRestartCoordinator: ObservableObject {
     func startCountdown() {
         guard !changes.isEmpty, state != .restarting else { return }
         scheduledTask?.cancel()
-        let deadline = nowProvider().addingTimeInterval(countdownDuration)
-        state = .countdown(deadline: deadline)
+        let startedAt = nowProvider()
+        let deadline = startedAt.addingTimeInterval(countdownDuration)
+        state = .countdown(startedAt: startedAt, deadline: deadline)
         let delay = max(0, countdownDuration)
         scheduledTask = Task { [weak self] in
             if delay > 0 {
@@ -189,6 +266,14 @@ final class MacRestartCoordinator: ObservableObject {
         scheduledTask?.cancel()
         scheduledTask = nil
         state = .cancelled
+    }
+
+    /// Cancels an active auto-restart countdown so the app does not restart
+    /// while the user is reading the Pending Updates pane.
+    func pauseCountdownForReview() {
+        if case .countdown = state {
+            cancel()
+        }
     }
 
     func restartNow() {
@@ -278,162 +363,292 @@ final class MacRestartCoordinator: ObservableObject {
 }
 
 #if targetEnvironment(macCatalyst)
-struct MacRestartBannerView: View {
-    @ObservedObject var coordinator: MacRestartCoordinator
-    @State private var showingChanges = false
+struct MacRestartToolbarModifier: ViewModifier {
+    @ObservedObject private var coordinator = MacRestartCoordinator.shared
+    let onOpenPendingChanges: () -> Void
 
-    init(coordinator: MacRestartCoordinator = .shared) {
-        self.coordinator = coordinator
-    }
-
-    var body: some View {
-        if coordinator.state != .idle {
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-
-                    switch coordinator.state {
-                    case .idle:
-                        EmptyView()
-
-                    case .countdown(let deadline):
-                        Image(systemName: "arrow.trianglehead.2.clockwise")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            let remaining = max(0, Int(ceil(deadline.timeIntervalSince(context.date))))
-                            Text("Restarting in \(remaining)s")
-                                .font(.caption.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                        }
-
-                        Button("Restart Now") {
-                            coordinator.restartNow()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color.spitiAccent)
-                        .controlSize(.small)
-
-                        Button("Snooze 5m") {
-                            coordinator.snooze()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("Cancel") {
-                            coordinator.cancel()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        changesButton
-
-                    case .snoozed:
-                        Image(systemName: "clock")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-
-                        Text("Update snoozed")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-
-                        Button("Restart") {
-                            coordinator.restartNow()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        changesButton
-
-                    case .cancelled:
-                        Button("Restart") {
-                            coordinator.restartNow()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        changesButton
-
-                    case .restarting:
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Restarting…")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if coordinator.state != .idle {
+                ToolbarItem(placement: .topBarTrailing) {
+                    MacRestartToolbarControl(
+                        coordinator: coordinator,
+                        onOpenPendingChanges: onOpenPendingChanges
+                    )
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color(.secondarySystemBackground))
-
-                Divider()
             }
-            .accessibilityIdentifier("mac-restart-banner")
         }
-    }
-
-    private var changesButton: some View {
-        let count = coordinator.changes.count
-        return Button(count > 1 ? "Changes (\(count))" : "Changes") {
-            showingChanges.toggle()
-        }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
-        .popover(isPresented: $showingChanges, arrowEdge: .top) {
-            MacRestartChangesPopover(
-                changes: coordinator.changes,
-                onRestartNow: {
-                    showingChanges = false
-                    coordinator.restartNow()
-                }
-            )
-        }
-        .accessibilityIdentifier("mac-restart-changes-button")
     }
 }
 
-private struct MacRestartChangesPopover: View {
-    let changes: [MacRestartChangeEntry]
-    let onRestartNow: () -> Void
+struct MacRestartToolbarControl: View {
+    @ObservedObject var coordinator: MacRestartCoordinator
+    let onOpenPendingChanges: () -> Void
+
+    private var changesCount: Int {
+        coordinator.changes.count
+    }
+
+    private var changesTooltip: String {
+        changesCount > 1 ? "View \(changesCount) pending changes" : "View pending changes"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(changes.count == 1 ? "Pending Update" : "Pending Updates (\(changes.count))")
-                    .font(.headline)
-                Spacer()
-                Button("Restart Now", action: onRestartNow)
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.spitiAccent)
-                    .controlSize(.small)
-            }
-            .padding(12)
+        switch coordinator.state {
+        case .idle:
+            EmptyView()
 
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(changes) { entry in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(entry.title)
-                                .font(.subheadline.weight(.semibold))
+        case .countdown(let startedAt, let deadline):
+            VStack(spacing: 2) {
+                HStack(spacing: 4) {
+                    Button {
+                        coordinator.restartNow()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.trianglehead.2.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text("Restarting to update")
+                                .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.primary)
-                            if !entry.notes.isEmpty {
-                                Text(entry.notes)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
+                                .lineLimit(1)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Click to restart now")
+                    .accessibilityLabel("Restarting to update")
+                    .accessibilityHint("Restarts Spiti+ now to apply pending updates")
+                    .accessibilityIdentifier("mac-restart-action-button")
+
+                    toolbarDivider
+
+                    MacRestartToolbarIconButton(
+                        systemName: "doc.text",
+                        accessibilityLabel: changesTooltip,
+                        helpText: changesTooltip,
+                        identifier: "mac-restart-changes-button"
+                    ) {
+                        coordinator.pauseCountdownForReview()
+                        onOpenPendingChanges()
+                    }
+
+                    MacRestartToolbarIconButton(
+                        systemName: "clock",
+                        accessibilityLabel: "Snooze 5 minutes",
+                        helpText: "Snooze 5 minutes",
+                        identifier: "mac-restart-snooze-button"
+                    ) {
+                        coordinator.snooze()
+                    }
+
+                    MacRestartToolbarIconButton(
+                        systemName: "xmark",
+                        accessibilityLabel: "Cancel auto-restart",
+                        helpText: "Cancel auto-restart",
+                        identifier: "mac-restart-cancel-button"
+                    ) {
+                        coordinator.cancel()
                     }
                 }
-                .padding(12)
+
+                MacRestartCountdownProgressBar(startedAt: startedAt, deadline: deadline)
+                    .padding(.horizontal, 10)
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 2)
+            .padding(.bottom, 1)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("mac-restart-toolbar-item")
+
+        case .snoozed:
+            HStack(spacing: 4) {
+                Button {
+                    coordinator.restartNow()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text("Restart to update")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Update snoozed — click to restart now")
+                .accessibilityLabel("Restart to update")
+                .accessibilityValue("Snoozed")
+                .accessibilityIdentifier("mac-restart-action-button")
+
+                toolbarDivider
+
+                MacRestartToolbarIconButton(
+                    systemName: "doc.text",
+                    accessibilityLabel: changesTooltip,
+                    helpText: changesTooltip,
+                    identifier: "mac-restart-changes-button"
+                ) {
+                    onOpenPendingChanges()
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("mac-restart-toolbar-item")
+
+        case .cancelled:
+            HStack(spacing: 4) {
+                Button {
+                    coordinator.restartNow()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.trianglehead.2.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text("Restart to update")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Restart Spiti+ to apply pending updates")
+                .accessibilityLabel("Restart to update")
+                .accessibilityIdentifier("mac-restart-action-button")
+
+                toolbarDivider
+
+                MacRestartToolbarIconButton(
+                    systemName: "doc.text",
+                    accessibilityLabel: changesTooltip,
+                    helpText: changesTooltip,
+                    identifier: "mac-restart-changes-button"
+                ) {
+                    onOpenPendingChanges()
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("mac-restart-toolbar-item")
+
+        case .restarting:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Restarting…")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("mac-restart-toolbar-item")
+        }
+    }
+
+    private var toolbarDivider: some View {
+        Rectangle()
+            .fill(Color(.separator).opacity(0.5))
+            .frame(width: 1, height: 12)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct MacRestartToolbarIconButton: View {
+    let systemName: String
+    let accessibilityLabel: String
+    let helpText: String
+    let identifier: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                .frame(width: 22, height: 22)
+                .background(
+                    Circle()
+                        .fill(isHovered ? Color(.tertiarySystemFill) : .clear)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(helpText)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct MacRestartCountdownProgressBar: View {
+    let startedAt: Date
+    let deadline: Date
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 : 1.0 / 60.0)) { context in
+            let progress = MacRestartCoordinator.countdownProgress(
+                startedAt: startedAt,
+                deadline: deadline,
+                at: context.date
+            )
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(Color(.tertiaryLabel).opacity(0.28))
+                    Capsule(style: .continuous)
+                        .fill(Color.spitiAccent.opacity(0.9))
+                        .frame(width: max(0, geo.size.width * progress))
+                }
             }
         }
-        .frame(width: 340, height: min(360, max(160, CGFloat(changes.count) * 86 + 70)))
+        .frame(height: 2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+struct MacPendingUpdatesPaneView: View {
+    @ObservedObject var coordinator: MacRestartCoordinator
+    let store: WorkspaceStore
+
+    init(coordinator: MacRestartCoordinator = .shared, store: WorkspaceStore) {
+        self.coordinator = coordinator
+        self.store = store
+    }
+
+    var body: some View {
+        let markdown = MacRestartCoordinator.renderPendingChangesMarkdown(coordinator.changes)
+        ScrollView {
+            SegmentedProseTextView(
+                readOnlyMarkdown: markdown,
+                accentUIColor: UIColor(Color.spitiAccent),
+                appearance: store.appAppearanceSettings
+            )
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .background(Color(.systemBackground))
+        .navigationTitle("Pending Updates")
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("mac-pending-updates-view")
     }
 }
 
@@ -454,6 +669,8 @@ struct MacWhatsNewTabView: View {
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .background(Color(.systemBackground))
+        .navigationTitle("What’s New")
+        .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("mac-whats-new-view")
     }
 }

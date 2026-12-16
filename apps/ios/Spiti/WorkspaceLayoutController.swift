@@ -88,7 +88,7 @@ final class WorkspaceLayoutController: ObservableObject {
     }
 
     var canClosePaneOrTab: Bool {
-        !isSingleTabSinglePane || activeSelection.isWeb || activeSelection.isTransientWhatsNew
+        !isSingleTabSinglePane || activeSelection.isWeb || activeSelection.isTransientUpdatePane
     }
 
     // MARK: - Flush Registration
@@ -311,7 +311,7 @@ final class WorkspaceLayoutController: ObservableObject {
         if closeTab(id: tabs[tabIdx].id) {
             return true
         }
-        if activeSelection.isWeb {
+        if activeSelection.isWeb || activeSelection.isTransientUpdatePane {
             resetSingleWebPaneToHome(id: id)
             return true
         }
@@ -326,7 +326,7 @@ final class WorkspaceLayoutController: ObservableObject {
         if tabs.count > 1 {
             return closeTab(id: activeTabID)
         }
-        if activeSelection.isWeb {
+        if activeSelection.isWeb || activeSelection.isTransientUpdatePane {
             resetSingleWebPaneToHome(id: activePaneID)
             return true
         }
@@ -688,7 +688,7 @@ final class WorkspaceLayoutController: ObservableObject {
                         updated.navigate(to: .home, recordHistory: false)
                         changed = true
                     }
-                case .home, .search, .whatsNew:
+                case .home, .search, .whatsNew, .pendingUpdates:
                     break
                 }
                 return updated
@@ -702,8 +702,19 @@ final class WorkspaceLayoutController: ObservableObject {
     // MARK: - Persistence
 
     func currentSnapshot() -> WorkspaceLayoutSnapshot {
-        let persistentTabs = tabs.filter { tab in
-            !(tab.paneCount == 1 && tab.activePane.selection.isTransientWhatsNew)
+        let persistentTabs: [WorkspaceTab] = tabs.compactMap { tab in
+            var root: SplitNode? = tab.root
+            var activeID = tab.activePaneID
+            for leaf in tab.root.allLeaves where leaf.selection.isTransientUpdatePane {
+                guard let current = root else { break }
+                let result = current.removingPane(id: leaf.id)
+                root = result.node
+                if activeID == leaf.id, let fallback = result.fallbackFocusID ?? result.node?.firstLeafID {
+                    activeID = fallback
+                }
+            }
+            guard let remainingRoot = root else { return nil }
+            return WorkspaceTab(id: tab.id, root: remainingRoot, activePaneID: activeID)
         }
         let resolvedTabs = persistentTabs.isEmpty ? tabs : persistentTabs
         let resolvedActiveID = resolvedTabs.contains(where: { $0.id == activeTabID })

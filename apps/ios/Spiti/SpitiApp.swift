@@ -465,7 +465,6 @@ struct SpitiApp: App {
 
 private struct WorkspaceWindowHost: View {
     @ObservedObject var pool: WorkspacePool
-    @ObservedObject private var restartCoordinator = MacRestartCoordinator.shared
     let requestedLocation: WorkspaceLocation?
     let openSettingsWindow: () -> Void
     let closeSettingsWindow: () -> Void
@@ -551,14 +550,9 @@ private struct WorkspaceWindowHost: View {
         #if targetEnvironment(macCatalyst)
         .frame(minWidth: 640, minHeight: 480)
         .onAppear {
-            restartCoordinator.startIfNeeded()
+            MacRestartCoordinator.shared.startIfNeeded()
             if let hostedScene {
                 configureMacWindow(hostedScene)
-            }
-        }
-        .safeAreaBar(edge: .top, spacing: 0) {
-            if restartCoordinator.state != .idle {
-                MacRestartBannerView()
             }
         }
         #endif

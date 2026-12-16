@@ -249,7 +249,7 @@ struct WorkspaceRootView: View {
             return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
         case .newDraft(let draft):
             return draft.directory
-        case .home, .agent, .search, .web, .whatsNew:
+        case .home, .agent, .search, .web, .whatsNew, .pendingUpdates:
             return ""
         }
     }
@@ -798,7 +798,7 @@ struct WorkspaceRootView: View {
                 onOpenSearch: { openSearch(tag: nil, focusField: true) }
             )
             .id("compact-draft-\(draft.id.uuidString)")
-        case .web, .whatsNew:
+        case .web, .whatsNew, .pendingUpdates:
             EmptyView()
         }
     }
@@ -1191,7 +1191,7 @@ struct WorkspaceRootView: View {
                 return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .newDraft, .search, .agent, .web, .whatsNew:
+            case .newDraft, .search, .agent, .web, .whatsNew, .pendingUpdates:
                 return nil
             }
         }
@@ -1217,7 +1217,7 @@ struct WorkspaceRootView: View {
             return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .newDraft, .search, .agent, .web, .whatsNew:
+        case .newDraft, .search, .agent, .web, .whatsNew, .pendingUpdates:
             return nil
         }
     }

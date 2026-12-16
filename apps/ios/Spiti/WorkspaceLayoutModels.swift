@@ -41,7 +41,7 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
 
     init(from selection: WorkspaceSidebarSelection, webTitle: String? = nil) {
         switch selection {
-        case .home, .newDraft, .whatsNew:
+        case .home, .newDraft, .whatsNew, .pendingUpdates:
             self = .home
         case .agent:
             self = .agent
@@ -295,6 +295,8 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return urlString
         case .whatsNew:
             return "What’s New"
+        case .pendingUpdates:
+            return "Pending Updates"
         }
     }
 }
