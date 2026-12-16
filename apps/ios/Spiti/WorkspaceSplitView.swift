@@ -5,7 +5,7 @@ enum WorkspaceSidebarSelection: Hashable {
     case agent
     case search
     case note(path: String)
-    case newDraft(directory: String)
+    case newDraft(NewNoteDraft)
     case web(url: String)
 
     var activeNotePath: String? {
@@ -444,7 +444,7 @@ struct WorkspaceSplitView: View {
     }
 
     private var rootBreadcrumbDestination: WorkspaceDestination? {
-        if case .newDraft(let directory) = selection { return .newDraft(directory: directory) }
+        if case .newDraft(let draft) = selection { return .newDraft(draft) }
         guard let path = (selection ?? .home).activeNotePath else { return nil }
         return .file(path: path, autoFocus: false)
     }
@@ -459,10 +459,10 @@ struct WorkspaceSplitView: View {
             path = destinationPath
             draftDirectory = nil
             draftTitle = store.exists(destinationPath) ? nil : pending?.title
-        case .newDraft(let directory):
+        case .newDraft(let draft):
             path = nil
-            draftDirectory = directory
-            draftTitle = "New Note"
+            draftDirectory = draft.directory
+            draftTitle = draft.displayTitle
         case .search:
             return nil
         }
@@ -679,7 +679,7 @@ struct WorkspaceSplitView: View {
     private var detailRootContent: some View {
         switch selection ?? .home {
         case .home, .note, .newDraft:
-            let documentRoute: (path: String?, draftDirectory: String?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
+            let documentRoute: (path: String?, draft: NewNoteDraft?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
                 switch selection ?? .home {
                 case .home:
                     return (
@@ -697,10 +697,10 @@ struct WorkspaceSplitView: View {
                         pendingAutoFocusPath == path,
                         nil
                     )
-                case .newDraft(let directory):
+                case .newDraft(let draft):
                     return (
                         nil,
-                        directory,
+                        draft,
                         false,
                         true,
                         { createdPath in
@@ -714,7 +714,7 @@ struct WorkspaceSplitView: View {
             }()
             WorkspaceDocumentScreen(
                 path: documentRoute.path,
-                draftDirectory: documentRoute.draftDirectory,
+                draft: documentRoute.draft,
                 isRoot: documentRoute.isRoot,
                 autoFocus: documentRoute.autoFocus,
                 showsBackButton: false,
@@ -846,8 +846,8 @@ struct WorkspaceSplitView: View {
                 return path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
                     ? .home
                     : .note(path: path)
-            case .newDraft(let directory):
-                return .newDraft(directory: directory)
+            case .newDraft(let draft):
+                return .newDraft(draft)
             case .search:
                 return .search
             }
@@ -864,8 +864,8 @@ struct WorkspaceSplitView: View {
             } else {
                 onSelectHistoryTarget(.note(path: path))
             }
-        case .newDraft(let directory):
-            onCreateNote(directory)
+        case .newDraft(let draft):
+            onSelectHistoryTarget(.newDraft(draft))
         case .search:
             onShowSearch(nil, true)
         }
@@ -1365,7 +1365,7 @@ struct WorkspaceSplitView: View {
     }
 
     private func macBreadcrumbDestination(for selection: WorkspaceSidebarSelection) -> WorkspaceDestination? {
-        if case .newDraft(let directory) = selection { return .newDraft(directory: directory) }
+        if case .newDraft(let draft) = selection { return .newDraft(draft) }
         guard let path = selection.activeNotePath else { return nil }
         return .file(path: path, autoFocus: false)
     }
@@ -1383,10 +1383,10 @@ struct WorkspaceSplitView: View {
             path = destinationPath
             draftDirectory = nil
             draftTitle = store.exists(destinationPath) ? nil : pending?.title
-        case .newDraft(let directory):
+        case .newDraft(let draft):
             path = nil
-            draftDirectory = directory
-            draftTitle = "New Note"
+            draftDirectory = draft.directory
+            draftTitle = draft.displayTitle
         case .search:
             return nil
         }
@@ -1616,16 +1616,16 @@ struct WorkspaceSplitView: View {
     ) -> some View {
         switch pane.selection {
         case .home, .note, .newDraft:
-            let route: (path: String?, draftDirectory: String?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
+            let route: (path: String?, draft: NewNoteDraft?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
                 switch pane.selection {
                 case .home:
                     return (WorkspacePath.rootReadme, nil, true, pane.pendingAutoFocusPath == WorkspacePath.rootReadme, nil)
                 case .note(let path):
                     return (path, nil, false, pane.pendingAutoFocusPath == path, nil)
-                case .newDraft(let directory):
+                case .newDraft(let draft):
                     return (
                         nil,
-                        directory,
+                        draft,
                         false,
                         true,
                         { createdPath in
@@ -1639,7 +1639,7 @@ struct WorkspaceSplitView: View {
             }()
             WorkspaceDocumentScreen(
                 path: route.path,
-                draftDirectory: route.draftDirectory,
+                draft: route.draft,
                 isRoot: route.isRoot,
                 autoFocus: route.autoFocus,
                 showsBackButton: false,
@@ -1652,8 +1652,8 @@ struct WorkspaceSplitView: View {
                             return path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
                                 ? .home
                                 : .note(path: path)
-                        case .newDraft(let directory):
-                            return .newDraft(directory: directory)
+                        case .newDraft(let draft):
+                            return .newDraft(draft)
                         case .search:
                             return .search
                         }
@@ -1670,8 +1670,8 @@ struct WorkspaceSplitView: View {
                         } else {
                             controller.navigatePane(id: pane.id, to: .note(path: path))
                         }
-                    case .newDraft(let directory):
-                        controller.navigatePane(id: pane.id, to: .newDraft(directory: directory))
+                    case .newDraft(let draft):
+                        controller.navigatePane(id: pane.id, to: .newDraft(draft))
                     case .search:
                         controller.navigatePane(id: pane.id, to: .search)
                     }

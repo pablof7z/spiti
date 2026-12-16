@@ -721,4 +721,107 @@ final class PathQuickActionsTests: XCTestCase {
         let created = try store.executeQuickAction(resolved)
         XCTAssertTrue(store.text(for: created).contains("Project: Spiti Plus"))
     }
+
+    @MainActor
+    func testPrepareQuickActionDraftDoesNotPersistUntilEditedAndCommitted() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-quick-actions-draft-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        let pathsBefore = Set(store.paths)
+
+        let resolved = ResolvedPathQuickAction(
+            action: makeNewBugAction(),
+            definedAtScopePath: "/projects",
+            anchorScopePath: "/projects/spiti",
+            targetDirectory: "projects/spiti/work-items",
+            isPersonal: false
+        )
+
+        // Preparing a quick action draft must not write anything to disk or store.
+        let draft = store.prepareQuickActionDraft(resolved)
+        XCTAssertEqual(Set(store.paths), pathsBefore)
+        XCTAssertEqual(draft.directory, "projects/spiti/work-items")
+        XCTAssertEqual(draft.fallbackSlug, "bug")
+        XCTAssertEqual(draft.displayTitle, "New bug")
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: draft.initialMarkdown))
+
+        // Opening in a split pane and closing without typing leaves zero files behind.
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "projects/spiti/README.md"))
+        let didSplit = controller.splitActivePane(axis: .vertical, opening: .newDraft(draft), autoFocus: true)
+        XCTAssertTrue(didSplit)
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+        XCTAssertEqual(controller.activePane.displayTitle(using: store), "New bug")
+        controller.closePane(id: controller.activePaneID)
+        XCTAssertEqual(controller.activeTab.paneCount, 1)
+        XCTAssertEqual(Set(store.paths), pathsBefore)
+
+        // Typing a title commits to a slugified path while preserving quick-action frontmatter.
+        let editedBody = NoteDocument(draft.initialMarkdown).replacingBody(with: "# Fix empty draft leak\n\nDetails\n")
+        XCTAssertTrue(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: editedBody))
+        let created = try store.commitNewNoteDraft(draft, markdown: editedBody)
+        XCTAssertEqual(created, "projects/spiti/work-items/fix-empty-draft-leak.md")
+        XCTAssertTrue(store.exists(created))
+        let savedDoc = NoteDocument(store.text(for: created))
+        XCTAssertEqual(savedDoc.noteType, "bug")
+        XCTAssertTrue(savedDoc.body.contains("Fix empty draft leak"))
+    }
+
+    @MainActor
+    func testNewNoteDraftShouldCommitRulesAndPropertyFallbackSlug() throws {
+        // Blank draft ignores whitespace and bare "#" heading.
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: "", currentMarkdown: ""))
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: "", currentMarkdown: "   \n\n"))
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: "", currentMarkdown: "# \n"))
+        XCTAssertTrue(NewNoteDraft.shouldCommit(initialMarkdown: "", currentMarkdown: "# Real note\n"))
+
+        // Quick Action draft with empty "# \n" vs "" normalization is still untouched.
+        let fmInitial = "---\ntype: item\nseverity: \"\"\n---\n# \n"
+        let fmEmptyBody = "---\ntype: item\nseverity: \"\"\n---\n"
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: fmInitial, currentMarkdown: fmEmptyBody))
+
+        // Editing a property counts as a substantive edit and falls back to draft.fallbackSlug.
+        let fmPropertyEdited = try NoteDocument(fmInitial).settingProperty(key: "severity", value: "high", renaming: "severity")
+        XCTAssertTrue(NewNoteDraft.shouldCommit(initialMarkdown: fmInitial, currentMarkdown: fmPropertyEdited))
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-draft-prop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try WorkspaceStore(rootDirectory: root)
+        let draft = NewNoteDraft(
+            directory: "projects/spiti",
+            explicitPath: nil,
+            fallbackSlug: "item",
+            initialMarkdown: fmInitial,
+            displayTitle: "New Item"
+        )
+        let created = try store.commitNewNoteDraft(draft, markdown: fmPropertyEdited)
+        XCTAssertEqual(created, "projects/spiti/item.md")
+        XCTAssertEqual(NoteDocument(store.text(for: created)).customProperties.first(where: { $0.id == "severity" })?.value, "high")
+    }
+
+    @MainActor
+    func testPrepareNewNoteDraftAtExplicitPathDefersCreationUntilEdited() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-quick-open-draft-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        let draft = try XCTUnwrap(store.prepareNewNoteDraft(atPath: "projects/Kitchen-Plan.md"))
+        XCTAssertEqual(draft.explicitPath, "projects/Kitchen-Plan.md")
+        XCTAssertEqual(draft.directory, "projects")
+        XCTAssertFalse(store.exists("projects/Kitchen-Plan.md"))
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: draft.initialMarkdown))
+
+        let edited = draft.initialMarkdown + "\nBuy backsplash tiles\n"
+        XCTAssertTrue(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: edited))
+        let created = try store.commitNewNoteDraft(draft, markdown: edited)
+        XCTAssertEqual(created, "projects/Kitchen-Plan.md")
+        XCTAssertTrue(store.exists("projects/Kitchen-Plan.md"))
+    }
 }

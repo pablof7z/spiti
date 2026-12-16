@@ -278,8 +278,8 @@ struct WorkspacePaneState: Equatable, Identifiable {
             return "Agent"
         case .search:
             return "Search"
-        case .newDraft:
-            return "New Note"
+        case .newDraft(let draft):
+            return draft.displayTitle
         case .note(let path):
             return store.index.entry(forPath: path)?.title ?? WorkspacePath.displayName(for: path)
         case .web(let urlString):
