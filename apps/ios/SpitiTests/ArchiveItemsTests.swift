@@ -365,6 +365,57 @@ final class ArchiveItemsTests: XCTestCase {
     }
 
     @MainActor
+    func testWorkspacePropertiesInspectorControllerTokenGuardedClearAndPersistence() {
+        let controller = WorkspacePropertiesInspectorController()
+        var persistedValues: [Bool] = []
+        controller.configurePersistence(initialValue: true, onPersist: { persistedValues.append($0) })
+        XCTAssertTrue(controller.isPresented)
+        XCTAssertFalse(controller.canPresent)
+
+        let firstToken = UUID()
+        let secondToken = UUID()
+        controller.update(target: .init(
+            token: firstToken,
+            path: "a.md",
+            source: "---\nstatus: planning\n---\n# A\n",
+            isContact: false,
+            isReadOnly: false,
+            allowsArchiving: true,
+            pageIcon: nil,
+            pageIconImage: nil,
+            noteType: nil,
+            onSaveIcon: { _ in },
+            onChange: { _ in }
+        ))
+        XCTAssertTrue(controller.canPresent)
+        XCTAssertEqual(controller.activeTarget?.path, "a.md")
+
+        controller.update(target: .init(
+            token: secondToken,
+            path: "b.md",
+            source: "---\nstatus: done\n---\n# B\n",
+            isContact: false,
+            isReadOnly: false,
+            allowsArchiving: true,
+            pageIcon: nil,
+            pageIconImage: nil,
+            noteType: nil,
+            onSaveIcon: { _ in },
+            onChange: { _ in }
+        ))
+        // Stale token from previous note must not clear the newly active target.
+        controller.clear(token: firstToken)
+        XCTAssertEqual(controller.activeTarget?.path, "b.md")
+
+        controller.setPresented(false)
+        XCTAssertFalse(controller.isPresented)
+        XCTAssertEqual(persistedValues, [false])
+
+        controller.clear(token: secondToken)
+        XCTAssertFalse(controller.canPresent)
+    }
+
+    @MainActor
     func testSegmentedNoteEditorOmitsInlinePropertiesForRegularNotes() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("editor-no-inline-props-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)

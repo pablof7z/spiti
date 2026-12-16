@@ -89,6 +89,8 @@ struct WorkspaceSplitView: View {
     @Environment(\.workspaceWebViewPool) private var webViewPool
     #endif
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
+    @State private var propertiesInspector = WorkspacePropertiesInspectorController()
     @State private var expandedNodeIDs: Set<String> = []
     @State private var pendingDeletePaths: [String] = []
     @State private var appearanceTarget: SettingsPathTarget?
@@ -105,6 +107,13 @@ struct WorkspaceSplitView: View {
     var body: some View {
         let _ = store.revisionTick
         let tree = store.sidebarTree
+
+        let inspectorPresentedBinding = Binding<Bool>(
+            get: { propertiesInspector.canPresent && propertiesInspector.isPresented },
+            set: { newValue in
+                propertiesInspector.setPresented(newValue)
+            }
+        )
 
         Group {
             if showsSidebar {
@@ -123,6 +132,36 @@ struct WorkspaceSplitView: View {
                 splitDetailContent
             }
         }
+        .environment(propertiesInspector)
+        .inspector(isPresented: inspectorPresentedBinding) {
+            if let target = propertiesInspector.activeTarget {
+                NotePropertiesInspectorView(
+                    source: target.source,
+                    roster: store.roster,
+                    isContact: target.isContact,
+                    isReadOnly: target.isReadOnly,
+                    allowsArchiving: target.allowsArchiving,
+                    pageIcon: target.pageIcon,
+                    pageIconImage: target.pageIconImage,
+                    workspacePropertyKeys: store.index.allPropertyKeys,
+                    allowedPropertyValues: store.allowedPropertyValues(
+                        forNotePath: target.path,
+                        noteType: target.noteType
+                    ),
+                    isSheetPresentation: false,
+                    onSaveIcon: target.onSaveIcon,
+                    onChange: target.onChange,
+                    onDismiss: {
+                        propertiesInspector.setPresented(false)
+                    }
+                )
+                .inspectorColumnWidth(
+                    min: typeSize.isAccessibilitySize ? 280 : 250,
+                    ideal: typeSize.isAccessibilitySize ? 330 : 300,
+                    max: 420
+                )
+            }
+        }
         .onChange(of: selection) { _, newValue in
             detailNavPath = []
             agentNavPath = []
@@ -136,6 +175,10 @@ struct WorkspaceSplitView: View {
             }
         }
         .onAppear {
+            propertiesInspector.configurePersistence(
+                initialValue: showsSidebar ? persistedInspectorOpen : false,
+                onPersist: showsSidebar ? { persistedInspectorOpen = $0 } : nil
+            )
             if showsSidebar {
                 expandAncestorsIfNeeded(for: selection, in: tree)
             }
@@ -2133,5 +2176,69 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
         #else
         content
         #endif
+    }
+}
+
+struct WorkspacePropertiesInspectorSyncKey: Equatable {
+    let isActivePane: Bool
+    let canShow: Bool
+    let path: String
+    let source: String
+    let icon: String?
+    let isLocked: Bool
+    let isContact: Bool
+    let noteType: String?
+}
+
+@MainActor
+@Observable
+final class WorkspacePropertiesInspectorController {
+    struct Target {
+        let token: UUID
+        let path: String
+        let source: String
+        let isContact: Bool
+        let isReadOnly: Bool
+        let allowsArchiving: Bool
+        let pageIcon: String?
+        let pageIconImage: UIImage?
+        let noteType: String?
+        let onSaveIcon: (String?) throws -> Void
+        let onChange: (NotePropertiesView.Change) throws -> Void
+    }
+
+    var isPresented: Bool = false
+    var activeTarget: Target?
+
+    @ObservationIgnored private var onPersist: ((Bool) -> Void)?
+    @ObservationIgnored private var hasConfiguredPersistence = false
+
+    var canPresent: Bool {
+        activeTarget != nil
+    }
+
+    func configurePersistence(initialValue: Bool, onPersist: ((Bool) -> Void)?) {
+        self.onPersist = onPersist
+        if !hasConfiguredPersistence {
+            hasConfiguredPersistence = true
+            isPresented = initialValue
+        }
+    }
+
+    func setPresented(_ presented: Bool) {
+        if isPresented != presented {
+            isPresented = presented
+        }
+        onPersist?(presented)
+    }
+
+    func update(target: Target) {
+        activeTarget = target
+    }
+
+    func clear(token: UUID) {
+        if activeTarget?.token == token {
+            activeTarget = nil
+        }
     }
 }

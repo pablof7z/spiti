@@ -2216,9 +2216,11 @@ struct WorkspaceDocumentScreen: View {
     @State private var reconciledUnlinkedPath: String?
     @State private var viewVisibilityToken = UUID()
     @State private var flushRegistrationToken = UUID()
+    @State private var inspectorRegistrationToken = UUID()
     @State private var isEditorFocused = false
     @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
     @State private var localPropertiesOpen = false
+    @Environment(WorkspacePropertiesInspectorController.self) private var workspaceInspectorController: WorkspacePropertiesInspectorController?
     private let initialAutoExpandProperties: Bool
     @State private var showsIconEditor = false
     @State private var showsPageSettings = false
@@ -2344,16 +2346,25 @@ struct WorkspaceDocumentScreen: View {
         #endif
     }
 
+    private var usesNativeWindowInspector: Bool {
+        workspaceInspectorController != nil && usesInspectorSidebar
+    }
+
     private var usesPersistedInspectorState: Bool {
         usesInspectorSidebar && sharesWindowInspectorState
     }
 
     private var isPropertiesPresented: Bool {
-        usesPersistedInspectorState ? persistedInspectorOpen : localPropertiesOpen
+        if usesNativeWindowInspector, let workspaceInspectorController {
+            return workspaceInspectorController.isPresented
+        }
+        return usesPersistedInspectorState ? persistedInspectorOpen : localPropertiesOpen
     }
 
     private func setPropertiesPresented(_ presented: Bool) {
-        if usesPersistedInspectorState {
+        if usesNativeWindowInspector, let workspaceInspectorController {
+            workspaceInspectorController.setPresented(presented)
+        } else if usesPersistedInspectorState {
             persistedInspectorOpen = presented
         } else {
             localPropertiesOpen = presented
@@ -2730,103 +2741,102 @@ struct WorkspaceDocumentScreen: View {
         )
         let supportsProperties = activePath != nil || draft != nil
         let canShowPropertiesInspector = supportsProperties && activeAttachedSpec == nil
-        let showsTrailingInspector = usesInspectorSidebar && canShowPropertiesInspector && isPropertiesPresented
         let compactPropertiesSheetBinding = Binding<Bool>(
-            get: { !usesInspectorSidebar && canShowPropertiesInspector && isPropertiesPresented },
+            get: { !usesNativeWindowInspector && canShowPropertiesInspector && isPropertiesPresented },
             set: { newValue in
-                if !usesInspectorSidebar {
+                if !usesNativeWindowInspector {
                     setPropertiesPresented(newValue)
                 }
             }
         )
-
-        HStack(spacing: 0) {
-            Group {
-                if let activePath, let activeAttachedSpec {
-                    SavedViewDetailView(
-                        store: store,
-                        sync: sync,
-                        source: .attached(hostPath: activePath, spec: activeAttachedSpec),
-                        onOpenPage: { targetPath in
-                            onNavigate(.file(path: targetPath, autoFocus: false))
-                        },
-                        onOpenPageInEditMode: { targetPath in
-                            onNavigate(.file(path: targetPath, autoFocus: true))
-                        },
-                        onOpenPageInSplit: onOpenInSplit,
-                        onOpenSubNote: { draft in
-                            onNavigate(.file(
-                                path: store.proposedSubNotePath(for: draft),
-                                autoFocus: true,
-                                pendingSubNote: draft
-                            ))
-                        },
-                        onJumpToHome: {
-                            onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
-                        },
-                        onOpenTagSearch: onOpenTagSearch,
-                        onOpenTreeSheet: onOpenTreeSheet,
-                        hostViewSwitcher: viewSwitcher
-                    )
-                } else if showsContactRenderer {
-                    ContactDetailView(
-                        store: store,
+        let inspectorSyncKey = WorkspacePropertiesInspectorSyncKey(
+            isActivePane: isActivePane,
+            canShow: usesNativeWindowInspector && canShowPropertiesInspector,
+            path: effectivePath,
+            source: document.propertiesSource,
+            icon: document.icon,
+            isLocked: isLocked,
+            isContact: documentIsContact,
+            noteType: document.noteType
+        )
+        let publishInspectorTarget: () -> Void = {
+            guard let workspaceInspectorController else { return }
+            if inspectorSyncKey.isActivePane && inspectorSyncKey.canShow {
+                workspaceInspectorController.update(
+                    target: WorkspacePropertiesInspectorController.Target(
+                        token: inspectorRegistrationToken,
                         path: effectivePath,
-                        document: document,
-                        appearance: resolvedAppearance,
-                        isLocked: isLocked,
+                        source: document.propertiesSource,
+                        isContact: documentIsContact,
+                        isReadOnly: isLocked,
+                        allowsArchiving: effectivePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
+                        pageIcon: document.icon,
                         pageIconImage: pageIconImage,
-                        liveMarkers: isLocked ? [] : sync.liveMarkers,
-                        liveHighlights: isLocked ? [] : sync.liveHighlights,
-                        onOpenLinkedTarget: handleOpenLinkedTarget,
-                        onOpenTag: onOpenTagSearch,
-                        onRequestEdit: {
-                            guard !isLocked else { return }
-                            isEditing = true
-                            focusEditorTrigger += 1
-                        }
+                        noteType: document.noteType,
+                        onSaveIcon: handleIconSave,
+                        onChange: handlePropertyChange
                     )
-                } else {
-                    segmentedEditor(
-                        body: editorBody, allowsEditing: allowsEditing, document: document,
-                        hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
-                        showsDocumentTitle: !usesNativeLargeTitle
-                    )
-                    .ignoresSafeArea(.container, edges: .bottom)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if showsTrailingInspector {
-                Divider()
-                    .ignoresSafeArea(edges: .vertical)
-                NotePropertiesInspectorView(
-                    source: document.propertiesSource,
-                    roster: store.roster,
-                    isContact: documentIsContact,
-                    isReadOnly: isLocked,
-                    allowsArchiving: effectivePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
-                    pageIcon: document.icon,
-                    pageIconImage: pageIconImage,
-                    workspacePropertyKeys: store.index.allPropertyKeys,
-                    allowedPropertyValues: store.allowedPropertyValues(
-                        forNotePath: effectivePath,
-                        noteType: document.noteType
-                    ),
-                    isSheetPresentation: false,
-                    onSaveIcon: handleIconSave,
-                    onChange: handlePropertyChange,
-                    onDismiss: {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                            setPropertiesPresented(false)
-                        }
-                    }
                 )
-                .frame(width: typeSize.isAccessibilitySize ? 330 : 310)
-                .background(Color(.secondarySystemBackground))
-                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+            } else {
+                workspaceInspectorController.clear(token: inspectorRegistrationToken)
             }
         }
+
+        Group {
+            if let activePath, let activeAttachedSpec {
+                SavedViewDetailView(
+                    store: store,
+                    sync: sync,
+                    source: .attached(hostPath: activePath, spec: activeAttachedSpec),
+                    onOpenPage: { targetPath in
+                        onNavigate(.file(path: targetPath, autoFocus: false))
+                    },
+                    onOpenPageInEditMode: { targetPath in
+                        onNavigate(.file(path: targetPath, autoFocus: true))
+                    },
+                    onOpenPageInSplit: onOpenInSplit,
+                    onOpenSubNote: { draft in
+                        onNavigate(.file(
+                            path: store.proposedSubNotePath(for: draft),
+                            autoFocus: true,
+                            pendingSubNote: draft
+                        ))
+                    },
+                    onJumpToHome: {
+                        onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
+                    },
+                    onOpenTagSearch: onOpenTagSearch,
+                    onOpenTreeSheet: onOpenTreeSheet,
+                    hostViewSwitcher: viewSwitcher
+                )
+            } else if showsContactRenderer {
+                ContactDetailView(
+                    store: store,
+                    path: effectivePath,
+                    document: document,
+                    appearance: resolvedAppearance,
+                    isLocked: isLocked,
+                    pageIconImage: pageIconImage,
+                    liveMarkers: isLocked ? [] : sync.liveMarkers,
+                    liveHighlights: isLocked ? [] : sync.liveHighlights,
+                    onOpenLinkedTarget: handleOpenLinkedTarget,
+                    onOpenTag: onOpenTagSearch,
+                    onRequestEdit: {
+                        guard !isLocked else { return }
+                        isEditing = true
+                        focusEditorTrigger += 1
+                    }
+                )
+            } else {
+                segmentedEditor(
+                    body: editorBody, allowsEditing: allowsEditing, document: document,
+                    hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
+                    showsDocumentTitle: !usesNativeLargeTitle
+                )
+                .ignoresSafeArea(.container, edges: .bottom)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 if saveFailed {
@@ -3061,9 +3071,7 @@ struct WorkspaceDocumentScreen: View {
                         }
                         if usesInspectorSidebar && (activePath != nil || draft != nil) {
                             Button {
-                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                                    setPropertiesPresented(!isPropertiesPresented)
-                                }
+                                setPropertiesPresented(!isPropertiesPresented)
                             } label: {
                                 Label("Properties", systemImage: "sidebar.right")
                             }
@@ -3097,6 +3105,15 @@ struct WorkspaceDocumentScreen: View {
                 }
             )
         }
+        .onAppear {
+            publishInspectorTarget()
+        }
+        .onChange(of: inspectorSyncKey) { _, _ in
+            publishInspectorTarget()
+        }
+        .onDisappear {
+            workspaceInspectorController?.clear(token: inspectorRegistrationToken)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .spitiToggleProperties)) { notification in
             #if targetEnvironment(macCatalyst)
             if let targetSceneID = notification.object as? String,
@@ -3106,9 +3123,7 @@ struct WorkspaceDocumentScreen: View {
             }
             #endif
             guard isActivePane, canShowPropertiesInspector else { return }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                setPropertiesPresented(!isPropertiesPresented)
-            }
+            setPropertiesPresented(!isPropertiesPresented)
         }
         .sheet(isPresented: $showsIconEditor) {
             NoteIconEditor(icon: document.icon, onSave: handleIconSave)

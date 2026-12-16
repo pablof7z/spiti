@@ -2069,55 +2069,37 @@ struct NotePropertiesInspectorView: View {
     }
 
     private var sidebarBody: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 8) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
                 Text("Properties")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color(.label))
-                Spacer(minLength: 4)
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .frame(width: PropertyPanelMetrics.isMac ? 24 : 36, height: PropertyPanelMetrics.isMac ? 24 : 36)
-                        .contentShape(Rectangle())
+                    .foregroundStyle(HighContrastTint.secondaryText)
+                    .padding(.bottom, 2)
+
+                if showsIconRow {
+                    iconRow
+                    Divider()
+                        .opacity(0.45)
                 }
-                .buttonStyle(.plain)
-                .help("Close Properties")
-                .accessibilityLabel("Close Properties")
-                .accessibilityIdentifier("note-properties-close")
+
+                InlinePropertiesPanel(
+                    source: source,
+                    roster: roster,
+                    isContact: isContact,
+                    isReadOnly: isReadOnly,
+                    allowsArchiving: allowsArchiving,
+                    workspacePropertyKeys: workspacePropertyKeys,
+                    allowedPropertyValues: allowedPropertyValues,
+                    layoutStyle: .inspector,
+                    onChange: onChange,
+                    onHide: onDismiss
+                )
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, PropertyPanelMetrics.isMac ? 10 : 12)
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if showsIconRow {
-                        iconRow
-                        Divider()
-                            .opacity(0.45)
-                    }
-
-                    InlinePropertiesPanel(
-                        source: source,
-                        roster: roster,
-                        isContact: isContact,
-                        isReadOnly: isReadOnly,
-                        allowsArchiving: allowsArchiving,
-                        workspacePropertyKeys: workspacePropertyKeys,
-                        allowedPropertyValues: allowedPropertyValues,
-                        layoutStyle: .inspector,
-                        onChange: onChange,
-                        onHide: onDismiss
-                    )
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-            }
-            .scrollDismissesKeyboard(.interactively)
+            .padding(.vertical, 12)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
