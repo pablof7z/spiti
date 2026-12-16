@@ -323,11 +323,17 @@ struct WorkspaceSplitView: View {
             onOpenInSplit: layoutController.map { controller in
                 { target, axis in
                     #if targetEnvironment(macCatalyst)
-                    let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                    WorkspaceNavigator.execute(
+                        target: .selection(target),
+                        disposition: .split(axis == .vertical ? .right : .down),
+                        sourcePaneID: nil,
+                        controller: controller,
+                        availableSize: macSplitContainerSize,
+                        openExternalURL: { openURL($0) }
+                    )
                     #else
-                    let size: CGSize? = nil
+                    controller.splitActivePane(axis: axis, opening: target, availableSize: nil)
                     #endif
-                    controller.splitActivePane(axis: axis, opening: target, availableSize: size)
                 }
             },
             onOpenInNewTab: layoutController.map { controller in
@@ -634,7 +640,7 @@ struct WorkspaceSplitView: View {
                 AgentSessionsView(
                     agentStore: agentStore,
                     groupName: store.groupName,
-                    onOpenNote: onOpenEntry,
+                    onOpenNote: handleEntryOpen,
                     onShowSettings: nil,
                     onOpenSession: { route in
                         agentNavPath.append(route)
@@ -648,7 +654,7 @@ struct WorkspaceSplitView: View {
                             if case .existing(let id) = route { return id }
                             return nil
                         }(),
-                        onOpenNote: onOpenEntry
+                        onOpenNote: handleEntryOpen
                     )
                 }
             }
@@ -749,24 +755,30 @@ struct WorkspaceSplitView: View {
                         let target: WorkspaceSidebarSelection = targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
                             ? .home
                             : .note(path: targetPath)
-                        let paneID = controller.activePaneID
                         #if targetEnvironment(macCatalyst)
-                        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                        WorkspaceNavigator.execute(
+                            target: .selection(target, autoFocus: autoFocus),
+                            disposition: .split(.right),
+                            sourcePaneID: controller.activePaneID,
+                            controller: controller,
+                            availableSize: macSplitContainerSize,
+                            openExternalURL: { openURL($0) }
+                        )
                         #else
-                        let size: CGSize? = nil
-                        #endif
+                        let paneID = controller.activePaneID
                         if !controller.splitPane(
                             id: paneID,
                             axis: .vertical,
                             opening: target,
                             autoFocus: autoFocus,
-                            availableSize: size
+                            availableSize: nil
                         ) {
                             controller.updatePane(id: paneID) {
                                 $0.pendingAutoFocusPath = autoFocus ? targetPath : nil
                             }
                             controller.navigatePane(id: paneID, to: target)
                         }
+                        #endif
                     }
                 }
             )
@@ -781,7 +793,7 @@ struct WorkspaceSplitView: View {
                 query: $searchQuery,
                 selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
-                onSelectPath: onOpenEntry,
+                onSelectPath: handleEntryOpen,
                 onSavedViewCreated: { created in
                     onSelectHistoryTarget(.note(path: created.id))
                 }
@@ -923,71 +935,60 @@ struct WorkspaceSplitView: View {
         }
     }
 
+    private func handleEntryOpen(_ path: String) {
+        #if targetEnvironment(macCatalyst)
+        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+            ? .home
+            : .note(path: path)
+        if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
+        #endif
+        onOpenEntry(path)
+    }
+
     #if targetEnvironment(macCatalyst)
     private func handleMacOpenWebLink(
         url: URL,
-        mode: WorkspaceLinkOpenMode,
+        disposition: OpenDisposition,
         sourcePaneID: UUID?
     ) {
         guard let validURL = WorkspacePath.webURL(from: url.absoluteString) else { return }
-        if mode == .externalBrowser {
-            openURL(validURL)
-            return
-        }
         guard let layoutController else {
             openURL(validURL)
             return
         }
-        let targetSelection = WorkspaceSidebarSelection.web(url: validURL.absoluteString)
-        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-        let paneID = sourcePaneID ?? layoutController.activePaneID
-        switch mode {
-        case .externalBrowser:
-            openURL(validURL)
-        case .backgroundTab:
-            layoutController.createBackgroundTab(opening: targetSelection)
-        case .newTab:
-            layoutController.createTab(opening: targetSelection)
-        case .splitVertical:
-            if !layoutController.splitPane(id: paneID, axis: .vertical, opening: targetSelection, availableSize: size) {
-                layoutController.createTab(opening: targetSelection)
-            }
-        case .splitHorizontal:
-            if !layoutController.splitPane(id: paneID, axis: .horizontal, opening: targetSelection, availableSize: size) {
-                layoutController.createTab(opening: targetSelection)
-            }
-        }
+        WorkspaceNavigator.execute(
+            target: .webURL(validURL),
+            disposition: disposition,
+            sourcePaneID: sourcePaneID,
+            controller: layoutController,
+            availableSize: macSplitContainerSize,
+            openExternalURL: { openURL($0) }
+        )
     }
 
     private func handleMacLinkOpen(
         target: String,
-        mode: WorkspaceLinkOpenMode,
+        disposition: OpenDisposition,
         fromPath: String,
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController
     ) {
         if let webURL = WorkspacePath.webURL(from: target) {
-            handleMacOpenWebLink(url: webURL, mode: mode, sourcePaneID: sourcePaneID)
+            handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: sourcePaneID)
             return
         }
         guard let resolved = WorkspacePath.resolveLink(target, from: fromPath) else { return }
         let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
             ? .home
             : .note(path: resolved)
-        let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-        let paneID = sourcePaneID ?? controller.activePaneID
-        switch mode {
-        case .splitVertical:
-            controller.splitPane(id: paneID, axis: .vertical, opening: targetSelection, availableSize: size)
-        case .splitHorizontal:
-            controller.splitPane(id: paneID, axis: .horizontal, opening: targetSelection, availableSize: size)
-        case .newTab:
-            controller.createTab(opening: targetSelection)
-        case .backgroundTab:
-            controller.createBackgroundTab(opening: targetSelection)
-        case .externalBrowser:
-            break
-        }
+        WorkspaceNavigator.execute(
+            target: .selection(targetSelection),
+            disposition: disposition,
+            sourcePaneID: sourcePaneID,
+            controller: controller,
+            availableSize: macSplitContainerSize,
+            openExternalURL: { openURL($0) }
+        )
     }
 
     private func handleMacModifiedOpen(
@@ -995,18 +996,21 @@ struct WorkspaceSplitView: View {
         sourcePaneID: UUID?
     ) -> Bool {
         guard let layoutController else { return false }
-        if MacKeyModifiers.isCommandPressed {
-            MacKeyModifiers.clear()
-            layoutController.createBackgroundTab(opening: target)
-            return true
-        }
-        if MacKeyModifiers.isShiftPressed {
-            MacKeyModifiers.clear()
-            let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-            let paneID = sourcePaneID ?? layoutController.activePaneID
-            return layoutController.splitPane(id: paneID, axis: .vertical, opening: target, availableSize: size)
-        }
-        return false
+        let modifiers = MacKeyModifiers.consumeCurrent()
+        let disposition = WorkspaceNavigationPolicy.resolve(
+            target: .selection(target),
+            surface: .note,
+            modifiers: modifiers
+        )
+        guard disposition != .currentPane else { return false }
+        return WorkspaceNavigator.execute(
+            target: .selection(target),
+            disposition: disposition,
+            sourcePaneID: sourcePaneID,
+            controller: layoutController,
+            availableSize: macSplitContainerSize,
+            openExternalURL: { openURL($0) }
+        )
     }
 
     private func toggleMacSidebar() {
@@ -1109,24 +1113,33 @@ struct WorkspaceSplitView: View {
                         \.workspaceBreadcrumbTitle,
                         macLeadingToolbarView(for: activePane, controller: controller, maxWidth: maxBreadcrumbWidth)
                     )
-                    .environment(\.workspaceOpenLinkInSplit) { target, mode in
+                    .environment(\.workspaceOpenLinkInSplit) { target, disposition in
                         let fromPath = selection?.activeNotePath ?? WorkspacePath.rootReadme
                         handleMacLinkOpen(
                             target: target,
-                            mode: mode,
+                            disposition: disposition,
                             fromPath: fromPath,
                             sourcePaneID: controller.activePaneID,
                             controller: controller
                         )
                     }
-                    .environment(\.workspaceOpenWebLink) { url, mode in
-                        handleMacOpenWebLink(url: url, mode: mode, sourcePaneID: controller.activePaneID)
+                    .environment(\.workspaceOpenWebLink) { url, disposition in
+                        handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: controller.activePaneID)
                     }
             } else {
                 // Row 1 (NSToolbar): always strictly the current view's controls —
                 // [Sidebar Toggle] [Back/Forward] [Active Breadcrumbs] ... [View Actions].
                 // Row 2 (.safeAreaBar(edge: .top)): tab strip + [+] only when 2+ tabs exist.
-                NavigationStack {
+                let outerNavPathBinding = Binding<[WorkspaceDestination]>(
+                    get: {
+                        controller.hasMultiplePanesInActiveTab ? [] : (controller.activeTab.root.pane(id: activePane.id)?.detailNavPath ?? [])
+                    },
+                    set: { newPath in
+                        guard !controller.hasMultiplePanesInActiveTab else { return }
+                        controller.updatePane(id: activePane.id) { $0.detailNavPath = newPath }
+                    }
+                )
+                NavigationStack(path: outerNavPathBinding) {
                     Group {
                         if controller.hasMultiplePanesInActiveTab {
                             WorkspaceSplitTreeView(
@@ -1248,18 +1261,18 @@ struct WorkspaceSplitView: View {
         pane: WorkspacePaneState,
         controller: WorkspaceLayoutController
     ) -> some View {
-        let perPaneLinkHandler: (String, WorkspaceLinkOpenMode) -> Void = { target, mode in
+        let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
             let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootReadme
             handleMacLinkOpen(
                 target: target,
-                mode: mode,
+                disposition: disposition,
                 fromPath: fromPath,
                 sourcePaneID: pane.id,
                 controller: controller
             )
         }
-        let perPaneWebLinkHandler: (URL, WorkspaceLinkOpenMode) -> Void = { url, mode in
-            handleMacOpenWebLink(url: url, mode: mode, sourcePaneID: pane.id)
+        let perPaneWebLinkHandler: (URL, OpenDisposition) -> Void = { url, disposition in
+            handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: pane.id)
         }
 
         Group {
@@ -1495,18 +1508,18 @@ struct WorkspaceSplitView: View {
         )
         let isMultiPane = controller.hasMultiplePanesInActiveTab
         let paneTitle = pane.displayTitle(using: store)
-        let perPaneLinkHandler: (String, WorkspaceLinkOpenMode) -> Void = { target, mode in
+        let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
             let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootReadme
             handleMacLinkOpen(
                 target: target,
-                mode: mode,
+                disposition: disposition,
                 fromPath: fromPath,
                 sourcePaneID: pane.id,
                 controller: controller
             )
         }
-        let perPaneWebLinkHandler: (URL, WorkspaceLinkOpenMode) -> Void = { url, mode in
-            handleMacOpenWebLink(url: url, mode: mode, sourcePaneID: pane.id)
+        let perPaneWebLinkHandler: (URL, OpenDisposition) -> Void = { url, disposition in
+            handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: pane.id)
         }
 
         if case .agent = pane.selection {
@@ -1711,19 +1724,14 @@ struct WorkspaceSplitView: View {
                     let target: WorkspaceSidebarSelection = targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
                         ? .home
                         : .note(path: targetPath)
-                    let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-                    if !controller.splitPane(
-                        id: pane.id,
-                        axis: .vertical,
-                        opening: target,
-                        autoFocus: autoFocus,
-                        availableSize: size
-                    ) {
-                        controller.updatePane(id: pane.id) {
-                            $0.pendingAutoFocusPath = autoFocus ? targetPath : nil
-                        }
-                        controller.navigatePane(id: pane.id, to: target)
-                    }
+                    WorkspaceNavigator.execute(
+                        target: .selection(target, autoFocus: autoFocus),
+                        disposition: .split(.right),
+                        sourcePaneID: pane.id,
+                        controller: controller,
+                        availableSize: macSplitContainerSize,
+                        openExternalURL: { openURL($0) }
+                    )
                 }
             )
             .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
@@ -1852,7 +1860,7 @@ struct WorkspaceSplitView: View {
                 openURL(externalURL)
             },
             onOpenWebLink: { targetURL, mode in
-                handleMacOpenWebLink(url: targetURL, mode: mode, sourcePaneID: pane.id)
+                handleMacOpenWebLink(url: targetURL, disposition: mode, sourcePaneID: pane.id)
             },
             onClosePane: controller.hasMultiplePanesInActiveTab
                 ? { controller.closePane(id: pane.id) }

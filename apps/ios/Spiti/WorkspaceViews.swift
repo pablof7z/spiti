@@ -98,6 +98,7 @@ extension Notification.Name {
 }
 
 struct WorkspaceRootView: View {
+    @Environment(\.openURL) private var openURL
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @ObservedObject var agentStore: AgentStore
@@ -831,14 +832,34 @@ struct WorkspaceRootView: View {
     }
 
     private func openEntry(_ selectedPath: String) {
+        let target: WorkspaceSidebarSelection = selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+            ? .home
+            : .note(path: selectedPath)
+        #if targetEnvironment(macCatalyst)
+        if usesSidebarNavigation {
+            let modifiers = MacKeyModifiers.consumeCurrent()
+            let disposition = WorkspaceNavigationPolicy.resolve(
+                target: .selection(target),
+                surface: .quickOpen,
+                modifiers: modifiers
+            )
+            if disposition != .currentPane {
+                WorkspaceNavigator.execute(
+                    target: .selection(target),
+                    disposition: disposition,
+                    sourcePaneID: nil,
+                    controller: layoutController,
+                    availableSize: macSplitContainerSize,
+                    openExternalURL: { openURL($0) }
+                )
+                return
+            }
+        }
+        #endif
         pendingAutoFocusPath = nil
         splitDetailNavPath = []
         compactNavPath = []
-        if selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
-            navigateSidebar(to: .home)
-        } else {
-            navigateSidebar(to: .note(path: selectedPath))
-        }
+        navigateSidebar(to: target)
     }
 
     private func handleJumpToHierarchy(_ target: WorkspaceHierarchyTarget) {
@@ -1259,34 +1280,14 @@ struct WorkspaceRootView: View {
         let target: WorkspaceSidebarSelection = .newDraft(draft)
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
-            let paneID = sourcePaneID ?? layoutController.activePaneID
-            let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
-            switch resolved.action.openMode {
-            case .splitRight:
-                if !layoutController.splitPane(
-                    id: paneID,
-                    axis: .vertical,
-                    opening: target,
-                    autoFocus: true,
-                    availableSize: size
-                ) {
-                    layoutController.navigatePane(id: paneID, to: target)
-                }
-            case .splitBelow:
-                if !layoutController.splitPane(
-                    id: paneID,
-                    axis: .horizontal,
-                    opening: target,
-                    autoFocus: true,
-                    availableSize: size
-                ) {
-                    layoutController.navigatePane(id: paneID, to: target)
-                }
-            case .newTab:
-                layoutController.createTab(opening: target, autoFocus: true)
-            case .currentPane:
-                layoutController.navigatePane(id: paneID, to: target)
-            }
+            WorkspaceNavigator.execute(
+                target: .selection(target, autoFocus: true),
+                disposition: resolved.action.openMode.openDisposition,
+                sourcePaneID: sourcePaneID,
+                controller: layoutController,
+                availableSize: macSplitContainerSize,
+                openExternalURL: { openURL($0) }
+            )
             return
         }
         #endif
@@ -3215,17 +3216,9 @@ struct WorkspaceDocumentScreen: View {
     private func handleOpenLinkedTarget(_ target: String, _ isExternal: Bool) {
         if isExternal, let url = URL(string: target) {
             #if targetEnvironment(macCatalyst)
-            if let webURL = WorkspacePath.webURL(from: target), let openWebLink {
-                if MacKeyModifiers.isCommandPressed {
-                    MacKeyModifiers.clear()
-                    openWebLink(webURL, .backgroundTab)
-                    return
-                }
-                if MacKeyModifiers.isShiftPressed {
-                    MacKeyModifiers.clear()
-                    openWebLink(webURL, .splitVertical)
-                    return
-                }
+            if let webURL = WorkspacePath.webURL(from: target),
+               WorkspaceNavigator.handleModifiedWebURLClick(webURL, surface: .note, openWebLink: openWebLink) {
+                return
             }
             #endif
             openURL(url)

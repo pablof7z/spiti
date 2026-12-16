@@ -118,16 +118,22 @@ final class WorkspaceWebLinkTests: XCTestCase {
             .openWeb(httpsURL, .backgroundTab)
         )
 
-        // Shift+Click opens vertical split pane
+        // Shift+Click opens vertical split pane (right)
         XCTAssertEqual(
             WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.shift]),
-            .openWeb(httpsURL, .splitVertical)
+            .openWeb(httpsURL, .split(.right))
+        )
+
+        // Cmd+Shift+Click opens new foreground tab
+        XCTAssertEqual(
+            WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.command, .shift]),
+            .openWeb(httpsURL, .newTab)
         )
 
         // Option+Click opens in external default browser
         XCTAssertEqual(
             WebPaneNavigationPolicy.classify(url: httpsURL, navigationType: .linkActivated, modifierFlags: [.alternate]),
-            .openWeb(httpsURL, .externalBrowser)
+            .openWeb(httpsURL, .externalApp)
         )
 
         // Non-web schemes and file: security boundary
@@ -331,7 +337,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
     }
 
     func testRuntimeHierarchyMarkdownReadViewContextMenuIncludesWebActions() {
-        var invoked: [(String, WorkspaceLinkOpenMode)] = []
+        var invoked: [(String, OpenDisposition)] = []
         let view = MarkdownReadView(
             markdown: "Visit [Example](https://example.com) today.",
             accentColor: .blue,

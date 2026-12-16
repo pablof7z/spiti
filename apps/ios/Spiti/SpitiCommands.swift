@@ -85,41 +85,60 @@ final class MacWorkspaceCommandRouter: ObservableObject {
 
 @MainActor
 enum MacKeyModifiers {
-    private static var rawShiftPressed: Bool = false
-    private static var rawCommandPressed: Bool = false
+    private static var rawFlags: NavigationModifiers = []
     private static var lastTouchUptime: TimeInterval = 0
     private static let activeWindowSeconds: TimeInterval = 0.35
 
+    static var current: NavigationModifiers {
+        guard !rawFlags.isEmpty,
+              (ProcessInfo.processInfo.systemUptime - lastTouchUptime) <= activeWindowSeconds else {
+            return []
+        }
+        return rawFlags
+    }
+
+    static func consumeCurrent() -> NavigationModifiers {
+        let active = current
+        clear()
+        return active
+    }
+
     static var isShiftPressed: Bool {
-        rawShiftPressed && (ProcessInfo.processInfo.systemUptime - lastTouchUptime) <= activeWindowSeconds
+        current.contains(.shift)
     }
 
     static var isCommandPressed: Bool {
-        rawCommandPressed && (ProcessInfo.processInfo.systemUptime - lastTouchUptime) <= activeWindowSeconds
+        current.contains(.command)
+    }
+
+    static var isOptionPressed: Bool {
+        current.contains(.option)
+    }
+
+    static var isControlPressed: Bool {
+        current.contains(.control)
     }
 
     static func record(flags: UIKeyModifierFlags) {
-        rawShiftPressed = flags.contains(.shift)
-        rawCommandPressed = flags.contains(.command)
+        rawFlags = NavigationModifiers(uiKeyModifierFlags: flags)
         lastTouchUptime = ProcessInfo.processInfo.systemUptime
     }
 
     static func clear() {
-        rawShiftPressed = false
-        rawCommandPressed = false
+        rawFlags = []
         lastTouchUptime = 0
     }
 
     static func installTrackerIfNeeded(on window: UIWindow) {
-        let alreadyInstalled = window.gestureRecognizers?.contains(where: { $0 is MacShiftTrackingGestureRecognizer }) ?? false
+        let alreadyInstalled = window.gestureRecognizers?.contains(where: { $0 is MacModifierTrackingGestureRecognizer }) ?? false
         guard !alreadyInstalled else { return }
-        let recognizer = MacShiftTrackingGestureRecognizer()
+        let recognizer = MacModifierTrackingGestureRecognizer()
         recognizer.delegate = recognizer
         window.addGestureRecognizer(recognizer)
     }
 }
 
-private final class MacShiftTrackingGestureRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+private final class MacModifierTrackingGestureRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
         cancelsTouchesInView = false
