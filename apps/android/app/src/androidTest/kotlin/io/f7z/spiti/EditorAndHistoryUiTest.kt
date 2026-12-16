@@ -363,7 +363,7 @@ class EditorAndHistoryUiTest {
                 )
             }
         }
-        composeRule.onNodeWithText("First").performClick()
+        composeRule.onNodeWithTag("markdown-link-display-title-0").performTouchInput { click() }
         composeRule.onNodeWithTag("markdown-add-linked-row").performClick()
         composeRule.onNodeWithTag("markdown-link-draft").performTextInput("Kitchen")
         composeRule.onNodeWithContentDescription("Add link").performClick()

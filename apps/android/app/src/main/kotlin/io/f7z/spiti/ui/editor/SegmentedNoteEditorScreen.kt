@@ -77,6 +77,9 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -936,6 +939,9 @@ private fun LiveDocumentContent(
                                             moveFocus(index, direction)
                                         }
                                     },
+                                    onRightAtEnd = {
+                                        visibleSegments.getOrNull(index + 1)?.widget == EditorWidget.Links && moveFocus(index, 1)
+                                    },
                                     onDeleteEmpty = { direction ->
                                         val moved = moveFocus(index, direction, allowTrailing = false) ||
                                             (direction > 0 && moveFocus(index, -1))
@@ -1151,6 +1157,7 @@ private fun LiveProseField(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     onMove: (direction: Int) -> Boolean,
+    onRightAtEnd: () -> Boolean,
     onDeleteEmpty: (direction: Int) -> Boolean,
     onDeleteIndent: () -> Boolean,
     onTab: (outdent: Boolean) -> Boolean,
@@ -1199,6 +1206,8 @@ private fun LiveProseField(
                 when (event.key) {
                     Key.DirectionUp -> line == 0 && onMove(-1)
                     Key.DirectionDown -> line != null && line == (textLayout?.lineCount ?: 0) - 1 && onMove(1)
+                    Key.DirectionRight -> caret == value.text.length &&
+                        !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed && onRightAtEnd()
                     Key.Backspace -> when {
                         caret == 0 && value.text.isBlank() -> onDeleteEmpty(-1)
                         caret > 0 -> onDeleteIndent()

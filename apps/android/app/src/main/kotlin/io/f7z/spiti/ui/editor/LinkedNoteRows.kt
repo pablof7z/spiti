@@ -381,7 +381,9 @@ internal fun LinkedNoteRows(
                 val editTitle = if (!canEdit) Modifier else Modifier
                     .pointerInput(Unit) {
                         detectTapGestures { point -> beginEditing(titleLayout?.getOffsetForPosition(point)) }
-                    }.semantics { onClick(label = "Edit link title") { beginEditing(null); true } }
+                    }.semantics(mergeDescendants = true) {
+                        onClick(label = "Edit link title") { beginEditing(null); true }
+                    }.testTag("markdown-link-display-title-$index")
                 val display: @Composable () -> Unit = { ListItem(
                     headlineContent = { Text(title, modifier = editTitle, onTextLayout = { titleLayout = it }) },
                     supportingContent = if (subtitle == null) null else {
