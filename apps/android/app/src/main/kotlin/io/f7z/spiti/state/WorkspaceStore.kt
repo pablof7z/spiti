@@ -797,39 +797,39 @@ class WorkspaceStore(
         }
         latestFingerprints = fingerprints.associateBy { it.path.lowercase(Locale.ROOT) }
 
-        var assetChanged = false
-        val liveAssetPaths = snapshotData.savedAssets.mapTo(HashSet()) { it.path }
-        val staleKeys = cachedAssets.keys.filter { it !in liveAssetPaths }
-        for (k in staleKeys) {
-            cachedAssets.remove(k)
-            assetChanged = true
-        }
-        for (asset in snapshotData.savedAssets) {
-            val prev = cachedAssets[asset.path]
-            if (prev == null || !(prev contentEquals asset.bytes)) {
-                cachedAssets[asset.path] = asset.bytes
-                assetChanged = true
+        val assetChanged = withContext(Dispatchers.Default) {
+            var changed = false
+            val liveAssetPaths = snapshotData.savedAssets.mapTo(HashSet()) { it.path }
+            for (key in cachedAssets.keys.filter { it !in liveAssetPaths }) {
+                cachedAssets.remove(key)
+                changed = true
             }
-        }
-
-        val decodedPathSettings = LinkedHashMap<String, SettingsNode>()
-        for ((p, rawJson) in snapshotData.rawPathSettings) {
-            val node = SettingsNode.fromJson(rawJson)
-            if (node != null && !node.isEmpty) {
-                decodedPathSettings[p] = node
+            for (asset in snapshotData.savedAssets) {
+                val prev = cachedAssets[asset.path]
+                if (prev == null || !(prev contentEquals asset.bytes)) {
+                    cachedAssets[asset.path] = asset.bytes
+                    changed = true
+                }
             }
+            changed
         }
-
-        val sortedPaths = notesMap.keys.sorted()
-        val builtIndex = indexCache.build(
-            paths = sortedPaths,
-            textForPath = { notesMap[it] ?: "" },
-            modifiedAtMsForPath = { updatedAtMap[it] ?: 0L },
-        )
-        val tree = WorkspaceSidebarTree.build(
-            entries = builtIndex.entries.filterNot { it.isView || it.isArchived },
-            textForPath = { notesMap[it] ?: "" },
-        )
+        val (decodedPathSettings, builtIndex, tree) = withContext(Dispatchers.Default) {
+            val settings = LinkedHashMap<String, SettingsNode>()
+            for ((path, rawJson) in snapshotData.rawPathSettings) {
+                val node = SettingsNode.fromJson(rawJson)
+                if (node != null && !node.isEmpty) settings[path] = node
+            }
+            val index = indexCache.build(
+                paths = notesMap.keys.sorted(),
+                textForPath = { notesMap[it].orEmpty() },
+                modifiedAtMsForPath = { updatedAtMap[it] ?: 0L },
+            )
+            val nodes = WorkspaceSidebarTree.build(
+                entries = index.entries.filterNot { it.isView || it.isArchived },
+                textForPath = { notesMap[it].orEmpty() },
+            )
+            Triple(settings, index, nodes)
+        }
 
         val isInitialSyncComplete = snapshotData.syncSnapshot?.isInitialSyncComplete == true
         var nextUnseen = withContext(Dispatchers.IO) {
@@ -857,10 +857,12 @@ class WorkspaceStore(
 
         val personalViews = (personalViewsStore?.views ?: emptyList()).distinctBy { it.id }
         val root = LayeredSettingsResolver.rootSharedNode(decodedPathSettings).second
-        val allFileViews = builtIndex.entries.asSequence()
-            .filter { it.isView && !it.isArchived }
-            .mapNotNull { entry -> SavedViewDocument.parse(entry.path, notesMap[entry.path].orEmpty()) }
-            .associateBy { it.id.lowercase(Locale.ROOT) }
+        val allFileViews = withContext(Dispatchers.Default) {
+            builtIndex.entries.asSequence()
+                .filter { it.isView && !it.isArchived }
+                .mapNotNull { entry -> SavedViewDocument.parse(entry.path, notesMap[entry.path].orEmpty()) }
+                .associateBy { it.id.lowercase(Locale.ROOT) }
+        }
         val legacyViews = legacyHouseholdViewsForDisplay(decodedPathSettings, allFileViews)
         val personKey = snapshotData.roster?.currentMemberId ?: LocalSettingsDocument.LOCAL_GROUP_KEY
         val personalPins = root.pinnedPathsForPerson(personKey)
@@ -880,7 +882,9 @@ class WorkspaceStore(
             currentMemberId = snapshotData.roster?.currentMember?.id,
             unseenPaths = nextUnseen,
         )
-        val viewSummaries = pinnedViews.map { SavedViewEvaluator.sidebarSummary(it, evalCtx) }
+        val viewSummaries = withContext(Dispatchers.Default) {
+            pinnedViews.map { SavedViewEvaluator.sidebarSummary(it, evalCtx) }
+        }
 
         val updatedRegistry = syncRegistryNameIfChanged(
             registry = snapshotData.registry,
