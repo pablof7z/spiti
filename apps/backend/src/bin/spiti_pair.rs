@@ -12,28 +12,17 @@ use uuid::Uuid;
 
 use crate::{
     lock_group_changes, read_stdin_string, refresh_disk_symlinks, rpc_call, scan_disk_groups,
+    spiti_cli::PairArgs,
 };
 
-pub(super) const USAGE: &str = "Usage: spiti pair [--name NAME] [LINK|-]
-
-Link this daemon to the groups of an existing Spiti+ device. Open Settings →
-Devices → Add a Device on that device and keep it open while pairing.
-Read the pairing link from stdin when LINK is omitted or is -. --name sets
-the label shown in Devices and defaults to this machine's hostname.
-Groups already on this daemon keep their existing enrollment.";
-
-pub(super) async fn run(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
-    let (name, args) = if args.first().is_some_and(|arg| arg == "--name") {
-        let name = args.get(1).context("--name requires a device name")?;
-        (label(name)?.to_owned(), &args[2..])
-    } else {
-        (hostname(), args)
+pub(super) async fn run(cfg: &ResolvedConfig, args: PairArgs) -> Result<()> {
+    let name = match args.name {
+        Some(raw) => label(&raw)?.to_owned(),
+        None => hostname(),
     };
-    let link = match args {
-        [] => read_stdin_string()?,
-        [arg] if arg == "-" => read_stdin_string()?,
-        [arg] if !arg.starts_with('-') => arg.clone(),
-        _ => bail!("{USAGE}"),
+    let link = match args.link.as_deref() {
+        None | Some("-") => read_stdin_string()?,
+        Some(raw) => raw.to_owned(),
     };
     let token = link
         .trim()

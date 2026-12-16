@@ -1,5 +1,5 @@
 mod search;
-pub(crate) use search::{USAGE as SEARCH_USAGE, search};
+pub(crate) use search::search;
 
 use std::{
     fs::File,
@@ -8,24 +8,21 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use spiti::{
     control_socket::ControlRequest,
+    force::ForceOption,
     guarded_edit::{BatchEntry, GuardedRequest, PropertyAction},
 };
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{MAX_STDIN_BYTES, env_session, send_rpc};
-
-pub(super) const PROPERTY_USAGE: &str = "Usage:
-  spiti --group NAME_OR_UUID properties list PATH
-  spiti --group NAME_OR_UUID properties get PATH KEY
-  spiti --group NAME_OR_UUID properties create PATH KEY (--value TEXT | --value-json JSON) --base-sha256 HEX
-  spiti --group NAME_OR_UUID properties update PATH KEY (--value TEXT | --value-json JSON) --base-sha256 HEX
-  spiti --group NAME_OR_UUID properties delete PATH KEY --base-sha256 HEX";
+use super::{
+    MAX_STDIN_BYTES, env_session, send_rpc,
+    spiti_cli::{PropertiesCommand, PropertyWriteArgs},
+};
 
 #[derive(Deserialize)]
 struct Group {
@@ -61,33 +58,27 @@ async fn rpc(socket: &Path, request: &ControlRequest) -> Result<Value> {
         .context("peer response timed out; read the affected notes before retrying")?
 }
 
-pub(super) async fn groups(socket: &Path, args: &[String]) -> Result<()> {
-    ensure!(
-        args.is_empty() || args == ["--json"],
-        "usage: spiti groups [--json]"
-    );
-    let response = rpc(socket, &ControlRequest::ListGroups).await?;
-    if args == ["--json"] {
-        print_json(&response)?;
-    } else {
-        for group in serde_json::from_value::<Groups>(response)?.groups {
-            println!("{}\t{}", group.id, group.name);
-        }
-    }
-    Ok(())
-}
-
-pub(super) async fn guarded(
+pub(super) async fn guarded_manifest(
     socket: &Path,
     selector: &str,
-    command: &str,
-    args: &[String],
+    manifest_path: &Path,
+    dry_run: bool,
+    force: Vec<ForceOption>,
 ) -> Result<()> {
-    let request = match command {
-        "edit" => batch(args)?,
-        "properties" => properties(args)?,
-        _ => unreachable!("only guarded commands call this function"),
-    };
+    let request = build_batch_request(manifest_path, dry_run, force)?;
+    send_guarded(socket, selector, request).await
+}
+
+pub(super) async fn guarded_properties(
+    socket: &Path,
+    selector: &str,
+    action: PropertiesCommand,
+) -> Result<()> {
+    let request = build_properties_request(action)?;
+    send_guarded(socket, selector, request).await
+}
+
+async fn send_guarded(socket: &Path, selector: &str, request: GuardedRequest) -> Result<()> {
     let group_id = resolve_group(socket, selector).await?;
     let request = ControlRequest::Guarded { group_id, request };
     ensure!(
@@ -172,33 +163,11 @@ fn read_text(path: &Path, limit: u64) -> Result<String> {
     Ok(text)
 }
 
-fn batch(args: &[String]) -> Result<GuardedRequest> {
-    let mut manifest_path: Option<&Path> = None;
-    let mut dry_run = false;
-    let mut force = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--manifest" => {
-                let raw = args.get(i + 1).context("--manifest requires a FILE")?;
-                manifest_path = Some(Path::new(raw));
-                i += 2;
-            }
-            "--dry-run" => {
-                dry_run = true;
-                i += 1;
-            }
-            arg if arg == "--force" || arg.starts_with("--force=") => {
-                force.extend(spiti::force::consume_cli_force_arg(args, &mut i)?);
-            }
-            _ => bail!(
-                "usage: spiti --group NAME_OR_UUID edit --manifest FILE [--dry-run] [--force OPTION]"
-            ),
-        }
-    }
-    let path = manifest_path.context(
-        "usage: spiti --group NAME_OR_UUID edit --manifest FILE [--dry-run] [--force OPTION]",
-    )?;
+fn build_batch_request(
+    path: &Path,
+    dry_run: bool,
+    force: Vec<ForceOption>,
+) -> Result<GuardedRequest> {
     let manifest: Manifest = serde_json::from_str(&read_text(path, MAX_STDIN_BYTES)?)
         .context("invalid edit manifest JSON")?;
     ensure!(
@@ -230,56 +199,50 @@ fn batch(args: &[String]) -> Result<GuardedRequest> {
     })
 }
 
-fn properties(args: &[String]) -> Result<GuardedRequest> {
-    let (path, operation) = match args {
-        [action, path] if action == "list" => (path, PropertyAction::List),
-        [action, path, key] if action == "get" => (path, PropertyAction::Get { key: key.clone() }),
-        [action, path, key, flag, base] if action == "delete" && flag == "--base-sha256" => (
-            path,
-            PropertyAction::Delete {
-                key: key.clone(),
-                base_sha256: base.clone(),
-            },
-        ),
-        [action, path, key, opts @ ..] if matches!(action.as_str(), "create" | "update") => {
-            let mut value = None;
-            let mut base_sha256 = None;
-            let mut options = opts.chunks_exact(2);
-            for pair in &mut options {
-                match pair[0].as_str() {
-                    "--value" if value.is_none() => value = Some(Value::String(pair[1].clone())),
-                    "--value-json" if value.is_none() => {
-                        value =
-                            Some(serde_json::from_str(&pair[1]).context("invalid property JSON")?)
-                    }
-                    "--base-sha256" if base_sha256.is_none() => base_sha256 = Some(pair[1].clone()),
-                    _ => bail!("{PROPERTY_USAGE}"),
-                }
-            }
-            ensure!(options.remainder().is_empty(), "{PROPERTY_USAGE}");
-            let value = value.context("specify --value or --value-json")?;
-            let base_sha256 =
-                base_sha256.context("specify --base-sha256 (see properties list PATH)")?;
-            let key = key.clone();
-            let operation = if action == "create" {
+fn parse_property_write_value(args: &PropertyWriteArgs) -> Result<Value> {
+    if let Some(raw) = &args.value {
+        Ok(Value::String(raw.clone()))
+    } else if let Some(raw_json) = &args.value_json {
+        serde_json::from_str(raw_json).context("invalid property JSON")
+    } else {
+        anyhow::bail!("specify --value or --value-json")
+    }
+}
+
+fn build_properties_request(action: PropertiesCommand) -> Result<GuardedRequest> {
+    let (path, operation) = match action {
+        PropertiesCommand::List { path } => (path, PropertyAction::List),
+        PropertiesCommand::Get { path, key } => (path, PropertyAction::Get { key }),
+        PropertiesCommand::Create(args) => {
+            let value = parse_property_write_value(&args)?;
+            (
+                args.path,
                 PropertyAction::Create {
-                    key,
+                    key: args.key,
                     value,
-                    base_sha256,
-                }
-            } else {
-                PropertyAction::Update {
-                    key,
-                    value,
-                    base_sha256,
-                }
-            };
-            (path, operation)
+                    base_sha256: args.base_sha256,
+                },
+            )
         }
-        _ => bail!("{PROPERTY_USAGE}"),
+        PropertiesCommand::Update(args) => {
+            let value = parse_property_write_value(&args)?;
+            (
+                args.path,
+                PropertyAction::Update {
+                    key: args.key,
+                    value,
+                    base_sha256: args.base_sha256,
+                },
+            )
+        }
+        PropertiesCommand::Delete {
+            path,
+            key,
+            base_sha256,
+        } => (path, PropertyAction::Delete { key, base_sha256 }),
     };
     Ok(GuardedRequest::Properties {
-        path: path.clone(),
+        path,
         operation,
         session: env_session(),
     })

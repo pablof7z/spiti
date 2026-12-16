@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,15 +14,23 @@ const DEFAULT_RECONCILE_INTERVAL_SECS: u64 = 2;
 const DEFAULT_HOOK_DEBOUNCE_SECS: u64 = 180;
 const DEFAULT_HOOK_TIMEOUT_SECS: u64 = 30;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, ValueEnum)]
 pub enum HookEvent {
+    /// Triggered when a new note is created
     #[serde(rename = "note.created")]
+    #[value(name = "note.created")]
     NoteCreated,
+    /// Triggered when a note's content or frontmatter changes
     #[serde(rename = "note.updated")]
+    #[value(name = "note.updated")]
     NoteUpdated,
+    /// Triggered when a note is explicitly saved
     #[serde(rename = "note.saved")]
+    #[value(name = "note.saved")]
     NoteSaved,
+    /// Triggered when a note is deleted
     #[serde(rename = "note.deleted")]
+    #[value(name = "note.deleted")]
     NoteDeleted,
 }
 

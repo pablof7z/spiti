@@ -15,8 +15,11 @@ name = "spiti"
 path = "src/bin/spiti.rs"
 
 [dependencies]
+anstream = "1"
 anyhow = "1"
 blake3 = "1"
+clap = { version = "4", features = ["derive", "env", "color", "suggestions", "wrap_help"] }
+clap_complete = "4"
 iroh = "=1.6.0"
 loro = "=1.20.0"
 notes-peer = { path = "../../crates/notes-peer" }

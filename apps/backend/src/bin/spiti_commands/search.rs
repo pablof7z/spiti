@@ -15,48 +15,27 @@ use spiti::{
 use uuid::Uuid;
 
 use super::{MAX_STDIN_BYTES, print_json, read_text, resolve_group, rpc};
+use crate::spiti_cli::SearchArgs;
 
-pub(crate) const USAGE: &str = r#"Usage:
-  spiti [--socket PATH] --group GROUP search --text TEXT
-  spiti [--socket PATH] --group GROUP search --view FILE|- [--text TEXT] [--as-member UUID] [--time-zone IANA_ZONE]
-
-Query JSON can use viewAs, sort, and where. For example:
-  {"viewAs":"todos","sort":"due","where":{"all":[["status","!=","done"],["due","<=",[7,"days","in the future"]]]}}
-Use all and any to combine rules."#;
-
-pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Result<()> {
+pub(crate) async fn search(socket: &Path, selector: &str, args: SearchArgs) -> Result<()> {
     let mut view = None;
     let mut view_path = None;
-    let mut text = None;
-    let mut member_id = None;
-    let mut time_zone = None;
-    let mut options = args.chunks_exact(2);
-    for pair in &mut options {
-        match pair[0].as_str() {
-            "--view" if view.is_none() && view_path.is_none() => {
-                let raw = pair[1].as_str();
-                if raw != "-" && !Path::new(raw).is_file() {
-                    view_path = Some(raw.to_string());
-                } else {
-                    view = Some(read_view(raw)?);
-                }
-            }
-            "--text" if text.is_none() => text = Some(&pair[1]),
-            "--as-member" if member_id.is_none() => {
-                member_id =
-                    Some(Uuid::parse_str(&pair[1]).context("--as-member requires a member UUID")?);
-            }
-            "--time-zone" if time_zone.is_none() => time_zone = Some(&pair[1]),
-            flag => bail!("unexpected or repeated search flag {flag:?}; see spiti search --help"),
+    if let Some(raw) = args.view.as_deref() {
+        if raw != "-" && !Path::new(raw).is_file() {
+            view_path = Some(raw.to_string());
+        } else {
+            view = Some(read_view(raw)?);
         }
     }
+    let text = args.text;
+    let member_id = args.as_member;
+    let time_zone = args.time_zone;
+
     ensure!(
-        options.remainder().is_empty(),
-        "each search flag requires a value"
-    );
-    ensure!(
-        view.is_some() || view_path.is_some() || text.is_some_and(|text| !text.trim().is_empty()),
-        "supply --view FILE or --text TEXT"
+        view.is_some()
+            || view_path.is_some()
+            || text.as_deref().is_some_and(|t| !t.trim().is_empty()),
+        "supply --view FILE or non-empty --text TEXT"
     );
 
     let engine = env::current_exe()?.with_file_name("spiti-search-engine");
@@ -109,8 +88,8 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Re
     };
     snapshot["view"] = view.unwrap_or(Value::Null);
     snapshot["viewPath"] = serde_json::to_value(resolved_view_path)?;
-    snapshot["extraText"] = serde_json::to_value(text)?;
-    snapshot["timeZone"] = serde_json::to_value(time_zone)?;
+    snapshot["extraText"] = serde_json::to_value(text.as_deref())?;
+    snapshot["timeZone"] = serde_json::to_value(time_zone.as_deref())?;
     if let Some(member_id) = member_id {
         snapshot["memberId"] = member_id.to_string().into();
     }

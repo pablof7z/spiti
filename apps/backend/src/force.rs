@@ -2,14 +2,16 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use anyhow::{Result, bail};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 /// Explicit, scoped safety overrides for `--force <option>` and JSON `"force": [...]`.
 ///
 /// Bare `--force` is intentionally unsupported so callers must state exactly which safety guard
 /// they are overriding.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
+#[value(rename_all = "kebab-case")]
 pub enum ForceOption {
     /// Allow creating a note whose logical path ends in `.md` (stored as `<path>.md` on disk,
     /// e.g. `/projects/workout.md` -> `projects/workout.md.md`).
@@ -107,48 +109,6 @@ impl ForceFlags {
     pub fn to_vec(&self) -> Vec<ForceOption> {
         self.options.iter().copied().collect()
     }
-}
-
-pub fn parse_force_value(raw: &str) -> Result<Vec<ForceOption>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with('-') {
-        bail!(
-            "--force requires an explicit option name (e.g. --force skip-read-check). Run \"spiti --force-help\" to list all force options."
-        );
-    }
-    let mut parsed = Vec::new();
-    for part in trimmed.split(',') {
-        let token = part.trim();
-        if token.is_empty() {
-            bail!(
-                "empty option in --force \"{raw}\". Run \"spiti --force-help\" to list all valid options."
-            );
-        }
-        parsed.push(ForceOption::parse(token)?);
-    }
-    Ok(parsed)
-}
-
-/// Parses `--force <opt>` or `--force=<opt>` at `args[*idx]` and advances `*idx`.
-/// Rejects bare `--force` with a hint pointing to `--force-help`.
-pub fn consume_cli_force_arg(args: &[String], idx: &mut usize) -> Result<Vec<ForceOption>> {
-    let arg = args[*idx].as_str();
-    if let Some(val) = arg.strip_prefix("--force=") {
-        let opts = parse_force_value(val)?;
-        *idx += 1;
-        return Ok(opts);
-    }
-    if arg == "--force" {
-        let Some(next) = args.get(*idx + 1) else {
-            bail!(
-                "--force requires an explicit option name (e.g. --force skip-read-check). Run \"spiti --force-help\" to list all force options."
-            );
-        };
-        let opts = parse_force_value(next)?;
-        *idx += 2;
-        return Ok(opts);
-    }
-    bail!("expected --force argument, got {arg:?}")
 }
 
 pub fn format_force_help() -> String {
