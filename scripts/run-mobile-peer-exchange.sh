@@ -21,7 +21,7 @@ cleanup() {
         wait "$ios_pid" 2>/dev/null || true
     fi
     if [[ -n "$android_target" ]]; then
-        adb shell -n run-as "$android_target" rm -f "files/$android_offer" "files/$android_offer.pending" || true
+        adb shell -n run-as "$android_target" rm -f "files/$android_offer" "files/$android_offer.pending" >/dev/null 2>&1 || true
     fi
     if [[ -f "$exchange/android-started" && -d "$android_results" ]]; then
         find "$android_results" -type f -name 'TEST-*.xml' -newer "$exchange/android-started" \

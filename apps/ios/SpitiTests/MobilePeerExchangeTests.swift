@@ -66,7 +66,9 @@ final class MobilePeerExchangeTests: XCTestCase {
             try await waitFor("the paired Android device's note") {
                 try self.hasNote(notes, path: "Exchange/Android Companion.md", markdown: "# Android companion\n")
             }
-            let pairedName = try await hostResult.value
+            let pairedName = try await exchangeStep("Complete pairing the Android companion to iPhone") {
+                try await hostResult.value
+            }
             XCTAssertEqual(pairedName, androidCompanion)
             let device = try XCTUnwrap(try notes.linkedDevices().first { $0.deviceName == androidCompanion })
             XCTAssertEqual(device.deviceClass, "android")
@@ -104,10 +106,12 @@ final class MobilePeerExchangeTests: XCTestCase {
         try FileManager.default.removeItem(at: offer)
 
         let deviceID = UUID().uuidString.lowercased()
-        let transfer = try await pairWithDevice(
-            token: String(fields[0]), deviceId: deviceID, deviceName: iphoneCompanion, deviceClass: "iphone",
-            existingGroupIds: [], localFixture: false
-        )
+        let transfer = try await exchangeStep("Pair the iPhone companion to Android") {
+            try await pairWithDevice(
+                token: String(fields[0]), deviceId: deviceID, deviceName: iphoneCompanion, deviceClass: "iphone",
+                existingGroupIds: [], localFixture: false
+            )
+        }
         XCTAssertEqual(transfer.displayName, "Android")
         XCTAssertEqual(transfer.avatar, androidAvatar)
         XCTAssertTrue(transfer.skippedGroupIds.isEmpty)
@@ -126,7 +130,9 @@ final class MobilePeerExchangeTests: XCTestCase {
         try enroll(active, in: companion, deviceID: deviceID)
 
         do {
-            try await companion.startSync()
+            try await exchangeStep("Start the paired iPhone's workspace sync") {
+                try await companion.startSync()
+            }
             try await waitFor("the paired iPhone's initial sync") {
                 try self.hasNote(companion, path: "Exchange/Verified.md", markdown: "# iPhone verified the Android changes\n")
             }
@@ -146,6 +152,8 @@ final class MobilePeerExchangeTests: XCTestCase {
                 XCTFail("The revoked iPhone companion could still sync")
             } catch WorkspaceError.ApprovalRequired {
                 // The remote peers denied this endpoint after revocation.
+            } catch {
+                throw exchangeError("Reconnect the revoked iPhone companion", underlying: error)
             }
             try originalNotes.saveNote(path: "Exchange/Revocation Verified.md", markdown: "# iPhone verified revocation\n")
             originalNotes.nudgeSync()
@@ -177,6 +185,21 @@ final class MobilePeerExchangeTests: XCTestCase {
 
     private func hasNote(_ notes: LocalNotes, path: String, markdown: String) throws -> Bool {
         try notes.notes().contains { $0.path == path && $0.markdown == markdown }
+    }
+
+    private func exchangeStep<Value>(_ phase: String, _ operation: () async throws -> Value) async throws -> Value {
+        do {
+            return try await operation()
+        } catch {
+            throw exchangeError(phase, underlying: error)
+        }
+    }
+
+    private func exchangeError(_ phase: String, underlying: any Error) -> NSError {
+        NSError(domain: "MobilePeerExchange", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "\(phase): \(underlying)",
+            NSUnderlyingErrorKey: underlying,
+        ])
     }
 
     private func waitFor(_ phase: String, condition: () throws -> Bool) async throws {
