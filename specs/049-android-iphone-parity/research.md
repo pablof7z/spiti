@@ -1,6 +1,6 @@
 # Git and DigDig scope audit
 
-Android's last pushed commit is `abec87f` (December 14, 19:11 +02). Master and that branch diverged at `44df345` (December 14, 10:31 +02). Reviewing only master commits after 19:11 would miss the earlier same-day changes that Android never received. The inspected range is all 157 commits in `44df345..ff8fc09` plus subsequent master through `1426cfc`, checked against Android's branch, current source, and the most recent controlling conversation. Reproduce the inventory with `git log --reverse --format='%h %aI %s' --stat 44df345..ff8fc09` and `git log --reverse --format='%h %aI %s' 44df345..abec87f`. Some branches contributing commits were subsequently superseded within master.
+Android's last pushed commit is `abec87f` (December 14, 19:11 +02). Master and that branch diverged at `44df345` (December 14, 10:31 +02). Reviewing only master commits after 19:11 would miss the earlier same-day changes that Android never received. The inspected range is all 162 commits in `44df345..c92287e`, checked against Android's branch, current source, and the most recent controlling conversation. Reproduce the inventory with `git log --reverse --format='%h %aI %s' --stat 44df345..c92287e` and `git log --reverse --format='%h %aI %s' 44df345..abec87f`. Some branches contributing commits were subsequently superseded within master.
 
 The original request was a completely compatible app with full feature parity and simulators exchanging real data. The user asked for interrogation before implementation was complete and early deployment to Daylight. The end of that thread reports the final baseline installed and launched. Its detailed physical native test ran on `60704b0`. The later merge-readiness assignment left a merge in progress and did not verify mainline. `54311/transcript^9,^140,^154,^245,^494,^895,^913`, `54647/transcript^0,^136`.
 
@@ -34,6 +34,14 @@ The original request was a completely compatible app with full feature parity an
 - The existing iPhone tests require every intentional Save to advance the marker and allow a hook on unchanged content. Retain the dirty-only rule for passive exit. Exercise the app's initial note-link route after registry load, including an inactive group with a same-path note in the active group.
 - Device Calendar mirroring is a distinct, opt-in iPhone action and remains in the verification scope. Test Android against the same outcome, including updating and disabling the mirror.
 
+## December 16 follow-up
+
+- `54665/transcript^0` and `260f419` control deleting empty prose from either direction. `54671/transcript^0` and `1426cfc` keep hardware shortcut settings and hints off the phone. `54660/transcript^0` and `8da9817` establish the compact group picker.
+- `54685/transcript^0,^82` and `c92287e` establish the current link-list behavior. Arrow keys enter the first or last item, editing advances into a new row and commits on blur, and the add affordance appears only with focus. Tap the title to edit and use the surrounding row to open the link. Include swipe to edit and live reorder on Android using the platform interaction.
+- `54616/transcript^0,^113,^129` requires persistent column collapse, a regular fallback column without a second Maybe configuration, and reordering without entering an edit mode.
+- `54678/transcript^0,^47,^96` is a performance investigation and follow-up assignment. It records that pinned badge results can lag by several seconds. Keep explicit pin order separate from derived badge evaluation and move workspace derivation off Android’s UI thread. The Catalyst measurement is device-specific.
+- `54672/transcript^0,^33` explores a unified navigation router and Mac modifier configuration. The requested interrogation is complete, and the configurable rule matrix remains a proposal. Android uses the current phone navigation outcomes.
+
 ## Runtime checkpoints
 
 | Candidate | Checks on M1 | Outcome |
@@ -45,4 +53,6 @@ The original request was a completely compatible app with full feature parity an
 | `9a412e4` | Native ARM64 build, JVM and Pixel 8 suites | Build, JVM, native peer and 21 app tests passed, including cold link routing, member visibility and main note editor surfaces. The four Swift fixture tests and live exchange also passed. |
 | `215c9b8` | Native ARM64 build, JVM and Pixel 8 suites | Compiled. Android ICU rejected the Quick Actions placeholder expression when the shell opened. `c113819` escapes its closing braces. |
 
-The exchange logs and XCTest result are on M1 under `/private/tmp/spiti-parity-7ba5e8c-exchange`. This exchange checks interoperating peers via the mobile bindings. The app UI, bidirectional pairing and upgrade scenarios have their own acceptance rows.
+Five shared Swift fixture tests passed on M1 at `2f3b021`, including the Markdown Kanban and attached view definitions now read by both clients. The bidirectional pairing run at the same revision was interrupted before either test finished, although the shell originally printed its final line. `29b6b09` prevents a premature pass and validates the completion of both peers.
+
+The initial exchange logs and XCTest result are on M1 under `/private/tmp/spiti-parity-7ba5e8c-exchange`. This exchange checks interoperating peers via the mobile bindings. The app UI, bidirectional pairing and upgrade scenarios have their own acceptance rows.

@@ -105,6 +105,9 @@ object SavedViewEvaluator {
     }
 
     fun sidebarSummary(view: SavedView, context: Context): SavedViewSidebarSummary {
+        if (!view.showMatchingCount && !view.showUnreadIndicator) {
+            return SavedViewSidebarSummary(view = view, matchingCount = 0, hasUnread = false)
+        }
         val result = evaluate(view, context = context)
         return SavedViewSidebarSummary(
             view = view,
