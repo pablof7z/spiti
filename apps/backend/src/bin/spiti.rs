@@ -224,6 +224,13 @@ pub(crate) async fn send_rpc(socket: &Path, request: &ControlRequest) -> Result<
 
 async fn run_daemon(cfg: &ResolvedConfig) -> Result<()> {
     let _lock = DaemonLock::acquire(&cfg.lock_path)?;
+    if let Some(qos) = spiti::daemon::macos_thread_qos_class()
+        && spiti::daemon::is_throttled_macos_qos(qos)
+    {
+        eprintln!(
+            "WARNING: spiti daemon started with throttled macOS QoS (0x{qos:x}); set ProcessType=Interactive in LaunchAgent plist to avoid multi-second CLI stalls under load"
+        );
+    }
     let manager = Arc::new(
         GroupManager::new(cfg.groups_dir.clone(), cfg.reconcile_interval).with_hooks(
             cfg.hooks_enabled,

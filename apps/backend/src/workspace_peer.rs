@@ -7,7 +7,9 @@ use std::{
 use anyhow::Result;
 use notes_peer::{
     LocalNotes,
-    checkpoint::{CheckpointReader, CheckpointStore, RoomCheckpoint, RoomStore},
+    checkpoint::{
+        CheckpointReader, CheckpointStore, RoomCheckpoint, RoomStore, SessionBaselineWriter,
+    },
     folder::FolderProjection,
     group::{PEOPLE_ROOM, People},
     logical_path::{LogicalPath, PathResolver},
@@ -41,6 +43,7 @@ pub enum ReadNoteOutcome {
 pub struct FolderWorkspace {
     store: Arc<Mutex<CheckpointStore>>,
     reader: Mutex<CheckpointReader>,
+    baseline_writer: Mutex<SessionBaselineWriter>,
     files: MarkdownRoot,
     reconcile_lock: Mutex<()>,
 }
@@ -50,9 +53,11 @@ impl FolderWorkspace {
         let mut store = CheckpointStore::open(state)?;
         store.ensure_search_index_populated()?;
         let reader = CheckpointReader::open(state)?;
+        let baseline_writer = SessionBaselineWriter::open(state)?;
         Ok(Self {
             store: Arc::new(Mutex::new(store)),
             reader: Mutex::new(reader),
+            baseline_writer: Mutex::new(baseline_writer),
             files: MarkdownRoot::open(notes)?,
             reconcile_lock: Mutex::new(()),
         })
@@ -134,51 +139,69 @@ impl FolderWorkspace {
         &self,
         prefix: Option<&str>,
     ) -> Result<(Option<String>, Vec<crate::control_socket::NoteListItem>)> {
-        let reader = self
+        let mut reader = self
             .reader
             .lock()
             .map_err(|_| anyhow::anyhow!("could not open folder reader"))?;
-        let group_id = if reader.contains(PEOPLE_ROOM)? {
-            Some(
-                People::load(&reader.load(PEOPLE_ROOM)?.document)?
-                    .group
-                    .id
-                    .to_string(),
-            )
-        } else {
-            None
-        };
-        let indexed = reader.list_indexed_notes()?;
-        if indexed.is_empty() {
-            return Ok((group_id, Vec::new()));
-        }
-        let mut parsed_entries = Vec::with_capacity(indexed.len());
-        let mut all_paths = Vec::with_capacity(indexed.len());
-        for (_room, raw_path, updated_at_ms) in indexed {
-            if let Ok(path) = WorkspacePath::parse(&raw_path) {
-                all_paths.push(path.clone());
-                parsed_entries.push((path, updated_at_ms));
+        reader.with_read_transaction(|tx| {
+            let group_id = if tx.contains(PEOPLE_ROOM)? {
+                Some(
+                    People::load(&tx.load(PEOPLE_ROOM)?.document)?
+                        .group
+                        .id
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            // Build PathResolver over ALL active catalog entries (even those without a local
+            // checkpoint yet) so advertised logical paths match `read_note_by_logical_path`.
+            let catalog_entries = tx.search_catalog_entries()?;
+            if catalog_entries.is_empty() {
+                return Ok((group_id, Vec::new()));
             }
-        }
-        let resolver = PathResolver::new(&all_paths);
-        let parsed_prefix = match prefix.map(str::trim).filter(|p| !p.is_empty()) {
-            Some(raw) => Some(LogicalPath::parse(raw)?),
-            None => None,
-        };
-        let mut items = Vec::with_capacity(parsed_entries.len());
-        for (path, updated_at_ms) in parsed_entries {
-            if let Some(ref pfx) = parsed_prefix
-                && !resolver.matches_prefix(&path, pfx)
-            {
-                continue;
+            let all_paths: Vec<WorkspacePath> = catalog_entries
+                .into_iter()
+                .filter_map(|(_, raw)| WorkspacePath::parse(&raw).ok())
+                .collect();
+            let resolver = PathResolver::new(&all_paths);
+
+            let indexed = tx.list_indexed_notes()?;
+            if indexed.is_empty() {
+                return Ok((group_id, Vec::new()));
             }
-            items.push(crate::control_socket::NoteListItem {
-                path: resolver.logical_for_storage(&path).as_str().to_owned(),
-                updated_at_ms,
-            });
-        }
-        items.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok((group_id, items))
+            let parsed_prefix = match prefix.map(str::trim).filter(|p| !p.is_empty()) {
+                Some(raw) => Some(LogicalPath::parse(raw)?),
+                None => None,
+            };
+            let mut items = Vec::with_capacity(indexed.len());
+            for (room, raw_path, maybe_updated_at_ms) in indexed {
+                let Ok(path) = WorkspacePath::parse(&raw_path) else {
+                    continue;
+                };
+                if let Some(ref pfx) = parsed_prefix
+                    && !resolver.matches_prefix(&path, pfx)
+                {
+                    continue;
+                }
+                let updated_at_ms = match maybe_updated_at_ms {
+                    Some(ts) => ts,
+                    None => {
+                        let cp = tx.load(&room)?;
+                        match cp.document.get_map("note").get("updated_at_ms") {
+                            Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
+                            _ => 0,
+                        }
+                    }
+                };
+                items.push(crate::control_socket::NoteListItem {
+                    path: resolver.logical_for_storage(&path).as_str().to_owned(),
+                    updated_at_ms,
+                });
+            }
+            items.sort_by(|a, b| a.path.cmp(&b.path));
+            Ok((group_id, items))
+        })
     }
 
     pub fn load_path_resolver(&self) -> Result<PathResolver> {
@@ -195,33 +218,37 @@ impl FolderWorkspace {
     }
 
     pub fn read_live_note(&self, path: &WorkspacePath) -> Result<Option<(i64, String)>> {
-        let reader = self
+        let mut reader = self
             .reader
             .lock()
             .map_err(|_| anyhow::anyhow!("could not open folder reader"))?;
-        let key = path.comparison_key();
-        let entries = reader.search_catalog_entries()?;
-        let Some((room, _)) = entries.into_iter().find(|(_, raw)| {
-            WorkspacePath::parse(raw)
-                .map(|p| p.comparison_key() == key)
-                .unwrap_or(false)
-        }) else {
-            return Ok(None);
-        };
-        if !reader.contains(&room)? {
-            return Ok(None);
-        }
-        let checkpoint = reader.load(&room)?;
-        let text = checkpoint.document.get_text("content").to_string();
-        let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
-            Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
-            _ => 0,
-        };
-        Ok(Some((updated_at_ms, text)))
+        reader.with_read_transaction(|tx| {
+            let key = path.comparison_key();
+            // `search_catalog_entries` is ordered by `room ASC` (lowest UUID first),
+            // matching `Catalog::claims()` on concurrent catalog conflicts.
+            let entries = tx.search_catalog_entries()?;
+            let Some((room, _)) = entries.into_iter().find(|(_, raw)| {
+                WorkspacePath::parse(raw)
+                    .map(|p| p.comparison_key() == key)
+                    .unwrap_or(false)
+            }) else {
+                return Ok(None);
+            };
+            if !tx.contains(&room)? {
+                return Ok(None);
+            }
+            let checkpoint = tx.load(&room)?;
+            let text = checkpoint.document.get_text("content").to_string();
+            let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
+                Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
+                _ => 0,
+            };
+            Ok(Some((updated_at_ms, text)))
+        })
     }
 
-    /// Resolves and reads a note using the concurrent WAL read-only connection,
-    /// avoiding catalog Loro deserialization and writer-mutex contention.
+    /// Resolves and reads a note using a single consistent WAL read transaction,
+    /// avoiding catalog Loro deserialization, torn parent/child reads, and writer-mutex contention.
     pub fn read_note_by_logical_path(
         &self,
         raw_path: &str,
@@ -229,106 +256,110 @@ impl FolderWorkspace {
         depth: Option<u32>,
         structured: bool,
     ) -> Result<ReadNoteOutcome> {
-        let (parsed, resolver, room_by_key, updated_at_ms, text, baseline_write) = {
-            let reader = self
+        let (outcome, baseline_write) = {
+            let mut reader = self
                 .reader
                 .lock()
                 .map_err(|_| anyhow::anyhow!("could not open folder reader"))?;
-            let entries = reader.search_catalog_entries()?;
-            let mut all_paths = Vec::with_capacity(entries.len());
-            let mut room_by_key = HashMap::with_capacity(entries.len());
-            for (room, raw) in entries {
-                if let Ok(ws_path) = WorkspacePath::parse(&raw) {
-                    room_by_key.insert(ws_path.comparison_key(), room);
-                    all_paths.push(ws_path);
+            reader.with_read_transaction(|tx| {
+                // `search_catalog_entries` is ordered by `room ASC` (lowest UUID first).
+                let entries = tx.search_catalog_entries()?;
+                let mut all_paths = Vec::with_capacity(entries.len());
+                let mut room_by_key = HashMap::with_capacity(entries.len());
+                for (room, raw) in entries {
+                    if let Ok(ws_path) = WorkspacePath::parse(&raw) {
+                        // Keep the lowest-UUID winner on concurrent catalog conflicts.
+                        room_by_key.entry(ws_path.comparison_key()).or_insert(room);
+                        all_paths.push(ws_path);
+                    }
                 }
-            }
-            let resolver = PathResolver::new(&all_paths);
-            let (logical, existing, hint) = match resolve_existing_with_hint(raw_path, &resolver) {
-                Ok(v) => v,
-                Err(err) => return Ok(ReadNoteOutcome::InvalidPath(err.to_string())),
-            };
-            let Some(parsed) = existing else {
-                return Ok(ReadNoteOutcome::Missing { logical, hint });
-            };
-            let Some(room) = room_by_key.get(&parsed.comparison_key()) else {
-                return Ok(ReadNoteOutcome::Missing { logical, hint });
-            };
-            if !reader.contains(room)? {
-                return Ok(ReadNoteOutcome::Missing { logical, hint });
-            }
-            let checkpoint = reader.load(room)?;
-            let text = checkpoint.document.get_text("content").to_string();
-            let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
-                Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
-                _ => 0,
-            };
+                let resolver = PathResolver::new(&all_paths);
+                let (logical, existing, hint) =
+                    match resolve_existing_with_hint(raw_path, &resolver) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return Ok((ReadNoteOutcome::InvalidPath(err.to_string()), None));
+                        }
+                    };
+                let Some(parsed) = existing else {
+                    return Ok((ReadNoteOutcome::Missing { logical, hint }, None));
+                };
+                let Some(room) = room_by_key.get(&parsed.comparison_key()).cloned() else {
+                    return Ok((ReadNoteOutcome::Missing { logical, hint }, None));
+                };
+                if !tx.contains(&room)? {
+                    return Ok((ReadNoteOutcome::Missing { logical, hint }, None));
+                }
+                let (checkpoint, applied_version) = tx.load_with_version(&room)?;
+                let text = checkpoint.document.get_text("content").to_string();
+                let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
+                    Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
+                    _ => 0,
+                };
 
-            let baseline_write =
-                if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+                let baseline_write = if let (Some(sid), Some(ver)) = (
+                    session_id.map(str::trim).filter(|s| !s.is_empty()),
+                    applied_version,
+                ) {
                     let hash = sha256_hex(&text);
                     let key = parsed.comparison_key();
-                    let unchanged = reader
+                    let unchanged = tx
                         .load_session_baseline_with_ts(sid, &key)?
                         .is_some_and(|(h, ts)| h == hash && ts == updated_at_ms);
                     if unchanged {
                         None
                     } else {
-                        Some((sid.to_owned(), key, hash, updated_at_ms))
+                        Some((sid.to_owned(), key, room, ver, hash, updated_at_ms))
                     }
                 } else {
                     None
                 };
 
-            (
-                parsed,
-                resolver,
-                room_by_key,
-                updated_at_ms,
-                text,
-                baseline_write,
-            )
+                let display_path = canonical_tree_path_with_resolver(&parsed, &resolver);
+                let structured_map = if structured {
+                    DocumentOutline::parse_with_resolver(&parsed, &text, Some(&resolver))
+                        .and_then(|outline| {
+                            outline.to_read_json(depth.unwrap_or(0), &|child_path| {
+                                let Some(child_room) =
+                                    room_by_key.get(&child_path.comparison_key())
+                                else {
+                                    return Ok(None);
+                                };
+                                if !tx.contains(child_room)? {
+                                    return Ok(None);
+                                }
+                                let cp = tx.load(child_room)?;
+                                Ok(Some(cp.document.get_text("content").to_string()))
+                            })
+                        })
+                        .ok()
+                        .and_then(|val| match val {
+                            serde_json::Value::Object(map) => Some(map),
+                            _ => None,
+                        })
+                } else {
+                    None
+                };
+
+                Ok((
+                    ReadNoteOutcome::Found {
+                        display_path,
+                        text,
+                        updated_at_ms,
+                        structured: structured_map,
+                    },
+                    baseline_write,
+                ))
+            })?
         };
 
-        if let Some((sid, key, hash, ts)) = baseline_write {
-            let _ = self
-                .with_checkpoint(|store, _| store.record_session_baseline(&sid, &key, &hash, ts));
+        if let Some((sid, key, room, ver, hash, ts)) = baseline_write
+            && let Ok(mut writer) = self.baseline_writer.lock()
+        {
+            let _ = writer.record_if_room_version_matches(&sid, &key, &room, &ver, &hash, ts);
         }
 
-        let display_path = canonical_tree_path_with_resolver(&parsed, &resolver);
-        let structured_map = if structured {
-            let reader = self
-                .reader
-                .lock()
-                .map_err(|_| anyhow::anyhow!("could not open folder reader"))?;
-            DocumentOutline::parse_with_resolver(&parsed, &text, Some(&resolver))
-                .and_then(|outline| {
-                    outline.to_read_json(depth.unwrap_or(0), &|child_path| {
-                        let Some(child_room) = room_by_key.get(&child_path.comparison_key()) else {
-                            return Ok(None);
-                        };
-                        if !reader.contains(child_room)? {
-                            return Ok(None);
-                        }
-                        let cp = reader.load(child_room)?;
-                        Ok(Some(cp.document.get_text("content").to_string()))
-                    })
-                })
-                .ok()
-                .and_then(|val| match val {
-                    serde_json::Value::Object(map) => Some(map),
-                    _ => None,
-                })
-        } else {
-            None
-        };
-
-        Ok(ReadNoteOutcome::Found {
-            display_path,
-            text,
-            updated_at_ms,
-            structured: structured_map,
-        })
+        Ok(outcome)
     }
 
     pub fn write_live_note(

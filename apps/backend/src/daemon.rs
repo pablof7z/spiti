@@ -22,6 +22,35 @@ use crate::{
     workspace_peer::FolderWorkspace,
 };
 
+/// Returns the macOS QoS class of the calling thread (`QOS_CLASS_BACKGROUND = 0x09`,
+/// `QOS_CLASS_UTILITY = 0x11`, `QOS_CLASS_DEFAULT = 0x15`, `QOS_CLASS_USER_INITIATED = 0x19`).
+#[cfg(target_os = "macos")]
+pub fn macos_thread_qos_class() -> Option<u32> {
+    unsafe extern "C" {
+        fn pthread_self() -> *mut std::ffi::c_void;
+        fn pthread_get_qos_class_np(
+            pthread: *mut std::ffi::c_void,
+            qos_class: *mut u32,
+            relative_priority: *mut i32,
+        ) -> i32;
+    }
+    let mut qos: u32 = 0;
+    let mut rel: i32 = 0;
+    let rc = unsafe { pthread_get_qos_class_np(pthread_self(), &mut qos, &mut rel) };
+    (rc == 0).then_some(qos)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn macos_thread_qos_class() -> Option<u32> {
+    None
+}
+
+/// Returns `true` when the macOS QoS class is below `QOS_CLASS_DEFAULT` (`0x15`),
+/// which indicates `launchd` `ProcessType = Background` or `Standard` throttling.
+pub fn is_throttled_macos_qos(qos: u32) -> bool {
+    qos < 0x15
+}
+
 /// Exclusive singleton lock held by `spiti daemon` so two daemons never steal
 /// the same socket or compete on SQLite / Iroh keys.
 pub struct DaemonLock {

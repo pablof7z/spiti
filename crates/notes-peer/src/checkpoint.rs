@@ -7,7 +7,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use iroh::EndpointId;
 use loro::{ExportMode, LoroDoc, VersionVector};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use tokio::sync::watch;
 
 use crate::{group::PEOPLE_ROOM, search_index, workspace::CATALOG_ROOM};
@@ -138,7 +140,11 @@ fn room_sync_order(room: &str) -> u8 {
     }
 }
 
-fn load_room_from_conn(db: &Connection, author: u64, room: &str) -> Result<RoomCheckpoint> {
+fn load_room_with_version_from_conn(
+    db: &Connection,
+    author: u64,
+    room: &str,
+) -> Result<(RoomCheckpoint, Option<Vec<u8>>)> {
     let record = db
         .prepare_cached(
             "SELECT snapshot, pending, applied_version, confirmed_coverage
@@ -157,25 +163,110 @@ fn load_room_from_conn(db: &Connection, author: u64, room: &str) -> Result<RoomC
     document.set_peer_id(author)?;
     document.set_record_timestamp(true);
     document.set_change_merge_interval(30);
-    let confirmed_coverage = if let Some((snapshot, pending, applied_version, coverage)) = record {
-        document.import(&snapshot)?;
-        ensure!(
-            document.oplog_vv() == VersionVector::decode(&applied_version)?,
-            "checkpoint version does not match snapshot"
-        );
-        if let Some(pending) = pending {
-            document.import(&pending)?;
-        }
-        coverage
-            .map(|bytes| VersionVector::decode(&bytes))
-            .transpose()?
-    } else {
-        None
-    };
-    Ok(RoomCheckpoint {
-        document,
-        confirmed_coverage,
-    })
+    let (confirmed_coverage, applied_bytes) =
+        if let Some((snapshot, pending, applied_version, coverage)) = record {
+            document.import(&snapshot)?;
+            ensure!(
+                document.oplog_vv() == VersionVector::decode(&applied_version)?,
+                "checkpoint version does not match snapshot"
+            );
+            if let Some(pending) = pending {
+                document.import(&pending)?;
+            }
+            let cov = coverage
+                .map(|bytes| VersionVector::decode(&bytes))
+                .transpose()?;
+            (cov, Some(applied_version))
+        } else {
+            (None, None)
+        };
+    Ok((
+        RoomCheckpoint {
+            document,
+            confirmed_coverage,
+        },
+        applied_bytes,
+    ))
+}
+
+fn load_room_from_conn(db: &Connection, author: u64, room: &str) -> Result<RoomCheckpoint> {
+    Ok(load_room_with_version_from_conn(db, author, room)?.0)
+}
+
+/// Active SQLite WAL read transaction on a `CheckpointReader`, guaranteeing
+/// all queries within the transaction observe one atomic committed snapshot.
+pub struct CheckpointReadTx<'a> {
+    tx: &'a Transaction<'a>,
+    author: u64,
+}
+
+impl<'a> CheckpointReadTx<'a> {
+    pub fn contains(&self, room: &str) -> Result<bool> {
+        Ok(self
+            .tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ?)")?
+            .query_row([room], |row| row.get(0))?)
+    }
+
+    pub fn load(&self, room: &str) -> Result<RoomCheckpoint> {
+        load_room_from_conn(self.tx, self.author, room)
+    }
+
+    pub fn load_with_version(&self, room: &str) -> Result<(RoomCheckpoint, Option<Vec<u8>>)> {
+        load_room_with_version_from_conn(self.tx, self.author, room)
+    }
+
+    /// Returns `(room, path)` for all active catalog entries in deterministic
+    /// lowest-UUID order (`ORDER BY room ASC`), matching `Catalog::claims()`.
+    pub fn search_catalog_entries(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .tx
+            .prepare_cached("SELECT room, path FROM search_catalog ORDER BY room ASC")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns `(room, path, updated_at_ms)` for all live catalog notes that have a local
+    /// checkpoint in deterministic lowest-UUID order (`ORDER BY sc.room ASC`).
+    /// `updated_at_ms` is `None` only if `search_note` has not indexed that room yet.
+    pub fn list_indexed_notes(&self) -> Result<Vec<(String, String, Option<i64>)>> {
+        let mut stmt = self.tx.prepare_cached(
+            "SELECT sc.room, sc.path, sn.updated_at_ms
+             FROM search_catalog sc
+             JOIN room_checkpoint rc ON rc.room = sc.room
+             LEFT JOIN search_note sn ON sn.room = sc.room
+             ORDER BY sc.room ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn load_session_baseline_with_ts(
+        &self,
+        session_id: &str,
+        path_key: &str,
+    ) -> Result<Option<(String, i64)>> {
+        Ok(self
+            .tx
+            .prepare_cached(
+                "SELECT content_sha256, updated_at_ms FROM session_read_baseline
+                 WHERE session_id = ?1 AND path = ?2",
+            )?
+            .query_row(params![session_id, path_key], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .optional()?)
+    }
 }
 
 /// Concurrent read-only SQLite WAL reader for a `CheckpointStore` database.
@@ -209,6 +300,24 @@ impl CheckpointReader {
         Ok(Self { db, author })
     }
 
+    /// Runs `work` inside a single `BEGIN DEFERRED` SQLite WAL read transaction so
+    /// all queries see a consistent committed snapshot without torn reads.
+    pub fn with_read_transaction<T>(
+        &mut self,
+        work: impl FnOnce(&CheckpointReadTx<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let read_tx = CheckpointReadTx {
+            tx: &tx,
+            author: self.author,
+        };
+        let result = work(&read_tx);
+        drop(tx);
+        result
+    }
+
     pub fn contains(&self, room: &str) -> Result<bool> {
         Ok(self
             .db
@@ -220,45 +329,68 @@ impl CheckpointReader {
         load_room_from_conn(&self.db, self.author, room)
     }
 
-    /// Returns `(room, path)` for all active catalog entries from the indexed `search_catalog` table.
+    /// Returns `(room, path)` for all active catalog entries in deterministic
+    /// lowest-UUID order (`ORDER BY room ASC`).
     pub fn search_catalog_entries(&self) -> Result<Vec<(String, String)>> {
         let mut stmt = self
             .db
-            .prepare_cached("SELECT room, path FROM search_catalog")?;
+            .prepare_cached("SELECT room, path FROM search_catalog ORDER BY room ASC")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
     }
+}
 
-    /// Returns `(room, path, updated_at_ms)` for all live catalog notes that have a local
-    /// checkpoint, without deserializing any Loro document blobs.
-    pub fn list_indexed_notes(&self) -> Result<Vec<(String, String, i64)>> {
-        let mut stmt = self.db.prepare_cached(
-            "SELECT sc.room, sc.path, COALESCE(sn.updated_at_ms, 0)
-             FROM search_catalog sc
-             JOIN room_checkpoint rc ON rc.room = sc.room
-             LEFT JOIN search_note sn ON sn.room = sc.room",
+/// Dedicated WAL connection for recording ephemeral `session_read_baseline` rows
+/// without contending on `Mutex<CheckpointStore>` during folder reconciliation.
+pub struct SessionBaselineWriter {
+    db: Connection,
+}
+
+impl SessionBaselineWriter {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Ephemeral per-session edit-guard baselines in WAL mode do not need F_FULLFSYNC.
+        db.execute_batch("PRAGMA synchronous = NORMAL;")?;
+        Ok(Self { db })
     }
 
-    pub fn load_session_baseline_with_ts(
-        &self,
+    /// Records a read baseline only if `room` is still active in `search_catalog`
+    /// and its `applied_version` in `room_checkpoint` still matches `expected_applied_version`.
+    /// Prevents a slow concurrent `Read` from regressing a newer `TreeEdit` baseline
+    /// or resurrecting a baseline after a concurrent delete.
+    pub fn record_if_room_version_matches(
+        &mut self,
         session_id: &str,
         path_key: &str,
-    ) -> Result<Option<(String, i64)>> {
-        Ok(self
+        room: &str,
+        expected_applied_version: &[u8],
+        content_sha256: &str,
+        updated_at_ms: i64,
+    ) -> Result<bool> {
+        let tx = self
             .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active: bool = tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM search_catalog WHERE room = ?1)")?
+            .query_row([room], |row| row.get(0))?;
+        if !active {
+            return Ok(false);
+        }
+        let current_version: Option<Vec<u8>> = tx
+            .prepare_cached("SELECT applied_version FROM room_checkpoint WHERE room = ?1")?
+            .query_row([room], |row| row.get(0))
+            .optional()?;
+        if current_version.as_deref() != Some(expected_applied_version) {
+            return Ok(false);
+        }
+        let existing: Option<(String, i64)> = tx
             .prepare_cached(
                 "SELECT content_sha256, updated_at_ms FROM session_read_baseline
                  WHERE session_id = ?1 AND path = ?2",
@@ -266,7 +398,23 @@ impl CheckpointReader {
             .query_row(params![session_id, path_key], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })
-            .optional()?)
+            .optional()?;
+        if existing
+            .as_ref()
+            .is_some_and(|(h, ts)| h == content_sha256 && *ts == updated_at_ms)
+        {
+            return Ok(false);
+        }
+        tx.prepare_cached(
+            "INSERT INTO session_read_baseline (session_id, path, content_sha256, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(session_id, path) DO UPDATE SET
+                 content_sha256 = excluded.content_sha256,
+                 updated_at_ms = excluded.updated_at_ms",
+        )?
+        .execute(params![session_id, path_key, content_sha256, updated_at_ms])?;
+        tx.commit()?;
+        Ok(true)
     }
 }
 
@@ -711,6 +859,27 @@ impl CheckpointStore {
                 if *room == CATALOG_ROOM {
                     search_index::sync_catalog_in_tx(&transaction, &checkpoint.document)?;
                 }
+            }
+            // Backfill `search_note` for any `note/<uuid>` checkpoints that arrived before
+            // `CATALOG_ROOM` was saved (e.g. out-of-order P2P sync or separate saves).
+            let unindexed_rooms: Vec<String> = {
+                let mut stmt = transaction.prepare_cached(
+                    "SELECT sc.room
+                     FROM search_catalog sc
+                     JOIN room_checkpoint rc ON rc.room = sc.room
+                     LEFT JOIN search_note sn ON sn.room = sc.room
+                     WHERE sn.room IS NULL",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for room in unindexed_rooms {
+                if checkpoints.iter().any(|(r, _)| *r == room) {
+                    continue;
+                }
+                let cp = load_room_from_conn(&transaction, self.author, &room)?;
+                let has_doc = !cp.document.oplog_vv().is_empty();
+                search_index::index_note_in_tx(&transaction, &room, &cp.document, has_doc)?;
             }
         }
         for (room, checkpoint) in checkpoints {

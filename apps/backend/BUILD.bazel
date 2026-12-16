@@ -62,6 +62,7 @@ rust_test(
     for name in [
         "cli_batches",
         "peer_service",
+        "read_concurrency",
         "spiti_groups",
         "tree_edit",
         "workspace_files",

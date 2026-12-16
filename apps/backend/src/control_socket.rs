@@ -248,6 +248,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             } else {
                 let groups = manager.list_groups().await;
                 let single = (groups.len() == 1).then(|| &groups[0]);
+                let qos = crate::daemon::macos_thread_qos_class();
                 ControlResponse::Ok {
                     ok: true,
                     body: serde_json::json!({
@@ -255,6 +256,8 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         "group_id": single.map(|g| g.id.clone()),
                         "endpoint_id": single.map(|g| g.endpoint_id.clone()),
                         "groups": groups,
+                        "qos_class": qos,
+                        "throttled": qos.is_some_and(crate::daemon::is_throttled_macos_qos),
                     }),
                 }
             }
@@ -347,21 +350,23 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
-            let roster_res = entry.peer.roster();
-            let effective_member_id = member_id.or_else(|| {
-                roster_res
-                    .as_ref()
-                    .ok()
-                    .and_then(|r| r.as_ref())
-                    .and_then(|r| r.current_member_id.clone())
-            });
-            match (
-                entry
-                    .peer
-                    .notes_for_search_view(view.as_ref(), effective_member_id.as_deref()),
-                roster_res,
-            ) {
-                (Ok(notes), Ok(roster)) => {
+            let peer = entry.peer.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let roster_res = peer.roster();
+                let effective_member_id = member_id.or_else(|| {
+                    roster_res
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| r.as_ref())
+                        .and_then(|r| r.current_member_id.clone())
+                });
+                let notes_res =
+                    peer.notes_for_search_view(view.as_ref(), effective_member_id.as_deref());
+                (notes_res, roster_res)
+            })
+            .await;
+            match result {
+                Ok((Ok(notes), Ok(roster))) => {
                     let current_member_id =
                         roster.as_ref().and_then(|r| r.current_member_id.clone());
                     let members: Vec<serde_json::Value> = roster

@@ -140,6 +140,39 @@ impl MarkdownRoot {
         }
     }
 
+    /// Returns `true` only if `path` exists on disk with the exact NFC-normalized
+    /// segment casing (not merely via case-insensitive filesystem lookup on APFS).
+    pub fn has_exact_casing(&self, path: &WorkspacePath) -> Result<bool> {
+        let mut current: Option<File> = None;
+        let segments: Vec<&str> = path.as_str().split('/').collect();
+        for (idx, segment) in segments.iter().enumerate() {
+            let dir = current.as_ref().unwrap_or(&self.directory);
+            let mut exact_name: Option<String> = None;
+            for entry in fs::Dir::read_from(dir)? {
+                let entry = entry?;
+                let Ok(name) = entry.file_name().to_str() else {
+                    continue;
+                };
+                let normalized: String = name.nfc().collect();
+                if normalized == *segment {
+                    exact_name = Some(name.to_owned());
+                    break;
+                }
+            }
+            let Some(found_name) = exact_name else {
+                return Ok(false);
+            };
+            if idx + 1 < segments.len() {
+                match fs::openat(dir, &found_name, directory_flags(), Mode::empty()) {
+                    Ok(fd) => current = Some(File::from(fd)),
+                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => return Ok(false),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(true)
+    }
+
     pub fn list_all(&self) -> Result<WorkspaceDiskListing> {
         let mut listing = WorkspaceDiskListing::default();
         list_all_files(&self.directory, "", &mut listing)?;

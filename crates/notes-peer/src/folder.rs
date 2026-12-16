@@ -1162,6 +1162,13 @@ impl<'a> FolderProjection<'a> {
         let checkpoint = self.store.load(&room)?;
         if entry.path != *path {
             if let Some(disk_text) = contents {
+                // On case-insensitive filesystems (APFS), a stale path from an off-lock
+                // directory scan can open a file that was concurrently case-only renamed
+                // (e.g. `spiti mv /AlphaNote /alphanote`). Verify the on-disk casing
+                // actually matches `path` before treating it as an external rename.
+                if !self.files.has_exact_casing(path)? {
+                    return Ok(false);
+                }
                 // Case-only rename on disk (e.g. APFS `Notes.md` -> `notes.md`).
                 // Preserve `Catalog::validate_successor` by tombstoning the old UUID
                 // and creating a new entry with the observed casing.
