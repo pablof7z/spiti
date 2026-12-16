@@ -3,9 +3,7 @@ package io.f7z.spiti
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
-import android.view.View
 import android.view.ViewConfiguration
-import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -18,7 +16,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -60,7 +58,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class KanbanBoardUiTest {
     @get:Rule
-    val composeRule = createAndroidComposeRule<ComponentActivity>()
+    val composeRule = createComposeRule()
 
     @Test
     fun foldMoveAndCreateUseTheViewAndNoteCallbacks() {
@@ -186,19 +184,16 @@ class KanbanBoardUiTest {
             }
         }
         val cardNode = composeRule.onNodeWithTag("kanban-card-$path")
-        cardNode.performTouchInput { longClick() }
-        composeRule.onNodeWithTag("kanban-move-to-done").assertIsDisplayed().performClick()
+        val source = cardNode.fetchSemanticsNode()
+        val target = composeRule.onNodeWithTag("kanban-column-done").fetchSemanticsNode()
+        val from = source.positionOnScreen + (source.boundsInRoot.center - source.boundsInRoot.topLeft)
+        val to = target.positionOnScreen + (target.boundsInRoot.center - target.boundsInRoot.topLeft)
+        dragThroughAndroid(from, to)
+        composeRule.waitUntil(3_000) { movedTo.size == 1 }
         composeRule.runOnIdle { assertEquals(listOf("done"), movedTo) }
 
-        val screenOrigin = composeRule.runOnIdle {
-            val content = composeRule.activity.findViewById<View>(android.R.id.content)
-            val location = IntArray(2)
-            content.getLocationOnScreen(location)
-            Offset(location[0].toFloat(), location[1].toFloat())
-        }
-        val from = screenOrigin + cardNode.fetchSemanticsNode().boundsInRoot.center
-        val to = screenOrigin + composeRule.onNodeWithTag("kanban-column-done").fetchSemanticsNode().boundsInRoot.center
-        dragThroughAndroid(from, to)
+        cardNode.performTouchInput { longClick() }
+        composeRule.onNodeWithTag("kanban-move-to-done").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(listOf("done", "done"), movedTo) }
     }
 
@@ -217,10 +212,11 @@ class KanbanBoardUiTest {
         // Android WindowManager owns the gesture after startTransfer, so send real input events.
         inject(MotionEvent.ACTION_DOWN, from)
         SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100)
-        inject(MotionEvent.ACTION_MOVE, from.copy(x = from.x + 45f))
+        inject(MotionEvent.ACTION_MOVE, from.copy(x = from.x + 55f))
         SystemClock.sleep(120)
         inject(MotionEvent.ACTION_MOVE, (from + to) / 2f)
         inject(MotionEvent.ACTION_MOVE, to)
+        SystemClock.sleep(120)
         inject(MotionEvent.ACTION_UP, to)
     }
 
