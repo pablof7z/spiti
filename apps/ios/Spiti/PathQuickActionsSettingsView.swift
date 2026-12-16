@@ -26,9 +26,7 @@ struct PathQuickActionsManagerView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
-    let defaultScope: SettingsWriteScope
 
-    @State private var onlyForMe: Bool
     @State private var editingTarget: EditingTarget?
     @State private var errorMessage: String?
 
@@ -47,20 +45,11 @@ struct PathQuickActionsManagerView: View {
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
-        target: SettingsPathTarget,
-        defaultScope: SettingsWriteScope = .everyoneInGroup
+        target: SettingsPathTarget
     ) {
         self.store = store
         self.sync = sync
         self.target = target
-        self.defaultScope = defaultScope
-        let canEditSharedInitial = sync.isLinked ? sync.canRenameGroup : (store.folder != nil)
-        let sharedExisting = store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup)
-        let personalExisting = store.definedQuickActions(forScopePath: target.scopePath, scope: .onlyForMe)
-        let initialPersonal = !canEditSharedInitial
-            || defaultScope == .onlyForMe
-            || (sharedExisting.isEmpty && !personalExisting.isEmpty)
-        _onlyForMe = State(initialValue: initialPersonal)
     }
 
     private var canEditShared: Bool {
@@ -70,23 +59,12 @@ struct PathQuickActionsManagerView: View {
         return store.folder != nil
     }
 
-    private var scope: SettingsWriteScope {
-        (onlyForMe || !canEditShared) ? .onlyForMe : .everyoneInGroup
-    }
-
     private var configuredActions: [PathQuickAction] {
-        store.definedQuickActions(forScopePath: target.scopePath, scope: scope)
+        store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup)
     }
 
-    private var samePathSharedActionsWhenPersonal: [PathQuickAction] {
-        guard scope == .onlyForMe else { return [] }
-        return store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup)
-    }
-
-    private var combinedExistingIDs: Set<String> {
-        let sharedIDs = store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup).map(\.id)
-        let personalIDs = store.definedQuickActions(forScopePath: target.scopePath, scope: .onlyForMe).map(\.id)
-        return Set(sharedIDs + personalIDs)
+    private var existingIDs: Set<String> {
+        Set(configuredActions.map(\.id))
     }
 
     private var inheritedActions: [ResolvedPathQuickAction] {
@@ -106,6 +84,7 @@ struct PathQuickActionsManagerView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.spitiAccent)
+                    .disabled(!canEditShared)
                     .accessibilityIdentifier("quick-actions-empty-add-button")
                 }
                 .listRowBackground(Color.clear)
@@ -147,27 +126,6 @@ struct PathQuickActionsManagerView: View {
                 }
             }
 
-            if !samePathSharedActionsWhenPersonal.isEmpty {
-                Section("Shared on This Path") {
-                    ForEach(samePathSharedActionsWhenPersonal) { action in
-                        HStack(spacing: 12) {
-                            Image(systemName: action.icon)
-                                .font(.body)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(action.name)
-                                    .foregroundStyle(.primary)
-                                Text(summary(for: action))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                }
-            }
-
             if !inheritedActions.isEmpty {
                 Section("Inherited") {
                     ForEach(inheritedActions) { resolved in
@@ -189,14 +147,6 @@ struct PathQuickActionsManagerView: View {
                 }
             }
 
-            if canEditShared {
-                Section {
-                    Toggle("Change only for me", isOn: $onlyForMe)
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("path-quick-actions-scope-toggle")
-                }
-            }
-
             if let errorMessage {
                 Section {
                     Text(errorMessage)
@@ -215,6 +165,7 @@ struct PathQuickActionsManagerView: View {
                 } label: {
                     Label("Add Quick Action", systemImage: "plus")
                 }
+                .disabled(!canEditShared)
                 .accessibilityIdentifier("path-settings-add-quick-action-button")
             }
         }
@@ -227,7 +178,7 @@ struct PathQuickActionsManagerView: View {
                 store: store,
                 scopePath: target.scopePath,
                 existing: existing,
-                existingIDs: combinedExistingIDs,
+                existingIDs: existingIDs,
                 onSave: { newAction in
                     var updated = configuredActions
                     if case .edit(let old) = editTarget,
@@ -265,12 +216,7 @@ struct PathQuickActionsManagerView: View {
     private func saveActions(_ actions: [PathQuickAction]) {
         errorMessage = nil
         do {
-            switch scope {
-            case .onlyForMe:
-                try store.setPersonalPathQuickActions(actions, forScopePath: target.scopePath)
-            case .everyoneInGroup:
-                try sync.setSharedPathQuickActions(actions, for: target)
-            }
+            try sync.setSharedPathQuickActions(actions, for: target)
             UISelectionFeedbackGenerator().selectionChanged()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)

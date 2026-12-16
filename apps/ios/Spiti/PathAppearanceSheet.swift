@@ -48,8 +48,7 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                         PathQuickActionsManagerView(
                             store: store,
                             sync: sync,
-                            target: target,
-                            defaultScope: defaultScope
+                            target: target
                         )
                     } label: {
                         HStack(spacing: 12) {
@@ -57,7 +56,7 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                             Text("Quick Actions")
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 8)
-                            let count = store.combinedDefinedQuickActionsCount(forScopePath: target.scopePath)
+                            let count = store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup).count
                             if count > 0 {
                                 Text("\(count)")
                                     .font(.subheadline)
@@ -317,21 +316,19 @@ struct PageSettingsSheet: View {
             List(selection: $selection) {
                 Section {
                     NavigationLink(value: PageSettingsSection.general) {
-                        Label {
-                            Text("General")
-                                .foregroundStyle(.primary)
-                        } icon: {
+                        HStack(spacing: 10) {
                             SettingsIconBadge(systemImage: "gearshape.fill", color: .gray, size: 24)
+                            Text("General")
+                                .foregroundStyle(Color(.label))
                         }
                     }
                     .accessibilityIdentifier("page-settings-general-row")
 
                     NavigationLink(value: PageSettingsSection.appearance) {
-                        Label {
-                            Text("Appearance")
-                                .foregroundStyle(.primary)
-                        } icon: {
+                        HStack(spacing: 10) {
                             SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
+                            Text("Appearance")
+                                .foregroundStyle(Color(.label))
                         }
                     }
                     .accessibilityIdentifier("page-settings-appearance-row")
@@ -340,13 +337,13 @@ struct PageSettingsSheet: View {
                         HStack(spacing: 10) {
                             SettingsIconBadge(systemImage: "rectangle.stack.fill", color: .indigo, size: 24)
                             Text("Views")
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(Color(.label))
                             Spacer(minLength: 8)
                             let count = document.attachedViews.count
                             if count > 0 {
                                 Text("\(count)")
                                     .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color(.secondaryLabel))
                             }
                         }
                     }
@@ -356,13 +353,13 @@ struct PageSettingsSheet: View {
                         HStack(spacing: 10) {
                             SettingsIconBadge(systemImage: "bolt.fill", color: .orange, size: 24)
                             Text("Quick Actions")
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(Color(.label))
                             Spacer(minLength: 8)
                             let count = quickActionsCount
                             if count > 0 {
                                 Text("\(count)")
                                     .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color(.secondaryLabel))
                             }
                         }
                     }
@@ -370,6 +367,7 @@ struct PageSettingsSheet: View {
                 }
             }
             .listStyle(.sidebar)
+            .tint(Color(.secondarySystemFill))
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
             .navigationTitle("Page Settings")
@@ -493,7 +491,7 @@ struct PageSettingsSheet: View {
     }
 
     private var quickActionsCount: Int {
-        store.combinedDefinedQuickActionsCount(forScopePath: pathTarget.scopePath)
+        store.definedQuickActions(forScopePath: pathTarget.scopePath, scope: .everyoneInGroup).count
     }
 
     private var generalDetail: some View {
@@ -579,8 +577,7 @@ struct PageSettingsSheet: View {
         PathQuickActionsManagerView(
             store: store,
             sync: sync,
-            target: pathTarget,
-            defaultScope: .everyoneInGroup
+            target: pathTarget
         )
     }
 }
