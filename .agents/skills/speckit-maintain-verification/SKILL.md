@@ -35,8 +35,8 @@ When triggered:
 2. Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` (ensuring `build/notes-peer` exists or is symlinked if in a worktree).
 3. Map the diff to the affected feature(s) in `.agents/skills/verify-spiti/features/`:
    - `prose-typing`: `SegmentedProseTextView.swift`, `MarkdownProseParser.swift`, `MarkdownEditingProjection.swift`, `SegmentedEditorSession.swift`, `WorkspaceStore.swift`, `crates/notes-peer/src/markdown.rs`
-   - `code-block-typing`: `CodeSyntaxHighlighter.swift`, `CodeBlockEditEngine.swift`, `SegmentedProseTextView.swift`, `MarkdownReadView.swift`
-   - `tree-and-view-switching`: `MarkdownReadView.swift`, `TodosView.swift`, `SavedViewDetailView.swift`, `WorkspaceViews.swift`, `WorkspaceSidebarOutlineView.swift`, `WorkspaceSidebarTree.swift`, `NoteSummary.swift`
+   - `code-block-typing`: `CodeSyntaxHighlighter.swift`, `CodeBlockEditEngine.swift`, `SegmentedProseTextView.swift`
+   - `tree-and-view-switching`: `TodosView.swift`, `SavedViewDetailView.swift`, `WorkspaceViews.swift`, `WorkspaceSidebarOutlineView.swift`, `WorkspaceSidebarTree.swift`, `NoteSummary.swift`
    - `split-panes`: `WorkspaceSplitView.swift`, `WorkspaceSplitTreeView.swift`, `WorkspaceLayoutController.swift`, `WorkspaceLayoutModels.swift`, `WorkspaceStore.swift`
    - **New user-facing surface** (e.g., a new view mode, tab, or screen not yet mapped): add a new `<feature>.md` under `.agents/skills/verify-spiti/features/` (using the four required H2s: `Sub-features`, `How to get to it (user POV)`, `Driving it with verify-spiti`, `Gotchas`), register it in `features/README.md`, and add its `drive <feature>` case to `scripts/verify-spiti.sh` if it has a runnable test/probe suite.
 4. Drive each affected feature with `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive <feature> --platform mac --config Release` (or `--platform ios` when iOS-only paths changed), inspect `summary.json`, and run `verify-spiti.sh cleanup`.

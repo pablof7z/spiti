@@ -443,17 +443,10 @@ struct MacWhatsNewTabView: View {
 
     var body: some View {
         ScrollView {
-            MarkdownReadView(
-                markdown: markdown,
-                accentColor: .spitiAccent,
-                appearance: store.appAppearanceSettings,
-                roster: nil,
-                workspaceRevisionTick: 0,
-                liveMarkers: [],
-                liveHighlights: [],
-                resolveLinkedEntry: { _ in nil },
-                onOpenLink: { _ in },
-                onOpenTag: { _ in }
+            SegmentedProseTextView(
+                readOnlyMarkdown: markdown,
+                accentUIColor: UIColor(Color.spitiAccent),
+                appearance: store.appAppearanceSettings
             )
             .padding(.horizontal, 28)
             .padding(.vertical, 24)

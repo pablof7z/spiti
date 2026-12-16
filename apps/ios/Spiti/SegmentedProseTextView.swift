@@ -3147,3 +3147,39 @@ struct SegmentedProseTextView: UIViewRepresentable {
         #endif
     }
 }
+
+extension SegmentedProseTextView {
+    init(
+        readOnlyMarkdown: String,
+        accentUIColor: UIColor,
+        appearance: AppearanceSettings = .default,
+        workspaceRevisionTick: Int = 0,
+        liveMarkers: [LiveCollaboratorMarker] = [],
+        liveHighlights: [AuthoredRange] = [],
+        roster: HouseholdRoster? = nil,
+        resolveLinkedEntry: @escaping (String) -> WorkspaceEntrySummary? = { _ in nil },
+        onOpenLink: @escaping (String) -> Void = { _ in },
+        onOpenTag: @escaping (String) -> Void = { _ in }
+    ) {
+        self._markdown = .constant(readOnlyMarkdown)
+        self._actionTrigger = .constant(.none)
+        self.isEditable = false
+        self.accentUIColor = accentUIColor
+        self.appearance = appearance
+        self.requestFocusToken = 0
+        self.workspaceRevisionTick = workspaceRevisionTick
+        self.resolveLinkedEntry = resolveLinkedEntry
+        self.onFocusChanged = { _ in }
+        self.onActiveStateChanged = { _ in }
+        self.onOpenLink = onOpenLink
+        self.onOpenTag = onOpenTag
+        self.onPromoteLine = { _ in nil }
+        self.onSpawnChecklist = { _, _, _ in }
+        self.onInsertPhoto = {}
+        self.onPasteImage = { _ in }
+        self.onBackspaceAtStart = { false }
+        self.liveMarkers = liveMarkers
+        self.liveHighlights = liveHighlights
+        self.roster = roster
+    }
+}

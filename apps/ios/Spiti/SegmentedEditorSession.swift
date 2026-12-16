@@ -116,9 +116,9 @@ final class SegmentedEditorSession {
     // Bound context updated by the hosting view
     @ObservationIgnored var store: WorkspaceStore?
     @ObservationIgnored var path: String = ""
-    @ObservationIgnored var interactionMode: EditorInteractionMode = .editing {
+    @ObservationIgnored var allowsEditing: Bool = true {
         didSet {
-            if interactionMode != oldValue {
+            if allowsEditing != oldValue {
                 refreshToolbarState()
             }
         }
@@ -156,7 +156,7 @@ final class SegmentedEditorSession {
 
     private func refreshToolbarState() {
         let next = SegmentedToolbarState(
-            allowsDocumentEditing: interactionMode.allowsDocumentEditing,
+            allowsDocumentEditing: allowsEditing,
             heading: proseActiveState.heading,
             isInChecklist: focusedItemID != nil,
             isBullet: focusedItemID == nil && proseActiveState.isBullet,
@@ -211,11 +211,7 @@ final class SegmentedEditorSession {
         let effectiveScope: PersistenceScope = (pendingPersistScope == .document || scope == .document) ? .document : .checklist
         pendingPersistScope = nil
 
-        let allowed = switch effectiveScope {
-        case .document: interactionMode.allowsDocumentEditing
-        case .checklist: interactionMode.allowsChecklistEditing
-        }
-        guard allowed else { return }
+        guard allowsEditing else { return }
         let updated = SegmentedDocumentCodec.applyingChanges(from: persistedDocument, to: parsed, in: persistedBody)
         guard updated != persistedBody else { return }
         guard onEdit?(persistedBody, updated) == true else { return }
@@ -224,7 +220,7 @@ final class SegmentedEditorSession {
     }
 
     func updateTitle(_ value: String) {
-        guard interactionMode.allowsDocumentEditing else { return }
+        guard allowsEditing else { return }
         let lines = value.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         parsed.title = lines.first.map(String.init) ?? ""
         parsed.hasLeadingTitle = true
@@ -236,14 +232,14 @@ final class SegmentedEditorSession {
     }
 
     func updateProse(blockID: UUID, text: String) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let index = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
         parsed.blocks[index] = .prose(id: blockID, text: text)
         schedulePersist(scope: .document)
     }
 
     func insertExternalSnippet(_ snippet: String) {
-        guard interactionMode.allowsDocumentEditing else { return }
+        guard allowsEditing else { return }
         let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let appended = SegmentedDocumentCodec.parse(trimmed).blocks
@@ -252,7 +248,7 @@ final class SegmentedEditorSession {
     }
 
     func pasteImage(_ image: UIImage, afterBlockIndex blockIndex: Int) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let store,
               let markdown = store.savePhoto(image, forNotePath: path) else { return }
         let imageBlocks = SegmentedDocumentCodec.parse(markdown).blocks
@@ -282,7 +278,7 @@ final class SegmentedEditorSession {
     }
 
     func pruneEmptyProseBlocks(keeping keptBlockID: UUID? = nil) {
-        guard interactionMode.allowsDocumentEditing else { return }
+        guard allowsEditing else { return }
         var removedAny = false
         var idx = parsed.blocks.count - 1
         while idx >= 0 {
@@ -300,7 +296,7 @@ final class SegmentedEditorSession {
     }
 
     func pruneEmptyChecklistItems(keeping keptItemID: UUID? = nil) {
-        guard interactionMode.allowsChecklistEditing else { return }
+        guard allowsEditing else { return }
         var changed = false
         var idx = parsed.blocks.count - 1
         while idx >= 0 {
@@ -329,7 +325,7 @@ final class SegmentedEditorSession {
     }
 
     func assignMentionedMember(_ member: HouseholdMember, blockIndex: Int, itemID: UUID) {
-        guard interactionMode.allowsChecklistEditing,
+        guard allowsEditing,
               let store,
               store.roster != nil,
               blockIndex < parsed.blocks.count,
@@ -349,7 +345,7 @@ final class SegmentedEditorSession {
     }
 
     func setAssignee(_ member: HouseholdMember?, blockIndex: Int, itemID: UUID) {
-        guard interactionMode.allowsChecklistEditing, let store else { return }
+        guard allowsEditing, let store else { return }
         let reference = store.roster.flatMap { roster in member?.reference(in: roster) }
         guard let childPath = ensureLinkedChildPath(
             blockIndex: blockIndex, itemID: itemID, assignedToReference: reference
@@ -433,7 +429,7 @@ final class SegmentedEditorSession {
         dueISODate: String? = nil,
         assignedToReference: String? = nil
     ) -> String? {
-        guard interactionMode.allowsChecklistEditing,
+        guard allowsEditing,
               let store,
               blockIndex < parsed.blocks.count,
               case .checklist(_, let items) = parsed.blocks[blockIndex],
@@ -467,7 +463,7 @@ final class SegmentedEditorSession {
     }
 
     func commitMentionAssignmentIfNeeded(blockIndex: Int, itemID: UUID) {
-        guard interactionMode.allowsChecklistEditing,
+        guard allowsEditing,
               let store,
               let roster = store.roster,
               blockIndex < parsed.blocks.count,
@@ -494,7 +490,7 @@ final class SegmentedEditorSession {
     }
 
     func commitQuickNoteIfNeeded() {
-        guard interactionMode.allowsChecklistEditing,
+        guard allowsEditing,
               let store,
               let itemID = focusedItemID,
               let blockIdx = blockIndex(containing: itemID) else { return }
@@ -552,7 +548,7 @@ final class SegmentedEditorSession {
     }
 
     func activateChecklistFocus(itemID: UUID, proxy: ScrollViewProxy? = nil) {
-        guard interactionMode.allowsChecklistEditing else { return }
+        guard allowsEditing else { return }
         if focusedItemID != itemID {
             commitQuickNoteIfNeeded()
             pruneEmptyChecklistItems(keeping: itemID)
@@ -620,7 +616,7 @@ final class SegmentedEditorSession {
     }
 
     func jumpFromTitleIntoBody(carrying remainder: String) {
-        guard interactionMode.allowsDocumentEditing else { return }
+        guard allowsEditing else { return }
         if let first = parsed.blocks.first, case .prose(let firstID, let existing) = first {
             if !remainder.isEmpty {
                 let updated = existing.isEmpty ? remainder : "\(remainder)\n\(existing)"
@@ -662,7 +658,7 @@ final class SegmentedEditorSession {
     }
 
     func focusLinkList(blockID: UUID, target: LinkListFocusTarget) {
-        guard interactionMode.allowsDocumentEditing else { return }
+        guard allowsEditing else { return }
         focusedProseID = nil
         focusedItemID = nil
         onRequestActiveField?(nil)
@@ -676,7 +672,7 @@ final class SegmentedEditorSession {
     }
 
     func moveFocusOutOfLinkList(blockID: UUID, delta: Int) -> Bool {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
         if activeFocus == .linkList(blockID) {
             activeFocus = nil
@@ -739,7 +735,7 @@ final class SegmentedEditorSession {
                 focusEndOfBlock(at: index - 1)
             }
         case .linkList(let listID, let items):
-            if interactionMode.allowsDocumentEditing,
+            if allowsEditing,
                let last = visibleLinkListItems(in: items).last {
                 focusLinkList(blockID: listID, target: .item(last.id))
             } else {
@@ -794,7 +790,7 @@ final class SegmentedEditorSession {
     }
 
     func moveFocusAcrossBlocks(fromProseID blockID: UUID, delta: Int) -> Bool {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
         if delta < 0 {
             if blockIndex == 0 {
@@ -846,7 +842,7 @@ final class SegmentedEditorSession {
     }
 
     func handleProseBackspaceAtStart(blockIndex: Int) -> Bool {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               blockIndex < parsed.blocks.count,
               case .prose(_, let text) = parsed.blocks[blockIndex] else { return false }
 
@@ -902,7 +898,7 @@ final class SegmentedEditorSession {
     }
 
     func handleProseForwardDeleteWhenEmpty(blockIndex: Int) -> Bool {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               blockIndex < parsed.blocks.count,
               case .prose(_, let text) = parsed.blocks[blockIndex],
               text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -931,7 +927,7 @@ final class SegmentedEditorSession {
     }
 
     func handleChecklistBackspaceWhenEmpty(blockIndex: Int, itemID: UUID, proxy: ScrollViewProxy? = nil) {
-        guard interactionMode.allowsChecklistEditing,
+        guard allowsEditing,
               blockIndex < parsed.blocks.count,
               case .checklist(let id, var items) = parsed.blocks[blockIndex],
               let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
@@ -957,7 +953,7 @@ final class SegmentedEditorSession {
                 }
             }
             persist(scope: .checklist)
-            if interactionMode.allowsDocumentEditing {
+            if allowsEditing {
                 focusEndOfBlock(at: blockIndex - 1)
             } else {
                 dismissEditing()
@@ -966,7 +962,7 @@ final class SegmentedEditorSession {
     }
 
     func handleBottomCanvasTap() {
-        guard interactionMode.allowsDocumentEditing else {
+        guard allowsEditing else {
             if focusedItemID != nil {
                 dismissEditing()
             }
@@ -1002,7 +998,7 @@ final class SegmentedEditorSession {
     // MARK: - Toolbar Actions
 
     func applyHeading(_ level: SegmentedHeadingLevel) {
-        guard interactionMode.allowsDocumentEditing else { return }
+        guard allowsEditing else { return }
         UISelectionFeedbackGenerator().selectionChanged()
         if isInChecklist {
             breakOutOfChecklistIntoProse(heading: level)
@@ -1026,7 +1022,7 @@ final class SegmentedEditorSession {
     }
 
     func toggleChecklistMode() {
-        guard interactionMode.allowsDocumentEditing else { return }
+        guard allowsEditing else { return }
         if isInChecklist {
             breakOutOfChecklistIntoProse()
         } else if focusedProseID != nil {
@@ -1062,7 +1058,7 @@ final class SegmentedEditorSession {
     }
 
     func breakOutOfChecklistIntoProse(heading: SegmentedHeadingLevel? = nil, asBullet: Bool = false) {
-        guard interactionMode.allowsDocumentEditing else { return }
+        guard allowsEditing else { return }
         commitQuickNoteIfNeeded()
         guard let itemID = focusedItemID,
               let blockIdx = blockIndex(containing: itemID),
@@ -1122,7 +1118,7 @@ final class SegmentedEditorSession {
     func createPageFromCurrentContext() {
         if let itemID = focusedItemID, let blockIdx = blockIndex(containing: itemID) {
             openOrCreateItemPage(blockIndex: blockIdx, itemID: itemID)
-        } else if focusedProseID != nil, interactionMode.allowsDocumentEditing {
+        } else if focusedProseID != nil, allowsEditing {
             proseAction = .createPageFromSelection
         }
     }
@@ -1130,7 +1126,7 @@ final class SegmentedEditorSession {
     // MARK: - Prose -> Checklist Spawn
 
     func spawnChecklistFromProse(blockIndex: Int, before: String, initialTitle: String, after: String) {
-        guard interactionMode.allowsDocumentEditing, blockIndex < parsed.blocks.count else { return }
+        guard allowsEditing, blockIndex < parsed.blocks.count else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let cleanBefore = before.trimmingCharacters(in: .newlines)
         let cleanAfter = after.trimmingCharacters(in: .newlines)
@@ -1156,7 +1152,7 @@ final class SegmentedEditorSession {
     // MARK: - Checklist Operations
 
     private func mutateChecklist(blockIndex: Int, _ body: (inout [SegmentedChecklistItem]) -> Void) {
-        guard interactionMode.allowsChecklistEditing,
+        guard allowsEditing,
               blockIndex < parsed.blocks.count,
               case .checklist(let id, var items) = parsed.blocks[blockIndex] else { return }
         body(&items)
@@ -1170,7 +1166,7 @@ final class SegmentedEditorSession {
     }
 
     func toggleItem(blockIndex: Int, itemID: UUID) {
-        guard interactionMode.allowsChecklistEditing, parsed.blocks.indices.contains(blockIndex) else { return }
+        guard allowsEditing, parsed.blocks.indices.contains(blockIndex) else { return }
         flushPendingPersist()
         if let sorted = SegmentedDocumentCodec.togglingAndSortingChecklist(
             in: persistedBody,
@@ -1190,7 +1186,7 @@ final class SegmentedEditorSession {
     }
 
     func updateItemTitle(blockIndex: Int, itemID: UUID, newTitle: String) {
-        guard interactionMode.allowsChecklistEditing,
+        guard allowsEditing,
               blockIndex < parsed.blocks.count,
               case .checklist(let id, var items) = parsed.blocks[blockIndex],
               let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
@@ -1213,14 +1209,14 @@ final class SegmentedEditorSession {
     }
 
     func handleChecklistReturn(blockIndex: Int, itemID: UUID) {
-        guard interactionMode.allowsChecklistEditing else { return }
+        guard allowsEditing else { return }
         commitQuickNoteIfNeeded()
         guard blockIndex < parsed.blocks.count,
               case .checklist(let id, var items) = parsed.blocks[blockIndex],
               let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
 
         if displayTitle(for: items[idx]).trimmingCharacters(in: .whitespaces).isEmpty {
-            if interactionMode.allowsDocumentEditing {
+            if allowsEditing {
                 breakOutOfChecklistIntoProse()
             } else {
                 items.remove(at: idx)
@@ -1253,7 +1249,7 @@ final class SegmentedEditorSession {
     }
 
     func setDueDate(blockIndex: Int, itemID: UUID, date: Date?) {
-        guard interactionMode.allowsChecklistEditing else { return }
+        guard allowsEditing else { return }
         UISelectionFeedbackGenerator().selectionChanged()
         let iso = date.map { NoteDocument.formatISODate($0) }
 
@@ -1278,14 +1274,14 @@ final class SegmentedEditorSession {
     }
 
     func reorderItem(blockIndex: Int, draggedID: UUID, targetID: UUID) {
-        guard draggedID != targetID, interactionMode.allowsChecklistEditing,
+        guard draggedID != targetID, allowsEditing,
               let source = sourceChecklistBlock(for: draggedID),
               let target = sourceChecklistBlock(for: targetID) else { return }
         applyChecklistBranchEdit(from: source, to: target)
     }
 
     func removeBullet(blockID: UUID, source: String, lines: Range<Int>) {
-        guard interactionMode.allowsChecklistEditing else { return }
+        guard allowsEditing else { return }
         flushPendingPersist()
         guard let range = sourceRange(for: blockID),
               let updated = SegmentedDocumentCodec.removingProseLines(
@@ -1295,12 +1291,12 @@ final class SegmentedEditorSession {
     }
 
     func deleteItem(blockIndex: Int, itemID: UUID) {
-        guard interactionMode.allowsChecklistEditing, let source = sourceChecklistBlock(for: itemID) else { return }
+        guard allowsEditing, let source = sourceChecklistBlock(for: itemID) else { return }
         applyChecklistBranchEdit(from: source, to: nil)
     }
 
     private func applyChecklistBranchEdit(from source: MarkdownBlock, to target: MarkdownBlock?) {
-        guard interactionMode.allowsChecklistEditing,
+        guard allowsEditing,
               let updated = SegmentedDocumentCodec.applyingChecklistBranchEdit(
             in: persistedBody,
             from: source,
@@ -1324,13 +1320,13 @@ final class SegmentedEditorSession {
             return
         }
 
-        guard interactionMode.allowsChecklistEditing, let block = sourceChecklistBlock(for: itemID) else { return }
+        guard allowsEditing, let block = sourceChecklistBlock(for: itemID) else { return }
         dismissEditing()
         onOpenPendingSubNote?(block)
     }
 
     func moveChecklistFocus(blockIndex: Int, itemID: UUID, delta: Int, proxy: ScrollViewProxy? = nil) {
-        guard interactionMode.allowsChecklistEditing,
+        guard allowsEditing,
               blockIndex < parsed.blocks.count,
               case .checklist(_, let items) = parsed.blocks[blockIndex],
               let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
@@ -1341,7 +1337,7 @@ final class SegmentedEditorSession {
             activateChecklistFocus(itemID: nextID, proxy: proxy)
             focusChecklistItem(nextID)
         } else if delta < 0 {
-            guard interactionMode.allowsDocumentEditing else { return }
+            guard allowsEditing else { return }
             commitQuickNoteIfNeeded()
             pruneEmptyChecklistItems(keeping: nil)
             focusEndOfBlock(at: blockIndex - 1)
@@ -1350,7 +1346,7 @@ final class SegmentedEditorSession {
             while nextBlockIdx < parsed.blocks.count {
                 switch parsed.blocks[nextBlockIdx] {
                 case .prose(let id, _):
-                    guard interactionMode.allowsDocumentEditing else { return }
+                    guard allowsEditing else { return }
                     commitQuickNoteIfNeeded()
                     pruneEmptyChecklistItems(keeping: nil)
                     focusProseBlock(id, at: 0)
@@ -1365,7 +1361,7 @@ final class SegmentedEditorSession {
                     }
                     nextBlockIdx += 1
                 case .linkList(let listID, let nextItems):
-                    if interactionMode.allowsDocumentEditing,
+                    if allowsEditing,
                        let first = visibleLinkListItems(in: nextItems).first {
                         commitQuickNoteIfNeeded()
                         pruneEmptyChecklistItems(keeping: nil)
@@ -1378,7 +1374,7 @@ final class SegmentedEditorSession {
                 }
             }
             // Always allow pressing Down past a trailing checklist into a new prose block.
-            if interactionMode.allowsDocumentEditing {
+            if allowsEditing {
                 commitQuickNoteIfNeeded()
                 pruneEmptyChecklistItems(keeping: nil)
                 let newID = UUID()
@@ -1390,7 +1386,7 @@ final class SegmentedEditorSession {
     }
 
     func appendNewItem(blockIndex: Int) {
-        guard interactionMode.allowsChecklistEditing else { return }
+        guard allowsEditing else { return }
         if blockIndex < parsed.blocks.count,
            case .checklist(_, let items) = parsed.blocks[blockIndex],
            let existingEmpty = items.last,
@@ -1419,7 +1415,7 @@ final class SegmentedEditorSession {
     // MARK: - Link List Widget Mutations
 
     func addLinkListItem(blockID: UUID, item: SegmentedLinkListItem) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .linkList(let id, var items) = parsed.blocks[blockIndex] else { return }
         items.append(item)
@@ -1428,7 +1424,7 @@ final class SegmentedEditorSession {
     }
 
     func updateLinkListItem(blockID: UUID, item: SegmentedLinkListItem) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .linkList(let id, var items) = parsed.blocks[blockIndex],
               let itemIndex = items.firstIndex(where: { $0.id == item.id }) else { return }
@@ -1438,7 +1434,7 @@ final class SegmentedEditorSession {
     }
 
     func removeLinkListItem(blockID: UUID, itemID: UUID) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .linkList(let id, var items) = parsed.blocks[blockIndex],
               let itemIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
@@ -1453,7 +1449,7 @@ final class SegmentedEditorSession {
     }
 
     func reorderLinkListItem(blockID: UUID, draggedID: UUID, targetID: UUID) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               draggedID != targetID,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .linkList(let id, var items) = parsed.blocks[blockIndex],
@@ -1466,7 +1462,7 @@ final class SegmentedEditorSession {
     }
 
     func moveLinkListItem(blockID: UUID, itemID: UUID, delta: Int) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .linkList(let id, var items) = parsed.blocks[blockIndex],
               let fromIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
@@ -1481,7 +1477,7 @@ final class SegmentedEditorSession {
     // MARK: - Table Widget Mutations
 
     func updateTable(blockID: UUID, table: SegmentedTable, debounced: Bool = true) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .table(let id, _) = parsed.blocks[blockIndex] else { return }
         parsed.blocks[blockIndex] = .table(id: id, table: table)
@@ -1493,7 +1489,7 @@ final class SegmentedEditorSession {
     }
 
     func deleteTable(blockID: UUID) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .table = parsed.blocks[blockIndex] else { return }
         parsed.blocks.remove(at: blockIndex)
@@ -1501,25 +1497,10 @@ final class SegmentedEditorSession {
         persist(scope: .document)
     }
 
-    func convertBlockToRawProse(blockID: UUID) {
-        guard interactionMode.allowsDocumentEditing,
-              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
-        switch parsed.blocks[blockIndex] {
-        case .table, .cards, .linkList:
-            break
-        default:
-            return
-        }
-        let rawMarkdown = SegmentedDocumentCodec.markdown(for: parsed.blocks[blockIndex])
-        let proseID = UUID()
-        parsed.blocks[blockIndex] = .prose(id: proseID, text: rawMarkdown)
-        focusProseBlock(proseID, at: 0)
-    }
-
     // MARK: - Cards Widget Mutations
 
     func updateCardsBlock(blockID: UUID, rawCode: String) {
-        guard interactionMode.allowsDocumentEditing,
+        guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .cards(let id, _, let fence) = parsed.blocks[blockIndex] else { return }
         let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)

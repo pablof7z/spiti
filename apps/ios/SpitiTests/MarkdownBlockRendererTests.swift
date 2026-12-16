@@ -123,11 +123,8 @@ final class MarkdownBlockRendererTests: XCTestCase {
     }
 
     @MainActor
-    func testMarkdownReadViewRendersCardsBlockWithNonZeroHeight() {
-        let markdown = """
-        ## Areas
-
-        ```cards
+    func testMarkdownCardsGridViewRendersCardsBlockWithNonZeroHeight() throws {
+        let code = """
         - [Ideas](ideas/README.md)
         - [Decisions](decisions/README.md)
         - [Plans](plans/README.md)
@@ -135,8 +132,8 @@ final class MarkdownBlockRendererTests: XCTestCase {
         - colors:
           - hsl(210, 70%, 50%)
           - hsl(340, 70%, 50%)
-        ```
         """
+        let spec = try XCTUnwrap(CardsBlockParser.parse(code))
 
         let now = Date()
         let entries: [String: WorkspaceEntrySummary] = [
@@ -176,15 +173,15 @@ final class MarkdownBlockRendererTests: XCTestCase {
             ),
         ]
 
-        let view = MarkdownReadView(
-            markdown: markdown,
-            accentColor: .orange,
-            workspaceRevisionTick: 1,
-            liveMarkers: [],
-            liveHighlights: [],
-            resolveLinkedEntry: { entries[$0] },
-            onOpenLink: { _ in },
-            onOpenTag: { _ in }
+        let view = MarkdownCardsGridView(
+            spec: spec,
+            context: MarkdownBlockRenderContext(
+                appearance: .default,
+                accentColor: .orange,
+                resolveLinkedEntry: { entries[$0] },
+                resolveEntryIconImage: { _ in nil },
+                onOpenLink: { _ in }
+            )
         )
 
         let host = UIHostingController(rootView: view)
@@ -248,33 +245,8 @@ final class MarkdownBlockRendererTests: XCTestCase {
         XCTAssertEqual(onDark, .white)
     }
 
-    func testReadAndEditModesRenderInlineCodeColors() throws {
-        let readView = MarkdownReadView(
-            markdown: "Colors: `#7e4325` and `red`",
-            accentColor: .orange,
-            workspaceRevisionTick: 1,
-            liveMarkers: [],
-            liveHighlights: [],
-            resolveLinkedEntry: { _ in nil },
-            onOpenLink: { _ in },
-            onOpenTag: { _ in }
-        )
-
-        let font = UIFont.preferredFont(forTextStyle: .body)
-        let hexAttr = readView.buildNSAttributedString([.code("#7e4325")], baseFont: font, baseColor: .label, lineSpacing: 0)
-        let hexBg = try XCTUnwrap(hexAttr.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? UIColor)
-        let hexFg = try XCTUnwrap(hexAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+    func testProseStylerRendersInlineCodeColors() throws {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        hexBg.getRed(&r, green: &g, blue: &b, alpha: &a)
-        XCTAssertEqual(Double(r), Double(0x7e) / 255.0, accuracy: 0.01)
-        XCTAssertEqual(Double(g), Double(0x43) / 255.0, accuracy: 0.01)
-        XCTAssertEqual(Double(b), Double(0x25) / 255.0, accuracy: 0.01)
-        XCTAssertEqual(hexFg, .white)
-
-        let wordAttr = readView.buildNSAttributedString([.code("red")], baseFont: font, baseColor: .label, lineSpacing: 0)
-        let wordBg = try XCTUnwrap(wordAttr.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? UIColor)
-        XCTAssertEqual(wordBg, .secondarySystemFill)
-
         let editStyled = MarkdownProseStyler.style(markdown: "`#7e4325` `red`", accentColor: .systemOrange)
         let renderedNS = editStyled.attributedText.string as NSString
         let hexRange = renderedNS.range(of: "#7e4325")

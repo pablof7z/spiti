@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Native editable ` ```cards ` widget that always renders `MarkdownCardsGridView`
-/// and provides a structured sheet editor (plus raw Markdown escape hatch).
+/// and provides a structured sheet editor.
 struct SegmentedCardsSection: View {
     let rawCode: String
     let store: WorkspaceStore
@@ -13,7 +13,6 @@ struct SegmentedCardsSection: View {
 
     let onOpenLink: (String) -> Void
     let onUpdateRawCode: (String) -> Void
-    let onEditRawMarkdown: () -> Void
 
     @State private var showsEditorSheet = false
 
@@ -42,11 +41,6 @@ struct SegmentedCardsSection: View {
                         } label: {
                             Label("Edit Cards…", systemImage: "square.grid.2x2")
                         }
-                        Button {
-                            onEditRawMarkdown()
-                        } label: {
-                            Label("Edit Raw Markdown", systemImage: "chevron.left.forwardslash.chevron.right")
-                        }
                     }
                 }
             }
@@ -71,11 +65,7 @@ struct SegmentedCardsSection: View {
                 store: store,
                 parentPath: parentPath,
                 initialRawCode: rawCode,
-                onSave: onUpdateRawCode,
-                onEditRawMarkdown: {
-                    showsEditorSheet = false
-                    onEditRawMarkdown()
-                }
+                onSave: onUpdateRawCode
             )
         }
     }
@@ -113,7 +103,6 @@ struct CardsBlockEditorSheet: View {
     let parentPath: String
     let initialRawCode: String
     let onSave: (String) -> Void
-    let onEditRawMarkdown: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var items: [EditableCardItem]
@@ -129,14 +118,12 @@ struct CardsBlockEditorSheet: View {
         store: WorkspaceStore,
         parentPath: String,
         initialRawCode: String,
-        onSave: @escaping (String) -> Void,
-        onEditRawMarkdown: @escaping () -> Void
+        onSave: @escaping (String) -> Void
     ) {
         self.store = store
         self.parentPath = parentPath
         self.initialRawCode = initialRawCode
         self.onSave = onSave
-        self.onEditRawMarkdown = onEditRawMarkdown
 
         let parsed = CardsBlockParser.parse(initialRawCode)
         _items = State(initialValue: (parsed?.items ?? []).map { item in
@@ -214,14 +201,6 @@ struct CardsBlockEditorSheet: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                    }
-                }
-
-                Section {
-                    Button {
-                        onEditRawMarkdown()
-                    } label: {
-                        Label("Edit Raw Markdown", systemImage: "chevron.left.forwardslash.chevron.right")
                     }
                 }
             }

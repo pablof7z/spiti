@@ -1,16 +1,6 @@
 import SwiftUI
 import UIKit
 
-enum EditorInteractionMode: Equatable {
-    case locked
-    case reading
-    case editing
-
-    var allowsDocumentEditing: Bool { self == .editing }
-    var allowsChecklistEditing: Bool { self != .locked }
-    var allowsMetadataEditing: Bool { self == .editing }
-}
-
 final class EditorFlushHandle {
     var flush: (() -> Void)?
     var dismissEditing: (() -> Void)?
@@ -20,7 +10,7 @@ struct SegmentedNoteEditor: View {
     let store: WorkspaceStore
     let path: String
     let bodyText: String
-    let interactionMode: EditorInteractionMode
+    let allowsEditing: Bool
     let autoFocus: Bool
     let focusTitleTrigger: Int
     let focusEditorTrigger: Int
@@ -58,7 +48,6 @@ struct SegmentedNoteEditor: View {
     let onTapImage: (String, String) -> Void
     let onInsertPhoto: () -> Void
     let onDismissKeyboard: () -> Void
-    var onRequestEdit: () -> Void = {}
     let onFocusChange: (Bool) -> Void
     let onSelectionChange: (Range<Int>?) -> Void
 
@@ -71,17 +60,12 @@ struct SegmentedNoteEditor: View {
     @State private var initialLoadTracker = InitialLoadTracker()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
-    @State private var pendingTapTitle = false
     @FocusState private var activeField: ActiveField?
 
     enum ActiveField: Hashable {
         case title
         case checklistItem(UUID)
         case quickNote(UUID)
-    }
-
-    private var allowsDocumentEditing: Bool {
-        interactionMode.allowsDocumentEditing
     }
 
     private var accent: Color {
@@ -95,7 +79,7 @@ struct SegmentedNoteEditor: View {
         if isInitialLoad || isPathSwitch {
             let promotedFromDraft = (previousPath?.hasSuffix("__draft__.md") == true) && session.persistedBody == bodyText
             initialLoadTracker.loadedPath = path
-            session.interactionMode = interactionMode
+            session.allowsEditing = allowsEditing
             if isInitialLoad || session.persistedBody != bodyText {
                 session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || promotedFromDraft)
             }
@@ -139,16 +123,16 @@ struct SegmentedNoteEditor: View {
                                 let iconText = pageIcon.flatMap {
                                     $0.isEmpty || WorkspacePath.isSupportedImagePath($0) ? nil : $0
                                 }
-                                if pageIconImage != nil || iconText != nil || (showsProperties && interactionMode.allowsMetadataEditing) {
+                                if pageIconImage != nil || iconText != nil || (showsProperties && allowsEditing) {
                                     PageIconButton(
                                         text: iconText,
                                         image: pageIconImage,
-                                        allowsEditing: interactionMode.allowsMetadataEditing,
+                                        allowsEditing: allowsEditing,
                                         action: onTapIcon
                                     )
                                 }
 
-                                if allowsDocumentEditing {
+                                if allowsEditing {
                                     #if targetEnvironment(macCatalyst)
                                     MacPlainTitleTextView(
                                         text: Binding(
@@ -185,12 +169,6 @@ struct SegmentedNoteEditor: View {
                                         .font(AppearanceTypography.titleSwiftUIFont(for: appearance))
                                         .foregroundStyle(readTitle.isEmpty ? .tertiary : .primary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            guard interactionMode == .reading else { return }
-                                            pendingTapTitle = true
-                                            onRequestEdit()
-                                        }
                                         .accessibilityIdentifier("segmented-note-title")
                                 }
                             }
@@ -205,7 +183,7 @@ struct SegmentedNoteEditor: View {
                                     source: propertiesSource,
                                     roster: roster,
                                     isContact: isContact,
-                                    isReadOnly: !interactionMode.allowsMetadataEditing,
+                                    isReadOnly: !allowsEditing,
                                     allowsArchiving: path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
                                     workspacePropertyKeys: workspacePropertyKeys,
                                     allowedPropertyValues: store.allowedPropertyValues(
@@ -222,7 +200,7 @@ struct SegmentedNoteEditor: View {
                                     source: propertiesSource,
                                     roster: roster,
                                     autoHiddenKeys: autoHiddenPropertyKeys,
-                                    isReadOnly: !interactionMode.allowsMetadataEditing,
+                                    isReadOnly: !allowsEditing,
                                     onTap: onShowProperties
                                 )
                                 .padding(.horizontal, 20)
@@ -252,7 +230,7 @@ struct SegmentedNoteEditor: View {
                                             if session.focusedProseID == blockID { session.proseAction = newAction }
                                         }
                                     ),
-                                    isEditable: allowsDocumentEditing,
+                                    isEditable: allowsEditing,
                                     accentUIColor: UIColor(accent),
                                     appearance: appearance,
                                     requestFocusToken: session.proseFocusTokens[blockID] ?? 0,
@@ -345,8 +323,8 @@ struct SegmentedNoteEditor: View {
                                     store: store,
                                     parentPath: path,
                                     appearance: appearance,
-                                    allowsEditing: allowsDocumentEditing,
-                                    isNoteActivelyEditing: allowsDocumentEditing && (session.isAnyBlockFocused || activeField != nil),
+                                    allowsEditing: allowsEditing,
+                                    isNoteActivelyEditing: allowsEditing && (session.isAnyBlockFocused || activeField != nil),
                                     focusRequest: session.linkListFocusRequest?.blockID == blockID ? session.linkListFocusRequest : nil,
                                     onOpenLink: { target in
                                         onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
@@ -363,7 +341,7 @@ struct SegmentedNoteEditor: View {
                                     onRemoveItem: { itemID in
                                         session.removeLinkListItem(blockID: blockID, itemID: itemID)
                                     },
-                                    onArchiveLink: interactionMode.allowsChecklistEditing ? onArchiveLink : nil,
+                                    onArchiveLink: allowsEditing ? onArchiveLink : nil,
                                     canArchiveLink: { store.canArchive(path: $0) },
                                     onReorder: { draggedID, targetID in
                                         session.reorderLinkListItem(blockID: blockID, draggedID: draggedID, targetID: targetID)
@@ -373,10 +351,6 @@ struct SegmentedNoteEditor: View {
                                     },
                                     onMoveFocusOut: { delta in
                                         _ = session.moveFocusOutOfLinkList(blockID: blockID, delta: delta)
-                                    },
-                                    onEditRawMarkdown: {
-                                        session.convertBlockToRawProse(blockID: blockID)
-                                        onFocusChange(true)
                                     },
                                     onFocusChange: { focused in
                                         if focused {
@@ -410,7 +384,7 @@ struct SegmentedNoteEditor: View {
                                     accentColor: accent,
                                     roster: store.roster,
                                     workspaceRevisionTick: store.linkMetadataTick,
-                                    allowsEditing: allowsDocumentEditing,
+                                    allowsEditing: allowsEditing,
                                     resolveLinkedEntry: { target in
                                         store.index.checklistLinkedNote(target, from: path)
                                     },
@@ -420,10 +394,6 @@ struct SegmentedNoteEditor: View {
                                     onOpenTag: onOpenTag,
                                     onUpdate: { updatedTable, debounced in
                                         session.updateTable(blockID: blockID, table: updatedTable, debounced: debounced)
-                                    },
-                                    onEditRawMarkdown: {
-                                        session.convertBlockToRawProse(blockID: blockID)
-                                        onFocusChange(true)
                                     },
                                     onDelete: {
                                         session.deleteTable(blockID: blockID)
@@ -459,16 +429,12 @@ struct SegmentedNoteEditor: View {
                                     parentPath: path,
                                     appearance: appearance,
                                     accentColor: accent,
-                                    allowsEditing: allowsDocumentEditing,
+                                    allowsEditing: allowsEditing,
                                     onOpenLink: { target in
                                         onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
                                     },
                                     onUpdateRawCode: { updatedRaw in
                                         session.updateCardsBlock(blockID: blockID, rawCode: updatedRaw)
-                                    },
-                                    onEditRawMarkdown: {
-                                        session.convertBlockToRawProse(blockID: blockID)
-                                        onFocusChange(true)
                                     }
                                 )
                                 .id(blockID)
@@ -480,8 +446,8 @@ struct SegmentedNoteEditor: View {
                                     parentPath: path,
                                     accent: accent,
                                     appearance: appearance,
-                                    allowsChecklistEditing: interactionMode.allowsChecklistEditing,
-                                    allowsDocumentEditing: allowsDocumentEditing,
+                                    allowsChecklistEditing: allowsEditing,
+                                    allowsDocumentEditing: allowsEditing,
                                     focusedItemID: session.focusedItemID,
                                     itemFocusTokens: session.itemFocusTokens,
                                     activeField: $activeField,
@@ -576,7 +542,6 @@ struct SegmentedNoteEditor: View {
                     let promotedFromDraft = oldPath.hasSuffix("__draft__.md") && session.persistedBody == bodyText
                     if !promotedFromDraft {
                         revealedSwipeRow = nil
-                        pendingTapTitle = false
                         session.dismissEditing()
                         activeField = nil
                         proxy.scrollTo("segmented-editor-top", anchor: .top)
@@ -586,13 +551,10 @@ struct SegmentedNoteEditor: View {
                     }
                 }
                 .onChange(of: focusEditorTrigger) { _, _ in
-                    guard allowsDocumentEditing else { return }
+                    guard allowsEditing else { return }
                     session.commitQuickNoteIfNeeded()
                     session.pruneEmptyChecklistItems(keeping: nil)
-                    let focusTitle = pendingTapTitle
-                    pendingTapTitle = false
-                    if focusTitle
-                        || showsProperties
+                    if showsProperties
                         || session.parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || session.parsed.blocks.isEmpty {
                         DispatchQueue.main.async {
@@ -644,15 +606,15 @@ struct SegmentedNoteEditor: View {
         .modifier(SegmentedEditorToolbarModifier(session: session, onInsertPhoto: onInsertPhoto))
         .onAppear {
             syncSessionContext()
-            session.interactionMode = interactionMode
+            session.allowsEditing = allowsEditing
             if session.persistedBody != bodyText {
                 session.loadFromBody(bodyText)
             }
             lastInsertToken = pendingInsertToken
             lastFocusTitleTrigger = focusTitleTrigger
-            if autoFocus && allowsDocumentEditing {
+            if autoFocus && allowsEditing {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    guard allowsDocumentEditing else { return }
+                    guard allowsEditing else { return }
                     if showsProperties
                         || session.parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || session.parsed.blocks.isEmpty {
@@ -665,12 +627,12 @@ struct SegmentedNoteEditor: View {
                 }
             }
         }
-        .onChange(of: interactionMode) { oldMode, newMode in
-            if newMode == .locked || (oldMode == .editing && newMode == .reading) {
+        .onChange(of: allowsEditing) { _, newValue in
+            if !newValue {
                 session.flushPendingPersist()
             }
-            session.interactionMode = newMode
-            if newMode == .locked || (oldMode == .editing && newMode == .reading) {
+            session.allowsEditing = newValue
+            if !newValue {
                 session.dismissEditing()
             }
         }
@@ -693,7 +655,7 @@ struct SegmentedNoteEditor: View {
             }
         }
         .onChange(of: focusTitleTrigger) { _, newVal in
-            guard newVal != lastFocusTitleTrigger, allowsDocumentEditing else { return }
+            guard newVal != lastFocusTitleTrigger, allowsEditing else { return }
             lastFocusTitleTrigger = newVal
             activeField = .title
         }

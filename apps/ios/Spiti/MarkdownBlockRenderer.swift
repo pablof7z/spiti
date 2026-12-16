@@ -1,35 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// Context passed from `MarkdownReadView` to registered fenced-code-block renderers.
+/// Context passed to registered fenced-code-block renderers (e.g. `MarkdownCardsGridView`).
 struct MarkdownBlockRenderContext {
     let appearance: AppearanceSettings
     let accentColor: Color
     let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
     let resolveEntryIconImage: (WorkspaceEntrySummary) -> UIImage?
     let onOpenLink: (String) -> Void
-}
-
-/// Dispatches fenced code blocks (`` ```<renderer> ``) to registered native SwiftUI
-/// renderers, falling back to `MarkdownCodeBlockCard` for unknown languages or
-/// blocks that do not parse into a valid renderable payload.
-struct MarkdownBlockRendererView: View {
-    let language: String?
-    let code: String
-    let context: MarkdownBlockRenderContext
-
-    var body: some View {
-        switch MarkdownBlockRendererRegistry.resolve(language: language, code: code) {
-        case .cards(let spec):
-            MarkdownCardsGridView(spec: spec, context: context)
-        case nil:
-            MarkdownCodeBlockCard(
-                language: language,
-                code: code,
-                fontSize: context.appearance.fontSize
-            )
-        }
-    }
 }
 
 /// Registry mapping fenced code block language tags to declarative rendered payloads.

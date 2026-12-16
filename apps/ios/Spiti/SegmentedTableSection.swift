@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 
 /// Native editable GFM table widget rendered in-place with borderless inline cell editing.
-/// Matches `MarkdownReadView.renderTable` visuals with zero jump between reading and editing.
 struct SegmentedTableSection: View {
     let table: SegmentedTable
     let appearance: AppearanceSettings
@@ -15,7 +14,6 @@ struct SegmentedTableSection: View {
     let onOpenTag: (String) -> Void
 
     let onUpdate: (SegmentedTable, Bool) -> Void
-    let onEditRawMarkdown: () -> Void
     let onDelete: () -> Void
     let onFocusChange: (Bool) -> Void
 
@@ -96,17 +94,6 @@ struct SegmentedTableSection: View {
                     .controlSize(.mini)
 
                     Spacer(minLength: 0)
-
-                    Button {
-                        focusedCell = nil
-                        onEditRawMarkdown()
-                    } label: {
-                        Label("Raw", systemImage: "chevron.left.forwardslash.chevron.right")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .controlSize(.mini)
                 }
             }
         }
@@ -254,13 +241,6 @@ struct SegmentedTableSection: View {
                 }
 
                 Divider()
-
-                Button {
-                    focusedCell = nil
-                    onEditRawMarkdown()
-                } label: {
-                    Label("Edit Raw Markdown", systemImage: "chevron.left.forwardslash.chevron.right")
-                }
 
                 Button(role: .destructive) {
                     confirmsDelete = true

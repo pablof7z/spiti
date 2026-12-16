@@ -738,25 +738,21 @@ struct ContactDetailView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
 
-            MarkdownReadView(
-                markdown: markdown,
-                accentColor: accent,
+            SegmentedProseTextView(
+                readOnlyMarkdown: markdown,
+                accentUIColor: UIColor(accent),
                 appearance: appearance,
-                roster: store.roster,
                 workspaceRevisionTick: store.linkMetadataTick,
                 liveMarkers: liveMarkers,
                 liveHighlights: liveHighlights,
+                roster: store.roster,
                 resolveLinkedEntry: { target in
                     store.index.checklistLinkedNote(target, from: path)
-                },
-                resolveEntryIconImage: { entry in
-                    store.noteIconImage(forPath: entry.path, frontmatterIcon: entry.icon)
                 },
                 onOpenLink: { target in
                     onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
                 },
-                onOpenTag: onOpenTag,
-                onDoubleTap: isLocked ? nil : onRequestEdit
+                onOpenTag: onOpenTag
             )
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -764,6 +760,9 @@ struct ContactDetailView: View {
                 Color(.secondarySystemGroupedBackground),
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
+            .onTapGesture(count: 2) {
+                if !isLocked { onRequestEdit() }
+            }
         }
     }
 }

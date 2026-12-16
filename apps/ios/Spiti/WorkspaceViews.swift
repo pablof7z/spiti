@@ -2442,10 +2442,7 @@ struct WorkspaceDocumentScreen: View {
             return document.body
         }()
         let showsContactRenderer = documentIsContact && !isEditing && !isDraft && activeAttachedSpec == nil
-        let interactionMode: EditorInteractionMode = {
-            if isLocked { return .locked }
-            return .editing
-        }()
+        let allowsEditing = !isLocked
         let usesNativeLargeTitle = false
         let scopeHeader = documentScopeHeader(for: summary)
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
@@ -2515,7 +2512,7 @@ struct WorkspaceDocumentScreen: View {
                 )
             } else {
                 segmentedEditor(
-                    body: editorBody, interactionMode: interactionMode, document: document,
+                    body: editorBody, allowsEditing: allowsEditing, document: document,
                     hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
                     showsDocumentTitle: !usesNativeLargeTitle
                 )
@@ -2949,7 +2946,7 @@ struct WorkspaceDocumentScreen: View {
 
     private func segmentedEditor(
         body editorBody: String,
-        interactionMode: EditorInteractionMode,
+        allowsEditing: Bool,
         document: NoteDocument,
         hasSavedDocument: Bool,
         hasSyntheticBody: Bool,
@@ -2963,7 +2960,7 @@ struct WorkspaceDocumentScreen: View {
             store: store,
             path: effectivePath,
             bodyText: editorBody,
-            interactionMode: interactionMode,
+            allowsEditing: allowsEditing,
             autoFocus: autoFocus && !isLocked,
             focusTitleTrigger: focusTitleTrigger,
             focusEditorTrigger: focusEditorTrigger,
@@ -3041,11 +3038,6 @@ struct WorkspaceDocumentScreen: View {
                 if isEditing {
                     isEditing = false
                 }
-            },
-            onRequestEdit: {
-                guard !isLocked, !isDraft, !isEditing else { return }
-                isEditing = true
-                focusEditorTrigger += 1
             },
             onFocusChange: { focused in
                 isEditorFocused = focused

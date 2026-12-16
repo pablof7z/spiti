@@ -229,29 +229,6 @@ final class ArchiveItemsTests: XCTestCase {
         )
     }
 
-    // MARK: - Read-View Link List Hiding
-
-    func testMarkdownReadViewHidesArchivedLinksWhileKeepingSource() {
-        let index = makeIndex([
-            "projects/README.md": "# Projects\n\n- [Move](move.md)\n- [Gym](gym/README.md)\n- [House](house.md)\n",
-            "projects/move.md": "# Move\n",
-            "projects/gym/README.md": "---\narchived: true\n---\n# Gym\n",
-            "projects/house.md": "# House\n"
-        ])
-        let blocks = MarkdownProseParser.parseReadBlocks("- [Move](move.md)\n- [Gym](gym/README.md)\n- [House](house.md)")
-        guard case .unorderedList(_, let items) = blocks.first else {
-            return XCTFail("Expected unordered list")
-        }
-        let runs = MarkdownReadView.partitionUnorderedList(items, resolveLinkedEntry: { target in
-            index.checklistLinkedNote(target, from: "projects/README.md")
-        })
-        guard case .linkList(let linkItems) = runs.first else {
-            return XCTFail("Expected linkList run")
-        }
-        XCTAssertEqual(linkItems.map(\.title), ["Move", "House"])
-        XCTAssertEqual(linkItems.map(\.resolvedPath), ["projects/move.md", "projects/house.md"])
-    }
-
     // MARK: - Positive Runtime UIKit Hierarchy Tests (native-ui-audit)
 
     @MainActor
@@ -274,64 +251,6 @@ final class ArchiveItemsTests: XCTestCase {
             result.append(contentsOf: allDescendants(of: sub))
         }
         return result
-    }
-
-    @MainActor
-    func testNativeMarkdownLinkListHierarchyAndTrailingSwipeActions() {
-        var archivedPath: String?
-        let items = [
-            MarkdownReadView.LinkListItem(
-                id: 0, target: "gym/README.md", title: "Gym Space", subtitle: nil,
-                emojiIcon: nil, iconImage: nil, isExternal: false, sourceLines: 0..<1,
-                resolvedPath: "projects/gym/README.md"
-            ),
-            MarkdownReadView.LinkListItem(
-                id: 1, target: "https://example.com", title: "Example", subtitle: nil,
-                emojiIcon: nil, iconImage: nil, isExternal: true, sourceLines: 1..<2,
-                resolvedPath: nil
-            ),
-            MarkdownReadView.LinkListItem(
-                id: 2, target: "/README.md", title: "Home", subtitle: nil,
-                emojiIcon: nil, iconImage: nil, isExternal: false, sourceLines: 2..<3,
-                resolvedPath: "README.md"
-            )
-        ]
-
-        let view = MarkdownLinkListContainer(
-            items: items,
-            appearance: .default,
-            onOpenLink: { _ in },
-            onRemove: { _ in },
-            onArchive: { archivedPath = $0 },
-            canArchive: { $0 != "README.md" }
-        )
-        let (window, host) = mountInWindow(view)
-        defer { window.isHidden = true }
-
-        let views = allDescendants(of: host.view)
-        guard let collectionView = views.compactMap({ $0 as? UICollectionView }).first else {
-            return XCTFail("Expected real UICollectionView in MarkdownLinkListContainer hierarchy")
-        }
-        collectionView.layoutIfNeeded()
-        XCTAssertTrue(views.contains(where: { $0 is UICollectionViewListCell }), "Expected real UICollectionViewListCell")
-
-        guard let coordinator = collectionView.delegate as? NativeMarkdownLinkListView.Coordinator else {
-            return XCTFail("Expected NativeMarkdownLinkListView.Coordinator as UICollectionViewDelegate")
-        }
-
-        // Row 0 (archivable workspace note): Remove + Archive
-        let row0 = coordinator.swipeActions(at: IndexPath(item: 0, section: 0), edge: .trailing)
-        XCTAssertEqual(row0?.actions.map(\.title), ["Remove", "Archive"])
-        row0?.actions.last?.handler(row0!.actions.last!, collectionView, { _ in })
-        XCTAssertEqual(archivedPath, "projects/gym/README.md")
-
-        // Row 1 (external URL): Remove only, no Archive
-        let row1 = coordinator.swipeActions(at: IndexPath(item: 1, section: 0), edge: .trailing)
-        XCTAssertEqual(row1?.actions.map(\.title), ["Remove"])
-
-        // Row 2 (root README.md): Remove only, no Archive
-        let row2 = coordinator.swipeActions(at: IndexPath(item: 2, section: 0), edge: .trailing)
-        XCTAssertEqual(row2?.actions.map(\.title), ["Remove"])
     }
 
     @MainActor

@@ -13,7 +13,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   9. no-anyview-in-split-tree: do not use AnyView in WorkspaceSplitTreeView.swift; use the concrete recursive SplitNodeView struct.
   10. no-mirror-fullfsync: do not call .sync_all() on recoverable .md mirror files in crates/notes-peer/src/markdown.rs; SQLite WAL + file_projection.pending is authoritative.
   11. no-notesummary-in-sidebar-signature: do not construct NoteSummary(...) in WorkspaceSidebarTree.swift; use NoteSummary.explicitTitle(from:).
-  12. no-raw-revisiontick-in-read-or-todos: pass store.linkMetadataTick to MarkdownReadView and key TodosView on store.todosRevisionTick instead of store.revisionTick.
+  12. no-raw-revisiontick-in-read-or-todos: key TodosView on store.todosRevisionTick instead of store.revisionTick.
   13. neutral-global-accent-color: keep AccentColor.colorset neutral monochrome so native chrome (dropdowns, labels, icons, carets) never inherits saturated blue; reserve Color.spitiAccent for primary actions only.
   14. no-hosting-layoutifneeded-in-sizethatfits: do not call .layoutIfNeeded() inside UIViewRepresentable.sizeThatFits in files hosting UIHostingConfiguration cells; synchronous layout re-enters _UIHostingView.layoutSubviews() inside AG::Graph::with_update and aborts in AG::Graph::value_set.
 
@@ -180,7 +180,6 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
             lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
             always_check = swift_file.name in {
                 "SegmentedProseTextView.swift",
-                "MarkdownReadView.swift",
             }
             in_uitextview_stf = False
             brace_depth = 0
@@ -282,54 +281,6 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
 
     # 12. no-raw-revisiontick-in-read-or-todos
     raw_tick_re = re.compile(r"\bstore\.revisionTick\b")
-    editor_file = spiti_dir / "SegmentedNoteEditor.swift"
-    if editor_file.is_file():
-        rel = editor_file.relative_to(root)
-        read_view_call_re = re.compile(r"\bMarkdownReadView\s*\(")
-        read_view_guidance = (
-            "Pass store.linkMetadataTick (not store.revisionTick) to MarkdownReadView in "
-            "SegmentedNoteEditor.swift so unrelated note edits do not bust read-mode caches."
-        )
-        in_read_view_call = False
-        paren_depth = 0
-        for lineno, line in enumerate(
-            editor_file.read_text(encoding="utf-8", errors="replace").splitlines(),
-            start=1,
-        ):
-            code = strip_line_comment(line)
-            if not in_read_view_call:
-                match = read_view_call_re.search(code)
-                if match:
-                    in_read_view_call = True
-                    tail = code[match.start() :]
-                    paren_depth = tail.count("(") - tail.count(")")
-                    if raw_tick_re.search(tail):
-                        check_line_rule(
-                            rel,
-                            lineno,
-                            line,
-                            "no-raw-revisiontick-in-read-or-todos",
-                            read_view_guidance,
-                            today,
-                            errors,
-                        )
-                    if paren_depth <= 0:
-                        in_read_view_call = False
-            else:
-                if raw_tick_re.search(code):
-                    check_line_rule(
-                        rel,
-                        lineno,
-                        line,
-                        "no-raw-revisiontick-in-read-or-todos",
-                        read_view_guidance,
-                        today,
-                        errors,
-                    )
-                paren_depth += code.count("(") - code.count(")")
-                if paren_depth <= 0:
-                    in_read_view_call = False
-
     todos_file = spiti_dir / "TodosView.swift"
     if todos_file.is_file():
         rel = todos_file.relative_to(root)

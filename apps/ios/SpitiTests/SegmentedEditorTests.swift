@@ -582,156 +582,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(accepted, item)
     }
 
-    // MARK: - Spec 027: Interaction Modes & Read-Only Todo Editing
-
-    func testEditorInteractionModeCapabilities() {
-        XCTAssertFalse(EditorInteractionMode.locked.allowsDocumentEditing)
-        XCTAssertFalse(EditorInteractionMode.locked.allowsChecklistEditing)
-        XCTAssertFalse(EditorInteractionMode.locked.allowsMetadataEditing)
-
-        XCTAssertFalse(EditorInteractionMode.reading.allowsDocumentEditing)
-        XCTAssertTrue(EditorInteractionMode.reading.allowsChecklistEditing)
-        XCTAssertFalse(EditorInteractionMode.reading.allowsMetadataEditing)
-
-        XCTAssertTrue(EditorInteractionMode.editing.allowsDocumentEditing)
-        XCTAssertTrue(EditorInteractionMode.editing.allowsChecklistEditing)
-        XCTAssertTrue(EditorInteractionMode.editing.allowsMetadataEditing)
-    }
-
-    func testReadingModeBlocksDocumentEditsAndAllowsFullChecklistMutations() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-reading-todo-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        try store.setDisplayName("Alex")
-        try store.notes.createGroup(name: "Household", displayName: "Alex", localFixture: true)
-        try store.reload()
-
-        let initialBody = "# Errands\n\nIntro prose\n\n- [ ] Milk\n- [ ] Bread\n"
-        store.edit("errands.md", text: initialBody)
-
-        let session = SegmentedEditorSession()
-        var currentBody = initialBody
-        var editCount = 0
-        var dismissCount = 0
-        var requestedFields: [SegmentedNoteEditor.ActiveField?] = []
-
-        session.store = store
-        session.path = "errands.md"
-        session.interactionMode = .reading
-        session.onEdit = { original, updated in
-            guard original == currentBody else { return false }
-            currentBody = updated
-            store.edit("errands.md", text: updated)
-            editCount += 1
-            return true
-        }
-        session.onDismissKeyboard = { dismissCount += 1 }
-        session.onRequestActiveField = { requestedFields.append($0) }
-        session.loadFromBody(initialBody)
-
-        // 1. Prose & title mutations are blocked in .reading mode
-        let proseID = try XCTUnwrap(session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false })?.id)
-        session.updateTitle("Renamed")
-        session.updateProse(blockID: proseID, text: "Modified prose")
-        session.applyHeading(.h1)
-        session.toggleChecklistMode()
-        session.insertExternalSnippet("Added paragraph")
-        session.handleBottomCanvasTap()
-        XCTAssertFalse(session.handleProseBackspaceAtStart(blockIndex: 0))
-        XCTAssertEqual(editCount, 0)
-        XCTAssertEqual(currentBody, initialBody)
-
-        func checklistState() throws -> (index: Int, items: [SegmentedChecklistItem]) {
-            let idx = try XCTUnwrap(session.parsed.blocks.firstIndex { if case .checklist = $0 { return true }; return false })
-            guard case .checklist(_, let items) = session.parsed.blocks[idx] else {
-                XCTFail("Missing checklist")
-                return (idx, [])
-            }
-            return (idx, items)
-        }
-
-        // 2. Checklist mutations work in .reading mode: update text, add via Return, delete empty via Return without prose breakout
-        var state = try checklistState()
-        let breadID = state.items[1].id
-
-        session.updateItemTitle(blockIndex: state.index, itemID: breadID, newTitle: "Sourdough")
-        session.flushPendingPersist()
-        XCTAssertTrue(currentBody.contains("- [ ] Sourdough"))
-
-        session.handleChecklistReturn(blockIndex: state.index, itemID: breadID)
-        state = try checklistState()
-        XCTAssertEqual(state.items.count, 3)
-        let newEmptyID = state.items[2].id
-        XCTAssertEqual(session.focusedItemID, newEmptyID)
-
-        // Pressing Return on an empty item in .reading mode removes it and dismisses focus without creating prose
-        session.handleChecklistReturn(blockIndex: state.index, itemID: newEmptyID)
-        XCTAssertEqual(dismissCount, 1)
-        XCTAssertNil(session.focusedItemID)
-        XCTAssertEqual(currentBody, "# Errands\n\nIntro prose\n\n- [ ] Milk\n- [ ] Sourdough\n")
-
-        // 3. Append via +, indent, reorder, toggle, due date, @mention, quick note, and delete in .reading mode
-        state = try checklistState()
-        session.appendNewItem(blockIndex: state.index)
-        state = try checklistState()
-        XCTAssertEqual(state.items.count, 3)
-        let appendedID = state.items[2].id
-        session.updateItemTitle(blockIndex: state.index, itemID: appendedID, newTitle: "Butter")
-        session.indentItem(blockIndex: state.index, itemID: appendedID, delta: 1)
-        XCTAssertTrue(currentBody.contains("  - [ ] Butter"))
-
-        // Reorder Milk below Sourdough (+ Butter branch)
-        let milkID = state.items[0].id
-        session.reorderItem(blockIndex: state.index, draggedID: milkID, targetID: breadID)
-        state = try checklistState()
-        XCTAssertEqual(state.items.map(\.title), ["Sourdough", "Butter", "Milk"])
-
-        // Quick note + due date + @mention assignment work in .reading mode
-        let sourdoughID = state.items[0].id
-        session.activateChecklistFocus(itemID: sourdoughID)
-        session.quickNoteDraft = "Bakery on corner"
-        session.commitQuickNoteIfNeeded()
-        currentBody = NoteDocument(store.text(for: "errands.md")).body
-        state = try checklistState()
-        let sourdoughChild = try XCTUnwrap(session.resolvedChildPath(for: try XCTUnwrap(state.items.first(where: { $0.id == sourdoughID }))))
-        XCTAssertTrue(store.text(for: sourdoughChild).contains("Bakery on corner"))
-
-        let dueDate = try XCTUnwrap(NoteDocument.parseISODate("2026-12-20"))
-        session.setDueDate(blockIndex: state.index, itemID: sourdoughID, date: dueDate)
-        XCTAssertEqual(NoteDocument(store.text(for: sourdoughChild)).dueDateString, "2026-12-20")
-
-        let currentMember = try XCTUnwrap(store.roster?.currentMember)
-        session.updateItemTitle(blockIndex: state.index, itemID: sourdoughID, newTitle: "Sourdough @Alex")
-        session.assignMentionedMember(currentMember, blockIndex: state.index, itemID: sourdoughID)
-        currentBody = NoteDocument(store.text(for: "errands.md")).body
-        XCTAssertNotNil(NoteDocument(store.text(for: sourdoughChild)).assignedTo)
-        XCTAssertEqual(NoteDocument(store.text(for: sourdoughChild)).body.components(separatedBy: "\n").first, "# Sourdough")
-
-        // Toggle item in .reading mode
-        state = try checklistState()
-        let toggleTargetID = state.items.last!.id
-        session.toggleItem(blockIndex: state.index, itemID: toggleTargetID)
-        XCTAssertTrue(currentBody.contains("- [x] Milk"))
-
-        // Move focus past start/end of checklist in .reading mode does not enter prose
-        state = try checklistState()
-        session.activateChecklistFocus(itemID: state.items[0].id)
-        session.moveChecklistFocus(blockIndex: state.index, itemID: state.items[0].id, delta: -1)
-        XCTAssertNil(session.focusedProseID)
-        XCTAssertNotEqual(requestedFields.last ?? nil, .title)
-
-        // Backspace on empty first checklist item in .reading mode removes it and dismisses focus instead of focusing prose
-        session.updateItemTitle(blockIndex: state.index, itemID: state.items[1].id, newTitle: "")
-        session.deleteItem(blockIndex: state.index, itemID: state.items[0].id)
-        state = try checklistState()
-        let firstEmptyID = state.items[0].id
-        let dismissBefore = dismissCount
-        session.handleChecklistBackspaceWhenEmpty(blockIndex: state.index, itemID: firstEmptyID)
-        XCTAssertEqual(dismissCount, dismissBefore + 1)
-        XCTAssertNil(session.focusedProseID)
-        XCTAssertFalse(currentBody.contains("Butter"))
-    }
+    // MARK: - Locked Mode
 
     func testLockedModeBlocksAllChecklistAndDocumentMutations() throws {
         let initialBody = "# Locked List\n\n- [ ] Task A\n- [ ] Task B\n"
@@ -739,7 +590,7 @@ final class SegmentedEditorTests: XCTestCase {
         var currentBody = initialBody
         var editCount = 0
 
-        session.interactionMode = .locked
+        session.allowsEditing = false
         session.onEdit = { _, updated in
             currentBody = updated
             editCount += 1
@@ -953,7 +804,7 @@ final class SegmentedEditorTests: XCTestCase {
     func testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode() {
         let session = SegmentedEditorSession()
         var saved = "# Title\n\nInitial prose\n"
-        session.interactionMode = .editing
+        session.allowsEditing = true
         session.onEdit = { _, updated in
             saved = updated
             return true
@@ -964,9 +815,9 @@ final class SegmentedEditorTests: XCTestCase {
             return XCTFail("Expected initial prose block")
         }
         session.updateProse(blockID: proseID, text: "Initial prose updated quickly")
-        // Flush before transitioning out of .editing (simulating toolbar Done / Lock within debounce window)
+        // Flush before locking (simulating Lock within debounce window)
         session.flushPendingPersist()
-        session.interactionMode = .reading
+        session.allowsEditing = false
 
         XCTAssertTrue(saved.contains("Initial prose updated quickly"), "Expected fast prose edit to persist, got: \(saved)")
     }
@@ -1130,23 +981,19 @@ final class SegmentedEditorTests: XCTestCase {
             XCTAssertEqual(tv.autocapitalizationType, .none)
         }
 
-        // 2. Read-mode MarkdownReadView with fenced JSON code block mounted in UIHostingController
-        let readView = MarkdownReadView(
-            markdown: "```json\n{\"hello\": \"world\"}\n```",
-            accentColor: .blue,
-            workspaceRevisionTick: 0,
-            liveMarkers: [],
-            liveHighlights: [],
-            resolveLinkedEntry: { _ in nil },
-            onOpenLink: { _ in },
-            onOpenTag: { _ in }
+        // 2. Read-only SegmentedProseTextView with fenced JSON code block mounted in UIHostingController
+        let readView = SegmentedProseTextView(
+            readOnlyMarkdown: "```json\n{\"hello\": \"world\"}\n```",
+            accentUIColor: .systemBlue
         )
         let readHost = UIHostingController(rootView: readView)
         window.rootViewController = readHost
         readHost.view.setNeedsLayout()
         readHost.view.layoutIfNeeded()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        XCTAssertNotNil(findSubview(of: UIScrollView.self, in: readHost.view), "Expected real UIScrollView for horizontal code card")
+        let readTextView = findSubview(of: UITextView.self, in: readHost.view)
+        XCTAssertNotNil(readTextView, "Expected real UITextView for read-only prose code block")
+        XCTAssertEqual(readTextView?.isEditable, false)
         window.isHidden = true
     }
 
@@ -1202,7 +1049,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertNotEqual(secondRange.location, NSNotFound)
         XCTAssertNotNil(styled.attributedText.attribute(.segmentedPillColor, at: secondRange.location, effectiveRange: nil))
 
-        // 2. Read mode: both @Pablo mentions parse as `.mention` and render with zero `.link` attributes, while page link retains `.link`.
+        // 2. Read-block parser: both @Pablo mentions parse as `.mention`.
         let blocks = MarkdownProseParser.parseReadBlocks(md, roster: roster)
         guard case .paragraph(_, let inlines)? = blocks.first else {
             return XCTFail("Expected paragraph block")
@@ -1212,27 +1059,6 @@ final class SegmentedEditorTests: XCTestCase {
             return false
         }
         XCTAssertEqual(mentionInlines.count, 2)
-
-        let readView = MarkdownReadView(
-            markdown: md,
-            accentColor: .blue,
-            roster: roster,
-            workspaceRevisionTick: 0,
-            liveMarkers: [],
-            liveHighlights: [],
-            resolveLinkedEntry: { _ in nil },
-            onOpenLink: { _ in },
-            onOpenTag: { _ in }
-        )
-        let attr = readView.buildNSAttributedString(inlines, baseFont: .preferredFont(forTextStyle: .body), baseColor: .label, lineSpacing: 4)
-        let attrNS = attr.string as NSString
-        let readFirst = attrNS.range(of: "@Pablo")
-        XCTAssertNil(attr.attribute(.link, at: readFirst.location, effectiveRange: nil))
-        XCTAssertNil(attr.attribute(.underlineStyle, at: readFirst.location, effectiveRange: nil))
-        XCTAssertNotNil(attr.attribute(.backgroundColor, at: readFirst.location, effectiveRange: nil))
-
-        let readPageLink = attrNS.range(of: "Questions Import")
-        XCTAssertNotNil(attr.attribute(.link, at: readPageLink.location, effectiveRange: nil))
     }
 
     func testReadModeBackslashEscapePreservesPlainMentionSlicing() {
@@ -1258,7 +1084,7 @@ final class SegmentedEditorTests: XCTestCase {
     @MainActor
     func testTrailingEmptyProseBackspaceFocusesPreviousChecklistItem() throws {
         let session = SegmentedEditorSession()
-        session.interactionMode = .editing
+        session.allowsEditing = true
         session.persistDebounceNanoseconds = 0
         var requestedFields: [SegmentedNoteEditor.ActiveField?] = []
         session.onEdit = { _, _ in true }
@@ -1291,7 +1117,7 @@ final class SegmentedEditorTests: XCTestCase {
     @MainActor
     func testLinkListWidgetParsesMutatesAndRoundTripsLosslessly() throws {
         let session = SegmentedEditorSession()
-        session.interactionMode = .editing
+        session.allowsEditing = true
         session.persistDebounceNanoseconds = 0
         var saved = ""
         session.onEdit = { _, updated in
@@ -1343,7 +1169,7 @@ final class SegmentedEditorTests: XCTestCase {
     @MainActor
     func testTableWidgetParsesEditsAndRoundTrips() throws {
         let session = SegmentedEditorSession()
-        session.interactionMode = .editing
+        session.allowsEditing = true
         session.persistDebounceNanoseconds = 0
         var saved = ""
         session.onEdit = { _, updated in
@@ -1378,7 +1204,7 @@ final class SegmentedEditorTests: XCTestCase {
     @MainActor
     func testCardsWidgetParsesAndUpdatesRawCode() throws {
         let session = SegmentedEditorSession()
-        session.interactionMode = .editing
+        session.allowsEditing = true
         session.persistDebounceNanoseconds = 0
         var saved = ""
         session.onEdit = { _, updated in
@@ -1450,7 +1276,7 @@ final class SegmentedEditorTests: XCTestCase {
 
         // 6. Deleting a widget between prose blocks preserves blank-line separator (`\n\n`)
         let session = SegmentedEditorSession()
-        session.interactionMode = .editing
+        session.allowsEditing = true
         session.persistDebounceNanoseconds = 0
         var saved = ""
         session.onEdit = { _, updated in saved = updated; return true }
@@ -1459,16 +1285,7 @@ final class SegmentedEditorTests: XCTestCase {
         session.deleteTable(blockID: tableID)
         XCTAssertTrue(saved.contains("First paragraph.\n\n---"), "Got: \(saved)")
 
-        // 7. convertBlockToRawProse + blur merges adjacent prose when no longer a widget
-        session.loadFromBody("# Notes\n\nIntro.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nFooter.")
-        guard case .table(let t2, _) = session.parsed.blocks[1] else { return XCTFail("Expected .table") }
-        session.convertBlockToRawProse(blockID: t2)
-        let rawProseID = session.parsed.blocks[1].id
-        session.updateProse(blockID: rawProseID, text: "plain text now")
-        session.resegmentAfterProseBlur(blockID: rawProseID)
-        XCTAssertEqual(session.parsed.blocks.count, 1)
-
-        // 8. Failed persist does not wipe unsaved edits on blur
+        // 7. Failed persist does not wipe unsaved edits on blur
         session.onEdit = { _, _ in false }
         session.loadFromBody("# Notes\n\nHello\n")
         let pID = session.parsed.blocks[0].id
@@ -1581,7 +1398,7 @@ final class SegmentedEditorTests: XCTestCase {
         - [Home](home/README.md)
         """
         let session = SegmentedEditorSession()
-        session.interactionMode = .editing
+        session.allowsEditing = true
         session.persistDebounceNanoseconds = 0
         var saved = body
         var requestedFields: [SegmentedNoteEditor.ActiveField?] = []
@@ -1695,7 +1512,6 @@ final class SegmentedEditorTests: XCTestCase {
                     onRemoveItem: { _ in },
                     onReorder: { _, _ in },
                     onMoveItem: { _, _ in },
-                    onEditRawMarkdown: {},
                     blockID: UUID()
                 )
             }
@@ -1788,7 +1604,6 @@ final class SegmentedEditorTests: XCTestCase {
                         onRemoveItem: { _ in },
                         onReorder: { _, _ in },
                         onMoveItem: { _, _ in },
-                        onEditRawMarkdown: {},
                         onFocusChange: { focusEvents.append($0) },
                         blockID: blockID
                     )
@@ -1936,7 +1751,6 @@ final class SegmentedEditorTests: XCTestCase {
                         onRemoveItem: { _ in },
                         onReorder: { _, _ in },
                         onMoveItem: { _, _ in },
-                        onEditRawMarkdown: {},
                         blockID: sharedBlockID
                     )
                 }
@@ -2203,7 +2017,6 @@ final class SegmentedEditorTests: XCTestCase {
                         onRemoveItem: { _ in },
                         onReorder: { _, _ in },
                         onMoveItem: { _, _ in },
-                        onEditRawMarkdown: {},
                         blockID: blockID
                     )
                 }

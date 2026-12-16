@@ -336,17 +336,11 @@ final class WorkspaceWebLinkTests: XCTestCase {
         XCTAssertEqual(collectionViews.first?.numberOfItems(inSection: 0), 1)
     }
 
-    func testRuntimeHierarchyMarkdownReadViewContextMenuIncludesWebActions() {
+    func testRuntimeHierarchyReadOnlyProseViewContextMenuIncludesWebActions() {
         var invoked: [(String, OpenDisposition)] = []
-        let view = MarkdownReadView(
-            markdown: "Visit [Example](https://example.com) today.",
-            accentColor: .blue,
-            workspaceRevisionTick: 0,
-            liveMarkers: [],
-            liveHighlights: [],
-            resolveLinkedEntry: { _ in nil },
-            onOpenLink: { _ in },
-            onOpenTag: { _ in }
+        let view = SegmentedProseTextView(
+            readOnlyMarkdown: "Visit [Example](https://example.com) today.",
+            accentUIColor: .systemBlue
         )
         .environment(\.workspaceOpenLinkInSplit) { target, mode in
             invoked.append((target, mode))
@@ -354,7 +348,7 @@ final class WorkspaceWebLinkTests: XCTestCase {
         let host = mountInLiveWindow(view.frame(width: 400, height: 120))
         guard let textView = descendants(of: host.view, matching: UITextView.self).first,
               let delegate = textView.delegate else {
-            return XCTFail("Expected live UITextView with delegate inside MarkdownReadView")
+            return XCTFail("Expected live UITextView with delegate inside SegmentedProseTextView")
         }
         XCTAssertTrue(delegate.responds(to: #selector(UITextViewDelegate.textView(_:menuConfigurationFor:defaultMenu:))))
         XCTAssertTrue(invoked.isEmpty)
@@ -388,42 +382,6 @@ final class WorkspaceWebLinkTests: XCTestCase {
             session.responds(to: #selector(WKUIDelegate.webView(_:contextMenuConfigurationForElement:completionHandler:))),
             "WebPaneSession must implement WKUIDelegate link context menu"
         )
-    }
-
-    func testRuntimeHierarchyReadModeLinkListHasContextMenuDelegate() {
-        let view = MarkdownReadView(
-            markdown: "- [Example](https://example.com)\n- [Mail](mailto:test@example.com)",
-            accentColor: .blue,
-            workspaceRevisionTick: 0,
-            liveMarkers: [],
-            liveHighlights: [],
-            resolveLinkedEntry: { _ in nil },
-            onOpenLink: { _ in },
-            onOpenTag: { _ in }
-        )
-        .environment(\.workspaceOpenLinkInSplit) { _, _ in }
-
-        let host = mountInLiveWindow(view.frame(width: 400, height: 180))
-        guard let collectionView = descendants(of: host.view, matching: UICollectionView.self).first,
-              let delegate = collectionView.delegate else {
-            return XCTFail("Expected live UICollectionView in MarkdownReadView link list")
-        }
-        XCTAssertTrue(
-            delegate.responds(to: #selector(UICollectionViewDelegate.collectionView(_:contextMenuConfigurationForItemsAt:point:))),
-            "Read-mode link list must implement contextMenuConfigurationForItemsAt"
-        )
-        let webMenuConfig = delegate.collectionView?(
-            collectionView,
-            contextMenuConfigurationForItemsAt: [IndexPath(item: 0, section: 0)],
-            point: .zero
-        )
-        XCTAssertNotNil(webMenuConfig, "HTTPS link list item must return a context menu configuration")
-        let mailMenuConfig = delegate.collectionView?(
-            collectionView,
-            contextMenuConfigurationForItemsAt: [IndexPath(item: 1, section: 0)],
-            point: .zero
-        )
-        XCTAssertNil(mailMenuConfig, "mailto: link list item must not return split/tab context menu")
     }
 
     func testRuntimeHierarchyWebLocationBarMountsNativeUITextFieldAndNavigatesOnReturn() {

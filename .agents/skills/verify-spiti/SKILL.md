@@ -93,7 +93,7 @@ Every `drive` run writes durable proof artifacts to a timestamped directory that
 ```
 
 Proof standards:
-- Exercise the real UIKit/SwiftUI view hierarchy (`UITextView`, `WorkspaceSplitTreeView`, `WorkspaceTabStripView`, `MarkdownReadView`, `WorkspaceSidebarOutlineView`) rather than calling internal setters alone.
+- Exercise the real UIKit/SwiftUI view hierarchy (`UITextView`, `WorkspaceSplitTreeView`, `WorkspaceTabStripView`, `SegmentedNoteEditor`, `WorkspaceSidebarOutlineView`) rather than calling internal setters alone.
 - Record the action, the resulting observable state (rendered text/attributes, view hierarchy, persisted Markdown), and any `PERF_BENCHMARK_*` metrics.
 - For UI review runs, export screenshots from `.xcresult` via `xcrun xcresulttool export attachments --path <xcresult> --output-path /tmp/verify-spiti-evidence/<run>/attachments` and inspect them in light and dark appearance.
 - Use only synthetic data or isolated read-only SQLite snapshots in captured evidence.

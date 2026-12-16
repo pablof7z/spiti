@@ -24,7 +24,6 @@ struct SegmentedLinkListSection: View {
     let onReorder: (UUID, UUID) -> Void
     let onMoveItem: (UUID, Int) -> Void
     var onMoveFocusOut: (Int) -> Void = { _ in }
-    let onEditRawMarkdown: () -> Void
     var onFocusChange: (Bool) -> Void = { _ in }
     var onRequestScrollTo: (AnyHashable) -> Void = { _ in }
 
@@ -92,7 +91,6 @@ struct SegmentedLinkListSection: View {
         controller.onReorder = onReorder
         controller.onMoveItem = onMoveItem
         controller.onMoveFocusOut = onMoveFocusOut
-        controller.onEditRawMarkdown = onEditRawMarkdown
         controller.onFocusChange = onFocusChange
         controller.onRequestScrollTo = onRequestScrollTo
         #if targetEnvironment(macCatalyst)
@@ -376,7 +374,6 @@ final class SegmentedLinkListController {
     @ObservationIgnored var onReorder: (UUID, UUID) -> Void = { _, _ in }
     @ObservationIgnored var onMoveItem: (UUID, Int) -> Void = { _, _ in }
     @ObservationIgnored var onMoveFocusOut: (Int) -> Void = { _ in }
-    @ObservationIgnored var onEditRawMarkdown: () -> Void = {}
     @ObservationIgnored var onFocusChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onRequestScrollTo: (AnyHashable) -> Void = { _ in }
     @ObservationIgnored var onLayoutInvalidationNeeded: (() -> Void)?
@@ -1263,9 +1260,6 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                     sections.append(UIMenu(options: .displayInline, children: editActions))
 
                     let trailingActions: [UIMenuElement] = [
-                        UIAction(title: "Edit Raw Markdown", image: UIImage(systemName: "chevron.left.forwardslash.chevron.right")) { _ in
-                            self.controller.onEditRawMarkdown()
-                        },
                         UIAction(title: "Remove", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
                             self.controller.confirmsRemovalID = item.id
                         }
