@@ -1317,108 +1317,6 @@ struct MarkdownLinkListContainer: View {
     }
 }
 
-final class SelfSizingLinkListCollectionView: UICollectionView {
-    private var pendingIntrinsicInvalidation = false
-    private(set) var lastMeasuredHeight: CGFloat = 0
-    private var lastInvalidatedHeight: CGFloat?
-    private var lastInvalidatedWidth: CGFloat?
-
-    func resetMeasuredHeightTracking(clearCached: Bool = false) {
-        lastInvalidatedHeight = nil
-        lastInvalidatedWidth = nil
-        if clearCached {
-            lastMeasuredHeight = 0
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard bounds.width > 0 else { return }
-        let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
-        guard contentHeight > 0 else { return }
-        lastMeasuredHeight = contentHeight
-        if abs(bounds.height - contentHeight) > 0.5,
-           lastInvalidatedHeight != contentHeight || abs((lastInvalidatedWidth ?? -1) - bounds.width) > 0.5 {
-            lastInvalidatedHeight = contentHeight
-            lastInvalidatedWidth = bounds.width
-            scheduleIntrinsicContentSizeInvalidation()
-        }
-    }
-
-    func scheduleIntrinsicContentSizeInvalidation() {
-        guard !pendingIntrinsicInvalidation else { return }
-        pendingIntrinsicInvalidation = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.pendingIntrinsicInvalidation = false
-            self.invalidateIntrinsicContentSize()
-        }
-    }
-
-    override var intrinsicContentSize: CGSize {
-        let contentHeight = ceil(collectionViewLayout.collectionViewContentSize.height)
-        let resolvedHeight = contentHeight > 0 ? contentHeight : lastMeasuredHeight
-        return CGSize(width: UIView.noIntrinsicMetric, height: max(1, resolvedHeight))
-    }
-}
-
-private final class LinkListStatusPillView: UIView {
-    private let label = UILabel()
-
-    init(status: String) {
-        super.init(frame: .zero)
-        isAccessibilityElement = false
-        backgroundColor = HashtagColor.solidUIColor(forSlot: HashtagColor.slot(for: status)).withAlphaComponent(0.13)
-        clipsToBounds = true
-
-        let baseFont = UIFont.preferredFont(forTextStyle: .caption2)
-        let descriptor = baseFont.fontDescriptor.addingAttributes([
-            .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.medium]
-        ])
-        label.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: UIFont(descriptor: descriptor, size: baseFont.pointSize))
-        label.adjustsFontForContentSizeCategory = true
-        label.textColor = HashtagColor.foreground(for: status)
-        label.text = status
-        label.numberOfLines = 1
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-            widthAnchor.constraint(lessThanOrEqualToConstant: 140)
-        ])
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
-    }
-}
-
-private final class MarkdownLinkListCell: UICollectionViewListCell {
-    var minimumRowHeight: CGFloat = 0
-
-    override func preferredLayoutAttributesFitting(
-        _ layoutAttributes: UICollectionViewLayoutAttributes
-    ) -> UICollectionViewLayoutAttributes {
-        let attributes = super.preferredLayoutAttributesFitting(layoutAttributes)
-        if minimumRowHeight > 0, attributes.frame.size.height < minimumRowHeight {
-            attributes.frame.size.height = minimumRowHeight
-        }
-        return attributes
-    }
-}
-
 struct NativeMarkdownLinkListView: UIViewRepresentable {
     let items: [MarkdownReadView.LinkListItem]
     let appearance: AppearanceSettings
@@ -1607,101 +1505,25 @@ struct NativeMarkdownLinkListView: UIViewRepresentable {
         }
 
         func configureDataSource(for collectionView: UICollectionView) {
-            let registration = UICollectionView.CellRegistration<MarkdownLinkListCell, Int> { [weak self] cell, indexPath, _ in
+            let registration = UICollectionView.CellRegistration<LinkListDisplayCell, Int> { [weak self] cell, indexPath, _ in
                 guard let self, indexPath.item < self.items.count else { return }
                 let item = self.items[indexPath.item]
-                let appearance = self.appearance
-                let isAccessibilitySize = self.isAccessibilitySize
-                let listHasAnyIcon = self.items.contains(where: \.hasIcon)
-
-                var content = UIListContentConfiguration.subtitleCell()
-                content.text = item.title
-                content.textProperties.font = AppearanceTypography.uiFont(
-                    for: appearance.bodyFont,
-                    textStyle: .body,
-                    weight: .medium,
-                    fontSize: appearance.fontSize
+                let row = LinkListDisplayRow(
+                    title: item.title,
+                    subtitle: item.subtitle,
+                    emojiIcon: item.emojiIcon,
+                    iconImage: item.iconImage,
+                    statusBadge: item.statusBadge,
+                    isExternal: item.isExternal,
+                    listHasAnyIcon: self.items.contains(where: \.hasIcon),
+                    missingIconBehavior: .blankPlaceholder,
+                    accessibilityIdentifier: "markdown-link-list-row-\(indexPath.item)"
                 )
-                content.textProperties.color = .label
-                content.textProperties.numberOfLines = 0
-
-                if let subtitle = item.subtitle {
-                    content.secondaryText = subtitle
-                    content.secondaryTextProperties.font = AppearanceTypography.uiFont(
-                        for: appearance.bodyFont,
-                        textStyle: .subheadline,
-                        fontSize: appearance.fontSize
-                    )
-                    content.secondaryTextProperties.color = .secondaryLabel
-                    content.secondaryTextProperties.numberOfLines = isAccessibilitySize ? 0 : 2
-                }
-                content.textToSecondaryTextVerticalPadding = 3
-                content.imageToTextPadding = 16
-
-                let iconPointSize = Self.iconPointSize(isAccessibilitySize: isAccessibilitySize)
-                let iconSize = CGSize(width: iconPointSize, height: iconPointSize)
-                if let iconImage = item.iconImage {
-                    content.image = Self.scaledIcon(iconImage, pointSize: iconPointSize, cornerRadius: 6)
-                    content.imageProperties.maximumSize = iconSize
-                    content.imageProperties.reservedLayoutSize = iconSize
-                } else if let emojiIcon = item.emojiIcon {
-                    content.image = Self.emojiImage(emojiIcon, pointSize: iconPointSize * 0.82)
-                    content.imageProperties.maximumSize = iconSize
-                    content.imageProperties.reservedLayoutSize = iconSize
-                } else if listHasAnyIcon {
-                    content.image = Self.placeholderIcon(pointSize: iconPointSize)
-                    content.imageProperties.maximumSize = iconSize
-                    content.imageProperties.reservedLayoutSize = iconSize
-                } else {
-                    content.image = nil
-                }
-
-                content.directionalLayoutMargins = NSDirectionalEdgeInsets(
-                    top: Self.verticalRowPadding,
-                    leading: 20,
-                    bottom: Self.verticalRowPadding,
-                    trailing: 20
+                cell.configure(
+                    row: row,
+                    appearance: self.appearance,
+                    isAccessibilitySize: self.isAccessibilitySize
                 )
-                cell.contentConfiguration = content
-                cell.minimumRowHeight = Self.minimumRowHeight(isAccessibilitySize: isAccessibilitySize)
-
-                var trailingAccessories: [UICellAccessory] = []
-                if let statusBadge = item.statusBadge, !statusBadge.isEmpty {
-                    let pillView = LinkListStatusPillView(status: statusBadge)
-                    trailingAccessories.append(.customView(configuration: .init(
-                        customView: pillView,
-                        placement: .trailing(displayed: .always),
-                        reservedLayoutWidth: .actual
-                    )))
-                }
-
-                if item.isExternal {
-                    let symbolConfig = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
-                    let imageView = UIImageView(image: UIImage(systemName: "arrow.up.right", withConfiguration: symbolConfig))
-                    imageView.tintColor = .tertiaryLabel
-                    imageView.isAccessibilityElement = false
-                    trailingAccessories.append(.customView(configuration: .init(
-                        customView: imageView,
-                        placement: .trailing(displayed: .always),
-                        reservedLayoutWidth: .actual
-                    )))
-                } else {
-                    trailingAccessories.append(.disclosureIndicator())
-                }
-                cell.accessories = trailingAccessories
-
-                cell.configurationUpdateHandler = { listCell, state in
-                    var bg = UIBackgroundConfiguration.listCell().updated(for: state)
-                    if !state.isSelected && !state.isHighlighted {
-                        bg.backgroundColor = .clear
-                    }
-                    listCell.backgroundConfiguration = bg
-                }
-
-                cell.accessibilityIdentifier = "markdown-link-list-row-\(indexPath.item)"
-                cell.accessibilityValue = item.statusBadge
-                cell.accessibilityHint = item.isExternal ? "Opens external link" : "Opens page"
-                cell.accessibilityTraits = .button
             }
 
             dataSource = UICollectionViewDiffableDataSource<Section, Int>(
@@ -1794,56 +1616,6 @@ struct NativeMarkdownLinkListView: UIViewRepresentable {
             }
         }
         #endif
-
-        private static let verticalRowPadding: CGFloat = 10
-
-        static func iconPointSize(isAccessibilitySize: Bool) -> CGFloat {
-            isAccessibilitySize ? 34 : 28
-        }
-
-        static func minimumRowHeight(isAccessibilitySize: Bool) -> CGFloat {
-            iconPointSize(isAccessibilitySize: isAccessibilitySize) + verticalRowPadding * 2
-        }
-
-        private static func placeholderIcon(pointSize: CGFloat) -> UIImage {
-            let size = CGSize(width: pointSize, height: pointSize)
-            return UIGraphicsImageRenderer(size: size).image { _ in }
-                .withRenderingMode(.alwaysOriginal)
-        }
-
-        private static func emojiImage(_ icon: String, pointSize: CGFloat) -> UIImage {
-            let text = icon as NSString
-            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: pointSize)]
-            let measured = text.size(withAttributes: attributes)
-            let side = max(ceil(measured.width), ceil(measured.height), pointSize)
-            let canvas = CGSize(width: side, height: side)
-            let origin = CGPoint(
-                x: (side - measured.width) / 2,
-                y: (side - measured.height) / 2
-            )
-            return UIGraphicsImageRenderer(size: canvas).image { _ in
-                text.draw(at: origin, withAttributes: attributes)
-            }.withRenderingMode(.alwaysOriginal)
-        }
-
-        private static func scaledIcon(_ image: UIImage, pointSize: CGFloat, cornerRadius: CGFloat) -> UIImage {
-            let targetSize = CGSize(width: pointSize, height: pointSize)
-            let src = image.size
-            guard src.width > 0, src.height > 0 else {
-                return image.withRenderingMode(.alwaysOriginal)
-            }
-            let scale = min(targetSize.width / src.width, targetSize.height / src.height)
-            let drawSize = CGSize(width: src.width * scale, height: src.height * scale)
-            let origin = CGPoint(
-                x: (targetSize.width - drawSize.width) / 2,
-                y: (targetSize.height - drawSize.height) / 2
-            )
-            let drawRect = CGRect(origin: origin, size: drawSize)
-            return UIGraphicsImageRenderer(size: targetSize).image { _ in
-                UIBezierPath(roundedRect: drawRect, cornerRadius: cornerRadius).addClip()
-                image.draw(in: drawRect)
-            }.withRenderingMode(.alwaysOriginal)
-        }
     }
 }
 

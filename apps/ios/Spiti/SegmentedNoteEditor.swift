@@ -344,6 +344,7 @@ struct SegmentedNoteEditor: View {
                                     parentPath: path,
                                     appearance: appearance,
                                     allowsEditing: allowsDocumentEditing,
+                                    isNoteActivelyEditing: allowsDocumentEditing && (session.isAnyBlockFocused || activeField != nil),
                                     focusRequest: session.linkListFocusRequest?.blockID == blockID ? session.linkListFocusRequest : nil,
                                     onOpenLink: { target in
                                         onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))

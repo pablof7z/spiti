@@ -11,6 +11,7 @@ struct SegmentedLinkListSection: View {
     let parentPath: String
     let appearance: AppearanceSettings
     let allowsEditing: Bool
+    var isNoteActivelyEditing: Bool = false
     var focusRequest: SegmentedEditorSession.LinkListFocusRequest? = nil
 
     let onOpenLink: (String) -> Void
@@ -84,6 +85,7 @@ struct SegmentedLinkListSection: View {
         controller.parentPath = parentPath
         controller.appearance = appearance
         controller.allowsEditing = allowsEditing
+        controller.isNoteActivelyEditing = isNoteActivelyEditing
         controller.hasAnyIcon = hasAnyIcon
         controller.blockID = blockID
         controller.onOpenLink = onOpenLink
@@ -116,6 +118,7 @@ struct SegmentedLinkListSection: View {
                 visibleItems: visibleItems,
                 appearance: appearance,
                 allowsEditing: allowsEditing,
+                editingItemID: controller.editingItemID,
                 hasAnyIcon: hasAnyIcon,
                 showsBottomSeparatorOnLastRow: showListFooter,
                 linkMetadataTick: store.linkMetadataTick,
@@ -358,6 +361,7 @@ final class SegmentedLinkListController {
     @ObservationIgnored var parentPath: String = ""
     @ObservationIgnored var appearance: AppearanceSettings = .default
     @ObservationIgnored var allowsEditing: Bool = false
+    @ObservationIgnored var isNoteActivelyEditing: Bool = false
     @ObservationIgnored var hasAnyIcon: Bool = false
     @ObservationIgnored var blockID: UUID = UUID()
     @ObservationIgnored var onOpenLink: (String) -> Void = { _ in }
@@ -714,6 +718,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     let visibleItems: [SegmentedLinkListItem]
     let appearance: AppearanceSettings
     let allowsEditing: Bool
+    let editingItemID: UUID?
     let hasAnyIcon: Bool
     let showsBottomSeparatorOnLastRow: Bool
     let linkMetadataTick: Int
@@ -736,7 +741,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         }
         listConfig.itemSeparatorHandler = { [weak coordinator = context.coordinator] indexPath, sectionSeparatorConfiguration in
             var config = sectionSeparatorConfiguration
-            let leading: CGFloat = (coordinator?.hasAnyIcon == true) ? 56 : 20
+            let iconSize = LinkListDisplayCell.iconPointSize(isAccessibilitySize: coordinator?.isAccessibilitySize == true)
+            let leading: CGFloat = (coordinator?.hasAnyIcon == true) ? (20 + iconSize + LinkListDisplayCell.imageToTextPadding) : 20
             config.topSeparatorVisibility = .hidden
             config.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: 0)
             let isLast = indexPath.item == (coordinator?.visibleItems.count ?? 0) - 1
@@ -755,7 +761,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         collectionView.alwaysBounceVertical = false
         collectionView.showsVerticalScrollIndicator = false
         collectionView.showsHorizontalScrollIndicator = false
-        collectionView.allowsSelection = false
+        collectionView.allowsSelection = true
         collectionView.delegate = context.coordinator
         collectionView.dragDelegate = context.coordinator
         collectionView.dropDelegate = context.coordinator
@@ -776,9 +782,11 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             visibleItems: visibleItems,
             appearance: appearance,
             allowsEditing: allowsEditing,
+            editingItemID: editingItemID,
             hasAnyIcon: hasAnyIcon,
             showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
             linkMetadataTick: linkMetadataTick,
+            isAccessibilitySize: isAccessibilitySize,
             to: collectionView
         )
         return collectionView
@@ -799,9 +807,11 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             visibleItems: visibleItems,
             appearance: appearance,
             allowsEditing: allowsEditing,
+            editingItemID: editingItemID,
             hasAnyIcon: hasAnyIcon,
             showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
             linkMetadataTick: linkMetadataTick,
+            isAccessibilitySize: isAccessibilitySize,
             to: collectionView
         )
     }
@@ -813,12 +823,13 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     ) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
         guard !visibleItems.isEmpty else { return CGSize(width: width, height: 0) }
-        // Never force synchronous layoutIfNeeded() here: cells use UIHostingConfiguration,
-        // so synchronous collectionView layout inside SwiftUI's AG::Graph::with_update
-        // re-enters _UIHostingView.layoutSubviews() and aborts in AG::Graph::value_set.
-        // Instead, return the latest measured content height (or an initial estimate before
-        // UIKit's first layout pass) and let SelfSizingLinkListCollectionView.layoutSubviews()
-        // schedule an async invalidateIntrinsicContentSize() once settled.
+        // Never force synchronous layoutIfNeeded() here: the active inline-edit cell uses
+        // UIHostingConfiguration, so synchronous collectionView layout inside SwiftUI's
+        // AG::Graph::with_update re-enters _UIHostingView.layoutSubviews() and aborts in
+        // AG::Graph::value_set. Instead, return the latest measured content height (or an
+        // initial estimate before UIKit's first layout pass) and let
+        // SelfSizingLinkListCollectionView.layoutSubviews() schedule an async
+        // invalidateIntrinsicContentSize() once settled.
         let contentHeight = ceil(collectionView.collectionViewLayout.collectionViewContentSize.height)
         let measuredHeight = contentHeight > 0 ? contentHeight : collectionView.lastMeasuredHeight
         if measuredHeight > 0, collectionView.bounds.width > 0 {
@@ -842,7 +853,9 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         var allowsEditing: Bool = false
         var hasAnyIcon: Bool = false
         var showsBottomSeparatorOnLastRow: Bool = false
+        var isAccessibilitySize: Bool = false
         private var lastLinkMetadataTick: Int = -1
+        private var lastEffectiveEditingID: UUID? = nil
         private var dataSource: UICollectionViewDiffableDataSource<Section, UUID>?
 
         init(controller: SegmentedLinkListController) {
@@ -850,24 +863,68 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         }
 
         func configureDataSource(for collectionView: UICollectionView) {
-            let registration = UICollectionView.CellRegistration<UICollectionViewListCell, UUID> { [weak self] cell, _, itemID in
+            let displayRegistration = UICollectionView.CellRegistration<LinkListDisplayCell, UUID> { [weak self] cell, _, itemID in
                 guard let self,
                       let item = self.visibleItems.first(where: { $0.id == itemID }) else { return }
+                let store = self.controller.store
+                let resolved = store?.index.checklistLinkedNote(item.target, from: self.controller.parentPath)
+                let iconImage = resolved.flatMap { store?.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
+                let emojiIcon: String? = {
+                    guard iconImage == nil,
+                          let raw = resolved?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !raw.isEmpty,
+                          !WorkspacePath.isSupportedImagePath(raw) else {
+                        return nil
+                    }
+                    return raw
+                }()
+                let title = self.controller.displayTitle(for: item, resolved: resolved)
+                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
+                let subtitle = descriptions.short ?? descriptions.long
+                let statusBadge = resolved?.statusProperty
+                let isExternal = WorkspacePath.isExternalURL(item.target)
+
+                let row = LinkListDisplayRow(
+                    title: title,
+                    subtitle: subtitle,
+                    emojiIcon: emojiIcon,
+                    iconImage: iconImage,
+                    statusBadge: statusBadge,
+                    isExternal: isExternal,
+                    listHasAnyIcon: self.hasAnyIcon,
+                    missingIconBehavior: .systemSymbol,
+                    accessibilityIdentifier: "link-list-row-\(item.id.uuidString)"
+                )
+                cell.configure(
+                    row: row,
+                    appearance: self.appearance,
+                    isAccessibilitySize: self.isAccessibilitySize
+                )
+            }
+
+            let editRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, UUID> { [weak self] cell, _, itemID in
+                guard let self,
+                      let item = self.visibleItems.first(where: { $0.id == itemID }) else { return }
+                cell.accessories = []
+                cell.configurationUpdateHandler = nil
                 cell.backgroundConfiguration = UIBackgroundConfiguration.clear()
+                cell.accessibilityIdentifier = "link-list-row-\(item.id.uuidString)"
                 cell.contentConfiguration = UIHostingConfiguration {
-                    SegmentedLinkListCellView(
+                    SegmentedLinkListEditCellView(
                         item: item,
                         controller: self.controller,
                         appearance: self.appearance,
-                        allowsEditing: self.allowsEditing,
                         hasAnyIcon: self.hasAnyIcon
                     )
                 }
                 .margins(.all, 0)
             }
 
-            dataSource = UICollectionViewDiffableDataSource<Section, UUID>(collectionView: collectionView) { collectionView, indexPath, itemID in
-                collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: itemID)
+            dataSource = UICollectionViewDiffableDataSource<Section, UUID>(collectionView: collectionView) { [weak self] collectionView, indexPath, itemID in
+                if let self, self.allowsEditing, self.controller.editingItemID == itemID {
+                    return collectionView.dequeueConfiguredReusableCell(using: editRegistration, for: indexPath, item: itemID)
+                }
+                return collectionView.dequeueConfiguredReusableCell(using: displayRegistration, for: indexPath, item: itemID)
             }
         }
 
@@ -875,19 +932,26 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             visibleItems: [SegmentedLinkListItem],
             appearance: AppearanceSettings,
             allowsEditing: Bool,
+            editingItemID: UUID?,
             hasAnyIcon: Bool,
             showsBottomSeparatorOnLastRow: Bool,
             linkMetadataTick: Int,
+            isAccessibilitySize: Bool,
             to collectionView: SelfSizingLinkListCollectionView
         ) {
             let oldItems = self.visibleItems
             let oldIDs = oldItems.map(\.id)
             let newIDs = visibleItems.map(\.id)
+            let effectiveEditingID = allowsEditing ? editingItemID : nil
+            let editingChanged = (self.lastEffectiveEditingID != effectiveEditingID)
             let metadataChanged = (self.appearance != appearance)
                 || (self.allowsEditing != allowsEditing)
                 || (self.hasAnyIcon != hasAnyIcon)
                 || (self.lastLinkMetadataTick != linkMetadataTick)
+                || (self.isAccessibilitySize != isAccessibilitySize)
             let separatorChanged = (self.showsBottomSeparatorOnLastRow != showsBottomSeparatorOnLastRow)
+
+            let previousEditingID = self.lastEffectiveEditingID
 
             self.visibleItems = visibleItems
             self.appearance = appearance
@@ -895,6 +959,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             self.hasAnyIcon = hasAnyIcon
             self.showsBottomSeparatorOnLastRow = showsBottomSeparatorOnLastRow
             self.lastLinkMetadataTick = linkMetadataTick
+            self.isAccessibilitySize = isAccessibilitySize
+            self.lastEffectiveEditingID = effectiveEditingID
 
             guard let dataSource else { return }
 
@@ -902,36 +968,83 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             snapshot.appendSections([.main])
             snapshot.appendItems(newIDs, toSection: .main)
 
-            // Only reconfigure non-editing items whose data or metadata actually changed,
+            // Reload only items whose cell registration type changed (display <-> inline edit),
+            // and reconfigure non-editing items whose data or metadata actually changed,
             // so an active UITextField inside UIHostingConfiguration never loses first responder.
-            let editingID = controller.editingItemID
+            let oldIDSet = Set(oldIDs)
+            let newIDSet = Set(newIDs)
+            var toReload: [UUID] = []
+            if editingChanged {
+                if let prev = previousEditingID, oldIDSet.contains(prev), newIDSet.contains(prev) {
+                    toReload.append(prev)
+                }
+                if let curr = effectiveEditingID, oldIDSet.contains(curr), newIDSet.contains(curr), !toReload.contains(curr) {
+                    toReload.append(curr)
+                }
+            }
+            let reloadSet = Set(toReload)
+
             if oldIDs == newIDs {
                 var toReconfigure: [UUID] = []
                 if metadataChanged {
-                    toReconfigure = newIDs.filter { $0 != editingID }
+                    toReconfigure = newIDs.filter { $0 != effectiveEditingID && !reloadSet.contains($0) }
                 } else {
                     let oldByID = Dictionary(uniqueKeysWithValues: oldItems.map { ($0.id, $0) })
-                    for item in visibleItems where item.id != editingID {
+                    for item in visibleItems where item.id != effectiveEditingID && !reloadSet.contains(item.id) {
                         if oldByID[item.id] != item {
                             toReconfigure.append(item.id)
                         }
                     }
                 }
+                if !toReload.isEmpty {
+                    snapshot.reloadItems(toReload)
+                }
                 if !toReconfigure.isEmpty {
                     snapshot.reconfigureItems(toReconfigure)
+                }
+                if !toReload.isEmpty || !toReconfigure.isEmpty {
                     dataSource.apply(snapshot, animatingDifferences: false)
                 }
             } else {
+                if !toReload.isEmpty {
+                    snapshot.reloadItems(toReload)
+                }
                 dataSource.apply(snapshot, animatingDifferences: false)
             }
 
-            if metadataChanged || separatorChanged || oldIDs != newIDs {
+            if metadataChanged || separatorChanged || editingChanged || oldIDs != newIDs {
                 collectionView.resetMeasuredHeightTracking(clearCached: newIDs.isEmpty)
                 collectionView.collectionViewLayout.invalidateLayout()
                 collectionView.setNeedsLayout()
-                if oldIDs.count != newIDs.count {
+                if oldIDs.count != newIDs.count || editingChanged {
                     collectionView.scheduleIntrinsicContentSizeInvalidation()
                 }
+            }
+        }
+
+        // MARK: - Selection (Browse -> Open Link, Actively Editing -> Inline Edit)
+
+        func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
+            guard let itemID = dataSource?.itemIdentifier(for: indexPath) else { return false }
+            return controller.editingItemID != itemID
+        }
+
+        func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+            guard let itemID = dataSource?.itemIdentifier(for: indexPath) else { return false }
+            return controller.editingItemID != itemID
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+            collectionView.deselectItem(at: indexPath, animated: true)
+            guard let itemID = dataSource?.itemIdentifier(for: indexPath),
+                  controller.editingItemID != itemID,
+                  let item = visibleItems.first(where: { $0.id == itemID }) else { return }
+            if allowsEditing && (controller.isNoteActivelyEditing || controller.isListFocused) {
+                let resolved = controller.store?.index.checklistLinkedNote(item.target, from: controller.parentPath)
+                let title = controller.displayTitle(for: item, resolved: resolved)
+                controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: nil)
+            } else {
+                controller.onOpenLink(item.target)
             }
         }
 
@@ -1139,13 +1252,12 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     }
 }
 
-// MARK: - Cell Content View (Display + Minimal-Mutation Inline Edit)
+// MARK: - Inline-Edit Cell Content View (Used Only for the Single Actively-Edited Row)
 
-private struct SegmentedLinkListCellView: View {
+private struct SegmentedLinkListEditCellView: View {
     let item: SegmentedLinkListItem
     let controller: SegmentedLinkListController
     let appearance: AppearanceSettings
-    let allowsEditing: Bool
     let hasAnyIcon: Bool
 
     var body: some View {
@@ -1161,89 +1273,15 @@ private struct SegmentedLinkListCellView: View {
             }
             return raw
         }()
-        let title = controller.displayTitle(for: item, resolved: resolved)
-        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
-        let subtitle = descriptions.short ?? descriptions.long
         let statusBadge = resolved?.statusProperty
         let isExternal = WorkspacePath.isExternalURL(item.target)
-        let isEditing = allowsEditing && controller.editingItemID == item.id
 
-        if isEditing {
-            inlineEditRow(
-                emojiIcon: emojiIcon,
-                iconImage: iconImage,
-                statusBadge: statusBadge,
-                isExternal: isExternal
-            )
-        } else {
-            displayRow(
-                title: title,
-                subtitle: subtitle,
-                emojiIcon: emojiIcon,
-                iconImage: iconImage,
-                statusBadge: statusBadge,
-                isExternal: isExternal
-            )
-        }
-    }
-
-    private func displayRow(
-        title: String,
-        subtitle: String?,
-        emojiIcon: String?,
-        iconImage: UIImage?,
-        statusBadge: String?,
-        isExternal: Bool
-    ) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            if hasAnyIcon {
-                iconSlot(iconImage: iconImage, emojiIcon: emojiIcon, isExternal: isExternal)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                if allowsEditing {
-                    Text(title)
-                        .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .contentShape(Rectangle())
-                        .onTapGesture(coordinateSpace: .local) { location in
-                            controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: location)
-                        }
-                } else {
-                    Text(title)
-                        .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(AppearanceTypography.swiftUIFont(for: appearance.bodyFont, textStyle: .subheadline, fontSize: appearance.fontSize))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let statusBadge, !statusBadge.isEmpty {
-                statusBadgeView(statusBadge)
-            }
-
-            Image(systemName: isExternal ? "arrow.up.right" : "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, subtitle == nil ? 11 : 10)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            controller.onOpenLink(item.target)
-        }
-        .id("link-list-row-\(item.id.uuidString)")
+        inlineEditRow(
+            emojiIcon: emojiIcon,
+            iconImage: iconImage,
+            statusBadge: statusBadge,
+            isExternal: isExternal
+        )
     }
 
     private func inlineEditRow(

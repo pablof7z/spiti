@@ -1744,4 +1744,134 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(wrappedContentHeight, contentHeight)
         XCTAssertEqual(collectionView.bounds.height, wrappedContentHeight, accuracy: 2.0)
     }
+
+    @MainActor
+    func testSegmentedLinkListUsesSharedUIKitDisplayCellAndSwitchesTapBehaviorByNoteFocus() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-link-list-shared-cell-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = try WorkspaceStore(rootDirectory: tmp)
+        let firstItem = SegmentedLinkListItem(
+            target: "projects/alpha/README.md",
+            label: "Alpha Project",
+            alias: nil,
+            usesWikilink: false
+        )
+        let secondItem = SegmentedLinkListItem(
+            target: "https://example.com/docs",
+            label: "External Docs",
+            alias: nil,
+            usesWikilink: false
+        )
+        let items = [firstItem, secondItem]
+        let blockID = UUID()
+
+        var openedTargets: [String] = []
+        var focusEvents: [Bool] = []
+
+        func makeSection(isNoteActivelyEditing: Bool) -> some View {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    SegmentedLinkListSection(
+                        items: items,
+                        store: store,
+                        parentPath: "projects/README.md",
+                        appearance: .default,
+                        allowsEditing: true,
+                        isNoteActivelyEditing: isNoteActivelyEditing,
+                        onOpenLink: { openedTargets.append($0) },
+                        onAddItem: { _ in },
+                        onCreateNoteForTitle: { _ in nil },
+                        onUpdateItem: { _ in },
+                        onRemoveItem: { _ in },
+                        onReorder: { _, _ in },
+                        onMoveItem: { _, _ in },
+                        onEditRawMarkdown: {},
+                        onFocusChange: { focusEvents.append($0) },
+                        blockID: blockID
+                    )
+                }
+            }
+        }
+
+        func findCollectionView(in root: UIView) -> SelfSizingLinkListCollectionView? {
+            if let cv = root as? SelfSizingLinkListCollectionView { return cv }
+            for subview in root.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func findView(in root: UIView, accessibilityIdentifier: String) -> UIView? {
+            if root.accessibilityIdentifier == accessibilityIdentifier { return root }
+            for subview in root.subviews {
+                if let found = findView(in: subview, accessibilityIdentifier: accessibilityIdentifier) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        func pump(_ host: UIViewController) {
+            for _ in 0..<5 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+        }
+
+        // 1. Browsing state (isNoteActivelyEditing == false):
+        //    Normal rows use pure-UIKit LinkListDisplayCell, and tapping opens the link.
+        let browseHost = UIHostingController(rootView: makeSection(isNoteActivelyEditing: false))
+        let browseWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
+        browseWindow.rootViewController = browseHost
+        browseWindow.makeKeyAndVisible()
+        browseHost.view.frame = browseWindow.bounds
+        pump(browseHost)
+
+        let browseCV = try XCTUnwrap(findCollectionView(in: browseHost.view))
+        let row0Browse = try XCTUnwrap(browseCV.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let row1Browse = try XCTUnwrap(browseCV.cellForItem(at: IndexPath(item: 1, section: 0)))
+        XCTAssertTrue(row0Browse is LinkListDisplayCell, "Expected shared pure-UIKit LinkListDisplayCell for normal row 0")
+        XCTAssertTrue(row1Browse is LinkListDisplayCell, "Expected shared pure-UIKit LinkListDisplayCell for normal row 1")
+        XCTAssertEqual(row0Browse.accessibilityIdentifier, "link-list-row-\(firstItem.id.uuidString)")
+        XCTAssertEqual(row1Browse.accessibilityIdentifier, "link-list-row-\(secondItem.id.uuidString)")
+
+        browseCV.delegate?.collectionView?(browseCV, didSelectItemAt: IndexPath(item: 0, section: 0))
+        pump(browseHost)
+        XCTAssertEqual(openedTargets, [firstItem.target], "Tapping a row while browsing should open the link")
+        XCTAssertNil(findView(in: browseCV, accessibilityIdentifier: "link-list-edit-title"), "Browsing tap must not enter inline edit")
+        browseWindow.isHidden = true
+
+        // 2. Actively editing state (isNoteActivelyEditing == true):
+        //    Tapping a row enters inline edit (UIHostingConfiguration only on that row); sibling stays LinkListDisplayCell.
+        openedTargets.removeAll()
+        focusEvents.removeAll()
+
+        let editHost = UIHostingController(rootView: makeSection(isNoteActivelyEditing: true))
+        let editWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
+        editWindow.rootViewController = editHost
+        editWindow.makeKeyAndVisible()
+        editHost.view.frame = editWindow.bounds
+        pump(editHost)
+
+        let editCV = try XCTUnwrap(findCollectionView(in: editHost.view))
+        XCTAssertTrue(editCV.cellForItem(at: IndexPath(item: 0, section: 0)) is LinkListDisplayCell)
+        XCTAssertTrue(editCV.cellForItem(at: IndexPath(item: 1, section: 0)) is LinkListDisplayCell)
+
+        editCV.delegate?.collectionView?(editCV, didSelectItemAt: IndexPath(item: 0, section: 0))
+        pump(editHost)
+
+        XCTAssertTrue(openedTargets.isEmpty, "Tapping a row while actively editing should not open the link")
+        XCTAssertEqual(focusEvents.last, true, "Entering inline edit should report link-list focus")
+        let row0Editing = try XCTUnwrap(editCV.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let row1StillDisplay = try XCTUnwrap(editCV.cellForItem(at: IndexPath(item: 1, section: 0)))
+        XCTAssertFalse(row0Editing is LinkListDisplayCell, "Actively-edited row should switch to the hosted inline-edit cell")
+        XCTAssertTrue(row1StillDisplay is LinkListDisplayCell, "Non-editing sibling row must remain pure-UIKit LinkListDisplayCell")
+        XCTAssertNotNil(findView(in: row0Editing, accessibilityIdentifier: "link-list-edit-title"))
+        XCTAssertNotNil(findView(in: row0Editing, accessibilityIdentifier: "link-list-edit-target"))
+        editWindow.isHidden = true
+    }
 }
