@@ -863,4 +863,91 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(readmeChild.childDirectory, "both/README")
         XCTAssertEqual(readmeChild.children?.map(\.notePath), ["both/README/nested.md"])
     }
+
+    func testLogicalPathCatalogResolvesLinksInO1AcrossLargeWorkspace() {
+        var storagePaths: [String] = ["README.md", "projects/spiti/README.md"]
+        for i in 0..<500 {
+            storagePaths.append("projects/spiti/work/note-\(i).md")
+        }
+        let catalog = LogicalPathCatalog(storagePaths: storagePaths)
+
+        let start = CFAbsoluteTimeGetCurrent()
+        for round in 0..<4 {
+            for i in 0..<500 {
+                let target = round.isMultiple(of: 2) ? "work/note-\(i).md" : "/projects/spiti/work/note-\(i)"
+                let resolved = catalog.resolveMarkdownLink(target, from: "projects/spiti/README.md")
+                XCTAssertEqual(resolved, "projects/spiti/work/note-\(i).md")
+            }
+        }
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertLessThan(elapsed, 0.5, "2,000 link lookups across 500 notes should stay O(1) (took \(elapsed)s)")
+
+        // Non-Markdown / invalid storage paths must also stay O(1) (no fallback to O(N) stateless FFI).
+        let invalidStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<500 {
+            XCTAssertEqual(catalog.logicalPath(forStorage: "assets/photo.png"), "/assets/photo.png")
+        }
+        let invalidElapsed = CFAbsoluteTimeGetCurrent() - invalidStart
+        XCTAssertLessThan(invalidElapsed, 0.1, "500 non-Markdown logicalPath lookups should stay O(1) (took \(invalidElapsed)s)")
+    }
+
+    @MainActor
+    func testNoteIconMapResolvesFrontmatterImageTextFolderFallbackAndLiveOverride() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-icon-map-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("README.md", text: "# Home\n")
+        store.edit("projects/alpha/README.md", text: "# Alpha\n")
+        store.edit("projects/beta/README.md", text: "---\nicon: 🔥\n---\n# Beta\n")
+        store.edit("projects/gamma/README.md", text: "---\nicon: assets/custom.png\n---\n# Gamma\n")
+        store.edit("projects/plain.md", text: "# Plain\n")
+
+        // Create a tiny valid 1x1 PNG asset
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        let pngData = renderer.pngData { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        try store.saveAsset(path: "projects/alpha/icon.png", data: pngData)
+        try store.saveAsset(path: "projects/gamma/assets/custom.png", data: pngData)
+
+        // Folder icon.png fallback for folder README
+        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/alpha/README.md", frontmatterIcon: nil))
+        XCTAssertNotNil(store.noteIconImage(forPath: "projects/alpha/README.md", frontmatterIcon: nil))
+
+        // Frontmatter text/emoji icon
+        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/beta/README.md", frontmatterIcon: "🔥"))
+        XCTAssertNil(store.noteIconImage(forPath: "projects/beta/README.md", frontmatterIcon: "🔥"))
+
+        // Frontmatter image asset icon
+        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/gamma/README.md", frontmatterIcon: "assets/custom.png"))
+        XCTAssertNotNil(store.noteIconImage(forPath: "projects/gamma/README.md", frontmatterIcon: "assets/custom.png"))
+
+        // Plain note with no icon
+        XCTAssertFalse(store.hasNoteIcon(forPath: "projects/plain.md", frontmatterIcon: nil))
+        XCTAssertNil(store.noteIconImage(forPath: "projects/plain.md", frontmatterIcon: nil))
+
+        // Live-edited override before index changes
+        XCTAssertTrue(store.hasNoteIcon(forPath: "projects/plain.md", frontmatterIcon: "⭐️"))
+        XCTAssertNil(store.noteIconImage(forPath: "projects/plain.md", frontmatterIcon: "⭐️"))
+
+        // Unresolvable or whitespace-padded image paths must never be misclassified as text icons
+        for unresolvableImageIcon in [
+            "https://example.com/logo.png",
+            "../../../outside.png",
+            ".hidden.png",
+        ] {
+            XCTAssertNil(store.resolvedNoteIcon(forPath: "projects/plain.md", frontmatterIcon: unresolvableImageIcon))
+            XCTAssertFalse(store.hasNoteIcon(forPath: "projects/plain.md", frontmatterIcon: unresolvableImageIcon))
+            XCTAssertNil(store.noteIconImage(forPath: "projects/plain.md", frontmatterIcon: unresolvableImageIcon))
+        }
+        XCTAssertEqual(
+            store.resolvedNoteIcon(forPath: "projects/plain.md", frontmatterIcon: "  assets/missing.png  "),
+            .imageAsset("projects/assets/missing.png")
+        )
+        XCTAssertFalse(store.hasNoteIcon(forPath: "projects/plain.md", frontmatterIcon: "  assets/missing.png  "))
+        XCTAssertNil(store.noteIconImage(forPath: "projects/plain.md", frontmatterIcon: "  assets/missing.png  "))
+    }
 }

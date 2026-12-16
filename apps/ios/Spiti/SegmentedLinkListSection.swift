@@ -38,7 +38,7 @@ struct SegmentedLinkListSection: View {
     @State private var controller = SegmentedLinkListController()
     @State private var lastHandledFocusToken: Int = 0
 
-    private var visibleItems: [SegmentedLinkListItem] {
+    private func computeVisibleItems() -> [SegmentedLinkListItem] {
         items.filter { item in
             guard let resolved = store.index.checklistLinkedNote(item.target, from: parentPath) else {
                 return true
@@ -47,18 +47,12 @@ struct SegmentedLinkListSection: View {
         }
     }
 
-    private var hasAnyIcon: Bool {
+    private func computeHasAnyIcon(for visibleItems: [SegmentedLinkListItem]) -> Bool {
         visibleItems.contains { item in
-            let resolved = store.index.checklistLinkedNote(item.target, from: parentPath)
-            if let resolved, store.noteIconImage(forPath: resolved.path, frontmatterIcon: resolved.icon) != nil {
-                return true
+            guard let resolved = store.index.checklistLinkedNote(item.target, from: parentPath) else {
+                return false
             }
-            if let icon = resolved?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !icon.isEmpty,
-               !WorkspacePath.isSupportedImagePath(icon) {
-                return true
-            }
-            return false
+            return store.hasNoteIcon(forPath: resolved.path, frontmatterIcon: resolved.icon)
         }
     }
 
@@ -78,7 +72,7 @@ struct SegmentedLinkListSection: View {
         return item.label.isEmpty ? (resolved?.title ?? WorkspacePath.displayName(for: item.target)) : item.label
     }
 
-    private func syncController() {
+    private func syncController(visibleItems: [SegmentedLinkListItem], hasAnyIcon: Bool) {
         controller.items = items
         controller.visibleItems = visibleItems
         controller.store = store
@@ -109,18 +103,20 @@ struct SegmentedLinkListSection: View {
 
     var body: some View {
         let _ = store.linkMetadataTick
-        let _ = syncController()
+        let currentVisibleItems = computeVisibleItems()
+        let currentHasAnyIcon = computeHasAnyIcon(for: currentVisibleItems)
+        let _ = syncController(visibleItems: currentVisibleItems, hasAnyIcon: currentHasAnyIcon)
         let showListFooter = allowsEditing && controller.isListFocused
 
         VStack(alignment: .leading, spacing: 0) {
             NativeEditableLinkListCollectionView(
                 controller: controller,
-                visibleItems: visibleItems,
+                visibleItems: currentVisibleItems,
                 parentPath: parentPath,
                 appearance: appearance,
                 allowsEditing: allowsEditing,
                 editingItemID: controller.editingItemID,
-                hasAnyIcon: hasAnyIcon,
+                hasAnyIcon: currentHasAnyIcon,
                 showsBottomSeparatorOnLastRow: showListFooter,
                 linkMetadataTick: store.linkMetadataTick,
                 isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
@@ -137,7 +133,7 @@ struct SegmentedLinkListSection: View {
                             Image(systemName: "plus")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.secondary)
-                                .frame(width: hasAnyIcon ? 24 : nil, alignment: .center)
+                                .frame(width: currentHasAnyIcon ? 24 : nil, alignment: .center)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 20)
@@ -188,10 +184,10 @@ struct SegmentedLinkListSection: View {
         lastHandledFocusToken = request.token
         switch request.target {
         case .item(let itemID):
-            if let item = visibleItems.first(where: { $0.id == itemID }) {
+            if let item = controller.visibleItems.first(where: { $0.id == itemID }) {
                 let resolved = store.index.checklistLinkedNote(item.target, from: parentPath)
                 controller.beginInlineEdit(for: item, currentTitle: displayTitle(for: item, resolved: resolved), tapPoint: nil)
-            } else if let first = visibleItems.first {
+            } else if let first = controller.visibleItems.first {
                 let resolved = store.index.checklistLinkedNote(first.target, from: parentPath)
                 controller.beginInlineEdit(for: first, currentTitle: displayTitle(for: first, resolved: resolved), tapPoint: nil)
             } else {
@@ -212,7 +208,7 @@ struct SegmentedLinkListSection: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 12) {
-                if hasAnyIcon {
+                if controller.hasAnyIcon {
                     Image(systemName: isURL ? "link" : "doc.badge.plus")
                         .font(.system(size: 15))
                         .foregroundStyle(.secondary)
@@ -320,7 +316,7 @@ struct SegmentedLinkListSection: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.leading, hasAnyIcon ? 36 : 0)
+                    .padding(.leading, controller.hasAnyIcon ? 36 : 0)
                 }
             }
         }

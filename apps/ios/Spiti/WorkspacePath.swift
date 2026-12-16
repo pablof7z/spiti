@@ -1,7 +1,8 @@
 import Foundation
 import NotesPeer
+import os
 
-/// Single-source-of-truth logical path lookup table computed once in O(N) via `NotesPeer.logicalPathMap`.
+/// Single-source-of-truth logical path lookup table computed once in O(N) via `LogicalPathResolver`.
 struct LogicalPathCatalog {
     struct Entry {
         let storagePath: String
@@ -10,20 +11,51 @@ struct LogicalPathCatalog {
         let isFolderReadme: Bool
     }
 
+    private final class LinkResolutionCache: @unchecked Sendable {
+        private struct Key: Hashable {
+            let rawTarget: String
+            let sourceStoragePath: String
+        }
+
+        private let lock = OSAllocatedUnfairLock()
+        private var values: [Key: String?] = [:]
+
+        func getOrCompute(
+            rawTarget: String,
+            from sourceStoragePath: String,
+            compute: () -> String?
+        ) -> String? {
+            let key = Key(rawTarget: rawTarget, sourceStoragePath: sourceStoragePath)
+            if let cached = lock.withLock({ values[key] }) {
+                return cached
+            }
+            let result = compute()
+            lock.withLock {
+                values[key] = result
+            }
+            return result
+        }
+    }
+
     static let empty = LogicalPathCatalog(storagePaths: [])
 
     let storagePaths: [String]
+    private let resolver: LogicalPathResolver?
     private let byLowerStorage: [String: Entry]
     private let storageByLowerLogical: [String: String]
+    private let linkCache = LinkResolutionCache()
 
     init(storagePaths: [String]) {
         self.storagePaths = storagePaths
         if storagePaths.isEmpty {
+            self.resolver = nil
             self.byLowerStorage = [:]
             self.storageByLowerLogical = [:]
             return
         }
-        let mappings = logicalPathMap(existingStoragePaths: storagePaths)
+        let resolver = LogicalPathResolver(existingStoragePaths: storagePaths)
+        self.resolver = resolver
+        let mappings = resolver.mappings()
         var byStorage: [String: Entry] = [:]
         var byLogical: [String: String] = [:]
         byStorage.reserveCapacity(mappings.count)
@@ -50,7 +82,11 @@ struct LogicalPathCatalog {
         if let entry = byLowerStorage[storagePath.lowercased()] {
             return entry.logicalPath
         }
-        if let resolved = logicalPathForStorage(storagePath: storagePath, existingStoragePaths: storagePaths) {
+        if let resolver {
+            if let resolved = resolver.logicalPathForStorage(storagePath: storagePath) {
+                return resolved
+            }
+        } else if let resolved = logicalPathForStorage(storagePath: storagePath, existingStoragePaths: storagePaths) {
             return resolved
         }
         return "/" + storagePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -78,15 +114,26 @@ struct LogicalPathCatalog {
         if let hit = storageByLowerLogical[normalized.lowercased()] {
             return hit
         }
+        if let resolver {
+            return resolver.resolveLogicalNotePath(logicalPath: normalized)
+        }
         return resolveLogicalNotePath(logicalPath: normalized, existingStoragePaths: storagePaths)
     }
 
     func resolveMarkdownLink(_ rawTarget: String, from sourceStoragePath: String) -> String? {
-        NotesPeer.resolveMarkdownLink(
-            rawTarget: rawTarget,
-            fromStoragePath: sourceStoragePath,
-            existingStoragePaths: storagePaths
-        )
+        linkCache.getOrCompute(rawTarget: rawTarget, from: sourceStoragePath) {
+            if let resolver {
+                return resolver.resolveMarkdownLink(
+                    rawTarget: rawTarget,
+                    fromStoragePath: sourceStoragePath
+                )
+            }
+            return NotesPeer.resolveMarkdownLink(
+                rawTarget: rawTarget,
+                fromStoragePath: sourceStoragePath,
+                existingStoragePaths: []
+            )
+        }
     }
 }
 

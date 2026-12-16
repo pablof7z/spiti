@@ -168,6 +168,64 @@ pub fn normalize_asset_path(path: String) -> Option<String> {
         .map(|valid| valid.as_str().to_owned())
 }
 
+#[derive(uniffi::Object)]
+pub struct LogicalPathResolver {
+    inner: PathResolver,
+    mappings: Vec<LogicalPathMapping>,
+}
+
+#[uniffi::export]
+impl LogicalPathResolver {
+    #[uniffi::constructor]
+    pub fn new(existing_storage_paths: Vec<String>) -> Self {
+        let parsed: Vec<WorkspacePath> = existing_storage_paths
+            .iter()
+            .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
+            .collect();
+        let inner = PathResolver::new(&parsed);
+        let mappings = parsed
+            .iter()
+            .map(|storage| {
+                let info = inner.info_for_storage(storage);
+                LogicalPathMapping {
+                    storage_path: info.storage_path.as_str().to_owned(),
+                    logical_path: info.logical_path.as_str().to_owned(),
+                    companion_dir: info.companion_dir,
+                    is_folder_readme: info.is_folder_readme,
+                }
+            })
+            .collect();
+        Self { inner, mappings }
+    }
+
+    pub fn mappings(&self) -> Vec<LogicalPathMapping> {
+        self.mappings.clone()
+    }
+
+    pub fn logical_path_for_storage(&self, storage_path: String) -> Option<String> {
+        let target = WorkspacePath::parse_normalized(&storage_path).ok()?;
+        Some(self.inner.logical_for_storage(&target).as_str().to_owned())
+    }
+
+    pub fn resolve_logical_note_path(&self, logical_path: String) -> Option<String> {
+        let logical = LogicalPath::parse(&logical_path).ok()?;
+        self.inner
+            .resolve_existing(&logical)
+            .map(|p| p.as_str().to_owned())
+    }
+
+    pub fn resolve_markdown_link(
+        &self,
+        raw_target: String,
+        from_storage_path: String,
+    ) -> Option<String> {
+        let from = WorkspacePath::parse_normalized(&from_storage_path).ok()?;
+        self.inner
+            .resolve_markdown_link(&raw_target, &from)
+            .map(|p| p.as_str().to_owned())
+    }
+}
+
 #[uniffi::export]
 pub fn logical_path_map(existing_storage_paths: Vec<String>) -> Vec<LogicalPathMapping> {
     let parsed: Vec<WorkspacePath> = existing_storage_paths

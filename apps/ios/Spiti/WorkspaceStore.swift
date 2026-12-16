@@ -54,7 +54,16 @@ final class WorkspaceStore: ObservableObject {
     private var markdown: [String: String] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
     private var cachedAssets: [String: Data] = [:]
+    enum ResolvedNoteIcon: Equatable {
+        case imageAsset(String)
+        case text(String)
+    }
+
     private var folderIconAssetByDirectory: [String: String] = [:]
+    private var cachedNoteIconsIndexTick = -1
+    private var cachedNoteIconsAssetTick = -1
+    private var cachedNoteIconsByLowerPath: [String: ResolvedNoteIcon] = [:]
+    private var cachedNoteIconSourceByLowerPath: [String: String?] = [:]
     private var failedDrafts: [String: String] = [:]
     private var failedLinkSaves: [String: (String) -> Void] = [:]
     private var indexPages = WorkspaceIndex.PageCache()
@@ -1052,26 +1061,90 @@ final class WorkspaceStore: ObservableObject {
 
     func image(for rawPath: String) -> UIImage? {
         guard let path = WorkspacePath.normalizeAsset(rawPath) else { return nil }
-        return WorkspaceMedia.cachedImage(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path)) {
-            self.assetData(for: path)
+        return image(forNormalizedAssetPath: path)
+    }
+
+    private func image(forNormalizedAssetPath path: String) -> UIImage? {
+        WorkspaceMedia.cachedImage(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path)) {
+            if let cached = self.cachedAssets[path] { return cached }
+            let loaded = try? self.notes.readAsset(path: path)
+            if let loaded {
+                self.cachedAssets[path] = loaded
+            }
+            return loaded
         }
     }
 
     func folderIconImage(forDirectory directory: String) -> UIImage? {
         guard let assetPath = folderIconAssetByDirectory[directory.lowercased()] else { return nil }
-        return image(for: assetPath)
+        return image(forNormalizedAssetPath: assetPath)
+    }
+
+    private func computeResolvedNoteIcon(forPath path: String, frontmatterIcon: String?) -> ResolvedNoteIcon? {
+        if let frontmatterIcon {
+            let trimmed = frontmatterIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if WorkspacePath.isSupportedImagePath(trimmed) {
+                guard let resolved = WorkspacePath.resolveAssetLink(trimmed, from: path) else {
+                    return nil
+                }
+                return .imageAsset(resolved)
+            }
+            return .text(trimmed)
+        }
+        guard index.pathCatalog.isFolderReadme(forStorage: path) else { return nil }
+        let dirKey = WorkspacePath.parentDirectory(of: path).lowercased()
+        guard let assetPath = folderIconAssetByDirectory[dirKey] else { return nil }
+        return .imageAsset(assetPath)
+    }
+
+    private func ensureNoteIconIndex() {
+        let currentIndex = index
+        if cachedNoteIconsIndexTick == cachedIndexTick && cachedNoteIconsAssetTick == assetRevisionTick {
+            return
+        }
+        var icons: [String: ResolvedNoteIcon] = [:]
+        var sources: [String: String?] = [:]
+        icons.reserveCapacity(currentIndex.entries.count)
+        sources.reserveCapacity(currentIndex.entries.count)
+        for entry in currentIndex.entries {
+            let key = entry.path.lowercased()
+            sources[key] = entry.icon
+            if let resolved = computeResolvedNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon) {
+                icons[key] = resolved
+            }
+        }
+        cachedNoteIconsByLowerPath = icons
+        cachedNoteIconSourceByLowerPath = sources
+        cachedNoteIconsIndexTick = cachedIndexTick
+        cachedNoteIconsAssetTick = assetRevisionTick
+    }
+
+    func resolvedNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> ResolvedNoteIcon? {
+        ensureNoteIconIndex()
+        let key = path.lowercased()
+        if let indexedSource = cachedNoteIconSourceByLowerPath[key], indexedSource == frontmatterIcon {
+            return cachedNoteIconsByLowerPath[key]
+        }
+        return computeResolvedNoteIcon(forPath: path, frontmatterIcon: frontmatterIcon)
     }
 
     func noteIconImage(forPath path: String, frontmatterIcon: String? = nil) -> UIImage? {
-        if let frontmatterIcon, WorkspacePath.isSupportedImagePath(frontmatterIcon),
-           let resolved = WorkspacePath.resolveAssetLink(frontmatterIcon, from: path) {
-            return image(for: resolved)
-        }
-        if frontmatterIcon != nil {
+        guard case .imageAsset(let assetPath) = resolvedNoteIcon(forPath: path, frontmatterIcon: frontmatterIcon) else {
             return nil
         }
-        guard index.pathCatalog.isFolderReadme(forStorage: path) else { return nil }
-        return folderIconImage(forDirectory: WorkspacePath.parentDirectory(of: path))
+        return image(forNormalizedAssetPath: assetPath)
+    }
+
+    func hasNoteIcon(forPath path: String, frontmatterIcon: String? = nil) -> Bool {
+        switch resolvedNoteIcon(forPath: path, frontmatterIcon: frontmatterIcon) {
+        case .text:
+            return true
+        case .imageAsset(let assetPath):
+            return image(forNormalizedAssetPath: assetPath) != nil
+        case nil:
+            return false
+        }
     }
 
     private func rebuildFolderIconIndex() {
@@ -1092,6 +1165,7 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         folderIconAssetByDirectory = index
+        cachedNoteIconsAssetTick = -1
     }
 
     func savePhoto(_ image: UIImage, forNotePath sourcePath: String) -> String? {
