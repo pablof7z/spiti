@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    cli_path::{ResolveOptions, load_catalog_paths, resolve_cli_note_path},
     frontmatter::{Frontmatter, Property, normalized_key},
     live_edit::{
         EditSession, MAX_NOTE_BYTES, PathLocks, ProjectionChanged, has_frontmatter_lock,
@@ -90,7 +91,7 @@ struct Receipt {
 impl Receipt {
     fn new(path: &WorkspacePath, status: &'static str) -> Self {
         Self {
-            path: path.as_str().to_owned(),
+            path: path.cli_display_path(),
             status,
             sha256: None,
             change_id: None,
@@ -185,15 +186,17 @@ pub(crate) async fn execute(
         } => {
             ensure!(version == 1, "unsupported manifest version {version}");
             ensure!(!entries.is_empty(), "manifest has no edits");
+            let existing = workspace.with_checkpoint(|store, _| load_catalog_paths(store))?;
             let mut keys = HashSet::new();
             let paths = entries
                 .iter()
                 .map(|entry| {
-                    let path = WorkspacePath::parse(&entry.path)?;
+                    let path =
+                        resolve_cli_note_path(&entry.path, &existing, ResolveOptions::GUARDED)?;
                     ensure!(
                         keys.insert(path.comparison_key()),
                         "duplicate destination {:?}",
-                        entry.path
+                        path.cli_display_path()
                     );
                     ensure!(
                         entry.text.len() <= MAX_NOTE_BYTES,
@@ -227,7 +230,7 @@ pub(crate) async fn execute(
             operation,
             session,
         } => {
-            let path = WorkspacePath::parse(&path)?;
+            let path = workspace.resolve_cli_note_path(&path, ResolveOptions::GUARDED)?;
             let lock = path_locks.for_path(&path.comparison_key());
             let _guard = lock.lock().await;
             let message = commit_message(session.as_ref());

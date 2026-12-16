@@ -272,6 +272,69 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
     .await?;
     assert_eq!(read_locked["locked"], true);
 
+    // 5. Verify README pages hide README.md in live_edit, list, and read RPCs.
+    let readme_req = EditRequest {
+        version: 1,
+        id: "req-readme".into(),
+        session: None,
+        edits: vec![
+            EditItem {
+                id: "r1".into(),
+                path: "/".into(),
+                base: None,
+                after: Some(EditAfter {
+                    text: "# Home\n".into(),
+                }),
+            },
+            EditItem {
+                id: "r2".into(),
+                path: "projects/spiti/README.md".into(),
+                base: None,
+                after: Some(EditAfter {
+                    text: "# Spiti\n".into(),
+                }),
+            },
+        ],
+    };
+    let readme_resp = apply_edit_request(&workspace, &peer, &locks, readme_req, Some(0)).await?;
+    assert_eq!(readme_resp.results[0].status, "applied");
+    assert_eq!(readme_resp.results[0].path, "/");
+    assert_eq!(readme_resp.results[1].status, "applied");
+    assert_eq!(readme_resp.results[1].path, "projects/spiti");
+
+    let listed_with_readme = rpc(ControlRequest::List {
+        group: None,
+        prefix: None,
+    })
+    .await?;
+    let listed_paths: Vec<&str> = listed_with_readme["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["path"].as_str().unwrap())
+        .collect();
+    assert!(listed_paths.contains(&"/"), "got: {listed_paths:?}");
+    assert!(
+        listed_paths.contains(&"projects/spiti"),
+        "got: {listed_paths:?}"
+    );
+    assert!(
+        listed_paths
+            .iter()
+            .all(|p| !p.to_ascii_lowercase().contains("readme")),
+        "README leaked in list: {listed_paths:?}"
+    );
+
+    let read_folder = rpc(ControlRequest::Read {
+        group: None,
+        path: "projects/spiti".into(),
+        depth: None,
+        session_id: None,
+    })
+    .await?;
+    assert_eq!(read_folder["exists"], true);
+    assert_eq!(read_folder["path"], "projects/spiti");
+
     task.abort();
     Ok(())
 }

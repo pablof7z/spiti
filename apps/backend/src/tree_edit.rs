@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
+    cli_path::display_cli_input_path,
     frontmatter::Frontmatter,
     live_edit::{EditSession, MAX_NOTE_BYTES, PathLocks, has_frontmatter_lock, sha256_hex},
     outline::{
@@ -108,13 +109,37 @@ fn presence_display_name(session: Option<&EditSession>) -> String {
     }
 }
 
+fn join_tree_path(note_path: &WorkspacePath, suffix: &str) -> String {
+    let base = canonical_tree_path(note_path);
+    if base == "/" {
+        format!("/{suffix}")
+    } else {
+        format!("{base}/{suffix}")
+    }
+}
+
+fn is_note_creation_patch(patch: &NodePatch) -> bool {
+    patch.delete != Some(true)
+        && patch.checked.is_none()
+        && patch.replace.is_none()
+        && patch.add.is_none()
+        && (patch.title.is_some() || patch.content.is_some() || !patch.properties.is_empty())
+}
+
 fn validate_tree_path_segments(raw: &str) -> Result<Vec<String>, &'static str> {
-    let trimmed = raw.trim().trim_matches('/');
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("forbidden_path");
     }
+    if trimmed.chars().all(|c| c == '/') {
+        return Ok(Vec::new());
+    }
+    let inner = trimmed.trim_matches('/');
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut segments = Vec::new();
-    for seg in trimmed.split('/') {
+    for seg in inner.split('/') {
         if seg.is_empty()
             || seg == "."
             || seg == ".."
@@ -208,7 +233,7 @@ impl WorkspaceOverlay {
         }
     }
 
-    fn find_note_by_segments(&self, segments: &[String]) -> Option<WorkspacePath> {
+    fn find_direct_note_by_segments(&self, segments: &[String]) -> Option<WorkspacePath> {
         if segments.is_empty() {
             return None;
         }
@@ -221,6 +246,27 @@ impl WorkspaceOverlay {
             .get(&candidate.comparison_key())
             .filter(|n| n.current.is_some())
             .map(|n| n.path.clone())
+    }
+
+    fn find_readme_note_by_segments(&self, segments: &[String]) -> Option<WorkspacePath> {
+        let dir = segments.join("/");
+        let candidate = WorkspacePath::readme_for_dir(&dir).ok()?;
+        self.notes
+            .get(&candidate.comparison_key())
+            .filter(|n| n.current.is_some())
+            .map(|n| n.path.clone())
+    }
+
+    fn resolve_linked_child(&self, candidate: &WorkspacePath) -> WorkspacePath {
+        if self.get_text(candidate).is_some() || candidate.is_readme() {
+            return candidate.clone();
+        }
+        if let Ok(readme) = WorkspacePath::readme_for_dir(&candidate.companion_dir())
+            && self.get_text(&readme).is_some()
+        {
+            return readme;
+        }
+        candidate.clone()
     }
 
     fn has_any_note_under_prefix(&self, prefix_segments: &[String]) -> bool {
@@ -257,11 +303,14 @@ impl WorkspaceOverlay {
     }
 
     fn resolve_target(&self, raw_path: &str, patch: &NodePatch) -> ResolvedTarget {
+        let display_raw = display_cli_input_path(raw_path);
+        let trimmed = raw_path.trim();
+        let trailing_slash = trimmed.ends_with('/') && !trimmed.chars().all(|c| c == '/');
         let segments = match validate_tree_path_segments(raw_path) {
             Ok(s) => s,
             Err(code) => {
                 return ResolvedTarget::Blocked {
-                    path: raw_path.to_owned(),
+                    path: display_raw,
                     status: code,
                     message: format!("invalid or forbidden path: {raw_path}"),
                     candidates: None,
@@ -269,61 +318,179 @@ impl WorkspaceOverlay {
             }
         };
 
-        // Find all note prefixes that exist in the workspace.
-        let mut note_matches: Vec<(usize, WorkspacePath)> = Vec::new();
-        for len in 1..=segments.len() {
-            if let Some(note_path) = self.find_note_by_segments(&segments[..len]) {
-                note_matches.push((len, note_path));
+        // Workspace root (`/`): resolves to `README.md`.
+        if segments.is_empty() {
+            if let Some(root) = self.find_readme_note_by_segments(&[]) {
+                return ResolvedTarget::ExistingNote(root);
             }
-        }
-
-        // Exact note match?
-        if let Some((_, exact_note)) = note_matches.iter().find(|(len, _)| *len == segments.len()) {
-            // Check if a shorter parent note ALSO has a matching section/item for this exact path (ambiguity check).
-            if note_matches.len() > 1 {
-                // Prefer the deeper exact note only if the parent does NOT have an unrelated section colliding with the same name.
-                // Note: Option A companion notes live under `<parent>/<slug>.md` AND are linked from `<parent>`, which is expected, not ambiguous.
-                return ResolvedTarget::ExistingNote(exact_note.clone());
-            }
-            return ResolvedTarget::ExistingNote(exact_note.clone());
-        }
-
-        // No existing note matches any prefix -> creating a new note (unless delete=true).
-        if note_matches.is_empty() {
             if patch.delete == Some(true) {
                 return ResolvedTarget::Blocked {
-                    path: raw_path.to_owned(),
+                    path: "/".to_owned(),
                     status: "not_found",
-                    message: format!("note {raw_path:?} does not exist"),
+                    message: "note \"/\" does not exist".into(),
                     candidates: None,
                 };
             }
+            return match WorkspacePath::parse("README.md") {
+                Ok(root) => ResolvedTarget::CreateNote(root),
+                Err(err) => ResolvedTarget::Blocked {
+                    path: "/".to_owned(),
+                    status: "forbidden_path",
+                    message: err.to_string(),
+                    candidates: None,
+                },
+            };
+        }
+
+        let last_seg = segments.last().expect("non-empty segments");
+        let last_is_readme = last_seg.eq_ignore_ascii_case("README.md")
+            || (!trailing_slash && last_seg.eq_ignore_ascii_case("README"));
+        let last_has_md_ext = last_seg
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"));
+
+        // Explicit legacy README path (`README`, `README.md`, `dir/README`, `dir/README.md`)
+        // or explicit trailing-slash folder path (`dir/`).
+        if last_is_readme || trailing_slash {
+            let folder_segments = if last_is_readme {
+                &segments[..segments.len() - 1]
+            } else {
+                &segments[..]
+            };
+            if let Some(existing) = self.find_readme_note_by_segments(folder_segments) {
+                return ResolvedTarget::ExistingNote(existing);
+            }
+            if patch.delete == Some(true) {
+                return ResolvedTarget::Blocked {
+                    path: display_raw.clone(),
+                    status: "not_found",
+                    message: format!("note {display_raw:?} does not exist"),
+                    candidates: None,
+                };
+            }
+            return match WorkspacePath::readme_for_dir(&folder_segments.join("/")) {
+                Ok(new_path) => ResolvedTarget::CreateNote(new_path),
+                Err(err) => ResolvedTarget::Blocked {
+                    path: display_raw,
+                    status: "forbidden_path",
+                    message: err.to_string(),
+                    candidates: None,
+                },
+            };
+        }
+
+        // Explicit non-README `.md` file path (`dir/file.md`): exact file addressing.
+        if last_has_md_ext {
+            if let Some(existing) = self.find_direct_note_by_segments(&segments) {
+                return ResolvedTarget::ExistingNote(existing);
+            }
+            if patch.delete == Some(true) {
+                return ResolvedTarget::Blocked {
+                    path: display_raw.clone(),
+                    status: "not_found",
+                    message: format!("note {display_raw:?} does not exist"),
+                    candidates: None,
+                };
+            }
+            return match WorkspacePath::parse(&segments.join("/")) {
+                Ok(new_path) => ResolvedTarget::CreateNote(new_path),
+                Err(err) => ResolvedTarget::Blocked {
+                    path: display_raw,
+                    status: "forbidden_path",
+                    message: err.to_string(),
+                    candidates: None,
+                },
+            };
+        }
+
+        // Exact note match at full bare path (`foo.md` vs `foo/README.md`).
+        let direct_exact = self.find_direct_note_by_segments(&segments);
+        let readme_exact = self.find_readme_note_by_segments(&segments);
+        match (direct_exact, readme_exact) {
+            (Some(direct), Some(_)) => {
+                return ResolvedTarget::Blocked {
+                    path: display_raw.clone(),
+                    status: "ambiguous",
+                    message: format!(
+                        "path {display_raw:?} matches both '{}' and folder page '{display_raw}/'; specify '{}' or '{display_raw}/'",
+                        direct.cli_display_path(),
+                        direct.cli_display_path()
+                    ),
+                    candidates: Some(vec![direct.cli_display_path(), format!("{display_raw}/")]),
+                };
+            }
+            (Some(direct), None) => return ResolvedTarget::ExistingNote(direct),
+            (None, Some(readme)) => return ResolvedTarget::ExistingNote(readme),
+            (None, None) => {}
+        }
+
+        // Collect all ancestor notes that could host sections/items along this tree path.
+        let mut ancestor_matches: Vec<(usize, WorkspacePath)> = Vec::new();
+        if let Some(root_readme) = self.find_readme_note_by_segments(&[]) {
+            ancestor_matches.push((0, root_readme));
+        }
+        for len in 1..segments.len() {
+            if let Some(note_path) = self.find_direct_note_by_segments(&segments[..len]) {
+                ancestor_matches.push((len, note_path));
+            }
+            if let Some(readme_path) = self.find_readme_note_by_segments(&segments[..len]) {
+                ancestor_matches.push((len, readme_path));
+            }
+        }
+
+        if let Some((matched_len, start_note)) = ancestor_matches.pop() {
+            let remaining = &segments[matched_len..];
+            let has_subfolder = if matched_len == 0 {
+                self.has_any_note_under_prefix(&segments[..1])
+            } else {
+                self.has_any_note_under_prefix(&segments[..=matched_len])
+            };
+            let is_readme_host = start_note.is_readme();
+            let walk = self.walk_inside_note(&display_raw, start_note, remaining, has_subfolder);
+            if !is_readme_host {
+                return walk;
+            }
+            match walk {
+                ResolvedTarget::Section { .. } if is_note_creation_patch(patch) => {
+                    // Fall through to CreateNote: patch sets title/content/properties for a new note.
+                }
+                ResolvedTarget::Blocked {
+                    status: "not_found",
+                    ..
+                } if is_note_creation_patch(patch) => {
+                    // Fall through to CreateNote: creating a new note under a folder with README.md.
+                }
+                other => return other,
+            }
+        }
+
+        // Creating a new note (unless delete=true).
+        if patch.delete == Some(true) {
+            return ResolvedTarget::Blocked {
+                path: display_raw.clone(),
+                status: "not_found",
+                message: format!("note {display_raw:?} does not exist"),
+                candidates: None,
+            };
+        }
+        let target_path = if self.has_any_note_under_prefix(&segments) {
+            WorkspacePath::readme_for_dir(&segments.join("/"))
+        } else {
             let mut normalized = segments.clone();
             if let Some(last) = normalized.last_mut() {
                 *last = format!("{}.md", strip_md_suffix(last));
             }
-            match WorkspacePath::parse(&normalized.join("/")) {
-                Ok(new_path) => return ResolvedTarget::CreateNote(new_path),
-                Err(err) => {
-                    return ResolvedTarget::Blocked {
-                        path: raw_path.to_owned(),
-                        status: "forbidden_path",
-                        message: err.to_string(),
-                        candidates: None,
-                    };
-                }
-            }
+            WorkspacePath::parse(&normalized.join("/"))
+        };
+        match target_path {
+            Ok(new_path) => ResolvedTarget::CreateNote(new_path),
+            Err(err) => ResolvedTarget::Blocked {
+                path: display_raw,
+                status: "forbidden_path",
+                message: err.to_string(),
+                candidates: None,
+            },
         }
-
-        // Walk from the deepest existing note match into its sections & items (and recursively into linked child notes).
-        let (matched_len, start_note) = note_matches.last().unwrap().clone();
-        let remaining = &segments[matched_len..];
-
-        // Check folder/section ambiguity at the boundary if remaining.len() == 1 and a subfolder exists with same name.
-        let boundary_prefix: Vec<String> = segments[..=matched_len].to_vec();
-        let has_subfolder = self.has_any_note_under_prefix(&boundary_prefix);
-
-        self.walk_inside_note(raw_path, start_note, remaining, has_subfolder)
     }
 
     fn walk_inside_note(
@@ -381,7 +548,7 @@ impl WorkspaceOverlay {
                         canonical_tree_path(&note_path)
                     ),
                     candidates: Some(vec![
-                        format!("{}/{}", canonical_tree_path(&note_path), remaining[0]),
+                        join_tree_path(&note_path, &remaining[0]),
                         format!(
                             "section {} in {}",
                             remaining[0],
@@ -404,13 +571,7 @@ impl WorkspaceOverlay {
                 {
                     let cands: Vec<String> = matching_sections
                         .iter()
-                        .map(|&idx| {
-                            format!(
-                                "{}/{}",
-                                canonical_tree_path(&note_path),
-                                outline.sections[idx].id
-                            )
-                        })
+                        .map(|&idx| join_tree_path(&note_path, &outline.sections[idx].id))
                         .collect();
                     return ResolvedTarget::Blocked {
                         path: raw_path.to_owned(),
@@ -482,17 +643,16 @@ impl WorkspaceOverlay {
                 };
             }
             if let Some(child_path) = item.resolved_path {
-                return self.walk_inside_note(raw_path, child_path, &remaining[1..], false);
+                let actual = self.resolve_linked_child(&child_path);
+                return self.walk_inside_note(raw_path, actual, &remaining[1..], false);
             }
         } else if cross_matches.len() > 1 {
             let cands: Vec<String> = cross_matches
                 .iter()
                 .map(|(sec_idx, item)| {
-                    format!(
-                        "{}/{}/{}",
-                        canonical_tree_path(&note_path),
-                        outline.sections[*sec_idx].id,
-                        item.id
+                    join_tree_path(
+                        &note_path,
+                        &format!("{}/{}", outline.sections[*sec_idx].id, item.id),
                     )
                 })
                 .collect();
@@ -561,16 +721,15 @@ impl WorkspaceOverlay {
             } else {
                 let cands: Vec<String> = matching
                     .iter()
-                    .map(|it| format!("{}/{}/{}", canonical_tree_path(&note_path), sec.id, it.id))
+                    .map(|it| join_tree_path(&note_path, &format!("{}/{}", sec.id, it.id)))
                     .collect();
                 return ResolvedTarget::Blocked {
                     path: raw_path.to_owned(),
                     status: "ambiguous",
                     message: format!(
-                        "multiple items match {:?} in {}/{}; disambiguate or rename",
+                        "multiple items match {:?} in {}; disambiguate or rename",
                         remaining[0],
-                        canonical_tree_path(&note_path),
-                        sec.id
+                        join_tree_path(&note_path, &sec.id)
                     ),
                     candidates: Some(cands),
                 };
@@ -589,7 +748,8 @@ impl WorkspaceOverlay {
 
         // More segments: descend into linked child note OR nested inline children.
         if let Some(child_path) = chosen.resolved_path {
-            return self.walk_inside_note(raw_path, child_path, &remaining[1..], false);
+            let actual = self.resolve_linked_child(&child_path);
+            return self.walk_inside_note(raw_path, actual, &remaining[1..], false);
         }
         // Try nested inline children.
         if let Some(child_item) = find_nested_child(&chosen.children, &remaining[1..]) {
@@ -750,7 +910,7 @@ pub async fn apply_tree_edit(
                         .to_owned();
                     if has_frontmatter_lock(&current_text) {
                         blocked.push(TreeEditResult {
-                            path: note_path.as_str().to_owned(),
+                            path: note_path.cli_display_path(),
                             status: "locked".into(),
                             change_id: None,
                             message: Some("note has lock: true in frontmatter".into()),
@@ -768,7 +928,7 @@ pub async fn apply_tree_edit(
                         let count = updated.matches(&replace.old).count();
                         if count == 0 {
                             blocked.push(TreeEditResult {
-                                path: note_path.as_str().to_owned(),
+                                path: note_path.cli_display_path(),
                                 status: "conflict".into(),
                                 change_id: None,
                                 message: Some("replace.old text was not found in note".into()),
@@ -778,7 +938,7 @@ pub async fn apply_tree_edit(
                         }
                         if count > 1 {
                             blocked.push(TreeEditResult {
-                                path: note_path.as_str().to_owned(),
+                                path: note_path.cli_display_path(),
                                 status: "ambiguous".into(),
                                 change_id: None,
                                 message: Some(format!(
@@ -818,7 +978,7 @@ pub async fn apply_tree_edit(
                         for (p, text) in generated {
                             if p != note_path && overlay.get_text(&p).is_some_and(has_frontmatter_lock) {
                                 blocked.push(TreeEditResult {
-                                    path: p.as_str().to_owned(),
+                                    path: p.cli_display_path(),
                                     status: "locked".into(),
                                     change_id: None,
                                     message: Some("child note has lock: true in frontmatter".into()),
@@ -879,7 +1039,7 @@ pub async fn apply_tree_edit(
                         .to_owned();
                     if has_frontmatter_lock(&current_text) {
                         blocked.push(TreeEditResult {
-                            path: note_path.as_str().to_owned(),
+                            path: note_path.cli_display_path(),
                             status: "locked".into(),
                             change_id: None,
                             message: Some("note has lock: true in frontmatter".into()),
@@ -929,7 +1089,7 @@ pub async fn apply_tree_edit(
                         .to_owned();
                     if has_frontmatter_lock(&parent_text) {
                         blocked.push(TreeEditResult {
-                            path: parent_path.as_str().to_owned(),
+                            path: parent_path.cli_display_path(),
                             status: "locked".into(),
                             change_id: None,
                             message: Some("parent note has lock: true in frontmatter".into()),
@@ -940,11 +1100,15 @@ pub async fn apply_tree_edit(
 
                     // Delete item (and its indented branch + unreferenced companion child file).
                     if patch.delete == Some(true) {
-                        if let Some(child_path) = &item.resolved_path
+                        let resolved_child = item
+                            .resolved_path
+                            .as_ref()
+                            .map(|p| overlay.resolve_linked_child(p));
+                        if let Some(child_path) = &resolved_child
                             && overlay.get_text(child_path).is_some_and(has_frontmatter_lock)
                         {
                             blocked.push(TreeEditResult {
-                                path: child_path.as_str().to_owned(),
+                                path: child_path.cli_display_path(),
                                 status: "locked".into(),
                                 change_id: None,
                                 message: Some("linked child note has lock: true in frontmatter".into()),
@@ -955,7 +1119,7 @@ pub async fn apply_tree_edit(
                         let mut lines: Vec<String> = parent_text.lines().map(str::to_owned).collect();
                         lines.drain(item.line_index..item.branch_end);
                         overlay.set_text(parent_path.clone(), join_lines_with_trailing_nl(&lines));
-                        if let Some(child_path) = &item.resolved_path
+                        if let Some(child_path) = &resolved_child
                             && overlay.count_incoming_links(child_path, &parent_path) == 0
                         {
                             overlay.mark_deleted(child_path);
@@ -971,7 +1135,11 @@ pub async fn apply_tree_edit(
                         .collect();
 
                     // Case 1: Item is already backed by a linked Option A child note.
-                    if let Some(child_path) = &item.resolved_path {
+                    let resolved_child = item
+                        .resolved_path
+                        .as_ref()
+                        .map(|p| overlay.resolve_linked_child(p));
+                    if let Some(child_path) = &resolved_child {
                         let needs_child_edit = patch.title.is_some()
                             || patch.content.is_some()
                             || patch.add.is_some()
@@ -984,7 +1152,7 @@ pub async fn apply_tree_edit(
                                 .unwrap_or_else(|| format!("# {}\n", item.title));
                             if has_frontmatter_lock(&child_text) {
                                 blocked.push(TreeEditResult {
-                                    path: child_path.as_str().to_owned(),
+                                    path: child_path.cli_display_path(),
                                     status: "locked".into(),
                                     change_id: None,
                                     message: Some("linked child note has lock: true in frontmatter".into()),
@@ -997,7 +1165,7 @@ pub async fn apply_tree_edit(
                                 let count = updated_child.matches(&replace.old).count();
                                 if count != 1 {
                                     blocked.push(TreeEditResult {
-                                        path: child_path.as_str().to_owned(),
+                                        path: child_path.cli_display_path(),
                                         status: if count == 0 { "conflict" } else { "ambiguous" }.into(),
                                         change_id: None,
                                         message: Some(format!("replace.old matched {count} times")),
@@ -1107,7 +1275,7 @@ pub async fn apply_tree_edit(
                     Some(recorded) if recorded == current_hash => {}
                     Some(_) => {
                         blocked.push(TreeEditResult {
-                            path: note_path.as_str().to_owned(),
+                            path: note_path.cli_display_path(),
                             status: "conflict".into(),
                             change_id: None,
                             message: Some(format!(
@@ -1119,7 +1287,7 @@ pub async fn apply_tree_edit(
                     }
                     None => {
                         blocked.push(TreeEditResult {
-                            path: note_path.as_str().to_owned(),
+                            path: note_path.cli_display_path(),
                             status: "conflict".into(),
                             change_id: None,
                             message: Some(format!(
@@ -1150,7 +1318,7 @@ pub async fn apply_tree_edit(
                 && text.len() > MAX_NOTE_BYTES
             {
                 return Ok(PlanResult::Blocked(vec![TreeEditResult {
-                    path: note.path.as_str().to_owned(),
+                    path: note.path.cli_display_path(),
                     status: "conflict".into(),
                     change_id: None,
                     message: Some("note exceeds 8 MiB size limit".into()),
@@ -1162,7 +1330,7 @@ pub async fn apply_tree_edit(
                 && let Err(msg) = check_projection_fresh(store, files, &note.path)?
             {
                 return Ok(PlanResult::Blocked(vec![TreeEditResult {
-                    path: note.path.as_str().to_owned(),
+                    path: note.path.cli_display_path(),
                     status: "conflict".into(),
                     change_id: None,
                     message: Some(msg),
@@ -1182,7 +1350,7 @@ pub async fn apply_tree_edit(
                         (None, None) => "would_apply",
                     };
                     TreeEditResult {
-                        path: n.path.as_str().to_owned(),
+                        path: n.path.cli_display_path(),
                         status: status.into(),
                         change_id: None,
                         message: None,
@@ -1341,7 +1509,7 @@ fn commit_dirty_notes_atomic(
                     Some(new_text.clone()),
                 ));
                 results.push(TreeEditResult {
-                    path: note.path.as_str().to_owned(),
+                    path: note.path.cli_display_path(),
                     status: if is_create { "created" } else { "applied" }.into(),
                     change_id,
                     message: None,
@@ -1367,7 +1535,7 @@ fn commit_dirty_notes_atomic(
                     });
                     disk_writes.push((note.path.clone(), job_id, prev_expected, None));
                     results.push(TreeEditResult {
-                        path: note.path.as_str().to_owned(),
+                        path: note.path.cli_display_path(),
                         status: "deleted".into(),
                         change_id: None,
                         message: None,

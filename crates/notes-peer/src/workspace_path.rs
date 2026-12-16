@@ -78,10 +78,45 @@ impl WorkspacePath {
         Self::parse(&normalized)
     }
 
+    pub fn is_readme(&self) -> bool {
+        let leaf = self.0.rsplit_once('/').map_or(self.0.as_str(), |(_, l)| l);
+        leaf.eq_ignore_ascii_case("README.md")
+    }
+
+    pub fn parent_dir(&self) -> &str {
+        self.0.rsplit_once('/').map_or("", |(dir, _)| dir)
+    }
+
+    pub fn readme_for_dir(dir: &str) -> Result<Self> {
+        let normalized: String = dir.trim().trim_matches('/').nfc().collect();
+        if normalized.is_empty() {
+            Self::parse("README.md")
+        } else {
+            Self::parse(&format!("{normalized}/README.md"))
+        }
+    }
+
+    /// Formats this storage path for CLI outputs so the on-disk `README.md` convention stays hidden:
+    /// - `README.md` -> `"/"`
+    /// - `projects/spiti/README.md` -> `"projects/spiti"`
+    /// - `projects/spiti/ideas/hooks.md` -> `"projects/spiti/ideas/hooks.md"`
+    pub fn cli_display_path(&self) -> String {
+        if self.is_readme() {
+            let dir = self.parent_dir();
+            if dir.is_empty() {
+                "/".to_owned()
+            } else {
+                dir.to_owned()
+            }
+        } else {
+            self.0.clone()
+        }
+    }
+
     pub fn companion_dir(&self) -> String {
         let (directory, leaf) = self.0.rsplit_once('/').unwrap_or(("", self.as_str()));
         let mut prefix = directory.to_owned();
-        if !leaf.eq_ignore_ascii_case("README.md") {
+        if !self.is_readme() {
             if !prefix.is_empty() {
                 prefix.push('/');
             }
@@ -244,4 +279,37 @@ fn reserved_device_name(component: &str) -> bool {
                     "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
                 )
             })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readme_helpers_and_cli_display_path() {
+        let root = WorkspacePath::parse("README.md").unwrap();
+        assert!(root.is_readme());
+        assert_eq!(root.parent_dir(), "");
+        assert_eq!(root.cli_display_path(), "/");
+        assert_eq!(WorkspacePath::readme_for_dir("").unwrap(), root);
+        assert_eq!(WorkspacePath::readme_for_dir("/").unwrap(), root);
+
+        let folder = WorkspacePath::parse("projects/spiti/README.md").unwrap();
+        assert!(folder.is_readme());
+        assert_eq!(folder.parent_dir(), "projects/spiti");
+        assert_eq!(folder.cli_display_path(), "projects/spiti");
+        assert_eq!(
+            WorkspacePath::readme_for_dir("/projects/spiti/").unwrap(),
+            folder
+        );
+
+        let regular =
+            WorkspacePath::parse("projects/spiti/plans/cli-hide-readme-pages.md").unwrap();
+        assert!(!regular.is_readme());
+        assert_eq!(regular.parent_dir(), "projects/spiti/plans");
+        assert_eq!(
+            regular.cli_display_path(),
+            "projects/spiti/plans/cli-hide-readme-pages.md"
+        );
+    }
 }

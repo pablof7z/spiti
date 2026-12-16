@@ -74,6 +74,12 @@ def exercise_search(cli, socket, group, root):
         ),
         "projects/move-other/outside.md": f"---\ncreated_at: {recent}\n---\n# Outside\n\n- [ ] Wrong path #option1\n",
         "contacts/plumber.md": "---\ntype: contact\n---\n# Niki Plumber\n",
+        "README.md": "# Workspace Home\n\nRoot folder readme-token overview.\n",
+        f"{prefix}/README.md": "# Move Overview\n\nFolder readme-token overview.\n",
+        "views/move-overview/README.md": (
+            '---\ntype: view\n---\n# Move Overview View\n\n'
+            '```spiti-view\n{"viewAs":"notes","where":["path","under","/projects/move"]}\n```\n'
+        ),
     }
     manifest = root / "edits.json"
     edits = []
@@ -160,6 +166,13 @@ def exercise_search(cli, socket, group, root):
         dt.datetime.combine(upcoming, dt.time(), ZoneInfo(zone)).timestamp() * 1000
     ), matching_calendar
     assert search(["--text", "unmatchable fixture string"])["matchingCount"] == 0
+    readme_hits = search(["--text", "readme-token"])
+    assert readme_hits["matchingNotePaths"] == ["/", prefix], readme_hits
+    assert sorted(entry["path"] for entry in readme_hits["entries"]) == ["/", prefix], readme_hits
+    assert "readme.md" not in json.dumps(readme_hits).lower(), readme_hits
+    folder_view_hits = search(["--view", "views/move-overview"])
+    assert prefix in folder_view_hits["matchingNotePaths"], folder_view_hits
+    assert "readme.md" not in json.dumps(folder_view_hits).lower(), folder_view_hits
     wrong_group = run([cli, "--socket", socket, "--group", "95f1e05a-c2ec-4d4e-9df5-6d3b8f5a25e5",
                        "search", "--text", "Utilities"], check=False)
     assert wrong_group.returncode != 0 and not wrong_group.stdout, wrong_group

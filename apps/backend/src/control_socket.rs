@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use notes_peer::workspace_path::WorkspacePath;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -15,6 +14,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    cli_path::ResolveOptions,
     daemon::GroupManager,
     guarded_edit::{self, GuardedRequest},
     live_edit::{self, EditRequest, EditSession, has_frontmatter_lock, sha256_hex},
@@ -426,29 +426,22 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
-            let trimmed = path.trim().trim_start_matches('/');
-            if trimmed.eq_ignore_ascii_case(".household.json") {
-                return ControlResponse::Error {
-                    ok: false,
-                    error: "invalid_path".into(),
-                    message: "cannot read .household.json via note read".into(),
-                };
-            }
-            let with_ext = if trimmed.to_ascii_lowercase().ends_with(".md") {
-                trimmed.to_owned()
-            } else {
-                format!("{trimmed}.md")
-            };
-            let Ok(parsed) = WorkspacePath::parse(&with_ext) else {
-                return ControlResponse::Error {
-                    ok: false,
-                    error: "invalid_path".into(),
-                    message: format!("invalid note path: {path}"),
-                };
-            };
             // Acquire both the tree-edit lock and per-path lock so reads never observe a partial paced-typing burst.
             let tree_lock = entry.path_locks.for_path("__tree_edit__");
             let _tree_guard = tree_lock.lock().await;
+            let parsed = match entry
+                .workspace
+                .resolve_cli_note_path(&path, ResolveOptions::READ)
+            {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "invalid_path".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
             let path_lock = entry.path_locks.for_path(&parsed.comparison_key());
             let _path_guard = path_lock.lock().await;
 

@@ -119,13 +119,9 @@ impl FolderWorkspace {
             return Ok((group_id, Vec::new()));
         }
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        let normalized_prefix = prefix.map(|p| p.trim_start_matches('/').to_ascii_lowercase());
         let mut items = Vec::new();
         for entry in catalog.entries() {
-            let path_str = entry.path.as_str();
-            if let Some(ref pref) = normalized_prefix
-                && !path_str.to_ascii_lowercase().starts_with(pref)
-            {
+            if !crate::cli_path::matches_list_prefix(&entry.path, prefix) {
                 continue;
             }
             let room = format!("note/{}", entry.document);
@@ -139,13 +135,25 @@ impl FolderWorkspace {
                 _ => 0,
             };
             items.push(crate::control_socket::NoteListItem {
-                path: path_str.to_owned(),
+                path: entry.path.cli_display_path(),
                 locked: crate::live_edit::has_frontmatter_lock(&text),
                 updated_at_ms,
             });
         }
         items.sort_by(|a, b| a.path.cmp(&b.path));
         Ok((group_id, items))
+    }
+
+    pub fn resolve_cli_note_path(
+        &self,
+        raw: &str,
+        options: crate::cli_path::ResolveOptions,
+    ) -> Result<WorkspacePath> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
+        crate::cli_path::resolve_cli_note_path_in_store(&store, raw, options)
     }
 
     pub fn read_live_note(&self, path: &WorkspacePath) -> Result<Option<(i64, String)>> {

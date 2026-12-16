@@ -1,3 +1,4 @@
+pub mod cli_path;
 pub mod config;
 pub mod control_socket;
 pub mod daemon;

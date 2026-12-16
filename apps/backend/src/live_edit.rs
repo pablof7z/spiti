@@ -16,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::workspace_peer::FolderWorkspace;
+use crate::{
+    cli_path::{ResolveOptions, display_cli_input_path},
+    workspace_peer::FolderWorkspace,
+};
 
 pub const MAX_NOTE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TOTAL_PACE_MS: u64 = 1_500;
@@ -480,38 +483,25 @@ pub async fn apply_edit_request(
 
     let mut results = Vec::with_capacity(request.edits.len());
     for edit in request.edits {
-        let trimmed_path = edit.path.trim_start_matches('/');
-        if trimmed_path.eq_ignore_ascii_case(".household.json")
-            || trimmed_path.starts_with("../")
-            || trimmed_path.contains("/../")
-        {
-            results.push(EditResult {
-                id: edit.id,
-                path: edit.path,
-                status: "forbidden_path".into(),
-                sha256: None,
-                text: None,
-                change_id: None,
-                current_sha256: None,
-                current_text: None,
-                conflict_summary: None,
-            });
-            continue;
-        }
-        let Ok(parsed_path) = WorkspacePath::parse(trimmed_path) else {
-            results.push(EditResult {
-                id: edit.id,
-                path: edit.path,
-                status: "forbidden_path".into(),
-                sha256: None,
-                text: None,
-                change_id: None,
-                current_sha256: None,
-                current_text: None,
-                conflict_summary: None,
-            });
-            continue;
-        };
+        let parsed_path =
+            match workspace.resolve_cli_note_path(&edit.path, ResolveOptions::CREATE_OR_EDIT) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    results.push(EditResult {
+                        id: edit.id,
+                        path: display_cli_input_path(&edit.path),
+                        status: "forbidden_path".into(),
+                        sha256: None,
+                        text: None,
+                        change_id: None,
+                        current_sha256: None,
+                        current_text: None,
+                        conflict_summary: None,
+                    });
+                    continue;
+                }
+            };
+        let display_path = parsed_path.cli_display_path();
 
         let lock = path_locks.for_path(&parsed_path.comparison_key());
         let _guard = lock.lock().await;
@@ -524,7 +514,7 @@ pub async fn apply_edit_request(
         {
             results.push(EditResult {
                 id: edit.id,
-                path: parsed_path.as_str().to_owned(),
+                path: display_path,
                 status: "locked".into(),
                 sha256: None,
                 text: None,
@@ -541,7 +531,7 @@ pub async fn apply_edit_request(
             (None, Some(_after), Some((_, current_text))) => {
                 results.push(EditResult {
                     id: edit.id,
-                    path: parsed_path.as_str().to_owned(),
+                    path: display_path,
                     status: "already_exists".into(),
                     sha256: None,
                     text: None,
@@ -565,7 +555,7 @@ pub async fn apply_edit_request(
                 .await?;
                 results.push(EditResult {
                     id: edit.id,
-                    path: parsed_path.as_str().to_owned(),
+                    path: display_path,
                     status: "applied".into(),
                     sha256: Some(sha256_hex(&after.text)),
                     text: None,
@@ -579,7 +569,7 @@ pub async fn apply_edit_request(
             (Some(_), None, None) => {
                 results.push(EditResult {
                     id: edit.id,
-                    path: parsed_path.as_str().to_owned(),
+                    path: display_path,
                     status: "not_found".into(),
                     sha256: None,
                     text: None,
@@ -594,7 +584,7 @@ pub async fn apply_edit_request(
                 if current_sha != base.sha256.to_ascii_lowercase() {
                     results.push(EditResult {
                         id: edit.id,
-                        path: parsed_path.as_str().to_owned(),
+                        path: display_path,
                         status: "conflict".into(),
                         sha256: None,
                         text: None,
@@ -608,7 +598,7 @@ pub async fn apply_edit_request(
                     peer.nudge_sync();
                     results.push(EditResult {
                         id: edit.id,
-                        path: parsed_path.as_str().to_owned(),
+                        path: display_path,
                         status: "applied".into(),
                         sha256: None,
                         text: None,
@@ -623,7 +613,7 @@ pub async fn apply_edit_request(
             (Some(_), Some(_), None) => {
                 results.push(EditResult {
                     id: edit.id,
-                    path: parsed_path.as_str().to_owned(),
+                    path: display_path,
                     status: "not_found".into(),
                     sha256: None,
                     text: None,
@@ -638,7 +628,7 @@ pub async fn apply_edit_request(
                     MergeOutcome::Conflict(summary) => {
                         results.push(EditResult {
                             id: edit.id,
-                            path: parsed_path.as_str().to_owned(),
+                            path: display_path,
                             status: "conflict".into(),
                             sha256: None,
                             text: None,
@@ -662,7 +652,7 @@ pub async fn apply_edit_request(
                         .await?;
                         results.push(EditResult {
                             id: edit.id,
-                            path: parsed_path.as_str().to_owned(),
+                            path: display_path,
                             status: "applied".into(),
                             sha256: Some(sha256_hex(&final_text)),
                             text: None,
@@ -686,7 +676,7 @@ pub async fn apply_edit_request(
                         .await?;
                         results.push(EditResult {
                             id: edit.id,
-                            path: parsed_path.as_str().to_owned(),
+                            path: display_path,
                             status: "merged".into(),
                             sha256: Some(sha256_hex(&final_text)),
                             text: Some(final_text),

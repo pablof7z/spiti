@@ -6,8 +6,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use notes_peer::workspace_path::WorkspacePath;
 use serde_json::Value;
-use spiti::control_socket::ControlRequest;
+use spiti::{
+    cli_path::{
+        ResolveOptions, display_cli_input_path, resolve_cli_note_path, sanitize_search_result,
+    },
+    control_socket::ControlRequest,
+};
 use uuid::Uuid;
 
 use super::{MAX_STDIN_BYTES, print_json, read_text, resolve_group, rpc};
@@ -31,7 +37,7 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Re
         match pair[0].as_str() {
             "--view" if view.is_none() && view_path.is_none() => {
                 let raw = pair[1].as_str();
-                if raw != "-" && !Path::new(raw).is_file() && raw.ends_with(".md") {
+                if raw != "-" && !Path::new(raw).is_file() {
                     view_path = Some(raw.to_string());
                 } else {
                     view = Some(read_view(raw)?);
@@ -70,8 +76,36 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Re
             == Some(group_id),
         "peer response used an unexpected search group"
     );
+    let resolved_view_path = if let Some(raw_vp) = view_path.as_deref() {
+        let snapshot_paths: Vec<WorkspacePath> = snapshot
+            .get("notes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|note| note.get("path").and_then(Value::as_str))
+            .filter_map(|path| WorkspacePath::parse(path).ok())
+            .collect();
+        let resolved = resolve_cli_note_path(raw_vp, &snapshot_paths, ResolveOptions::READ)
+            .with_context(|| {
+                format!(
+                    "could not open view file or resolve workspace note '{}'",
+                    display_cli_input_path(raw_vp)
+                )
+            })?;
+        let exists_in_snapshot = snapshot_paths
+            .iter()
+            .any(|p| p.comparison_key() == resolved.comparison_key());
+        ensure!(
+            exists_in_snapshot,
+            "view note not found at '{}'",
+            display_cli_input_path(raw_vp)
+        );
+        Some(resolved.as_str().to_owned())
+    } else {
+        None
+    };
     snapshot["view"] = view.unwrap_or(Value::Null);
-    snapshot["viewPath"] = serde_json::to_value(view_path)?;
+    snapshot["viewPath"] = serde_json::to_value(resolved_view_path)?;
     snapshot["extraText"] = serde_json::to_value(text)?;
     snapshot["timeZone"] = serde_json::to_value(time_zone)?;
     if let Some(member_id) = member_id {
@@ -93,6 +127,7 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Re
     write.context("send query to search evaluator")?;
     let mut result: Value =
         serde_json::from_slice(&output.stdout).context("invalid data from search evaluator")?;
+    sanitize_search_result(&mut result);
     result["group_id"] = group_id.to_string().into();
     print_json(&result)
 }

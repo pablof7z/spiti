@@ -196,3 +196,120 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     .unwrap();
     assert_eq!(peer.group_name().unwrap().as_deref(), Some("Household"));
 }
+
+#[test]
+fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let sock = temp.path().join("daemon/spiti.sock");
+    let cfg_path = temp.path().join("daemon/config.json");
+    let hooks_path = temp.path().join("daemon/hooks.json");
+    let log_path = temp.path().join("daemon/hooks.log.jsonl");
+    fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+    fs::write(
+        &cfg_path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "state_dir": state.to_string_lossy(),
+            "socket_path": sock.to_string_lossy(),
+            "hooks_path": hooks_path.to_string_lossy(),
+            "hooks_log_path": log_path.to_string_lossy()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &hooks_path,
+        serde_json::to_string_pretty(&serde_json::json!([
+            {
+                "id": "projects-hook",
+                "enabled": true,
+                "group": "household",
+                "events": ["note.updated"],
+                "paths": ["projects/*"],
+                "ignore_local": false,
+                "command": ["/usr/bin/true"]
+            }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let id = success(
+        Command::new(env!("CARGO_BIN_EXE_spiti"))
+            .args([
+                "--config",
+                cfg_path.to_str().unwrap(),
+                "group",
+                "create",
+                "Household",
+                "--display-name",
+                "Pablo",
+            ])
+            .output()
+            .unwrap(),
+    );
+
+    // Seed a folder README note directly in SQLite.
+    let db_path = state.join("groups").join(&id).join("workspace.sqlite");
+    let peer = LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
+    peer.save_note("projects/spiti/README.md".into(), "# Spiti\n".into())
+        .unwrap();
+
+    // `hooks test` accepts folder path `projects/spiti`, matches `paths: ["projects/*"]`,
+    // and emits `"path": "projects/spiti"` (never README.md).
+    let out = success(
+        Command::new(env!("CARGO_BIN_EXE_spiti"))
+            .args([
+                "--config",
+                cfg_path.to_str().unwrap(),
+                "hooks",
+                "test",
+                "projects-hook",
+                "--group",
+                "household",
+                "--path",
+                "projects/spiti",
+                "--json",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["matched"], true, "got: {out}");
+    assert_eq!(parsed["payload"]["path"], "projects/spiti");
+    assert_eq!(parsed["execution"]["path"], "projects/spiti");
+
+    // Even if an older log entry recorded `projects/spiti/README.md`, `hooks log` hides README.md.
+    fs::write(
+        &log_path,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "timestamp_ms": 1,
+                "hook_id": "projects-hook",
+                "event": "note.updated",
+                "group": "household",
+                "path": "projects/spiti/README.md",
+                "status": "ok",
+                "exit_code": 0,
+                "duration_ms": 1
+            })
+        ),
+    )
+    .unwrap();
+    let log_out = success(
+        Command::new(env!("CARGO_BIN_EXE_spiti"))
+            .args([
+                "--config",
+                cfg_path.to_str().unwrap(),
+                "hooks",
+                "log",
+                "--json",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let log_json: serde_json::Value = serde_json::from_str(&log_out).unwrap();
+    assert_eq!(log_json["entries"][0]["path"], "projects/spiti");
+    assert!(!log_out.contains("README.md"), "got: {log_out}");
+}

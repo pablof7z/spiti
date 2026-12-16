@@ -375,8 +375,13 @@ pub fn extract_h1_title(markdown: &str) -> Option<String> {
     None
 }
 
-/// Strips `.md` from a workspace path to form its canonical tree path (e.g. `groceries.md` -> `groceries`).
+/// Strips `.md` from a workspace path (and hides the internal `README.md` convention) to form its
+/// canonical tree path (e.g. `groceries.md` -> `groceries`, `projects/spiti/README.md` -> `projects/spiti`,
+/// `README.md` -> `/`).
 pub fn canonical_tree_path(path: &WorkspacePath) -> String {
+    if path.is_readme() {
+        return path.cli_display_path();
+    }
     let s = path.as_str();
     if let Some(stem) = s.strip_suffix(".md").or_else(|| s.strip_suffix(".MD")) {
         stem.to_owned()
@@ -386,11 +391,18 @@ pub fn canonical_tree_path(path: &WorkspacePath) -> String {
 }
 
 fn stem_from_target(target: &str) -> String {
-    let leaf = target.rsplit('/').next().unwrap_or(target);
-    let stem = leaf
-        .strip_suffix(".md")
-        .or_else(|| leaf.strip_suffix(".MD"))
-        .unwrap_or(leaf);
+    let trimmed = target.trim().trim_matches('/');
+    let (dir, leaf) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
+    let stem = if leaf.eq_ignore_ascii_case("README.md") || leaf.eq_ignore_ascii_case("README") {
+        dir.rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("home")
+    } else {
+        leaf.strip_suffix(".md")
+            .or_else(|| leaf.strip_suffix(".MD"))
+            .unwrap_or(leaf)
+    };
     slugify_label(stem)
 }
 
@@ -482,7 +494,12 @@ impl DocumentOutline {
         while i < lines.len() {
             let line = &lines[i];
             if let Some((level, h_title)) = parse_heading_line(line) {
-                if level == 1 && title.is_none() && sections.is_empty() && prose_buf.is_empty() {
+                if level == 1
+                    && title.is_none()
+                    && sections.is_empty()
+                    && prose_buf.iter().all(|l| l.trim().is_empty())
+                {
+                    prose_buf.clear();
                     title = Some(h_title.to_owned());
                     i += 1;
                     continue;
@@ -667,18 +684,33 @@ where
     let mut child_props: BTreeMap<String, Value> = BTreeMap::new();
     let mut child_content: Option<Value> = None;
 
-    if let Some(child_path) = &item.resolved_path
-        && let Ok(Some(child_md)) = read_child(child_path)
-        && let Ok(child_outline) = DocumentOutline::parse(child_path, &child_md)
-    {
-        if let Some(h1) = &child_outline.title {
-            display_title = h1.clone();
-        }
-        child_props = child_outline.properties.clone();
-        if depth > 0 {
-            let nested = child_outline.to_read_json(false, depth - 1, read_child)?;
-            if let Some(c) = nested.get("content") {
-                child_content = Some(c.clone());
+    if let Some(child_path) = &item.resolved_path {
+        let loaded_child = match read_child(child_path) {
+            Ok(Some(md)) => Some((child_path.clone(), md)),
+            Ok(None) if !child_path.is_readme() => {
+                WorkspacePath::readme_for_dir(&child_path.companion_dir())
+                    .ok()
+                    .and_then(|readme_path| {
+                        read_child(&readme_path)
+                            .ok()
+                            .flatten()
+                            .map(|md| (readme_path, md))
+                    })
+            }
+            _ => None,
+        };
+        if let Some((actual_child_path, child_md)) = loaded_child
+            && let Ok(child_outline) = DocumentOutline::parse(&actual_child_path, &child_md)
+        {
+            if let Some(h1) = &child_outline.title {
+                display_title = h1.clone();
+            }
+            child_props = child_outline.properties.clone();
+            if depth > 0 {
+                let nested = child_outline.to_read_json(false, depth - 1, read_child)?;
+                if let Some(c) = nested.get("content") {
+                    child_content = Some(c.clone());
+                }
             }
         }
     }
@@ -757,11 +789,21 @@ fn parse_item_tree(
                 .and_then(|t| resolve_link_target(source, t));
             let title = label.unwrap_or_else(|| {
                 if let Some(target) = &linked_target {
-                    let leaf = target.rsplit('/').next().unwrap_or(target);
-                    leaf.strip_suffix(".md")
-                        .or_else(|| leaf.strip_suffix(".MD"))
-                        .unwrap_or(leaf)
-                        .replace('-', " ")
+                    let trimmed = target.trim().trim_matches('/');
+                    let (dir, leaf) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
+                    let stem = if leaf.eq_ignore_ascii_case("README.md")
+                        || leaf.eq_ignore_ascii_case("README")
+                    {
+                        dir.rsplit('/')
+                            .next()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("/")
+                    } else {
+                        leaf.strip_suffix(".md")
+                            .or_else(|| leaf.strip_suffix(".MD"))
+                            .unwrap_or(leaf)
+                    };
+                    stem.replace('-', " ")
                 } else {
                     text.trim().to_owned()
                 }

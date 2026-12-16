@@ -14,9 +14,11 @@ use notes_peer::{
     checkpoint::CheckpointStore,
     group::{GroupInvite, PEOPLE_ROOM, People, label},
     workspace::{CATALOG_ROOM, Catalog},
-    workspace_path::WorkspacePath,
 };
 use spiti::{
+    cli_path::{
+        ResolveOptions, display_cli_input_path, display_cli_path, resolve_cli_note_path_in_store,
+    },
     config::{HookEvent, ResolvedConfig, slugify_group_name, sync_group_symlinks},
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
@@ -718,9 +720,10 @@ async fn run_hooks_test(
         None
     };
 
-    let canonical_path = WorkspacePath::parse(&raw_path)
-        .map(|p| p.as_str().to_owned())
-        .unwrap_or_else(|_| raw_path.trim().trim_start_matches('/').to_owned());
+    let display_path = display_cli_input_path(&raw_path);
+    let canonical_path = resolve_cli_note_path_in_store(&store, &raw_path, ResolveOptions::READ)?
+        .as_str()
+        .to_owned();
 
     let note_uuid = if store.contains(CATALOG_ROOM)? {
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
@@ -735,7 +738,7 @@ async fn run_hooks_test(
     let note_uuid = match note_uuid {
         Some(id) => id,
         None if event == HookEvent::NoteDeleted => Uuid::nil(),
-        None => bail!("note '{canonical_path}' not found in group '{group_sel}'"),
+        None => bail!("note '{display_path}' not found in group '{group_sel}'"),
     };
 
     let ctx = build_note_context_from_store(
@@ -883,7 +886,10 @@ fn run_hooks_log(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
             _ => bail!("{USAGE}"),
         }
     }
-    let entries = read_hook_log(&cfg.hooks_log_path, limit)?;
+    let mut entries = read_hook_log(&cfg.hooks_log_path, limit)?;
+    for entry in &mut entries {
+        entry.path = display_cli_path(&entry.path);
+    }
     if as_json {
         println!(
             "{}",

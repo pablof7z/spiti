@@ -531,3 +531,249 @@ fn cli_shorthand_and_global_flag_isolation_and_unreconciled_disk_conflict() {
     );
     assert!(stdout.contains("\"conflict\""), "got: {stdout}");
 }
+
+#[test]
+fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_paths() {
+    let d = TestDaemon::start();
+
+    // 1. Create root page via `/`, folder page via trailing slash `projects/spiti/`,
+    //    legacy folder page via `projects/README.md`, and a regular note under a README folder.
+    let seed = json!({
+        "/": {
+            "title": "Home",
+            "theme": "warm",
+            "content": [
+                { "checkboxes": "Today", "items": ["Check mail"] }
+            ]
+        },
+        "projects/README.md": {
+            "title": "Projects",
+            "content": "Index of active projects."
+        },
+        "projects/spiti/": {
+            "title": "Spiti",
+            "status": "active",
+            "content": [
+                { "checkboxes": "Tasks", "items": ["Hide README in CLI"] }
+            ]
+        },
+        "projects/spiti/plans/cli-hide-readme-pages": {
+            "title": "Hide README storage paths",
+            "status": "in-progress",
+            "content": "Keep README.md as an on-disk convention only."
+        }
+    });
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&seed.to_string()),
+        Some("s-readme"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    assert!(
+        !stdout.to_ascii_lowercase().contains("readme.md")
+            && !stdout.contains("/README")
+            && !stdout.contains("\"README\""),
+        "edit output must hide README storage paths: {stdout}"
+    );
+
+    // On-disk storage convention stays README.md.
+    assert!(d.read_disk("README.md").is_some());
+    assert!(d.read_disk("projects/README.md").is_some());
+    assert!(d.read_disk("projects/spiti/README.md").is_some());
+    assert!(
+        d.read_disk("projects/spiti/plans/cli-hide-readme-pages.md")
+            .is_some()
+    );
+
+    // 2. `spiti list` (plain & --json) hides README.md while supporting folder and legacy prefixes.
+    let (code, list_plain, stderr) = d.run_spiti(&["list"], None, None);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let lines: Vec<&str> = list_plain.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "/",
+            "projects",
+            "projects/spiti",
+            "projects/spiti/plans/cli-hide-readme-pages.md",
+        ]
+    );
+
+    let (code, list_json_raw, stderr) =
+        d.run_spiti(&["list", "projects/spiti/", "--json"], None, None);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let list_json: Value = serde_json::from_str(&list_json_raw).unwrap();
+    let paths: Vec<&str> = list_json["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            "projects/spiti",
+            "projects/spiti/plans/cli-hide-readme-pages.md",
+        ]
+    );
+
+    let (code, legacy_list, stderr) =
+        d.run_spiti(&["list", "projects/spiti/README.md"], None, None);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(legacy_list.trim(), "projects/spiti");
+
+    // 3. `spiti read` resolves `/`, folder paths, and legacy README inputs without leaking README.
+    for input in ["/", "README", "README.md", "/README.md"] {
+        let (code, out, stderr) = d.run_spiti(&["read", input, "--json"], None, Some("s-readme"));
+        assert_eq!(code, 0, "input={input}, stderr={stderr}");
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["path"], "/", "input={input}, out={out}");
+        assert_eq!(parsed["title"], "Home");
+    }
+
+    for input in [
+        "projects/spiti",
+        "/projects/spiti",
+        "projects/spiti/",
+        "projects/spiti/README",
+        "projects/spiti/README.md",
+    ] {
+        let (code, out, stderr) = d.run_spiti(&["read", input, "--json"], None, Some("s-readme"));
+        assert_eq!(code, 0, "input={input}, stderr={stderr}");
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["path"], "projects/spiti", "input={input}, out={out}");
+        assert_eq!(parsed["title"], "Spiti");
+    }
+
+    // 4. Tree edits work through folder paths, `/`, and legacy README paths, and still allow
+    //    creating brand-new notes inside folders that have README.md.
+    let (code, edit_out, stderr) = d.run_spiti(
+        &["edit", "projects/spiti/tasks/hide-readme-in-cli", "--check"],
+        None,
+        Some("s-readme"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {edit_out}");
+    assert!(
+        edit_out.contains("\"projects/spiti\"") && !edit_out.contains("README"),
+        "got: {edit_out}"
+    );
+    assert!(
+        d.read_disk("projects/spiti/README.md")
+            .unwrap()
+            .contains("- [x] Hide README in CLI")
+    );
+
+    let (code, root_edit_out, stderr) = d.run_spiti(
+        &["edit", "/", "--prop", "owner=pablo"],
+        None,
+        Some("s-readme"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {root_edit_out}");
+    let root_edit_json: Value = serde_json::from_str(&root_edit_out).unwrap();
+    assert_eq!(root_edit_json["results"][0]["path"], "/");
+    assert!(d.read_disk("README.md").unwrap().contains("owner: pablo"));
+
+    // Legacy edit input writes to README.md but returns folder display path.
+    let (code, legacy_edit_out, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "projects/spiti/README.md",
+            "--prop",
+            "stage=verified",
+        ],
+        None,
+        Some("s-readme"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {legacy_edit_out}");
+    let legacy_edit_json: Value = serde_json::from_str(&legacy_edit_out).unwrap();
+    assert_eq!(legacy_edit_json["results"][0]["path"], "projects/spiti");
+    assert!(
+        d.read_disk("projects/spiti/README.md")
+            .unwrap()
+            .contains("stage: verified")
+    );
+
+    // Creating a brand-new note inside a folder that already has README.md works cleanly.
+    let new_child = json!({
+        "projects/spiti/follow-up": {
+            "title": "Follow up",
+            "content": "Created inside a README-backed folder."
+        }
+    });
+    let (code, child_out, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&new_child.to_string()),
+        Some("s-readme"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {child_out}");
+    assert!(d.read_disk("projects/spiti/follow-up.md").is_some());
+
+    // Creating a folder page for an existing directory that currently lacks README.md
+    // (`projects/spiti/plans`) creates `projects/spiti/plans/README.md`.
+    let folder_overview = json!({
+        "projects/spiti/plans": {
+            "title": "Plans",
+            "content": "Folder overview page."
+        }
+    });
+    let (code, plans_out, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&folder_overview.to_string()),
+        Some("s-readme"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {plans_out}");
+    let plans_json: Value = serde_json::from_str(&plans_out).unwrap();
+    assert_eq!(plans_json["results"][0]["path"], "projects/spiti/plans");
+    assert!(d.read_disk("projects/spiti/plans/README.md").is_some());
+    assert!(d.read_disk("projects/spiti/plans.md").is_none());
+
+    // 5. Session baseline works across folder path read -> legacy path overwrite and vice versa.
+    let (code, _, stderr) = d.run_spiti(
+        &["read", "projects/spiti", "--json"],
+        None,
+        Some("s-baseline"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let overwrite = json!({
+        "projects/spiti/README.md": {
+            "content": "Updated via legacy path after folder-path read."
+        }
+    });
+    let (code, ow_out, stderr) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&overwrite.to_string()),
+        Some("s-baseline"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {ow_out}");
+    let ow_json: Value = serde_json::from_str(&ow_out).unwrap();
+    assert_eq!(ow_json["results"][0]["path"], "projects/spiti");
+
+    // 6. Ambiguity between sibling `foo.md` and `foo/README.md` fails loudly without leaking README.
+    let both = json!({
+        "dup.md": { "title": "Dup file", "content": "File" },
+        "dup/": { "title": "Dup folder", "content": "Folder" }
+    });
+    assert_eq!(
+        d.run_spiti(&["edit", "--json"], Some(&both.to_string()), Some("s-dup"))
+            .0,
+        0
+    );
+    let (code, ambig_out, _) = d.run_spiti(&["edit", "dup", "--prop", "a=1"], None, Some("s-dup"));
+    assert_eq!(code, 3, "expected exit 3 on ambiguity: {ambig_out}");
+    assert!(ambig_out.contains("\"ambiguous\""), "got: {ambig_out}");
+    assert!(
+        !ambig_out.contains("README"),
+        "must not leak README: {ambig_out}"
+    );
+
+    let (code, _, read_ambig_err) = d.run_spiti(&["read", "dup"], None, None);
+    assert_ne!(code, 0);
+    assert!(
+        read_ambig_err.contains("ambiguous"),
+        "got: {read_ambig_err}"
+    );
+    assert!(
+        !read_ambig_err.contains("README"),
+        "must not leak README: {read_ambig_err}"
+    );
+}

@@ -29,6 +29,9 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    cli_path::{
+        ResolveOptions, display_cli_input_path, display_cli_path, resolve_cli_note_path_in_store,
+    },
     config::{HookConfig, HookEvent, slugify_group_name},
     frontmatter::{Frontmatter, normalized_key},
     live_edit::sha256_hex,
@@ -472,7 +475,13 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
     if hook.ignore_agent_edits && ctx.agent_session_id.is_some() {
         return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
     }
-    if !hook.paths.is_empty() && !hook.paths.iter().any(|p| glob_matches(p, &ctx.path)) {
+    let display_path = display_cli_path(&ctx.path);
+    if !hook.paths.is_empty()
+        && !hook
+            .paths
+            .iter()
+            .any(|p| glob_matches(p, &ctx.path) || glob_matches(p, &display_path))
+    {
         return MatchDecision::no("note path does not match configured path globs");
     }
     if !frontmatter_matches(&hook.frontmatter, &ctx.frontmatter) {
@@ -561,22 +570,26 @@ pub fn normalize_view_path(raw: &str) -> String {
 
 fn load_note_from_catalog(
     store: &CheckpointStore,
-    canonical: &str,
+    raw_path: &str,
     label: &str,
 ) -> Result<SearchNoteInput> {
+    let display = display_cli_input_path(raw_path);
     ensure!(
         store.contains(CATALOG_ROOM)?,
-        "{label} '{canonical}' not found (catalog missing)"
+        "{label} '{display}' not found (catalog missing)"
     );
+    let resolved = resolve_cli_note_path_in_store(store, raw_path, ResolveOptions::READ)
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_else(|_| normalize_view_path(raw_path));
     let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
     let entry = catalog
         .entries()
-        .find(|e| e.path.as_str().eq_ignore_ascii_case(canonical))
-        .with_context(|| format!("{label} '{canonical}' not found in group"))?;
+        .find(|e| e.path.as_str().eq_ignore_ascii_case(&resolved))
+        .with_context(|| format!("{label} '{display}' not found in group"))?;
     let room = format!("note/{}", entry.document);
     ensure!(
         store.contains(&room)?,
-        "{label} '{canonical}' content room missing"
+        "{label} '{display}' content room missing"
     );
     let text = store.load(&room)?.document.get_text("content").to_string();
     Ok(SearchNoteInput {
@@ -593,8 +606,7 @@ pub fn load_view_notes_from_store(
     view_path: &str,
     target_path: &str,
 ) -> Result<Vec<SearchNoteInput>> {
-    let canonical = normalize_view_path(view_path);
-    let view_note = load_note_from_catalog(store, &canonical, "saved view note")?;
+    let view_note = load_note_from_catalog(store, view_path, "saved view note")?;
 
     let mut extra_notes = Vec::new();
     if !view_note.path.eq_ignore_ascii_case(target_path) {
@@ -616,17 +628,11 @@ pub fn load_view_notes_from_store(
         });
 
     if let Some(raw_extends) = extends_path {
-        let base_canonical = normalize_view_path(&raw_extends);
-        if !base_canonical.is_empty()
-            && !base_canonical.eq_ignore_ascii_case(target_path)
-            && !base_canonical.eq_ignore_ascii_case(&view_note.path)
+        let base_note = load_note_from_catalog(store, &raw_extends, "base view note")?;
+        if !base_note.path.eq_ignore_ascii_case(target_path)
+            && !base_note.path.eq_ignore_ascii_case(&view_note.path)
         {
-            let base_note = load_note_from_catalog(store, &base_canonical, "base view note")?;
-            if !base_note.path.eq_ignore_ascii_case(target_path)
-                && !base_note.path.eq_ignore_ascii_case(&view_note.path)
-            {
-                extra_notes.push(base_note);
-            }
+            extra_notes.push(base_note);
         }
     }
 
@@ -692,7 +698,15 @@ fn build_search_engine_payload(
         Value::Null
     };
 
-    let normalized_view_path = hook.view_path.as_deref().map(normalize_view_path);
+    let candidate_paths: Vec<WorkspacePath> = std::iter::once(ctx.path.as_str())
+        .chain(extra_notes.iter().map(|n| n.path.as_str()))
+        .filter_map(|p| WorkspacePath::parse(p).ok())
+        .collect();
+    let normalized_view_path = hook.view_path.as_deref().map(|raw| {
+        crate::cli_path::resolve_cli_note_path(raw, &candidate_paths, ResolveOptions::READ)
+            .map(|p| p.as_str().to_owned())
+            .unwrap_or_else(|_| normalize_view_path(raw))
+    });
 
     serde_json::json!({
         "group_id": ctx.group_id.to_string(),
@@ -886,7 +900,7 @@ impl HookPayload {
             group_id: ctx.group_id.to_string(),
             group_name: ctx.group_name.clone(),
             group_slug: ctx.group_slug.clone(),
-            path: ctx.path.clone(),
+            path: display_cli_path(&ctx.path),
             file_path: ctx.file_path.to_string_lossy().into_owned(),
             timestamp_ms: ctx.timestamp_ms,
             content_sha256: ctx.content_sha256.clone(),

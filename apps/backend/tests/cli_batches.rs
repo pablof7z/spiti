@@ -338,3 +338,93 @@ fn guarded_edit_waits_for_a_paced_edit_of_the_same_note() -> Result<()> {
     assert_eq!(String::from_utf8(read_race.stdout)?, final_text);
     Ok(())
 }
+
+#[test]
+fn guarded_manifest_and_properties_hide_readme_and_accept_folder_or_legacy_paths() -> Result<()> {
+    let peer = Peer::start("Synthetic Readme Guarded")?;
+    fs::write(peer.dir.path().join("root.md"), "# Workspace Home\n")?;
+    fs::write(peer.dir.path().join("proj.md"), "# Spiti Project\n")?;
+    fs::write(peer.dir.path().join("proj_v2.md"), "# Spiti Project v2\n")?;
+
+    // Create root via `/` and folder page via `projects/spiti/`.
+    let create_manifest = peer.manifest(json!([
+        {"path": "/", "file": "root.md"},
+        {"path": "projects/spiti/", "file": "proj.md"}
+    ]))?;
+    let created = output(peer.edit(&peer.id, &create_manifest, false)?, 0)?;
+    assert_eq!(created["results"][0]["path"], "/");
+    assert_eq!(created["results"][0]["status"], "created");
+    assert_eq!(created["results"][1]["path"], "projects/spiti");
+    assert_eq!(created["results"][1]["status"], "created");
+    let proj_sha = created["results"][1]["sha256"]
+        .as_str()
+        .context("proj sha")?
+        .to_owned();
+
+    // Duplicate detection across folder path and legacy README.md in one manifest.
+    let dup_manifest = peer.manifest(json!([
+        {"path": "projects/spiti", "file": "proj_v2.md", "base_sha256": proj_sha},
+        {"path": "projects/spiti/README.md", "file": "proj_v2.md", "base_sha256": proj_sha}
+    ]))?;
+    let dup_out = peer.edit(&peer.id, &dup_manifest, false)?;
+    assert!(!dup_out.status.success());
+    let dup_err = String::from_utf8_lossy(&dup_out.stderr);
+    assert!(dup_err.contains("duplicate destination"), "got: {dup_err}");
+    assert!(
+        !dup_err.contains("README"),
+        "must not leak README: {dup_err}"
+    );
+
+    // Update via bare folder path `projects/spiti`.
+    let update_manifest = peer.manifest(json!([
+        {"path": "projects/spiti", "file": "proj_v2.md", "base_sha256": proj_sha}
+    ]))?;
+    let updated = output(peer.edit(&peer.id, &update_manifest, false)?, 0)?;
+    assert_eq!(updated["results"][0]["path"], "projects/spiti");
+    assert_eq!(updated["results"][0]["status"], "replaced");
+    let updated_sha = updated["results"][0]["sha256"]
+        .as_str()
+        .context("updated sha")?
+        .to_owned();
+
+    // `properties` works via `/`, folder path, and legacy README.md path without leaking README.
+    let prop_create = output(
+        peer.cli(&[
+            "--group",
+            &peer.id,
+            "properties",
+            "create",
+            "projects/spiti",
+            "status",
+            "--value",
+            "active",
+            "--base-sha256",
+            &updated_sha,
+        ])?,
+        0,
+    )?;
+    assert_eq!(prop_create["path"], "projects/spiti");
+    assert_eq!(prop_create["status"], "created");
+
+    let prop_get_legacy = output(
+        peer.cli(&[
+            "--group",
+            &peer.id,
+            "properties",
+            "get",
+            "projects/spiti/README.md",
+            "status",
+        ])?,
+        0,
+    )?;
+    assert_eq!(prop_get_legacy["path"], "projects/spiti");
+    assert_eq!(prop_get_legacy["properties"][0]["value"], "active");
+
+    let root_props = output(
+        peer.cli(&["--group", &peer.id, "properties", "list", "/"])?,
+        0,
+    )?;
+    assert_eq!(root_props["path"], "/");
+    assert_eq!(root_props["status"], "read");
+    Ok(())
+}
