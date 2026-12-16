@@ -29,3 +29,11 @@ Run in a disposable group with synthetic members and records.
 | Layout | Inspect handset and Daylight screenshots in light and dark with normal and large text. Exercise keyboard, Back, touch and accessibility actions through their normal entry points. |
 
 Select the Daylight USB serial through the M1 runner. Confirm the model and API before installing the verified APK. Record installation, launch and interactive outcomes separately from emulator results.
+
+## Android HTTPS App Links
+
+Use the intended distribution APK. On M1 run Android SDK `apksigner verify --print-certs` on that APK and compare its signer SHA-256 with the fingerprint in the website’s `/.well-known/assetlinks.json`. For Play distribution, use the app signing certificate shown in Play Console. The live statement must name `io.f7z.spiti` and include `delegate_permission/common.handle_all_urls`. [Android website association guide](https://developer.android.com/training/app-links/configure-assetlinks)
+
+Install the intended APK on the selected test device with the M1 runner. Re-verify `io.f7z.spiti` with `adb shell pm verify-app-links --re-verify io.f7z.spiti`, then inspect `adb shell pm get-app-links --user cur io.f7z.spiti` for a `verified` state on `notes.f7z.io`. Open each public HTTPS route with a synthetic offer from a browser or a package-independent `VIEW` intent. Record the device, APK signer and app screen reached for `/invite` and `/pair`. Confirm Android leaves other paths with the browser. [Android verification guide](https://developer.android.com/training/app-links/verify-applinks)
+
+The web fallback is a separate check. Open either public page in a browser and tap **Open Spiti+**. This exercises the page’s `spiti://` link and the app router. Release certificate verification uses the Android system result above.
