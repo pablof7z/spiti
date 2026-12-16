@@ -154,6 +154,59 @@ class OnboardingAndShellUiTest {
     }
 
     @Test
+    fun linkedListCreatesAndOpensACompanionPage() {
+        createGroupFromOnboarding(groupName = "Linked pages", displayName = "Elena")
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
+        val store = app.workspaceStore
+        val parent = "projects/plan.md"
+        store.createNoteAtPath(parent, "# Plan\n\n- [[existing.md]]\n")
+        composeRule.waitUntil(10_000) { parent in store.uiState.value.notesMap }
+        store.openNote(parent)
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("markdown-add-linked-row").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("markdown-add-linked-row").performClick()
+        composeRule.onNodeWithTag("markdown-link-draft").performTextInput("Kitchen Plan")
+        composeRule.onNodeWithText("Create page").performClick()
+        val child = "projects/plan/kitchen-plan.md"
+        composeRule.waitUntil(10_000) { child in store.uiState.value.notesMap }
+        assertEquals("# Kitchen Plan\n", store.uiState.value.notesMap[child])
+        assertTrue(store.uiState.value.notesMap.getValue(parent).contains("- [[plan/kitchen-plan.md]]"))
+        composeRule.onNodeWithText("Kitchen Plan").performClick()
+        composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == child }
+    }
+
+    @Test
+    fun deletedNoteOffersDraftRecoveryAndCanLeaveAfterDiscard() {
+        createGroupFromOnboarding(groupName = "Draft recovery", displayName = "Elena")
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
+        val store = app.workspaceStore
+        val group = requireNotNull(store.uiState.value.activeGroupId)
+        val path = "plan.md"
+        val base = "# Plan\n\nOriginal.\n"
+        val draft = "# Plan\n\nDraft to recover.\n"
+        store.createNoteAtPath(path, base)
+        composeRule.waitUntil(10_000) { path in store.uiState.value.notesMap }
+        store.openNote(path)
+        composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == path }
+        composeRule.runOnIdle {
+            store.stageEditorDraft(group, path, base, draft)
+            requireNotNull(store.activeLocalNotesOrNull()).applyWorkspaceChanges(emptyList(), listOf(path))
+            store.openNote("README.md")
+        }
+        composeRule.waitUntil(10_000) { store.uiState.value.editorSaveIssue != null }
+        assertEquals(path, store.uiState.value.destination.activeNotePath)
+        assertEquals(draft, store.uiState.value.editorSaveIssue?.markdown)
+        composeRule.onNodeWithText("Copy draft").assertIsDisplayed()
+        composeRule.onNodeWithText("Discard draft").performClick()
+        composeRule.waitUntil(10_000) {
+            store.uiState.value.editorSaveIssue == null &&
+                store.uiState.value.destination.activeNotePath == "README.md"
+        }
+        assertTrue(path !in store.uiState.value.notesMap)
+    }
+
+    @Test
     fun noteLinkWaitsForTheSavedGroupRegistry() {
         createGroupFromOnboarding(groupName = "Linked Group", displayName = "Elena")
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
