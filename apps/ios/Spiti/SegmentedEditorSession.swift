@@ -1463,11 +1463,16 @@ final class SegmentedEditorSession {
 
     func moveLinkListItem(blockID: UUID, itemID: UUID, delta: Int) {
         guard allowsEditing,
+              delta != 0,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
-              case .linkList(let id, var items) = parsed.blocks[blockIndex],
-              let fromIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
-        let toIndex = fromIndex + delta
-        guard items.indices.contains(toIndex) else { return }
+              case .linkList(let id, var items) = parsed.blocks[blockIndex] else { return }
+        let visible = visibleLinkListItems(in: items)
+        guard let fromVisibleIndex = visible.firstIndex(where: { $0.id == itemID }) else { return }
+        let toVisibleIndex = fromVisibleIndex + delta
+        guard visible.indices.contains(toVisibleIndex) else { return }
+        let targetID = visible[toVisibleIndex].id
+        guard let fromIndex = items.firstIndex(where: { $0.id == itemID }),
+              let toIndex = items.firstIndex(where: { $0.id == targetID }) else { return }
         let moved = items.remove(at: fromIndex)
         items.insert(moved, at: toIndex)
         parsed.blocks[blockIndex] = .linkList(id: id, items: items)

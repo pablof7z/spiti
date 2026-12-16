@@ -80,6 +80,9 @@ struct SegmentedLinkListSection: View {
         controller.allowsEditing = allowsEditing
         controller.isNoteActivelyEditing = isNoteActivelyEditing
         controller.hasAnyIcon = hasAnyIcon
+        if controller.observedHasAnyIcon != hasAnyIcon {
+            controller.observedHasAnyIcon = hasAnyIcon
+        }
         controller.blockID = blockID
         controller.onOpenLink = onOpenLink
         controller.onAddItem = onAddItem
@@ -349,6 +352,7 @@ final class SegmentedLinkListController {
     var activeField: ActiveField? = nil
     var focusToken: Int = 0
     var confirmsRemovalID: UUID? = nil
+    var observedHasAnyIcon: Bool = false
 
     var isListFocused: Bool {
         editingItemID != nil || isComposingNew || activeField != nil
@@ -1014,8 +1018,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                     SegmentedLinkListEditCellView(
                         item: item,
                         controller: self.controller,
-                        appearance: self.appearance,
-                        hasAnyIcon: self.hasAnyIcon
+                        appearance: self.appearance
                     )
                 }
                 .margins(.all, 0)
@@ -1104,15 +1107,16 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             if !toReconfigure.isEmpty {
                 snapshot.reconfigureItems(toReconfigure)
             }
-            if oldIDs != newIDs || !toReload.isEmpty || !toReconfigure.isEmpty {
+            let didApplyChanges = (oldIDs != newIDs || !toReload.isEmpty || !toReconfigure.isEmpty)
+            if didApplyChanges {
                 dataSource.apply(snapshot, animatingDifferences: false)
             }
 
-            if metadataChanged || separatorChanged || editingChanged || oldIDs != newIDs {
+            if metadataChanged || separatorChanged || editingChanged || didApplyChanges {
                 collectionView.resetMeasuredHeightTracking(clearCached: newIDs.isEmpty)
                 collectionView.collectionViewLayout.invalidateLayout()
                 collectionView.setNeedsLayout()
-                if oldIDs.count != newIDs.count || editingChanged {
+                if oldIDs.count != newIDs.count || editingChanged || !toReconfigure.isEmpty {
                     collectionView.scheduleIntrinsicContentSizeInvalidation()
                 }
             }
@@ -1356,7 +1360,9 @@ private struct SegmentedLinkListEditCellView: View {
     let item: SegmentedLinkListItem
     let controller: SegmentedLinkListController
     let appearance: AppearanceSettings
-    let hasAnyIcon: Bool
+    private var hasAnyIcon: Bool {
+        controller.observedHasAnyIcon
+    }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 

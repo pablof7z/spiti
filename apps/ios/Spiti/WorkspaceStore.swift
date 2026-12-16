@@ -1046,6 +1046,7 @@ final class WorkspaceStore: ObservableObject {
             WorkspaceMedia.storeCachedImage(image, for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path))
         }
         assetRevisionTick += 1
+        linkMetadataTick += 1
         didSave?()
     }
 

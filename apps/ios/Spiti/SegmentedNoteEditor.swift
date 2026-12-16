@@ -72,17 +72,27 @@ struct SegmentedNoteEditor: View {
         Color.spitiAccent
     }
 
+    private func isDraftPromotion(from previousPath: String?, to newPath: String) -> Bool {
+        guard let previousPath,
+              previousPath.hasSuffix("__draft__.md"),
+              !newPath.hasSuffix("__draft__.md"),
+              session.persistedBody == bodyText else {
+            return false
+        }
+        guard WorkspacePath.parentDirectory(of: previousPath) == WorkspacePath.parentDirectory(of: newPath) else {
+            return false
+        }
+        return WorkspacePath.fileName(for: newPath).caseInsensitiveCompare("README.md") != .orderedSame
+    }
+
     private func syncSessionContext() {
         let previousPath = initialLoadTracker.loadedPath
         let isInitialLoad = (previousPath == nil)
         let isPathSwitch = (!isInitialLoad && previousPath != path)
-        if isInitialLoad || isPathSwitch {
-            let promotedFromDraft = (previousPath?.hasSuffix("__draft__.md") == true) && session.persistedBody == bodyText
-            initialLoadTracker.loadedPath = path
-            session.allowsEditing = allowsEditing
-            if isInitialLoad || session.persistedBody != bodyText {
-                session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || promotedFromDraft)
-            }
+        let promotedFromDraft = isPathSwitch && isDraftPromotion(from: previousPath, to: path)
+        if isPathSwitch && !promotedFromDraft {
+            // Flush any pending debounced edit on the outgoing note before switching session context.
+            session.flushPendingPersist()
         }
         session.store = store
         session.path = path
@@ -96,6 +106,13 @@ struct SegmentedNoteEditor: View {
         session.onDismissKeyboard = onDismissKeyboard
         session.onRequestActiveField = { field in
             activeField = field
+        }
+        if isInitialLoad || isPathSwitch {
+            initialLoadTracker.loadedPath = path
+            session.allowsEditing = allowsEditing
+            if isInitialLoad || !promotedFromDraft {
+                session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || promotedFromDraft)
+            }
         }
         flushHandle?.flush = { [weak session] in
             session?.flushPendingPersist()
@@ -539,7 +556,7 @@ struct SegmentedNoteEditor: View {
                 .background(Color(uiColor: .systemBackground))
                 .onChange(of: path) { oldPath, newPath in
                     guard oldPath != newPath else { return }
-                    let promotedFromDraft = oldPath.hasSuffix("__draft__.md") && session.persistedBody == bodyText
+                    let promotedFromDraft = isDraftPromotion(from: oldPath, to: newPath)
                     if !promotedFromDraft {
                         revealedSwipeRow = nil
                         session.dismissEditing()

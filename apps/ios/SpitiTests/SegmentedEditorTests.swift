@@ -2086,4 +2086,240 @@ final class SegmentedEditorTests: XCTestCase {
 
         window.isHidden = true
     }
+
+    @MainActor
+    func testNoteSwitchWithIdenticalBodyResetsIDsDoesNotLeakDraftAndDistinguishesDraftPromotion() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-switch-identical-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = try WorkspaceStore(rootDirectory: tmp)
+        let sharedBody = "# Overview\n\n- [Decisions](decisions/README.md)\n"
+        store.edit("projects/alpha/README.md", text: sharedBody)
+        store.edit("projects/alpha/decisions/README.md", text: "---\nshort-description: Alpha decisions\n---\n\n# Decisions\n")
+        store.edit("projects/beta/README.md", text: sharedBody)
+        store.edit("projects/beta/decisions/README.md", text: "---\nshort-description: Beta decisions\n---\n\n# Decisions\n")
+
+        var dismissCount = 0
+        var edits: [(path: String, updated: String)] = []
+
+        func makeEditor(path: String, body: String) -> some View {
+            SegmentedNoteEditor(
+                store: store,
+                path: path,
+                bodyText: body,
+                allowsEditing: true,
+                autoFocus: false,
+                focusTitleTrigger: 0,
+                focusEditorTrigger: 0,
+                liveMarkers: [],
+                liveHighlights: [],
+                pendingInsertToken: 0,
+                pendingInsertText: nil,
+                showsProperties: false,
+                canShowProperties: false,
+                propertiesSource: "",
+                workspacePropertyKeys: [],
+                roster: nil,
+                isContact: false,
+                pageIcon: nil,
+                showsDocumentTitle: true,
+                onTapIcon: {},
+                onShowProperties: {},
+                onHideProperties: {},
+                onPropertyChange: { _ in },
+                imageProvider: { _ in nil },
+                onEdit: { _, updated in
+                    edits.append((path, updated))
+                    return true
+                },
+                onOpenLinkedTarget: { _, _ in },
+                onOpenCreatedPage: { _ in },
+                onOpenPendingSubNote: { _ in },
+                onOpenTag: { _ in },
+                onTapImage: { _, _ in },
+                onInsertPhoto: {},
+                onDismissKeyboard: { dismissCount += 1 },
+                onFocusChange: { _ in },
+                onSelectionChange: { _ in }
+            )
+        }
+
+        func findCollectionView(in root: UIView) -> SelfSizingLinkListCollectionView? {
+            if let cv = root as? SelfSizingLinkListCollectionView { return cv }
+            for subview in root.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func pump(_ host: UIViewController) {
+            for _ in 0..<5 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+        }
+
+        // 1. Switch between two distinct notes with identical bodyText
+        let host = UIHostingController(rootView: makeEditor(path: "projects/alpha/README.md", body: sharedBody))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        pump(host)
+
+        let cvAlpha = try XCTUnwrap(findCollectionView(in: host.view))
+        let row0Alpha = try XCTUnwrap(cvAlpha.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let idAlpha = try XCTUnwrap(row0Alpha.accessibilityIdentifier)
+        XCTAssertEqual((row0Alpha.contentConfiguration as? UIListContentConfiguration)?.secondaryText, "Alpha decisions")
+
+        host.rootView = makeEditor(path: "projects/beta/README.md", body: sharedBody)
+        pump(host)
+
+        let cvBeta = try XCTUnwrap(findCollectionView(in: host.view))
+        let row0Beta = try XCTUnwrap(cvBeta.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let idBeta = try XCTUnwrap(row0Beta.accessibilityIdentifier)
+        XCTAssertNotEqual(idAlpha, idBeta, "Identical-body note switch must reset link-list item UUIDs")
+        XCTAssertNotEqual(ObjectIdentifier(cvAlpha), ObjectIdentifier(cvBeta), "Identical-body note switch must recreate link-list UICollectionView")
+        XCTAssertEqual((row0Beta.contentConfiguration as? UIListContentConfiguration)?.secondaryText, "Beta decisions")
+        XCTAssertTrue(edits.isEmpty)
+
+        // 2. Navigating from projects/alpha/__draft__.md to unrelated projects/beta/README.md must NOT be classified as draft promotion
+        host.rootView = makeEditor(path: "projects/alpha/__draft__.md", body: sharedBody)
+        pump(host)
+        let cvDraft = try XCTUnwrap(findCollectionView(in: host.view))
+        let idDraft = try XCTUnwrap(cvDraft.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityIdentifier)
+        dismissCount = 0
+
+        host.rootView = makeEditor(path: "projects/beta/README.md", body: sharedBody)
+        pump(host)
+        let cvAfterDraft = try XCTUnwrap(findCollectionView(in: host.view))
+        let idAfterDraft = try XCTUnwrap(cvAfterDraft.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityIdentifier)
+        XCTAssertGreaterThanOrEqual(dismissCount, 1, "Navigating from draft to unrelated note must dismiss editing")
+        XCTAssertNotEqual(idDraft, idAfterDraft, "Navigating from draft to unrelated note must reset item UUIDs")
+
+        window.isHidden = true
+    }
+
+    @MainActor
+    func testLinkListAssetOverwriteHeightShrinkInlineIconAndMoveAcrossArchived() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-link-list-interrogate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = try WorkspaceStore(rootDirectory: tmp)
+
+        // 1. saveAsset bumps linkMetadataTick so linked icon overwrites trigger link-list reconfigure
+        let redImg = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        let tickBeforeAsset = store.linkMetadataTick
+        try store.saveAsset(path: "projects/alpha/icon.png", data: try XCTUnwrap(redImg.pngData()))
+        XCTAssertGreaterThan(store.linkMetadataTick, tickBeforeAsset, "saveAsset must bump linkMetadataTick")
+
+        // 2. moveLinkListItem steps across hidden archived sibling
+        store.edit("projects/alpha.md", text: "# Alpha\n")
+        store.edit("projects/archived-mid.md", text: "---\narchived: true\n---\n\n# Archived Mid\n")
+        store.edit("projects/beta.md", text: "# Beta\n")
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = "projects/README.md"
+        session.allowsEditing = true
+        session.loadFromBody("# Projects\n\n- [[alpha|Alpha]]\n- [[archived-mid|Archived Mid]]\n- [[beta|Beta]]\n")
+        guard case .linkList(let listID, let initialItems) = session.parsed.blocks.first else {
+            return XCTFail("Expected linkList block")
+        }
+        let visibleBefore = session.visibleLinkListItems(in: initialItems)
+        XCTAssertEqual(visibleBefore.map(\.label), ["Alpha", "Beta"])
+        session.moveLinkListItem(blockID: listID, itemID: visibleBefore[0].id, delta: 1)
+        guard case .linkList(_, let reorderedItems) = session.parsed.blocks.first else {
+            return XCTFail("Expected linkList block after move")
+        }
+        XCTAssertEqual(
+            session.visibleLinkListItems(in: reorderedItems).map(\.label),
+            ["Beta", "Alpha"],
+            "moveLinkListItem must step across hidden archived siblings"
+        )
+
+        // 3. CollectionView bounds height shrinks when surviving row labels shrink at the same IDs and count
+        let blockID = UUID()
+        let id0 = UUID()
+        let id1 = UUID()
+        let longTitle = String(repeating: "Long wrapping link title ", count: 8)
+        let tallItems = [
+            SegmentedLinkListItem(id: id0, target: "alpha.md", label: longTitle, alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id1, target: "beta.md", label: longTitle, alias: nil, usesWikilink: false),
+        ]
+        let shortItems = [
+            SegmentedLinkListItem(id: id0, target: "alpha.md", label: "Alpha", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id1, target: "beta.md", label: "Beta", alias: nil, usesWikilink: false),
+        ]
+
+        func makeSection(_ items: [SegmentedLinkListItem]) -> some View {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    SegmentedLinkListSection(
+                        items: items,
+                        store: store,
+                        parentPath: "projects/README.md",
+                        appearance: .default,
+                        allowsEditing: true,
+                        isNoteActivelyEditing: false,
+                        onOpenLink: { _ in },
+                        onAddItem: { _ in },
+                        onCreateNoteForTitle: { _ in nil },
+                        onUpdateItem: { _ in },
+                        onRemoveItem: { _ in },
+                        onReorder: { _, _ in },
+                        onMoveItem: { _, _ in },
+                        blockID: blockID
+                    )
+                }
+            }
+        }
+
+        func findCollectionView(in root: UIView) -> SelfSizingLinkListCollectionView? {
+            if let cv = root as? SelfSizingLinkListCollectionView { return cv }
+            for subview in root.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func pump(_ host: UIViewController) {
+            for _ in 0..<6 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+        }
+
+        let host = UIHostingController(rootView: makeSection(tallItems))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 600))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        pump(host)
+
+        let cv = try XCTUnwrap(findCollectionView(in: host.view))
+        let tallHeight = cv.bounds.height
+        XCTAssertGreaterThan(tallHeight, 100)
+
+        host.rootView = makeSection(shortItems)
+        pump(host)
+
+        let expectedShortHeight = ceil(cv.collectionViewLayout.collectionViewContentSize.height)
+        XCTAssertLessThan(expectedShortHeight, tallHeight)
+        XCTAssertEqual(
+            cv.bounds.height,
+            expectedShortHeight,
+            accuracy: 2.0,
+            "CollectionView bounds height must shrink when surviving row labels shrink at same IDs/count"
+        )
+        window.isHidden = true
+    }
 }
