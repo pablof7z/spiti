@@ -107,6 +107,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
+import io.f7z.spiti.domain.views.CalendarDestinationPickerModel
 import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.DateFilterPreset
 import io.f7z.spiti.domain.views.FilterDateValue
@@ -684,6 +685,7 @@ fun SavedViewScreen(
                         isReadOnly = isReadOnly,
                         embeddedInSavedView = true,
                         newEventTrigger = calendarNewEventTrigger,
+                        defaultDestinationDirectory = CalendarDestinationPickerModel.defaultDirectory(draftFilter),
                         onOpenPage = onOpenPage,
                         onCreateEventNote = onCreateCalendarNote,
                     )

@@ -165,6 +165,7 @@ fun CalendarScreen(
     statusMessage: String? = null,
     embeddedInSavedView: Boolean = false,
     newEventTrigger: Int = 0,
+    defaultDestinationDirectory: String? = null,
     onOpenPage: (String) -> Unit,
     onCreateEventNote: (path: String, markdown: String) -> String?,
     onShowMessage: ((String) -> Unit)? = null,
@@ -181,7 +182,7 @@ fun CalendarScreen(
     var creationDraft by remember { mutableStateOf<CalendarEventDraft?>(null) }
     var handledTrigger by remember { mutableIntStateOf(newEventTrigger) }
 
-    val defaultDestination = remember(sidebarNodes) {
+    val defaultDestination = defaultDestinationDirectory ?: remember(sidebarNodes) {
         val hasCalendarDir = sidebarNodes.any {
             it.childDirectory.trim('/').equals("calendar", ignoreCase = true)
         }

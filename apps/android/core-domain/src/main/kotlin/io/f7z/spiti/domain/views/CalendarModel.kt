@@ -102,8 +102,14 @@ data class WorkspaceCalendarItem(
         val nextDayStartMs = day.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
         val clampedStart = maxOf(startEpochMs, dayStartMs)
         val clampedEnd = minOf(endEpochMs, nextDayStartMs)
-        val startMin = ((clampedStart - dayStartMs) / 60_000L).toInt().coerceIn(0, 1440)
-        var endMin = ((clampedEnd - dayStartMs) / 60_000L).toInt().coerceIn(startMin, 1440)
+        val startTime = Instant.ofEpochMilli(clampedStart).atZone(zoneId).toLocalTime()
+        val startMin = startTime.toSecondOfDay() / 60
+        var endMin = if (clampedEnd == nextDayStartMs) {
+            1440
+        } else {
+            val endTime = Instant.ofEpochMilli(clampedEnd).atZone(zoneId).toLocalTime()
+            maxOf(startMin, endTime.toSecondOfDay() / 60)
+        }
         if (endMin == startMin) {
             endMin = minOf(1440, startMin + 30)
         }
@@ -126,7 +132,7 @@ data class WorkspaceCalendarItem(
         if (isAllDay) return null
         val seg = timedSegment(day, zoneId) ?: return null
         if (seg.first == 0 && seg.second == 1440) return "All day"
-        val segStart = day.atStartOfDay(zoneId).toLocalDateTime().plusMinutes(seg.first.toLong())
+        val segStart = LocalTime.ofSecondOfDay(seg.first * 60L)
         return segStart.format(DateTimeFormatter.ofPattern("h:mm a", locale))
     }
 
@@ -922,6 +928,19 @@ data class CalendarDestinationOption(
 }
 
 object CalendarDestinationPickerModel {
+    fun defaultDirectory(filter: FilterGroup): String {
+        if (filter.match != FilterMatchMode.ALL) return ""
+        val rule = filter.children.filterIsInstance<FilterNode.Rule>().map { it.rule }.singleOrNull {
+            it.field == FilterField.Path && when (it.op) {
+                FilterOperator.EQUALS, FilterOperator.IN_LIST, FilterOperator.STARTS_WITH -> true
+                else -> false
+            }
+        } ?: return ""
+        val path = rule.value.listValue.map { it.trim() }.filter { it.isNotEmpty() }.singleOrNull()
+            ?: return ""
+        return normalizeDestinationDirectory(path.trim('/')) ?: ""
+    }
+
     fun buildTreeOptions(nodes: List<WorkspaceSidebarNode>): List<CalendarDestinationOption> {
         val result = mutableListOf(CalendarDestinationOption.HOME)
         val seen = mutableSetOf("")
@@ -1072,7 +1091,7 @@ object CalendarDestinationPickerModel {
 }
 
 /**
- * RFC 5545 `.ics` exporter matching iOS `ICalendarExporter` byte-for-byte.
+ * RFC 5545 `.ics` exporter for workspace events.
  */
 object IcsExporter {
     private val utcDateTimeFmt = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'", Locale.ROOT)
@@ -1140,8 +1159,26 @@ object IcsExporter {
         }
 
         lines.add("END:VCALENDAR")
-        val payload = lines.joinToString("\r\n") + "\r\n"
+        val payload = lines.joinToString("\r\n", postfix = "\r\n", transform = ::foldLine)
         return payload.toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun foldLine(line: String): String {
+        val maxLineBytes = 75
+        val bytes = line.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size <= maxLineBytes) return line
+        return buildString {
+            var start = 0
+            while (start < bytes.size) {
+                val spaceBytes = if (start == 0) 0 else 1
+                var end = minOf(start + maxLineBytes - spaceBytes, bytes.size)
+                // Back up over UTF-8 continuation bytes before inserting the fold.
+                while (end < bytes.size && (bytes[end].toInt() and 0xC0) == 0x80) end--
+                if (start != 0) append("\r\n ")
+                append(String(bytes, start, end - start, StandardCharsets.UTF_8))
+                start = end
+            }
+        }
     }
 
     fun suggestedFilename(viewTitle: String): String {

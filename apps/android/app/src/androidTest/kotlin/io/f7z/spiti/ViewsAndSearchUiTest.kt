@@ -19,6 +19,12 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.CalendarViewLayout
+import io.f7z.spiti.domain.views.FilterField
+import io.f7z.spiti.domain.views.FilterGroup
+import io.f7z.spiti.domain.views.FilterNode
+import io.f7z.spiti.domain.views.FilterOperator
+import io.f7z.spiti.domain.views.FilterRule
+import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.FontSetting
 import io.f7z.spiti.domain.views.FontSizeSetting
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
@@ -27,6 +33,7 @@ import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.PersonalViewsStore
 import io.f7z.spiti.domain.views.RecentSearchesStore
 import io.f7z.spiti.domain.views.SavedView
+import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewScope
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.TodoViewLayout
@@ -37,7 +44,6 @@ import io.f7z.spiti.domain.workspace.WorkspaceSidebarTree
 import io.f7z.spiti.ui.settings.AppearanceSettingsScreen
 import io.f7z.spiti.ui.shell.SearchAndQuickOpenScreen
 import io.f7z.spiti.ui.theme.SpitiTheme
-import io.f7z.spiti.ui.views.CalendarScreen
 import io.f7z.spiti.ui.views.ContactsScreen
 import io.f7z.spiti.ui.views.SavedViewScreen
 import io.f7z.spiti.ui.views.TodosScreen
@@ -217,6 +223,19 @@ class ViewsAndSearchUiTest {
             "events/README.md" to "# Events\n",
             "events/picnic.md" to "---\ndate: $todayIso\n---\n# Family Picnic\n",
         )
+        val view = SavedView(
+            id = "events-calendar",
+            title = "Events Calendar",
+            viewAs = SavedViewPresentation.CALENDAR,
+            calendarLayout = CalendarViewLayout.MONTH,
+            filter = FilterGroup(children = listOf(
+                FilterNode.Rule(FilterRule(
+                    field = FilterField.Path,
+                    op = FilterOperator.STARTS_WITH,
+                    value = FilterValue.Str("/events/"),
+                )),
+            )),
+        )
 
         composeRule.setContent {
             val index = remember(notes.toMap()) {
@@ -225,19 +244,15 @@ class ViewsAndSearchUiTest {
             val sidebar = remember(index) {
                 WorkspaceSidebarTree.build(index.entries) { notes[it].orEmpty() }
             }
-            var layout by remember { mutableStateOf(CalendarViewLayout.MONTH) }
             SpitiTheme {
-                CalendarScreen(
-                    items = index.calendar.items,
-                    layout = layout,
-                    onLayoutChange = { layout = it },
+                SavedViewScreen(
+                    view = view,
+                    index = index,
+                    notesMap = notes,
                     sidebarNodes = sidebar,
-                    existingPaths = notes.keys,
+                    onSaveView = {},
                     onOpenPage = {},
-                    onCreateEventNote = { path, markdown ->
-                        notes[path] = markdown
-                        null
-                    },
+                    onSaveNote = { path, markdown -> notes[path] = markdown },
                 )
             }
         }
@@ -259,7 +274,7 @@ class ViewsAndSearchUiTest {
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("calendar-event-creation-sheet").fetchSemanticsNodes().isEmpty()
         }
-        val created = notes["renew-passport.md"]
+        val created = notes["events/renew-passport.md"]
         assertTrue(created != null && created.contains("due: $todayIso"))
     }
 
