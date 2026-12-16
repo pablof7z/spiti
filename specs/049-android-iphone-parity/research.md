@@ -77,6 +77,12 @@ The `d9d8c8e` run on M1 is recorded under `/private/tmp/spiti-parity-d9d8c8e`, i
 - Kind2 restarted Spiti with `/opt/spiti/releases/d9d8c8e/bin/spiti` and logged live peer activity. The release includes the web handoff files and the scoped Caddy routes. Public `/invite`, `/pair`, `/invite.js` and the Apple association returned HTTP 200 after activation.
 - The signed Mac Catalyst app is staged for replacement when the Mac is idle. M1 did not enumerate a physical Daylight. Production Android HTTPS App Links still need an association for the release signer. The verified Android APK is a Debug artifact.
 
+## Follow-up verification
+
+- M1 ran `c9e0e20` from a clean checkout. The Pixel 8 Android 15/API 35 run passed all 40 app tests, including wide-screen native drag and nested Kanban settings. The iPhone 17 Pro simulator on iOS 26.5 passed 35 shared fixture and Kanban tests. Both clients exchanged notes, settings and assets, paired companions, and verified revocation. The run is stored on M1 at `/private/tmp/spiti-parity-c9e0e20`.
+- Host Bazel formatting, build and all 17 test binaries passed at `c9e0e20`.
+- `35b4e4a` removes the inline Quick Action buttons from iPhone sidebar rows and retains context-menu actions. Android already exposes those actions in the row menu.
+
 ## Android release identity
 
 No distribution signer was configured in the Android Gradle project, release history, or M1. The dedicated direct-distribution signer is backed up as an encrypted PKCS#12. The public association lists its certificate in the backend deployment tree, and Google's Digital Asset Links service fetched that exact statement from `notes.f7z.io`.
