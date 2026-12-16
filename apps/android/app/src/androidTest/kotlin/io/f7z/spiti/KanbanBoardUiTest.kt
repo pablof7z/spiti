@@ -1,15 +1,14 @@
 package io.f7z.spiti
 
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
-import android.util.Log
-import java.io.File
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
@@ -27,6 +26,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.markdown.NoteDocument
@@ -178,6 +178,7 @@ class KanbanBoardUiTest {
                         onCreate = { _, _, _ -> null },
                         onEditColumns = {},
                         onEditFilters = {},
+                        modifier = Modifier.padding(top = 120.dp),
                     )
                 }
             }
@@ -187,15 +188,8 @@ class KanbanBoardUiTest {
         val target = composeRule.onNodeWithTag("kanban-column-done").fetchSemanticsNode()
         val from = source.positionOnScreen + (source.boundsInRoot.center - source.boundsInRoot.topLeft)
         val to = target.positionOnScreen + (target.boundsInRoot.center - target.boundsInRoot.topLeft)
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        Log.i("WideBoardProbe", "source $from raw ${source.boundsInRoot} target $to raw ${target.boundsInRoot}")
-        instrumentation.uiAutomation.takeScreenshot().let { bitmap ->
-            File(instrumentation.targetContext.filesDir, "wide-kanban.png").outputStream().use {
-                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
-            }
-        }
         dragThroughAndroid(from, to)
-        SystemClock.sleep(300)
+        composeRule.waitUntil(3_000) { movedTo.size == 1 }
         composeRule.runOnIdle { assertEquals("source $from target $to", listOf("done"), movedTo) }
 
         cardNode.performTouchInput { longClick() }
@@ -206,7 +200,17 @@ class KanbanBoardUiTest {
     private fun dragThroughAndroid(from: Offset, to: Offset) {
         // Send a real system drag so WindowManager receives motion after the app starts the transfer.
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val command = "input touchscreen draganddrop ${from.x} ${from.y} ${to.x} ${to.y} 900"
+        fun touch(action: String, point: Offset) = "input touchscreen motionevent $action ${point.x} ${point.y}"
+        val move = (from + to) / 2f
+        val command = listOf(
+            touch("DOWN", from),
+            "sleep 1",
+            touch("MOVE", move),
+            "sleep 0.2",
+            touch("MOVE", to),
+            "sleep 0.2",
+            touch("UP", to),
+        ).joinToString(" && ")
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use {
             check(it.bufferedReader().readText().isBlank())
         }

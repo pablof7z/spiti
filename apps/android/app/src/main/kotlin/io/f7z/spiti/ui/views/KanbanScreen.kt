@@ -346,15 +346,12 @@ private fun KanbanCard(
             var transferred = false
             detectDragGesturesAfterLongPress(
                 onDragStart = {
-                    android.util.Log.i("WideBoardProbe", "drag start $it")
                     origin = it
                     transferred = false
                 },
-                onDragEnd = { android.util.Log.i("WideBoardProbe", "drag end $transferred"); if (!transferred) menu = true },
-                onDragCancel = { android.util.Log.i("WideBoardProbe", "drag canceled") },
+                onDragEnd = { if (!transferred) menu = true },
             ) { change, _ ->
                 // Allow small shifts in a stationary hold before starting a native drag.
-                android.util.Log.i("WideBoardProbe", "move ${change.position}, $touchSlop")
                 if (!transferred && (change.position - origin).getDistance() > touchSlop) {
                     transferred = true
                     startTransfer(DragAndDropTransferData(
