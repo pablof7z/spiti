@@ -1874,4 +1874,126 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertNotNil(findView(in: row0Editing, accessibilityIdentifier: "link-list-edit-target"))
         editWindow.isHidden = true
     }
+
+    @MainActor
+    func testSegmentedLinkListReconfiguresSurvivingRowsWhenCountChangesAndFreshIDsOnPathSwitch() throws {
+        // 1. Verify loadFromBody(preserveBlockIDs: false) produces fresh block and item UUIDs across note switches.
+        let session = SegmentedEditorSession()
+        session.loadFromBody("# TTS29\n\n- [Features](features/README.md)\n- [Decisions](decisions/README.md)\n")
+        guard case .linkList(let firstBlockID, let firstItems) = session.parsed.blocks.first else {
+            return XCTFail("Expected initial linkList block")
+        }
+        session.loadFromBody(
+            "# Projects\n\n- [Spiti+](spiti/README.md)\n- [Mosaico](mosaico/README.md)\n- [Fava2](fava/README.md)\n",
+            preserveBlockIDs: false
+        )
+        guard case .linkList(let secondBlockID, let secondItems) = session.parsed.blocks.first else {
+            return XCTFail("Expected second linkList block")
+        }
+        XCTAssertNotEqual(firstBlockID, secondBlockID, "Switching notes must not reuse previous note's block UUID")
+        XCTAssertTrue(
+            Set(firstItems.map(\.id)).isDisjoint(with: Set(secondItems.map(\.id))),
+            "Switching notes must not reuse previous note's link-list item UUIDs"
+        )
+
+        // 2. Verify NativeEditableLinkListCollectionView reconfigures surviving IDs even when oldIDs != newIDs
+        //    (e.g. list grows/shrinks while surviving rows change content or parentPath).
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-linklist-reconfig-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let store = try WorkspaceStore(rootDirectory: tempRoot)
+        let sharedBlockID = UUID()
+        let id0 = UUID()
+        let id1 = UUID()
+        let id2 = UUID()
+
+        let initialItems = [
+            SegmentedLinkListItem(id: id0, target: "features/README.md", label: "Features", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id1, target: "decisions/README.md", label: "Decisions", alias: nil, usesWikilink: false),
+        ]
+        let updatedItems = [
+            SegmentedLinkListItem(id: id0, target: "spiti/README.md", label: "Spiti+", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id1, target: "mosaico/README.md", label: "Mosaico", alias: nil, usesWikilink: false),
+            SegmentedLinkListItem(id: id2, target: "fava/README.md", label: "Fava2", alias: nil, usesWikilink: false),
+        ]
+
+        func makeHostView(items: [SegmentedLinkListItem], parentPath: String) -> some View {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    SegmentedLinkListSection(
+                        items: items,
+                        store: store,
+                        parentPath: parentPath,
+                        appearance: .default,
+                        allowsEditing: true,
+                        isNoteActivelyEditing: false,
+                        onOpenLink: { _ in },
+                        onAddItem: { _ in },
+                        onCreateNoteForTitle: { _ in nil },
+                        onUpdateItem: { _ in },
+                        onRemoveItem: { _ in },
+                        onReorder: { _, _ in },
+                        onMoveItem: { _, _ in },
+                        onEditRawMarkdown: {},
+                        blockID: sharedBlockID
+                    )
+                }
+            }
+        }
+
+        func findCollectionView(in root: UIView) -> SelfSizingLinkListCollectionView? {
+            if let cv = root as? SelfSizingLinkListCollectionView { return cv }
+            for subview in root.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func pump(_ host: UIViewController) {
+            for _ in 0..<5 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+        }
+
+        let host = UIHostingController(rootView: makeHostView(items: initialItems, parentPath: "projects/tts29-29er/README.md"))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 600))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        pump(host)
+
+        let cv = try XCTUnwrap(findCollectionView(in: host.view))
+        XCTAssertEqual(
+            (cv.cellForItem(at: IndexPath(item: 0, section: 0))?.contentConfiguration as? UIListContentConfiguration)?.text,
+            "Features"
+        )
+        XCTAssertEqual(
+            (cv.cellForItem(at: IndexPath(item: 1, section: 0))?.contentConfiguration as? UIListContentConfiguration)?.text,
+            "Decisions"
+        )
+
+        host.rootView = makeHostView(items: updatedItems, parentPath: "projects/README.md")
+        pump(host)
+
+        XCTAssertEqual(cv.numberOfItems(inSection: 0), 3)
+        XCTAssertEqual(
+            (cv.cellForItem(at: IndexPath(item: 0, section: 0))?.contentConfiguration as? UIListContentConfiguration)?.text,
+            "Spiti+",
+            "Surviving row 0 must reconfigure when list count changes"
+        )
+        XCTAssertEqual(
+            (cv.cellForItem(at: IndexPath(item: 1, section: 0))?.contentConfiguration as? UIListContentConfiguration)?.text,
+            "Mosaico",
+            "Surviving row 1 must reconfigure when list count changes"
+        )
+        XCTAssertEqual(
+            (cv.cellForItem(at: IndexPath(item: 2, section: 0))?.contentConfiguration as? UIListContentConfiguration)?.text,
+            "Fava2"
+        )
+        window.isHidden = true
+    }
 }

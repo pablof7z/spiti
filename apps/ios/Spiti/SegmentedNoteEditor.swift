@@ -89,13 +89,15 @@ struct SegmentedNoteEditor: View {
     }
 
     private func syncSessionContext() {
-        let isInitialLoad = (initialLoadTracker.loadedPath == nil)
-        let isPathSwitch = (!isInitialLoad && initialLoadTracker.loadedPath != path)
+        let previousPath = initialLoadTracker.loadedPath
+        let isInitialLoad = (previousPath == nil)
+        let isPathSwitch = (!isInitialLoad && previousPath != path)
         if isInitialLoad || isPathSwitch {
+            let promotedFromDraft = (previousPath?.hasSuffix("__draft__.md") == true) && session.persistedBody == bodyText
             initialLoadTracker.loadedPath = path
             session.interactionMode = interactionMode
             if isInitialLoad || session.persistedBody != bodyText {
-                session.loadFromBody(bodyText)
+                session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || promotedFromDraft)
             }
         }
         session.store = store
@@ -580,7 +582,7 @@ struct SegmentedNoteEditor: View {
                         proxy.scrollTo("segmented-editor-top", anchor: .top)
                     }
                     if session.persistedBody != bodyText {
-                        session.loadFromBody(bodyText)
+                        session.loadFromBody(bodyText, preserveBlockIDs: promotedFromDraft)
                     }
                 }
                 .onChange(of: focusEditorTrigger) { _, _ in

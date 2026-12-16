@@ -116,6 +116,7 @@ struct SegmentedLinkListSection: View {
             NativeEditableLinkListCollectionView(
                 controller: controller,
                 visibleItems: visibleItems,
+                parentPath: parentPath,
                 appearance: appearance,
                 allowsEditing: allowsEditing,
                 editingItemID: controller.editingItemID,
@@ -716,6 +717,7 @@ final class SegmentedLinkListController {
 private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     let controller: SegmentedLinkListController
     let visibleItems: [SegmentedLinkListItem]
+    let parentPath: String
     let appearance: AppearanceSettings
     let allowsEditing: Bool
     let editingItemID: UUID?
@@ -780,6 +782,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         }
         context.coordinator.apply(
             visibleItems: visibleItems,
+            parentPath: parentPath,
             appearance: appearance,
             allowsEditing: allowsEditing,
             editingItemID: editingItemID,
@@ -805,6 +808,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         }
         context.coordinator.apply(
             visibleItems: visibleItems,
+            parentPath: parentPath,
             appearance: appearance,
             allowsEditing: allowsEditing,
             editingItemID: editingItemID,
@@ -854,6 +858,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         var hasAnyIcon: Bool = false
         var showsBottomSeparatorOnLastRow: Bool = false
         var isAccessibilitySize: Bool = false
+        private var lastParentPath: String = ""
         private var lastLinkMetadataTick: Int = -1
         private var lastEffectiveEditingID: UUID? = nil
         private var dataSource: UICollectionViewDiffableDataSource<Section, UUID>?
@@ -930,6 +935,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
 
         func apply(
             visibleItems: [SegmentedLinkListItem],
+            parentPath: String,
             appearance: AppearanceSettings,
             allowsEditing: Bool,
             editingItemID: UUID?,
@@ -944,7 +950,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             let newIDs = visibleItems.map(\.id)
             let effectiveEditingID = allowsEditing ? editingItemID : nil
             let editingChanged = (self.lastEffectiveEditingID != effectiveEditingID)
-            let metadataChanged = (self.appearance != appearance)
+            let metadataChanged = (self.lastParentPath != parentPath)
+                || (self.appearance != appearance)
                 || (self.allowsEditing != allowsEditing)
                 || (self.hasAnyIcon != hasAnyIcon)
                 || (self.lastLinkMetadataTick != linkMetadataTick)
@@ -954,6 +961,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             let previousEditingID = self.lastEffectiveEditingID
 
             self.visibleItems = visibleItems
+            self.lastParentPath = parentPath
             self.appearance = appearance
             self.allowsEditing = allowsEditing
             self.hasAnyIcon = hasAnyIcon
@@ -969,8 +977,10 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             snapshot.appendItems(newIDs, toSection: .main)
 
             // Reload only items whose cell registration type changed (display <-> inline edit),
-            // and reconfigure non-editing items whose data or metadata actually changed,
-            // so an active UITextField inside UIHostingConfiguration never loses first responder.
+            // and reconfigure surviving non-editing items whose data or metadata changed —
+            // even when items were added, removed, or reordered in the same update —
+            // so an active UITextField inside UIHostingConfiguration never loses first responder
+            // and surviving cells never keep stale rows from a previous list.
             let oldIDSet = Set(oldIDs)
             let newIDSet = Set(newIDs)
             var toReload: [UUID] = []
@@ -984,31 +994,21 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             }
             let reloadSet = Set(toReload)
 
-            if oldIDs == newIDs {
-                var toReconfigure: [UUID] = []
-                if metadataChanged {
-                    toReconfigure = newIDs.filter { $0 != effectiveEditingID && !reloadSet.contains($0) }
-                } else {
-                    let oldByID = Dictionary(uniqueKeysWithValues: oldItems.map { ($0.id, $0) })
-                    for item in visibleItems where item.id != effectiveEditingID && !reloadSet.contains(item.id) {
-                        if oldByID[item.id] != item {
-                            toReconfigure.append(item.id)
-                        }
-                    }
+            var toReconfigure: [UUID] = []
+            let oldByID = Dictionary(uniqueKeysWithValues: oldItems.map { ($0.id, $0) })
+            for item in visibleItems where oldIDSet.contains(item.id) && item.id != effectiveEditingID && !reloadSet.contains(item.id) {
+                if metadataChanged || oldByID[item.id] != item {
+                    toReconfigure.append(item.id)
                 }
-                if !toReload.isEmpty {
-                    snapshot.reloadItems(toReload)
-                }
-                if !toReconfigure.isEmpty {
-                    snapshot.reconfigureItems(toReconfigure)
-                }
-                if !toReload.isEmpty || !toReconfigure.isEmpty {
-                    dataSource.apply(snapshot, animatingDifferences: false)
-                }
-            } else {
-                if !toReload.isEmpty {
-                    snapshot.reloadItems(toReload)
-                }
+            }
+
+            if !toReload.isEmpty {
+                snapshot.reloadItems(toReload)
+            }
+            if !toReconfigure.isEmpty {
+                snapshot.reconfigureItems(toReconfigure)
+            }
+            if oldIDs != newIDs || !toReload.isEmpty || !toReconfigure.isEmpty {
                 dataSource.apply(snapshot, animatingDifferences: false)
             }
 

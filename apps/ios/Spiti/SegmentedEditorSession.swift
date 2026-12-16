@@ -169,11 +169,13 @@ final class SegmentedEditorSession {
 
     // MARK: - Loading & Scoped Persistence
 
-    func loadFromBody(_ text: String) {
+    func loadFromBody(_ text: String, preserveBlockIDs: Bool = true) {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         pendingPersistScope = nil
-        parsed = SegmentedDocumentCodec.parse(text, preservingIDsFrom: parsed.blocks)
+        parsed = preserveBlockIDs
+            ? SegmentedDocumentCodec.parse(text, preservingIDsFrom: parsed.blocks)
+            : SegmentedDocumentCodec.parse(text)
         persistedBody = text
         persistedDocument = parsed
     }
