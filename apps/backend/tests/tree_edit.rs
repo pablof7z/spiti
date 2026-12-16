@@ -297,7 +297,7 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
         "read output must not contain sha256: {read_out}"
     );
     let read_json: Value = serde_json::from_str(&read_out).unwrap();
-    assert_eq!(read_json["path"], "groceries");
+    assert_eq!(read_json["path"], "/groceries");
     assert_eq!(read_json["title"], "Groceries");
     let items = read_json["content"][0]["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
@@ -422,7 +422,7 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
     });
     assert_eq!(
         d.run_spiti(
-            &["edit", "--json", "--force"],
+            &["edit", "--json", "--force", "skip-read-check"],
             Some(&ios_reordered.to_string()),
             None
         )
@@ -462,36 +462,35 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
 }
 
 #[test]
-fn atomic_locked_tree_rollback_and_session_baseline_survives_daemon_restart() {
+fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
     let mut d = TestDaemon::start();
 
-    // Create a locked child note first.
-    let locked_child = json!({
+    // Create a note first.
+    let existing_child = json!({
         "proj/secret": {
             "title": "Secret",
-            "lock": true,
             "content": "Do not touch."
         }
     });
     assert_eq!(
         d.run_spiti(
             &["edit", "--json"],
-            Some(&locked_child.to_string()),
+            Some(&existing_child.to_string()),
             Some("s1")
         )
         .0,
         0
     );
 
-    // Attempt a multi-note batch creating `proj/ok` AND modifying locked `proj/secret`:
+    // Attempt a multi-note batch creating `proj/ok` AND a conflicting replace on `proj/secret`:
     // the entire batch must abort atomically so `proj/ok` is NOT created!
     let mixed = json!({
         "proj/ok": { "title": "OK", "content": "Should be rolled back." },
-        "proj/secret": { "replace": { "old": "Do not touch.", "new": "Hacked." } }
+        "proj/secret": { "replace": { "old": "Text that does not exist.", "new": "Hacked." } }
     });
     let (code, stdout, _) = d.run_spiti(&["edit", "--json"], Some(&mixed.to_string()), Some("s1"));
-    assert_eq!(code, 3, "expected exit 3 on locked note: {stdout}");
-    assert!(stdout.contains("\"locked\""), "got: {stdout}");
+    assert_eq!(code, 3, "expected exit 3 on replace conflict: {stdout}");
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
     assert!(
         d.read_disk("proj/ok.md").is_none(),
         "atomic rollback failed: orphan proj/ok.md created"
@@ -529,7 +528,7 @@ fn atomic_locked_tree_rollback_and_session_baseline_survives_daemon_restart() {
     let other_edit = json!({ "doc": { "content": "Human edit." } });
     assert_eq!(
         d.run_spiti(
-            &["edit", "--json", "--force"],
+            &["edit", "--json", "--force", "skip-read-check"],
             Some(&other_edit.to_string()),
             Some("s2")
         )
@@ -609,31 +608,30 @@ fn cli_shorthand_and_global_flag_isolation_and_unreconciled_disk_conflict() {
 fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_paths() {
     let d = TestDaemon::start();
 
-    // 1. Create root page via `/`, folder page via trailing slash `projects/spiti/`,
-    //    legacy folder page via `projects/README.md`, and a regular note under a README folder.
+    // 1. Seed solo README files via storage (external/pre-existing workspace) + logical creations.
+    let peer = notes_peer::LocalNotes::open(
+        d.state_dir
+            .join("groups")
+            .join(&d.group_id)
+            .join("workspace.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .unwrap();
+    peer.save_note("README.md".into(), "# Home\n".into())
+        .unwrap();
+    peer.save_note(
+        "projects/spiti/README.md".into(),
+        "---\nstatus: active\n---\n# Spiti\n\n## Tasks\n- [ ] Hide README in CLI\n".into(),
+    )
+    .unwrap();
+
+    // Creating a new note under `/projects/spiti/plans/unified` stores `.md` directly.
     let seed = json!({
-        "/": {
-            "title": "Home",
-            "theme": "warm",
-            "content": [
-                { "checkboxes": "Today", "items": ["Check mail"] }
-            ]
-        },
-        "projects/README.md": {
-            "title": "Projects",
-            "content": "Index of active projects."
-        },
-        "projects/spiti/": {
-            "title": "Spiti",
-            "status": "active",
-            "content": [
-                { "checkboxes": "Tasks", "items": ["Hide README in CLI"] }
-            ]
-        },
-        "projects/spiti/plans/cli-hide-readme-pages": {
-            "title": "Hide README storage paths",
+        "/projects/spiti/plans/unified": {
+            "title": "Unified logical paths",
             "status": "in-progress",
-            "content": "Keep README.md as an on-disk convention only."
+            "content": "One logical path model."
         }
     });
     let (code, stdout, stderr) = d.run_spiti(
@@ -642,213 +640,133 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
         Some("s-readme"),
     );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
-    assert!(
-        !stdout.to_ascii_lowercase().contains("readme.md")
-            && !stdout.contains("/README")
-            && !stdout.contains("\"README\""),
-        "edit output must hide README storage paths: {stdout}"
-    );
+    assert!(d.read_disk("projects/spiti/plans/unified.md").is_some());
 
-    // On-disk storage convention stays README.md.
-    assert!(d.read_disk("README.md").is_some());
-    assert!(d.read_disk("projects/README.md").is_some());
-    assert!(d.read_disk("projects/spiti/README.md").is_some());
-    assert!(
-        d.read_disk("projects/spiti/plans/cli-hide-readme-pages.md")
-            .is_some()
-    );
-
-    // 2. `spiti list` (plain & --json) hides README.md while supporting folder and legacy prefixes.
+    // 2. `spiti list` emits canonical /-prefixed logical paths with zero .md or hidden README.md.
     let (code, list_plain, stderr) = d.run_spiti(&["list"], None, None);
     assert_eq!(code, 0, "stderr: {stderr}");
     let lines: Vec<&str> = list_plain.lines().collect();
     assert_eq!(
         lines,
-        vec![
-            "/",
-            "projects",
-            "projects/spiti",
-            "projects/spiti/plans/cli-hide-readme-pages.md",
-        ]
+        vec!["/", "/projects/spiti", "/projects/spiti/plans/unified",]
     );
 
-    let (code, list_json_raw, stderr) =
-        d.run_spiti(&["list", "projects/spiti/", "--json"], None, None);
-    assert_eq!(code, 0, "stderr: {stderr}");
-    let list_json: Value = serde_json::from_str(&list_json_raw).unwrap();
-    let paths: Vec<&str> = list_json["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| n["path"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        paths,
-        vec![
-            "projects/spiti",
-            "projects/spiti/plans/cli-hide-readme-pages.md",
-        ]
-    );
-
-    let (code, legacy_list, stderr) =
-        d.run_spiti(&["list", "projects/spiti/README.md"], None, None);
-    assert_eq!(code, 0, "stderr: {stderr}");
-    assert_eq!(legacy_list.trim(), "projects/spiti");
-
-    // 3. `spiti read` resolves `/`, folder paths, and legacy README inputs without leaking README.
-    for input in ["/", "README", "README.md", "/README.md"] {
-        let (code, out, stderr) = d.run_spiti(&["read", input, "--json"], None, Some("s-readme"));
-        assert_eq!(code, 0, "input={input}, stderr={stderr}");
-        let parsed: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(parsed["path"], "/", "input={input}, out={out}");
-        assert_eq!(parsed["title"], "Home");
-    }
-
-    for input in [
-        "projects/spiti",
-        "/projects/spiti",
-        "projects/spiti/",
-        "projects/spiti/README",
-        "projects/spiti/README.md",
-    ] {
-        let (code, out, stderr) = d.run_spiti(&["read", input, "--json"], None, Some("s-readme"));
-        assert_eq!(code, 0, "input={input}, stderr={stderr}");
-        let parsed: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(parsed["path"], "projects/spiti", "input={input}, out={out}");
-        assert_eq!(parsed["title"], "Spiti");
-    }
-
-    // 4. Tree edits work through folder paths, `/`, and legacy README paths, and still allow
-    //    creating brand-new notes inside folders that have README.md.
-    let (code, edit_out, stderr) = d.run_spiti(
-        &["edit", "projects/spiti/tasks/hide-readme-in-cli", "--check"],
+    // 3. Solo `projects/spiti/README.md` resolves as `/projects/spiti`; `.md` & `README.md` fail with hints.
+    let (code, out, stderr) = d.run_spiti(
+        &["read", "/projects/spiti", "--json"],
         None,
         Some("s-readme"),
     );
-    assert_eq!(code, 0, "stderr: {stderr}, stdout: {edit_out}");
+    assert_eq!(code, 0, "stderr={stderr}");
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["path"], "/projects/spiti");
+    assert_eq!(parsed["title"], "Spiti");
+
+    let (code, _, err_md) = d.run_spiti(&["read", "/projects/spiti/README.md"], None, None);
+    assert_ne!(code, 0);
     assert!(
-        edit_out.contains("\"projects/spiti\"") && !edit_out.contains("README"),
-        "got: {edit_out}"
+        err_md.contains("/projects/spiti"),
+        "expected hint: {err_md}"
     );
+
+    let (code, _, err_plan_md) =
+        d.run_spiti(&["read", "/projects/spiti/plans/unified.md"], None, None);
+    assert_ne!(code, 0);
     assert!(
-        d.read_disk("projects/spiti/README.md")
-            .unwrap()
-            .contains("- [x] Hide README in CLI")
+        err_plan_md.contains("/projects/spiti/plans/unified"),
+        "expected hint: {err_plan_md}"
     );
 
-    let (code, root_edit_out, stderr) = d.run_spiti(
-        &["edit", "/", "--prop", "owner=pablo"],
-        None,
-        Some("s-readme"),
-    );
-    assert_eq!(code, 0, "stderr: {stderr}, stdout: {root_edit_out}");
-    let root_edit_json: Value = serde_json::from_str(&root_edit_out).unwrap();
-    assert_eq!(root_edit_json["results"][0]["path"], "/");
-    assert!(d.read_disk("README.md").unwrap().contains("owner: pablo"));
-
-    // Legacy edit input writes to README.md but returns folder display path.
-    let (code, legacy_edit_out, stderr) = d.run_spiti(
-        &[
-            "edit",
-            "projects/spiti/README.md",
-            "--prop",
-            "stage=verified",
-        ],
-        None,
-        Some("s-readme"),
-    );
-    assert_eq!(code, 0, "stderr: {stderr}, stdout: {legacy_edit_out}");
-    let legacy_edit_json: Value = serde_json::from_str(&legacy_edit_out).unwrap();
-    assert_eq!(legacy_edit_json["results"][0]["path"], "projects/spiti");
-    assert!(
-        d.read_disk("projects/spiti/README.md")
-            .unwrap()
-            .contains("stage: verified")
-    );
-
-    // Creating a brand-new note inside a folder that already has README.md works cleanly.
-    let new_child = json!({
-        "projects/spiti/follow-up": {
-            "title": "Follow up",
-            "content": "Created inside a README-backed folder."
-        }
-    });
-    let (code, child_out, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&new_child.to_string()),
-        Some("s-readme"),
-    );
-    assert_eq!(code, 0, "stderr: {stderr}, stdout: {child_out}");
-    assert!(d.read_disk("projects/spiti/follow-up.md").is_some());
-
-    // Creating a folder page for an existing directory that currently lacks README.md
-    // (`projects/spiti/plans`) creates `projects/spiti/plans/README.md`.
-    let folder_overview = json!({
-        "projects/spiti/plans": {
+    // 4. Creating `/projects/spiti/plans` (even though `plans/` already has children) creates `plans.md` (NOT `plans/README.md`).
+    let plans_patch = json!({
+        "/projects/spiti/plans": {
             "title": "Plans",
-            "content": "Folder overview page."
+            "content": "Direct .md creation."
         }
     });
     let (code, plans_out, stderr) = d.run_spiti(
         &["edit", "--json"],
-        Some(&folder_overview.to_string()),
+        Some(&plans_patch.to_string()),
         Some("s-readme"),
     );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {plans_out}");
-    let plans_json: Value = serde_json::from_str(&plans_out).unwrap();
-    assert_eq!(plans_json["results"][0]["path"], "projects/spiti/plans");
-    assert!(d.read_disk("projects/spiti/plans/README.md").is_some());
-    assert!(d.read_disk("projects/spiti/plans.md").is_none());
+    assert!(d.read_disk("projects/spiti/plans.md").is_some());
+    assert!(d.read_disk("projects/spiti/plans/README.md").is_none());
 
-    // 5. Session baseline works across folder path read -> legacy path overwrite and vice versa.
-    let (code, _, stderr) = d.run_spiti(
-        &["read", "projects/spiti", "--json"],
+    // 5. Creating a literal `.md` note requires `--force accept-md-extension` (CLI or JSON `force` array).
+    let (code, blocked_md, _) = d.run_spiti(
+        &["edit", "/projects/workout.md", "--title", "Workout"],
         None,
-        Some("s-baseline"),
+        Some("s-readme"),
     );
-    assert_eq!(code, 0, "stderr: {stderr}");
-    let overwrite = json!({
-        "projects/spiti/README.md": {
-            "content": "Updated via legacy path after folder-path read."
+    assert_eq!(code, 3, "expected blocked create for .md: {blocked_md}");
+    assert!(
+        blocked_md.contains("accept-md-extension"),
+        "got: {blocked_md}"
+    );
+
+    let (code, forced_md, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/projects/workout.md",
+            "--title",
+            "Workout",
+            "--force",
+            "accept-md-extension",
+        ],
+        None,
+        Some("s-readme"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {forced_md}");
+    assert!(d.read_disk("projects/workout.md.md").is_some());
+    let (code, read_workout, _) =
+        d.run_spiti(&["read", "/projects/workout.md", "--json"], None, None);
+    assert_eq!(code, 0);
+    let read_workout_json: Value = serde_json::from_str(&read_workout).unwrap();
+    assert_eq!(read_workout_json["path"], "/projects/workout.md");
+
+    // JSON per-patch `"force": ["accept-md-extension"]` works and does NOT leak into frontmatter.
+    let json_forced = json!({
+        "/projects/notes.md": {
+            "title": "Notes.md",
+            "force": ["accept-md-extension"]
         }
     });
-    let (code, ow_out, stderr) = d.run_spiti(
+    let (code, jf_out, stderr) = d.run_spiti(
         &["edit", "--json"],
-        Some(&overwrite.to_string()),
-        Some("s-baseline"),
+        Some(&json_forced.to_string()),
+        Some("s-readme"),
     );
-    assert_eq!(code, 0, "stderr: {stderr}, stdout: {ow_out}");
-    let ow_json: Value = serde_json::from_str(&ow_out).unwrap();
-    assert_eq!(ow_json["results"][0]["path"], "projects/spiti");
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {jf_out}");
+    let notes_md_disk = d.read_disk("projects/notes.md.md").unwrap();
+    assert!(
+        !notes_md_disk.contains("force:"),
+        "force leaked into frontmatter: {notes_md_disk}"
+    );
 
-    // 6. Ambiguity between sibling `foo.md` and `foo/README.md` fails loudly without leaking README.
-    let both = json!({
-        "dup.md": { "title": "Dup file", "content": "File" },
-        "dup/": { "title": "Dup folder", "content": "Folder" }
-    });
+    // 6. Coexisting `dup.md` and `dup/README.md` resolve cleanly as `/dup` and `/dup/README` (never ambiguous).
+    peer.save_note("dup.md".into(), "# Dup File\n".into())
+        .unwrap();
+    peer.save_note("dup/README.md".into(), "# Dup Readme\n".into())
+        .unwrap();
+    let (code, read_dup, stderr) = d.run_spiti(&["read", "/dup", "--json"], None, None);
+    assert_eq!(code, 0, "stderr: {stderr}");
     assert_eq!(
-        d.run_spiti(&["edit", "--json"], Some(&both.to_string()), Some("s-dup"))
-            .0,
-        0
+        serde_json::from_str::<Value>(&read_dup).unwrap()["title"],
+        "Dup File"
     );
-    let (code, ambig_out, _) = d.run_spiti(&["edit", "dup", "--prop", "a=1"], None, Some("s-dup"));
-    assert_eq!(code, 3, "expected exit 3 on ambiguity: {ambig_out}");
-    assert!(ambig_out.contains("\"ambiguous\""), "got: {ambig_out}");
-    assert!(
-        !ambig_out.contains("README"),
-        "must not leak README: {ambig_out}"
-    );
+    let (code, read_dup_readme, stderr) =
+        d.run_spiti(&["read", "/dup/README", "--json"], None, None);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let dup_readme_json: Value = serde_json::from_str(&read_dup_readme).unwrap();
+    assert_eq!(dup_readme_json["path"], "/dup/README");
+    assert_eq!(dup_readme_json["title"], "Dup Readme");
 
-    let (code, _, read_ambig_err) = d.run_spiti(&["read", "dup"], None, None);
+    // 7. Bare `--force` is rejected.
+    let (code, _, bare_err) =
+        d.run_spiti(&["edit", "--json", "--force"], Some("{}"), Some("s-readme"));
     assert_ne!(code, 0);
-    assert!(
-        read_ambig_err.contains("ambiguous"),
-        "got: {read_ambig_err}"
-    );
-    assert!(
-        !read_ambig_err.contains("README"),
-        "must not leak README: {read_ambig_err}"
-    );
+    assert!(bare_err.contains("--force-help"), "got: {bare_err}");
 }
 
 #[test]
@@ -1038,7 +956,7 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     );
     // With `--force`, bare env succeeds with `agent_session_id == None`.
     let (code, stdout, stderr) = d.run_spiti_with_env(
-        &["edit", "--json", "--force"],
+        &["edit", "--json", "--force", "skip-read-check"],
         Some(&bare_overwrite.to_string()),
         bare,
     );
@@ -1069,4 +987,91 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     let (code, stdout, stderr) = d.run_spiti_with_env(&["edit", "human", "--delete"], None, pi_env);
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     assert!(d.read_disk("human.md").is_none());
+}
+
+#[test]
+fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
+    let d = TestDaemon::start();
+
+    // 1. Seed a note with an inline item.
+    let seed = json!({
+        "tasks": {
+            "title": "Tasks",
+            "content": [
+                { "checkboxes": "Todo", "items": ["Pack bags", "Book flights"] }
+            ]
+        }
+    });
+    let (code, stdout, stderr) =
+        d.run_spiti(&["edit", "--json"], Some(&seed.to_string()), Some("s1"));
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+
+    // 2. Inline item promotion with `replace` must fail cleanly (no body yet).
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "tasks/todo/book-flights", "--replace", "old", "new"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 3,
+        "replace on inline item must fail cleanly: {stdout}"
+    );
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
+
+    // 3. Inline item promotion with `--add` promotes to a child note and appends the item.
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "tasks/todo/pack-bags", "--add", "Passport"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    let child_text = d
+        .read_disk("tasks/pack-bags.md")
+        .expect("inline item should promote to tasks/pack-bags.md");
+    assert!(
+        child_text.contains("- [ ] Passport"),
+        "promoted child should contain added item: {child_text}"
+    );
+
+    // 4. Linked child item `--add` appends to the existing linked child note.
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "tasks/todo/pack-bags", "--add", "Charger"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
+    let child_text = d.read_disk("tasks/pack-bags.md").unwrap();
+    assert!(
+        child_text.contains("- [ ] Passport") && child_text.contains("- [ ] Charger"),
+        "linked child should contain both items: {child_text}"
+    );
+
+    // 5. Linked child `content` overwrite must enforce session read baseline for a new session.
+    let overwrite_child = json!({
+        "tasks/todo/pack-bags": { "content": "Overwritten without reading." }
+    });
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "--json"],
+        Some(&overwrite_child.to_string()),
+        Some("s-unread"),
+    );
+    assert_eq!(
+        code, 3,
+        "unread linked-child content overwrite must conflict: {stdout}"
+    );
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
+
+    // 6. Deleting a managed file on disk before reconciliation must block edit with conflict.
+    let disk_path = d.markdown_dir.join("tasks/pack-bags.md");
+    std::fs::remove_file(&disk_path).expect("remove projected markdown file");
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "tasks/pack-bags", "--prop", "status=done"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 3,
+        "edit against disk-deleted managed file must conflict: {stdout}"
+    );
+    assert!(stdout.contains("\"conflict\""), "got: {stdout}");
 }

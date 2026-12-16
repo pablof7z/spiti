@@ -327,20 +327,26 @@ enum MarkdownBlocks {
         return (content, nil, false)
     }
 
-    static func extractLinkedWorkspacePaths(from body: String, sourcePath: String) -> Set<String> {
+    static func extractLinkedWorkspacePaths(
+        from body: String,
+        sourcePath: String,
+        catalog: LogicalPathCatalog? = nil
+    ) -> Set<String> {
         let ns = body as NSString
         let all = NSRange(location: 0, length: ns.length)
         var linked = Set<String>()
 
         for match in anyMarkdownLinkRegex.matches(in: body, range: all) {
             let target = ns.substring(with: match.range(at: 2))
-            if let resolved = WorkspacePath.resolveLink(target, from: sourcePath) {
+            if let resolved = catalog?.resolveMarkdownLink(target, from: sourcePath)
+                ?? WorkspacePath.resolveLink(target, from: sourcePath) {
                 linked.insert(resolved)
             }
         }
         for match in anyBareFileLinkRegex.matches(in: body, range: all) {
             let target = ns.substring(with: match.range(at: 1))
-            if let resolved = WorkspacePath.resolveLink(target, from: sourcePath) {
+            if let resolved = catalog?.resolveMarkdownLink(target, from: sourcePath)
+                ?? WorkspacePath.resolveLink(target, from: sourcePath) {
                 linked.insert(resolved)
             }
         }

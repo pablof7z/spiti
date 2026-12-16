@@ -309,7 +309,7 @@ ${JSON.stringify(entries)}`;
     if (!batch && isBrainDump && !promptText.startsWith('[Voice note')) {
       promptText = `[Brain dump note from Telegram] ${promptText}`;
     } else if (!batch && isGroceryChat) {
-      promptText = `[Grocery list message from Telegram] Update groceries.md via spiti edit (add needed items as unchecked todos under the right section, or check off bought items). Reply briefly confirming what changed.\n\n${promptText}`;
+      promptText = `[Grocery list message from Telegram] Update /groceries via spiti edit (add needed items as unchecked todos under the right section, or check off bought items). Reply briefly confirming what changed.\n\n${promptText}`;
     }
 
     // Determine target Pi session per multi-session routing contract.

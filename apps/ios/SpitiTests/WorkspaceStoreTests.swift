@@ -801,4 +801,66 @@ final class WorkspaceStoreTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(260))
         XCTAssertEqual(store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]?.matchingCount, 1)
     }
+
+    func testUnifiedLogicalPathsCoexistingReadmeAndLiteralMd() throws {
+        let storagePaths = [
+            "README.md",
+            "solo/README.md",
+            "both.md",
+            "both/README.md",
+            "both/README/nested.md",
+            "both/child.md",
+            "projects/workout.md.md",
+        ]
+        let catalog = LogicalPathCatalog(storagePaths: storagePaths)
+
+        XCTAssertEqual(catalog.logicalPath(forStorage: "README.md"), "/")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "solo/README.md"), "/solo")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "both.md"), "/both")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "both/README.md"), "/both/README")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "both/README/nested.md"), "/both/README/nested")
+        XCTAssertEqual(catalog.logicalPath(forStorage: "projects/workout.md.md"), "/projects/workout.md")
+
+        XCTAssertTrue(catalog.isFolderReadme(forStorage: "solo/README.md"))
+        XCTAssertFalse(catalog.isFolderReadme(forStorage: "both/README.md"))
+        XCTAssertEqual(catalog.companionDirectory(forStorage: "both/README.md"), "both/README")
+
+        // Navigation trail places `both/README.md` beneath `both.md`.
+        XCTAssertEqual(
+            WorkspacePath.navigationTrail(to: "both/README.md", existingPaths: Set(storagePaths)),
+            ["both.md", "both/README.md"]
+        )
+
+        // LayeredSettings keeps coexisting `both/README.md` as a child target (not a directory).
+        let target = LayeredSettingsResolver.target(forNotePath: "both/README.md", title: "Readme", in: catalog)
+        XCTAssertEqual(target.scopePath, "/both/README")
+        XCTAssertFalse(target.isDirectory)
+
+        // SavedViewEvaluator treats `.md` literally (never strips `.md` from prefix).
+        XCTAssertTrue(SavedViewEvaluator.matchesPathPrefix("projects/workout.md.md", prefix: "/projects/workout.md", catalog: catalog))
+        XCTAssertFalse(SavedViewEvaluator.matchesPathPrefix("both.md", prefix: "/both.md", catalog: catalog))
+        XCTAssertTrue(SavedViewEvaluator.matchesPathPrefix("solo/README.md", prefix: "/solo", catalog: catalog))
+
+        // Link resolution handles both storage `.md` links and logical `/path` links.
+        XCTAssertEqual(WorkspacePath.resolveLink("/solo", from: "README.md", in: catalog), "solo/README.md")
+        XCTAssertEqual(WorkspacePath.resolveLink("both/README.md", from: "README.md", in: catalog), "both/README.md")
+        XCTAssertEqual(WorkspacePath.resolveLink("/projects/workout.md", from: "README.md", in: catalog), "projects/workout.md.md")
+
+        // Sidebar tree nests `both/README/nested.md` under `both/README.md` beneath `both.md`.
+        let files: [String: String] = [
+            "both.md": "# Both",
+            "both/README.md": "# Readme Child",
+            "both/README/nested.md": "# Nested Under Readme",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(files.keys),
+            textForPath: { files[$0, default: ""] },
+            modifiedAtForPath: { _ in Date() }
+        )
+        let tree = WorkspaceSidebarTree.build(from: index.entries) { files[$0, default: ""] }
+        let bothNode = try XCTUnwrap(tree.first(where: { $0.notePath == "both.md" }))
+        let readmeChild = try XCTUnwrap(bothNode.children?.first(where: { $0.notePath == "both/README.md" }))
+        XCTAssertEqual(readmeChild.childDirectory, "both/README")
+        XCTAssertEqual(readmeChild.children?.map(\.notePath), ["both/README/nested.md"])
+    }
 }

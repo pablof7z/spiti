@@ -6,6 +6,7 @@ pub mod group;
 mod group_mobile;
 pub mod history;
 pub use history::{USER_SAVE_COMMIT_MESSAGE, note_last_saved_ms};
+pub mod logical_path;
 pub mod markdown;
 pub mod pairing;
 pub use ffi::{

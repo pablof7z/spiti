@@ -26,13 +26,17 @@ struct WorkspaceScope: Equatable, Hashable {
         WorkspacePath.companionDirectory(for: rootPath)
     }
 
-    func contains(path: String) -> Bool {
+    func companionDirectory(in catalog: LogicalPathCatalog) -> String {
+        catalog.companionDirectory(forStorage: rootPath)
+    }
+
+    func contains(path: String, in catalog: LogicalPathCatalog? = nil) -> Bool {
         if isHome { return true }
         let candidate = WorkspacePath.normalize(path) ?? path
         if candidate.caseInsensitiveCompare(rootPath) == .orderedSame {
             return true
         }
-        let dir = companionDirectory
+        let dir = catalog?.companionDirectory(forStorage: rootPath) ?? companionDirectory
         guard !dir.isEmpty else { return true }
         return candidate.lowercased().hasPrefix(dir.lowercased() + "/")
     }
@@ -60,15 +64,16 @@ struct WorkspaceScope: Equatable, Hashable {
             return nil
         }
 
-        let parts = candidate.split(separator: "/").map(String.init)
-        let ancestorSegments: [String] = WorkspacePath.isReadme(candidate)
-            ? Array(parts.dropLast(2))
-            : Array(parts.dropLast(1))
+        let candidateLogical = index.pathCatalog.logicalPath(forStorage: candidate)
+        guard candidateLogical != "/" else { return nil }
+        let logicalParts = candidateLogical.split(separator: "/").map(String.init)
+        let ancestorSegments = Array(logicalParts.dropLast(1))
         guard !ancestorSegments.isEmpty else { return nil }
 
         let scopeSegments: [String] = isHome
             ? []
-            : companionDirectory.split(separator: "/").map(String.init)
+            : index.pathCatalog.companionDirectory(forStorage: rootPath)
+                .split(separator: "/").map(String.init)
 
         var prefixLength = 0
         if !scopeSegments.isEmpty, ancestorSegments.count >= scopeSegments.count {

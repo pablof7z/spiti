@@ -92,6 +92,52 @@ impl<'a> FolderProjection<'a> {
         Ok(changed)
     }
 
+    /// Reconciles all Markdown notes, assets, and settings between disk and CRDT storage
+    /// in bounded chunks, releasing and yielding the store mutex between chunks so concurrent
+    /// readers and sync tasks are not starved during large folder passes.
+    pub fn reconcile_notes_chunked(
+        store: &std::sync::Mutex<CheckpointStore>,
+        files: &MarkdownRoot,
+    ) -> Result<bool> {
+        const RECONCILE_CHUNK_SIZE: usize = 64;
+        let lock_err = || anyhow::anyhow!("could not open folder checkpoints");
+        let (mut changed, paths, mut catalog_vv) = {
+            let mut guard = store.lock().map_err(|_| lock_err())?;
+            FolderProjection::new(&mut guard, files).prepare_reconcile_notes()?
+        };
+        for chunk in paths.chunks(RECONCILE_CHUNK_SIZE) {
+            std::thread::yield_now();
+            let mut guard = store.lock().map_err(|_| lock_err())?;
+            changed |= FolderProjection::new(&mut guard, files)
+                .reconcile_note_batch(chunk, &mut catalog_vv)?;
+        }
+        let (assets_changed, asset_paths, mut assets_vv) = {
+            std::thread::yield_now();
+            let mut guard = store.lock().map_err(|_| lock_err())?;
+            FolderProjection::new(&mut guard, files).prepare_reconcile_assets()?
+        };
+        changed |= assets_changed;
+        for chunk in asset_paths.chunks(RECONCILE_CHUNK_SIZE) {
+            std::thread::yield_now();
+            let mut guard = store.lock().map_err(|_| lock_err())?;
+            changed |= FolderProjection::new(&mut guard, files)
+                .reconcile_asset_batch(chunk, &mut assets_vv)?;
+        }
+        let (settings_changed, settings_paths, mut settings_vv) = {
+            std::thread::yield_now();
+            let mut guard = store.lock().map_err(|_| lock_err())?;
+            FolderProjection::new(&mut guard, files).prepare_reconcile_settings()?
+        };
+        changed |= settings_changed;
+        for chunk in settings_paths.chunks(RECONCILE_CHUNK_SIZE) {
+            std::thread::yield_now();
+            let mut guard = store.lock().map_err(|_| lock_err())?;
+            changed |= FolderProjection::new(&mut guard, files)
+                .reconcile_settings_batch(chunk, &mut settings_vv)?;
+        }
+        Ok(changed)
+    }
+
     fn cleanup_tombstoned_notes(&mut self) -> Result<bool> {
         let mut changed = false;
         let catalog = Catalog::load(&self.store.load(CATALOG_ROOM)?.document)?;

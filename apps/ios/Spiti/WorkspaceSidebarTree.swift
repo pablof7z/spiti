@@ -773,11 +773,52 @@ enum WorkspaceSidebarTree {
                     companionDirectory: companion.fullDirPath
                 )
                 if let extraReadme = companion.readmeEntry {
+                    let extraCompanionDir = "\(companion.fullDirPath)/README"
+                    var extraChildren: [WorkspaceSidebarNode] = []
+                    if let nestedReadmeFolder = companion.subfolders["readme"] {
+                        let nestedLinks = checklistLinkedTargetPaths(
+                            in: textForPath?(extraReadme.path),
+                            from: extraReadme.path,
+                            companionDirectory: extraCompanionDir
+                        )
+                        if let nestedReadme = nestedReadmeFolder.readmeEntry {
+                            let nestedIcon = classifyIcon(
+                                forPath: nestedReadme.path,
+                                markdown: textForPath?(nestedReadme.path),
+                                isDirectory: false,
+                                hasChildren: false,
+                                contactPaths: contactPaths
+                            )
+                            extraChildren.append(
+                                WorkspaceSidebarNode(
+                                    id: nestedReadme.path,
+                                    title: nestedReadme.title,
+                                    notePath: nestedReadme.path,
+                                    childDirectory: "\(extraCompanionDir)/README",
+                                    isDirectory: false,
+                                    iconKind: nestedIcon,
+                                    icon: nestedReadme.icon,
+                                    isInsideChecklist: childInsideChecklist,
+                                    children: nil
+                                )
+                            )
+                        }
+                        extraChildren.append(
+                            contentsOf: buildNodes(
+                                in: nestedReadmeFolder,
+                                textForPath: textForPath,
+                                contactPaths: contactPaths,
+                                insideChecklist: childInsideChecklist,
+                                parentChecklistLinks: nestedLinks
+                            )
+                        )
+                        extraChildren.sort(by: sortNodes)
+                    }
                     let extraIcon = classifyIcon(
                         forPath: extraReadme.path,
                         markdown: textForPath?(extraReadme.path),
                         isDirectory: false,
-                        hasChildren: false,
+                        hasChildren: !extraChildren.isEmpty,
                         contactPaths: contactPaths
                     )
                     childNodes.append(
@@ -785,14 +826,15 @@ enum WorkspaceSidebarTree {
                             id: extraReadme.path,
                             title: extraReadme.title,
                             notePath: extraReadme.path,
-                            childDirectory: companion.fullDirPath,
+                            childDirectory: extraCompanionDir,
                             isDirectory: false,
                             iconKind: extraIcon,
                             icon: extraReadme.icon,
                             isInsideChecklist: childInsideChecklist,
-                            children: nil
+                            children: extraChildren.isEmpty ? nil : extraChildren
                         )
                     )
+                    companion.subfolders.removeValue(forKey: "readme")
                 }
                 childNodes.append(
                     contentsOf: buildNodes(

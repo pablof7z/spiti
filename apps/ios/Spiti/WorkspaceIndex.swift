@@ -144,6 +144,7 @@ struct WorkspaceIndex {
     let allPropertyKeys: [String]
     let summaryPropertyKeys: [String]
     let iconsByPath: [String: String]
+    let pathCatalog: LogicalPathCatalog
     private let entriesByLowerPath: [String: WorkspaceEntrySummary]
 
     init(
@@ -165,6 +166,7 @@ struct WorkspaceIndex {
         self.iconsByPath = Dictionary(entries.compactMap { entry in
             entry.icon.map { (entry.path.lowercased(), $0) }
         }, uniquingKeysWith: { first, _ in first })
+        self.pathCatalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         self.entriesByLowerPath = Dictionary(
             entries.map { ($0.path.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
@@ -302,10 +304,11 @@ struct WorkspaceIndex {
     }
 
     private static func assemble(_ pages: [Page]) -> WorkspaceIndex {
+        let pathCatalog = LogicalPathCatalog(storagePaths: pages.map(\.summary.path))
         // Pass 1: collect companion directories of all directly archived non-root notes.
         var archivedDirsByLowerPrefix: [String: String] = [:]
         for page in pages where page.summary.isDirectlyArchived {
-            let companionDir = WorkspacePath.companionDirectory(for: page.summary.path)
+            let companionDir = pathCatalog.companionDirectory(forStorage: page.summary.path)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard !companionDir.isEmpty else { continue }
             let key = companionDir.lowercased()
@@ -494,10 +497,9 @@ struct WorkspaceIndex {
         excludingLinkedInBody body: String? = nil
     ) -> [WorkspaceEntrySummary] {
         guard !isContact(path: documentPath) else { return [] }
-        let dir = WorkspacePath.companionDirectory(for: documentPath)
-        let lowerPaths = Set(entries.map { $0.path.lowercased() })
+        let dir = pathCatalog.companionDirectory(forStorage: documentPath)
         let linkedLowerPaths: Set<String> = body.map {
-            Set(MarkdownBlocks.extractLinkedWorkspacePaths(from: $0, sourcePath: documentPath).map { $0.lowercased() })
+            Set(MarkdownBlocks.extractLinkedWorkspacePaths(from: $0, sourcePath: documentPath, catalog: pathCatalog).map { $0.lowercased() })
         } ?? []
         return entries
             .filter { entry in
@@ -505,20 +507,11 @@ struct WorkspaceIndex {
                 guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { return false }
                 guard !entry.isContact else { return false }
                 guard !linkedLowerPaths.contains(entry.path.lowercased()) else { return false }
-                let parent = WorkspacePath.parentDirectory(of: entry.path)
-                if parent.caseInsensitiveCompare(dir) == .orderedSame {
-                    return true
-                }
-                if WorkspacePath.isReadme(entry.path) {
-                    let grandParent = WorkspacePath.parentDirectory(of: parent)
-                    if grandParent.caseInsensitiveCompare(dir) == .orderedSame {
-                        if lowerPaths.contains("\(parent.lowercased()).md") {
-                            return false
-                        }
-                        return true
-                    }
-                }
-                return false
+                let entryLogical = pathCatalog.logicalPath(forStorage: entry.path)
+                guard entryLogical != "/" else { return false }
+                let logicalParts = entryLogical.split(separator: "/").map(String.init)
+                let parentLogicalDir = logicalParts.dropLast().joined(separator: "/")
+                return parentLogicalDir.caseInsensitiveCompare(dir) == .orderedSame
             }
             .sorted { lhs, rhs in
                 if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }

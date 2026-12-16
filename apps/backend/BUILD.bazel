@@ -61,7 +61,6 @@ rust_test(
     )
     for name in [
         "cli_batches",
-        "live_edit",
         "peer_service",
         "spiti_groups",
         "tree_edit",

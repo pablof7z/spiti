@@ -251,7 +251,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func resolvedAppearance(forNotePath notePath: String?) -> ResolvedAppearance {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: index.pathCatalog) } ?? "/"
         return resolvedAppearance(forScopePath: scope)
     }
 
@@ -265,7 +265,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func resolvedFont(forNotePath notePath: String?) -> ResolvedFont {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: index.pathCatalog) } ?? "/"
         return resolvedFont(forScopePath: scope)
     }
 
@@ -344,7 +344,7 @@ final class WorkspaceStore: ObservableObject {
         forNotePath notePath: String?,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: index.pathCatalog) } ?? "/"
         return resolvedQuickActions(forScopePath: scope, surface: surface)
     }
 
@@ -453,13 +453,7 @@ final class WorkspaceStore: ObservableObject {
                 let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return trimmed.isEmpty ? "Home" : trimmed
             }
-            let readmeCandidate = "\(anchorDir)/README.md"
-            if let matched = notePath(readmeCandidate), exists(matched),
-               let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
-                return title
-            }
-            let noteCandidate = "\(anchorDir).md"
-            if let matched = notePath(noteCandidate), exists(matched),
+            if let matched = index.pathCatalog.resolveStoragePath(forLogical: "/\(anchorDir)"), exists(matched),
                let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
                 return title
             }
@@ -1076,7 +1070,7 @@ final class WorkspaceStore: ObservableObject {
         if frontmatterIcon != nil {
             return nil
         }
-        guard WorkspacePath.isReadme(path) else { return nil }
+        guard index.pathCatalog.isFolderReadme(forStorage: path) else { return nil }
         return folderIconImage(forDirectory: WorkspacePath.parentDirectory(of: path))
     }
 
@@ -1620,7 +1614,8 @@ final class WorkspaceStore: ObservableObject {
         WorkspacePath.proposeChildPath(
             for: draft.title,
             from: draft.parentPath,
-            existingPaths: Set(paths).union(failedDrafts.keys)
+            existingPaths: Set(paths).union(failedDrafts.keys),
+            in: index.pathCatalog
         )
     }
 
@@ -1755,8 +1750,9 @@ final class WorkspaceStore: ObservableObject {
             primaryNewPath = pathMapping[node.notePath] ?? "\(targetDir)/README.md"
         } else {
             guard let sourcePath = notePath(node.notePath), exists(sourcePath) else { return nil }
-            let stem = WorkspacePath.fileStem(for: sourcePath)
-            let oldCompanion = WorkspacePath.companionDirectory(for: sourcePath)
+            let pathCatalog = index.pathCatalog
+            let stem = WorkspacePath.fileStem(for: sourcePath, in: pathCatalog)
+            let oldCompanion = pathCatalog.companionDirectory(forStorage: sourcePath)
             let companionPrefix = "\(oldCompanion.lowercased())/"
             let childPaths = paths.filter { $0.lowercased().hasPrefix(companionPrefix) }
 
@@ -1768,7 +1764,9 @@ final class WorkspaceStore: ObservableObject {
             )
             pathMapping[sourcePath] = newNotePath
             if !childPaths.isEmpty {
-                let newCompanion = WorkspacePath.companionDirectory(for: newNotePath)
+                let newCompanion = newNotePath.lowercased().hasSuffix(".md")
+                    ? String(newNotePath.dropLast(3))
+                    : newNotePath
                 for child in childPaths {
                     let suffix = String(child.dropFirst(oldCompanion.count + 1))
                     pathMapping[child] = "\(newCompanion)/\(suffix)"
@@ -1780,6 +1778,7 @@ final class WorkspaceStore: ObservableObject {
         var writes: [String: String] = [:]
         let deletes = Array(pathMapping.keys)
         let movedOldLower = Set(deletes.map { $0.lowercased() })
+        let moveCatalog = index.pathCatalog
 
         for (oldPath, newPath) in pathMapping {
             let original = text(for: oldPath)
@@ -1787,7 +1786,8 @@ final class WorkspaceStore: ObservableObject {
                 in: original,
                 from: oldPath,
                 to: newPath,
-                movedPaths: pathMapping
+                movedPaths: pathMapping,
+                catalog: moveCatalog
             )
             writes[newPath] = rewritten
         }
@@ -1798,7 +1798,8 @@ final class WorkspaceStore: ObservableObject {
                 in: original,
                 from: otherPath,
                 to: otherPath,
-                movedPaths: pathMapping
+                movedPaths: pathMapping,
+                catalog: moveCatalog
             )
             if rewritten != original {
                 writes[otherPath] = rewritten

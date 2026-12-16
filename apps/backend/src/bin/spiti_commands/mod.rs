@@ -173,13 +173,32 @@ fn read_text(path: &Path, limit: u64) -> Result<String> {
 }
 
 fn batch(args: &[String]) -> Result<GuardedRequest> {
-    let (path, dry_run) = match args {
-        [flag, path] if flag == "--manifest" => (Path::new(path), false),
-        [flag, path, mode] if flag == "--manifest" && mode == "--dry-run" => {
-            (Path::new(path), true)
+    let mut manifest_path: Option<&Path> = None;
+    let mut dry_run = false;
+    let mut force = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--manifest" => {
+                let raw = args.get(i + 1).context("--manifest requires a FILE")?;
+                manifest_path = Some(Path::new(raw));
+                i += 2;
+            }
+            "--dry-run" => {
+                dry_run = true;
+                i += 1;
+            }
+            arg if arg == "--force" || arg.starts_with("--force=") => {
+                force.extend(spiti::force::consume_cli_force_arg(args, &mut i)?);
+            }
+            _ => bail!(
+                "usage: spiti --group NAME_OR_UUID edit --manifest FILE [--dry-run] [--force OPTION]"
+            ),
         }
-        _ => bail!("usage: spiti --group NAME_OR_UUID edit --manifest FILE [--dry-run]"),
-    };
+    }
+    let path = manifest_path.context(
+        "usage: spiti --group NAME_OR_UUID edit --manifest FILE [--dry-run] [--force OPTION]",
+    )?;
     let manifest: Manifest = serde_json::from_str(&read_text(path, MAX_STDIN_BYTES)?)
         .context("invalid edit manifest JSON")?;
     ensure!(
@@ -206,6 +225,7 @@ fn batch(args: &[String]) -> Result<GuardedRequest> {
         version: manifest.version,
         entries,
         dry_run,
+        force,
         session: env_session(),
     })
 }

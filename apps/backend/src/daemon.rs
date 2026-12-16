@@ -19,7 +19,6 @@ use uuid::Uuid;
 use crate::{
     config::{HookConfig, slugify_group_name, sync_group_symlinks},
     hooks::{MAX_CONCURRENT_HOOKS, spawn_group_hook_watcher},
-    live_edit::PathLocks,
     workspace_peer::FolderWorkspace,
 };
 
@@ -66,7 +65,7 @@ pub struct RunningGroup {
     pub markdown_dir: PathBuf,
     pub workspace: Arc<FolderWorkspace>,
     pub peer: Arc<LocalNotes>,
-    pub path_locks: Arc<PathLocks>,
+    pub edit_lock: Arc<tokio::sync::Mutex<()>>,
     pub name: Arc<RwLock<Option<String>>>,
     stop_tx: watch::Sender<bool>,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
@@ -141,7 +140,7 @@ impl GroupManager {
             markdown_dir,
             workspace,
             peer,
-            path_locks: Arc::new(PathLocks::default()),
+            edit_lock: Arc::new(tokio::sync::Mutex::new(())),
             name: Arc::new(RwLock::new(group_name)),
             stop_tx,
             task: tokio::sync::Mutex::new(None),
@@ -295,7 +294,7 @@ impl GroupManager {
             markdown_dir,
             workspace,
             peer,
-            path_locks: Arc::new(PathLocks::default()),
+            edit_lock: Arc::new(tokio::sync::Mutex::new(())),
             name: name_lock,
             stop_tx,
             task: tokio::sync::Mutex::new(Some(handle)),

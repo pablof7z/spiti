@@ -179,25 +179,26 @@ private func evaluate(_ request: Request) throws -> Response {
     let activeView: SavedView
     if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),
        !rawViewPath.isEmpty {
-        let normalized = SavedViewDocument.normalizedViewPath(rawViewPath)
         let lookupView: (String) -> SavedView? = { target in
-            let targetNorm = SavedViewDocument.normalizedViewPath(target)
-            guard let note = byPath[targetNorm]
-                    ?? byPath.values.first(where: { $0.path.caseInsensitiveCompare(targetNorm) == .orderedSame }) else {
+            let resolvedStorage = byPath[target]?.path
+                ?? byPath.values.first(where: { $0.path.caseInsensitiveCompare(target) == .orderedSame })?.path
+                ?? index.pathCatalog.resolveStoragePath(forLogical: target)
+            guard let resolvedStorage, let note = byPath[resolvedStorage]
+                    ?? byPath.values.first(where: { $0.path.caseInsensitiveCompare(resolvedStorage) == .orderedSame }) else {
                 return nil
             }
             return SavedViewDocument.parse(path: note.path, markdown: note.text)
         }
-        guard let parsed = lookupView(normalized) else {
-            throw RequestError.missingViewNote(normalized)
+        guard let parsed = lookupView(rawViewPath) else {
+            throw RequestError.missingViewNote(rawViewPath)
         }
         switch SavedViewDocument.resolve(parsed, lookupView: lookupView) {
         case .resolved(let resolved, _):
             activeView = resolved
         case .unresolvedBase(let missing):
-            throw RequestError.invalidViewResolution("View '\(normalized)' extends missing base '\(missing)'")
+            throw RequestError.invalidViewResolution("View '\(rawViewPath)' extends missing base '\(missing)'")
         case .chainedExtensionNotAllowed(let basePath):
-            throw RequestError.invalidViewResolution("View '\(normalized)' cannot extend '\(basePath)' because only one level of extension is supported")
+            throw RequestError.invalidViewResolution("View '\(rawViewPath)' cannot extend '\(basePath)' because only one level of extension is supported")
         }
     } else {
         activeView = request.view ?? SavedView(id: "__cli_search__", title: "Search")

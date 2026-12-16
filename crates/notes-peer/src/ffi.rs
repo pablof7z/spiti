@@ -15,6 +15,7 @@ use crate::{
     group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
     group_mobile::{GroupMobile, PeerSyncSnapshot, read_initial_sync_complete},
     history::{self, RESTORE_COMMIT_MESSAGE, USER_SAVE_COMMIT_MESSAGE},
+    logical_path::{LogicalPath, PathResolver},
     markdown::{MAX_ASSET_BYTES, MarkdownRoot},
     presence::PeerPresence,
     workspace::{
@@ -143,6 +144,14 @@ pub fn inspect_invite(token: String) -> Option<PeerInviteInfo> {
         })
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct LogicalPathMapping {
+    pub storage_path: String,
+    pub logical_path: String,
+    pub companion_dir: String,
+    pub is_folder_readme: bool,
+}
+
 #[uniffi::export]
 pub fn normalize_note_path(path: String) -> Option<String> {
     let path: String = path.trim_start_matches('/').nfc().collect();
@@ -157,6 +166,74 @@ pub fn normalize_asset_path(path: String) -> Option<String> {
     AssetPath::parse(&path)
         .ok()
         .map(|valid| valid.as_str().to_owned())
+}
+
+#[uniffi::export]
+pub fn logical_path_map(existing_storage_paths: Vec<String>) -> Vec<LogicalPathMapping> {
+    let parsed: Vec<WorkspacePath> = existing_storage_paths
+        .iter()
+        .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
+        .collect();
+    let resolver = PathResolver::new(&parsed);
+    parsed
+        .iter()
+        .map(|storage| {
+            let info = resolver.info_for_storage(storage);
+            LogicalPathMapping {
+                storage_path: info.storage_path.as_str().to_owned(),
+                logical_path: info.logical_path.as_str().to_owned(),
+                companion_dir: info.companion_dir,
+                is_folder_readme: info.is_folder_readme,
+            }
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn logical_path_for_storage(
+    storage_path: String,
+    existing_storage_paths: Vec<String>,
+) -> Option<String> {
+    let target = WorkspacePath::parse_normalized(&storage_path).ok()?;
+    let parsed: Vec<WorkspacePath> = existing_storage_paths
+        .iter()
+        .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
+        .collect();
+    let resolver = PathResolver::new(&parsed);
+    Some(resolver.logical_for_storage(&target).as_str().to_owned())
+}
+
+#[uniffi::export]
+pub fn resolve_logical_note_path(
+    logical_path: String,
+    existing_storage_paths: Vec<String>,
+) -> Option<String> {
+    let logical = LogicalPath::parse(&logical_path).ok()?;
+    let parsed: Vec<WorkspacePath> = existing_storage_paths
+        .iter()
+        .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
+        .collect();
+    let resolver = PathResolver::new(&parsed);
+    resolver
+        .resolve_existing(&logical)
+        .map(|p| p.as_str().to_owned())
+}
+
+#[uniffi::export]
+pub fn resolve_markdown_link(
+    raw_target: String,
+    from_storage_path: String,
+    existing_storage_paths: Vec<String>,
+) -> Option<String> {
+    let from = WorkspacePath::parse_normalized(&from_storage_path).ok()?;
+    let parsed: Vec<WorkspacePath> = existing_storage_paths
+        .iter()
+        .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
+        .collect();
+    let resolver = PathResolver::new(&parsed);
+    resolver
+        .resolve_markdown_link(&raw_target, &from)
+        .map(|p| p.as_str().to_owned())
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -188,7 +265,6 @@ impl LocalNotes {
     }
 
     pub fn reconcile_folder(&self) -> Result<bool, WorkspaceError> {
-        const RECONCILE_CHUNK_SIZE: usize = 64;
         let Some(folder) = &self.folder else {
             return Ok(false);
         };
@@ -196,50 +272,8 @@ impl LocalNotes {
             .reconcile_lock
             .lock()
             .map_err(|_| WorkspaceError::Save)?;
-        let (mut changed, paths, mut catalog_vv) = {
-            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-            FolderProjection::new(&mut store, folder)
-                .prepare_reconcile_notes()
-                .map_err(|_| WorkspaceError::Save)?
-        };
-        for chunk in paths.chunks(RECONCILE_CHUNK_SIZE) {
-            std::thread::yield_now();
-            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-            changed |= FolderProjection::new(&mut store, folder)
-                .reconcile_note_batch(chunk, &mut catalog_vv)
-                .map_err(|_| WorkspaceError::Save)?;
-        }
-        let (assets_changed, asset_paths, mut assets_vv) = {
-            std::thread::yield_now();
-            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-            FolderProjection::new(&mut store, folder)
-                .prepare_reconcile_assets()
-                .map_err(|_| WorkspaceError::Save)?
-        };
-        changed |= assets_changed;
-        for chunk in asset_paths.chunks(RECONCILE_CHUNK_SIZE) {
-            std::thread::yield_now();
-            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-            changed |= FolderProjection::new(&mut store, folder)
-                .reconcile_asset_batch(chunk, &mut assets_vv)
-                .map_err(|_| WorkspaceError::Save)?;
-        }
-        let (settings_changed, settings_paths, mut settings_vv) = {
-            std::thread::yield_now();
-            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-            FolderProjection::new(&mut store, folder)
-                .prepare_reconcile_settings()
-                .map_err(|_| WorkspaceError::Save)?
-        };
-        changed |= settings_changed;
-        for chunk in settings_paths.chunks(RECONCILE_CHUNK_SIZE) {
-            std::thread::yield_now();
-            let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
-            changed |= FolderProjection::new(&mut store, folder)
-                .reconcile_settings_batch(chunk, &mut settings_vv)
-                .map_err(|_| WorkspaceError::Save)?;
-        }
-        Ok(changed)
+        FolderProjection::reconcile_notes_chunked(&self.store, folder)
+            .map_err(|_| WorkspaceError::Save)
     }
 
     pub fn group_id(&self) -> Result<Option<String>, WorkspaceError> {

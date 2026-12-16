@@ -12,13 +12,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    cli_path::{ResolveOptions, load_catalog_paths, resolve_cli_note_path},
-    frontmatter::{Frontmatter, Property, normalized_key},
-    live_edit::{
-        EditSession, MAX_NOTE_BYTES, PathLocks, ProjectionChanged, has_frontmatter_lock,
-        save_live_note, sha256_hex,
+    cli_path::{
+        load_path_resolver, missing_note_error, resolve_existing_with_hint,
+        resolve_for_write_checked,
     },
+    force::{ForceFlags, ForceOption},
+    frontmatter::{Frontmatter, Property, normalized_key},
     workspace_peer::FolderWorkspace,
+    write_tx::{EditSession, MAX_NOTE_BYTES, ProjectionChanged, save_live_note, sha256_hex},
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -59,6 +60,8 @@ pub enum GuardedRequest {
         version: u32,
         entries: Vec<BatchEntry>,
         dry_run: bool,
+        #[serde(default)]
+        force: Vec<ForceOption>,
         session: Option<EditSession>,
     },
     Properties {
@@ -89,9 +92,9 @@ struct Receipt {
 }
 
 impl Receipt {
-    fn new(path: &WorkspacePath, status: &'static str) -> Self {
+    fn new(display_path: &str, status: &'static str) -> Self {
         Self {
-            path: path.cli_display_path(),
+            path: display_path.to_owned(),
             status,
             sha256: None,
             change_id: None,
@@ -111,13 +114,13 @@ impl Receipt {
         self
     }
 
-    fn error(path: &WorkspacePath, error: anyhow::Error) -> Self {
+    fn error(display_path: &str, error: anyhow::Error) -> Self {
         let status = if error.is::<ProjectionChanged>() {
             "conflict"
         } else {
             "error"
         };
-        let mut result = Self::new(path, status);
+        let mut result = Self::new(display_path, status);
         result.message = Some(error.to_string());
         result
     }
@@ -173,30 +176,34 @@ fn validate_hash(hash: &str) -> Result<()> {
 pub(crate) async fn execute(
     workspace: &FolderWorkspace,
     peer: &LocalNotes,
-    path_locks: &PathLocks,
+    edit_lock: &tokio::sync::Mutex<()>,
     group_id: &str,
     request: GuardedRequest,
 ) -> Result<Value> {
+    let _edit_guard = edit_lock.lock().await;
     match request {
         GuardedRequest::Batch {
             version,
             entries,
             dry_run,
+            force,
             session,
         } => {
             ensure!(version == 1, "unsupported manifest version {version}");
             ensure!(!entries.is_empty(), "manifest has no edits");
-            let existing = workspace.with_checkpoint(|store, _| load_catalog_paths(store))?;
+            let resolver = workspace.with_checkpoint(|store, _| load_path_resolver(store))?;
+            let force_flags = ForceFlags::from_slice(&force);
             let mut keys = HashSet::new();
-            let paths = entries
+            let resolved_entries = entries
                 .iter()
                 .map(|entry| {
-                    let path =
-                        resolve_cli_note_path(&entry.path, &existing, ResolveOptions::GUARDED)?;
+                    let (logical, resolved) =
+                        resolve_for_write_checked(&entry.path, &resolver, &force_flags)?;
+                    let storage = resolved.storage_path().clone();
                     ensure!(
-                        keys.insert(path.comparison_key()),
+                        keys.insert(storage.comparison_key()),
                         "duplicate destination {:?}",
-                        path.cli_display_path()
+                        logical.as_str()
                     );
                     ensure!(
                         entry.text.len() <= MAX_NOTE_BYTES,
@@ -205,19 +212,25 @@ pub(crate) async fn execute(
                     if let Some(hash) = &entry.base_sha256 {
                         validate_hash(hash)?;
                     }
-                    Ok(path)
+                    Ok((storage, logical.as_str().to_owned()))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let message = commit_message(session.as_ref());
             let mut results = Vec::with_capacity(entries.len());
-            for (path, entry) in paths.iter().zip(entries) {
-                let lock = path_locks.for_path(&path.comparison_key());
-                let _guard = lock.lock().await;
+            for ((path, display_path), entry) in resolved_entries.iter().zip(entries) {
                 let result = workspace
                     .with_checkpoint(|store, files| {
-                        apply_page(store, files, path, entry, dry_run, message.as_deref())
+                        apply_page(
+                            store,
+                            files,
+                            path,
+                            display_path,
+                            entry,
+                            dry_run,
+                            message.as_deref(),
+                        )
                     })
-                    .unwrap_or_else(|error| Receipt::error(path, error));
+                    .unwrap_or_else(|error| Receipt::error(display_path, error));
                 if result.change_id.is_some() {
                     peer.nudge_sync();
                 }
@@ -230,15 +243,35 @@ pub(crate) async fn execute(
             operation,
             session,
         } => {
-            let path = workspace.resolve_cli_note_path(&path, ResolveOptions::GUARDED)?;
-            let lock = path_locks.for_path(&path.comparison_key());
-            let _guard = lock.lock().await;
+            let resolver = workspace.load_path_resolver()?;
+            let (logical, existing, hint) = resolve_existing_with_hint(&path, &resolver)?;
+            let Some(storage_path) = existing else {
+                let mut receipt = Receipt::new(logical.as_str(), "not_found");
+                if hint.is_some() {
+                    receipt.message = Some(missing_note_error(&logical, hint.as_ref()));
+                }
+                let mut output = serde_json::to_value(receipt)?;
+                output["version"] = 1.into();
+                output["group_id"] = group_id.into();
+                return Ok(output);
+            };
+            let display_path = resolver
+                .logical_for_storage(&storage_path)
+                .as_str()
+                .to_owned();
             let message = commit_message(session.as_ref());
             let result = workspace
                 .with_checkpoint(|store, files| {
-                    apply_property(store, files, &path, operation, message.as_deref())
+                    apply_property(
+                        store,
+                        files,
+                        &storage_path,
+                        &display_path,
+                        operation,
+                        message.as_deref(),
+                    )
                 })
-                .unwrap_or_else(|error| Receipt::error(&path, error));
+                .unwrap_or_else(|error| Receipt::error(&display_path, error));
             if result.change_id.is_some() {
                 peer.nudge_sync();
             }
@@ -268,6 +301,7 @@ fn apply_page(
     store: &mut CheckpointStore,
     files: &MarkdownRoot,
     path: &WorkspacePath,
+    display_path: &str,
     entry: BatchEntry,
     dry_run: bool,
     message: Option<&str>,
@@ -277,19 +311,16 @@ fn apply_page(
     check_projection(files, path, observed)?;
     if let Some(note) = observed {
         if note.text == entry.text {
-            return Ok(Receipt::new(path, "already_current").observed(observed));
-        }
-        if has_frontmatter_lock(&note.text) {
-            return Ok(Receipt::new(path, "locked").observed(observed));
+            return Ok(Receipt::new(display_path, "already_current").observed(observed));
         }
         if !entry
             .base_sha256
             .is_some_and(|hash| hash.eq_ignore_ascii_case(&note.sha256))
         {
-            return Ok(Receipt::new(path, "conflict").observed(observed));
+            return Ok(Receipt::new(display_path, "conflict").observed(observed));
         }
     } else if entry.base_sha256.is_some() {
-        return Ok(Receipt::new(path, "not_found"));
+        return Ok(Receipt::new(display_path, "not_found"));
     }
 
     if dry_run {
@@ -298,7 +329,7 @@ fn apply_page(
         } else {
             "would_create"
         };
-        let mut receipt = Receipt::new(path, status).observed(observed);
+        let mut receipt = Receipt::new(display_path, status).observed(observed);
         receipt.before = current.map(|note| note.text);
         receipt.after = Some(entry.text);
         return Ok(receipt);
@@ -308,20 +339,29 @@ fn apply_page(
     } else {
         "created"
     };
-    save_page(store, files, path, &entry.text, message, status)
+    save_page(
+        store,
+        files,
+        path,
+        display_path,
+        &entry.text,
+        message,
+        status,
+    )
 }
 
 fn save_page(
     store: &mut CheckpointStore,
     files: &MarkdownRoot,
     path: &WorkspacePath,
+    display_path: &str,
     text: &str,
     message: Option<&str>,
     status: &'static str,
 ) -> Result<Receipt> {
     ensure!(text.len() <= MAX_NOTE_BYTES, "note exceeds size limit");
     let change_id = save_live_note(store, files, path, text, message, true)?;
-    let mut result = Receipt::new(path, status);
+    let mut result = Receipt::new(display_path, status);
     result.sha256 = Some(sha256_hex(text));
     result.change_id = Some(change_id);
     result.sync = Some("unconfirmed");
@@ -332,17 +372,14 @@ fn apply_property(
     store: &mut CheckpointStore,
     files: &MarkdownRoot,
     path: &WorkspacePath,
+    display_path: &str,
     operation: PropertyAction,
     message: Option<&str>,
 ) -> Result<Receipt> {
     let current = load_note(store, path)?;
     let Some(note) = current.as_ref() else {
-        return Ok(Receipt::new(path, "not_found"));
+        return Ok(Receipt::new(display_path, "not_found"));
     };
-    let read = matches!(operation, PropertyAction::List | PropertyAction::Get { .. });
-    if !read && has_frontmatter_lock(&note.text) {
-        return Ok(Receipt::new(path, "locked").observed(current.as_ref()));
-    }
     let frontmatter = Frontmatter::parse(&note.text)?;
     let mut properties = frontmatter.properties()?;
     let (key, value, base, create, status) = match &operation {
@@ -356,7 +393,7 @@ fn apply_property(
             } else {
                 "read"
             };
-            let mut result = Receipt::new(path, status).observed(current.as_ref());
+            let mut result = Receipt::new(display_path, status).observed(current.as_ref());
             result.properties = Some(properties);
             return Ok(result);
         }
@@ -379,25 +416,21 @@ fn apply_property(
         !key_id.is_empty() && !key.chars().any(|c| c.is_control()),
         "invalid property key"
     );
-    ensure!(
-        !matches!(key_id.as_str(), "lock" | "locked_by" | "locked by"),
-        "use the note lock workflow for {key}"
-    );
     let target = properties
         .iter()
         .find(|property| normalized_key(&property.key) == key_id);
     if !base.eq_ignore_ascii_case(&note.sha256) || (create && target.is_some()) {
-        return Ok(Receipt::new(path, "conflict").observed(current.as_ref()));
+        return Ok(Receipt::new(display_path, "conflict").observed(current.as_ref()));
     }
     if !create && target.is_none() {
-        return Ok(Receipt::new(path, "not_found").observed(current.as_ref()));
+        return Ok(Receipt::new(display_path, "not_found").observed(current.as_ref()));
     }
 
     let text = frontmatter
         .change(key, value, target)
         .context("could not update frontmatter")?;
     if text == note.text {
-        return Ok(Receipt::new(path, "already_current").observed(current.as_ref()));
+        return Ok(Receipt::new(display_path, "already_current").observed(current.as_ref()));
     }
-    save_page(store, files, path, &text, message, status)
+    save_page(store, files, path, display_path, &text, message, status)
 }

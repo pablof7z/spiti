@@ -1,0 +1,213 @@
+use notes_peer::logical_path::{LogicalPath, PathResolver, ResolvedWrite};
+use notes_peer::workspace_path::WorkspacePath;
+
+fn wp(s: &str) -> WorkspacePath {
+    WorkspacePath::parse(s).unwrap()
+}
+
+fn lp(s: &str) -> LogicalPath {
+    LogicalPath::parse(s).unwrap()
+}
+
+#[test]
+fn logical_path_parsing_and_create_targets() {
+    assert_eq!(lp("/").as_str(), "/");
+    assert_eq!(lp("///").as_str(), "/");
+    assert_eq!(lp("path1").as_str(), "/path1");
+    assert_eq!(lp("/path1/").as_str(), "/path1");
+    assert_eq!(lp("/path1/path2").as_str(), "/path1/path2");
+    assert_eq!(lp("/projects/workout.md").as_str(), "/projects/workout.md");
+
+    assert!(lp("/projects/workout.md").ends_with_md_extension());
+    assert!(lp("/projects/workout.MD").ends_with_md_extension());
+    assert!(!lp("/projects/workout").ends_with_md_extension());
+    assert!(!lp("/").ends_with_md_extension());
+
+    assert_eq!(lp("/").storage_path_for_create().unwrap(), wp("README.md"));
+    assert_eq!(
+        lp("/path1").storage_path_for_create().unwrap(),
+        wp("path1.md")
+    );
+    assert_eq!(
+        lp("/path1/path2").storage_path_for_create().unwrap(),
+        wp("path1/path2.md")
+    );
+    assert_eq!(
+        lp("/projects/workout.md")
+            .storage_path_for_create()
+            .unwrap(),
+        wp("projects/workout.md.md")
+    );
+
+    assert!(LogicalPath::parse("").is_err());
+    assert!(LogicalPath::parse("   ").is_err());
+    assert!(LogicalPath::parse(".household.json").is_err());
+}
+
+#[test]
+fn solo_readme_maps_to_parent_and_bijection_holds() {
+    let existing = vec![wp("README.md"), wp("path1/README.md"), wp("path1/child.md")];
+    let resolver = PathResolver::new(&existing);
+
+    assert_eq!(resolver.logical_for_storage(&wp("README.md")), lp("/"));
+    assert_eq!(
+        resolver.logical_for_storage(&wp("path1/README.md")),
+        lp("/path1")
+    );
+    assert_eq!(
+        resolver.logical_for_storage(&wp("path1/child.md")),
+        lp("/path1/child")
+    );
+
+    assert!(resolver.is_folder_readme(&wp("README.md")));
+    assert!(resolver.is_folder_readme(&wp("path1/README.md")));
+    assert!(!resolver.is_folder_readme(&wp("path1/child.md")));
+    assert_eq!(
+        resolver.companion_dir_for_storage(&wp("path1/README.md")),
+        "path1"
+    );
+
+    // Bijection: /path1 resolves to path1/README.md, while /path1/README and /README do NOT alias.
+    assert_eq!(resolver.resolve_existing(&lp("/")), Some(wp("README.md")));
+    assert_eq!(
+        resolver.resolve_existing(&lp("/path1")),
+        Some(wp("path1/README.md"))
+    );
+    assert_eq!(resolver.resolve_existing(&lp("/path1/README")), None);
+    assert_eq!(resolver.resolve_existing(&lp("/README")), None);
+
+    // Hints for missing .md / README paths.
+    assert_eq!(
+        resolver.suggest_hint_for_missing(&lp("/path1/README.md")),
+        Some(lp("/path1"))
+    );
+    assert_eq!(
+        resolver.suggest_hint_for_missing(&lp("/path1/README")),
+        Some(lp("/path1"))
+    );
+    assert_eq!(
+        resolver.suggest_hint_for_missing(&lp("/README.md")),
+        Some(lp("/"))
+    );
+    assert_eq!(
+        resolver.suggest_hint_for_missing(&lp("/path1/child.md")),
+        Some(lp("/path1/child"))
+    );
+
+    // Writing to /path1/README when solo path1/README.md backs /path1 fails clearly.
+    let err = resolver
+        .resolve_for_write(&lp("/path1/README"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("/path1"), "unexpected error: {err}");
+}
+
+#[test]
+fn coexisting_path1_and_path1_readme_disambiguate_cleanly() {
+    let existing = vec![
+        wp("README.md"),
+        wp("path1.md"),
+        wp("path1/README.md"),
+        wp("path1/README/nested.md"),
+        wp("path1/child.md"),
+    ];
+    let resolver = PathResolver::new(&existing);
+
+    assert_eq!(resolver.logical_for_storage(&wp("path1.md")), lp("/path1"));
+    assert_eq!(
+        resolver.logical_for_storage(&wp("path1/README.md")),
+        lp("/path1/README")
+    );
+    assert_eq!(
+        resolver.logical_for_storage(&wp("path1/README/nested.md")),
+        lp("/path1/README/nested")
+    );
+
+    assert!(!resolver.is_folder_readme(&wp("path1.md")));
+    assert!(!resolver.is_folder_readme(&wp("path1/README.md")));
+    assert_eq!(resolver.companion_dir_for_storage(&wp("path1.md")), "path1");
+    assert_eq!(
+        resolver.companion_dir_for_storage(&wp("path1/README.md")),
+        "path1/README"
+    );
+
+    assert_eq!(
+        resolver.resolve_existing(&lp("/path1")),
+        Some(wp("path1.md"))
+    );
+    assert_eq!(
+        resolver.resolve_existing(&lp("/path1/README")),
+        Some(wp("path1/README.md"))
+    );
+
+    // Hint for /path1/README.md points to /path1/README (NOT /path1).
+    assert_eq!(
+        resolver.suggest_hint_for_missing(&lp("/path1/README.md")),
+        Some(lp("/path1/README"))
+    );
+    assert_eq!(
+        resolver.suggest_hint_for_missing(&lp("/path1.md")),
+        Some(lp("/path1"))
+    );
+}
+
+#[test]
+fn create_always_uses_direct_md_even_when_dir_has_children() {
+    let existing = vec![wp("projects/child.md")];
+    let resolver = PathResolver::new(&existing);
+
+    assert_eq!(
+        resolver.resolve_for_write(&lp("/projects")).unwrap(),
+        ResolvedWrite::Create(wp("projects.md"))
+    );
+    assert_eq!(
+        resolver.resolve_for_write(&lp("/projects/sub")).unwrap(),
+        ResolvedWrite::Create(wp("projects/sub.md"))
+    );
+}
+
+#[test]
+fn markdown_link_resolution_supports_storage_and_logical_targets() {
+    let existing = vec![
+        wp("README.md"),
+        wp("solo/README.md"),
+        wp("both.md"),
+        wp("both/README.md"),
+        wp("projects/workout.md.md"),
+    ];
+    let resolver = PathResolver::new(&existing);
+    let root = wp("README.md");
+
+    // Portable on-disk .md links
+    assert_eq!(
+        resolver.resolve_markdown_link("solo/README.md", &root),
+        Some(wp("solo/README.md"))
+    );
+    assert_eq!(
+        resolver.resolve_markdown_link("both/README.md", &root),
+        Some(wp("both/README.md"))
+    );
+    // Extensionless logical links
+    assert_eq!(
+        resolver.resolve_markdown_link("/solo", &root),
+        Some(wp("solo/README.md"))
+    );
+    assert_eq!(
+        resolver.resolve_markdown_link("/both", &root),
+        Some(wp("both.md"))
+    );
+    assert_eq!(
+        resolver.resolve_markdown_link("/both/README", &root),
+        Some(wp("both/README.md"))
+    );
+    // Literal .md note
+    assert_eq!(
+        resolver.resolve_markdown_link("/projects/workout.md", &root),
+        Some(wp("projects/workout.md.md"))
+    );
+    // Non-existent target creates direct .md
+    assert_eq!(
+        resolver.resolve_markdown_link("/fresh/", &root),
+        Some(wp("fresh.md"))
+    );
+}

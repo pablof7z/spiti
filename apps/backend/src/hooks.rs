@@ -29,13 +29,11 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    cli_path::{
-        ResolveOptions, display_cli_input_path, display_cli_path, resolve_cli_note_path_in_store,
-    },
+    cli_path::{display_path_without_catalog, load_path_resolver, resolve_existing_with_hint},
     config::{HookConfig, HookEvent, slugify_group_name},
     frontmatter::{Frontmatter, normalized_key},
-    live_edit::sha256_hex,
     workspace_peer::FolderWorkspace,
+    write_tx::sha256_hex,
 };
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;
@@ -415,6 +413,7 @@ pub struct NoteEventContext {
     pub group_name: Option<String>,
     pub group_slug: Option<String>,
     pub path: String,
+    pub logical_path: Option<String>,
     pub file_path: PathBuf,
     pub timestamp_ms: i64,
     pub content_sha256: Option<String>,
@@ -427,6 +426,14 @@ pub struct NoteEventContext {
     pub frontmatter: BTreeMap<String, Value>,
     pub body: Option<String>,
     pub diff: Option<String>,
+}
+
+impl NoteEventContext {
+    pub fn effective_logical_path(&self) -> String {
+        self.logical_path
+            .clone()
+            .unwrap_or_else(|| display_path_without_catalog(&self.path))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -475,7 +482,7 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
     if hook.ignore_agent_edits && ctx.agent_session_id.is_some() {
         return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
     }
-    let display_path = display_cli_path(&ctx.path);
+    let display_path = ctx.effective_logical_path();
     if !hook.paths.is_empty()
         && !hook
             .paths
@@ -573,14 +580,17 @@ fn load_note_from_catalog(
     raw_path: &str,
     label: &str,
 ) -> Result<SearchNoteInput> {
-    let display = display_cli_input_path(raw_path);
+    let display = display_path_without_catalog(raw_path);
     ensure!(
         store.contains(CATALOG_ROOM)?,
         "{label} '{display}' not found (catalog missing)"
     );
-    let resolved = resolve_cli_note_path_in_store(store, raw_path, ResolveOptions::READ)
+    let resolver = load_path_resolver(store)?;
+    let resolved = resolve_existing_with_hint(raw_path, &resolver)
+        .ok()
+        .and_then(|(_, existing, _)| existing)
         .map(|p| p.as_str().to_owned())
-        .unwrap_or_else(|_| normalize_view_path(raw_path));
+        .unwrap_or_else(|| normalize_view_path(raw_path));
     let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
     let entry = catalog
         .entries()
@@ -676,6 +686,32 @@ fn build_search_engine_payload(
         "text": ctx.body.as_deref().unwrap_or(""),
         "updatedAtMs": ctx.timestamp_ms,
     })];
+    // If ctx.path is a coexisting `<dir>/README.md` (logical path `/<dir>/README`), include a
+    // minimal stub for `<dir>.md` so spiti-search-engine's LogicalPathCatalog disambiguates it
+    // identically to the live catalog.
+    if let Ok(storage) = WorkspacePath::parse_normalized(&ctx.path)
+        && storage.is_readme()
+        && !storage.as_str().eq_ignore_ascii_case("README.md")
+        && ctx
+            .effective_logical_path()
+            .to_ascii_lowercase()
+            .ends_with("/readme")
+    {
+        let sibling_path = format!("{}.md", storage.parent_dir());
+        let sibling_key = sibling_path.to_ascii_lowercase();
+        if !seen_paths.contains(&sibling_key)
+            && !extra_notes
+                .iter()
+                .any(|n| n.path.eq_ignore_ascii_case(&sibling_path))
+        {
+            seen_paths.push(sibling_key);
+            notes.push(serde_json::json!({
+                "path": sibling_path,
+                "text": "",
+                "updatedAtMs": 0,
+            }));
+        }
+    }
     for extra in extra_notes {
         let key = extra.path.to_ascii_lowercase();
         if seen_paths.contains(&key) {
@@ -702,10 +738,13 @@ fn build_search_engine_payload(
         .chain(extra_notes.iter().map(|n| n.path.as_str()))
         .filter_map(|p| WorkspacePath::parse(p).ok())
         .collect();
+    let resolver = notes_peer::logical_path::PathResolver::new(&candidate_paths);
     let normalized_view_path = hook.view_path.as_deref().map(|raw| {
-        crate::cli_path::resolve_cli_note_path(raw, &candidate_paths, ResolveOptions::READ)
+        resolve_existing_with_hint(raw, &resolver)
+            .ok()
+            .and_then(|(_, existing, _)| existing)
             .map(|p| p.as_str().to_owned())
-            .unwrap_or_else(|_| normalize_view_path(raw))
+            .unwrap_or_else(|| normalize_view_path(raw))
     });
 
     serde_json::json!({
@@ -900,7 +939,7 @@ impl HookPayload {
             group_id: ctx.group_id.to_string(),
             group_name: ctx.group_name.clone(),
             group_slug: ctx.group_slug.clone(),
-            path: display_cli_path(&ctx.path),
+            path: ctx.effective_logical_path(),
             file_path: ctx.file_path.to_string_lossy().into_owned(),
             timestamp_ms: ctx.timestamp_ms,
             content_sha256: ctx.content_sha256.clone(),
@@ -1278,6 +1317,11 @@ pub fn build_note_context_from_store(
         .map(slugify_group_name)
         .filter(|s| !s.is_empty());
     let file_path = markdown_dir.join(&path);
+    let logical_path = load_path_resolver(store).ok().and_then(|resolver| {
+        WorkspacePath::parse_normalized(&path)
+            .ok()
+            .map(|sp| resolver.logical_for_storage(&sp).as_str().to_owned())
+    });
     let room = format!("note/{note_uuid}");
 
     if event == HookEvent::NoteDeleted || !store.contains(&room)? {
@@ -1287,6 +1331,7 @@ pub fn build_note_context_from_store(
             group_name,
             group_slug,
             path,
+            logical_path,
             file_path,
             timestamp_ms: now_epoch_ms(),
             content_sha256: None,
@@ -1369,6 +1414,7 @@ pub fn build_note_context_from_store(
         group_name,
         group_slug,
         path,
+        logical_path,
         file_path,
         timestamp_ms,
         content_sha256,
@@ -2042,6 +2088,7 @@ mod tests {
             group_name: Some("Personal".to_owned()),
             group_slug: Some("personal".to_owned()),
             path: "projects/spiti/ideas/hooks.md".to_owned(),
+            logical_path: None,
             file_path: PathBuf::from("/tmp/projects/spiti/ideas/hooks.md"),
             timestamp_ms: 1_797_360_000_000,
             content_sha256: Some("abc123".to_owned()),
@@ -2105,7 +2152,7 @@ mod tests {
 
         let captured: Value = serde_json::from_str(&fs::read_to_string(&out_file)?)?;
         assert_eq!(captured["hook_id"], "mosaico-reply");
-        assert_eq!(captured["path"], "projects/spiti/ideas/hooks.md");
+        assert_eq!(captured["path"], "/projects/spiti/ideas/hooks");
         assert_eq!(captured["frontmatter"]["mosaico"], "@tango-agy");
         assert!(captured.get("body").is_none());
 

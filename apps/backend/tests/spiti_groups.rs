@@ -276,8 +276,8 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     );
     let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(parsed["matched"], true, "got: {out}");
-    assert_eq!(parsed["payload"]["path"], "projects/spiti");
-    assert_eq!(parsed["execution"]["path"], "projects/spiti");
+    assert_eq!(parsed["payload"]["path"], "/projects/spiti");
+    assert_eq!(parsed["execution"]["path"], "/projects/spiti");
 
     // Even if an older log entry recorded `projects/spiti/README.md`, `hooks log` hides README.md.
     fs::write(
@@ -310,6 +310,42 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
             .unwrap(),
     );
     let log_json: serde_json::Value = serde_json::from_str(&log_out).unwrap();
-    assert_eq!(log_json["entries"][0]["path"], "projects/spiti");
+    assert_eq!(log_json["entries"][0]["path"], "/projects/spiti");
     assert!(!log_out.contains("README.md"), "got: {log_out}");
+
+    // `--force-help` works globally and on subcommands, and bare `--force` is rejected.
+    let force_help = success(
+        Command::new(env!("CARGO_BIN_EXE_spiti"))
+            .args(["--force-help"])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        force_help.contains("accept-md-extension"),
+        "got: {force_help}"
+    );
+    assert!(force_help.contains("skip-read-check"), "got: {force_help}");
+    assert!(
+        force_help.contains("ignore-hook-filter"),
+        "got: {force_help}"
+    );
+
+    let bare_force = Command::new(env!("CARGO_BIN_EXE_spiti"))
+        .args([
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "hooks",
+            "test",
+            "projects-hook",
+            "--group",
+            "household",
+            "--path",
+            "/projects/spiti",
+            "--force",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bare_force.status.success());
+    let bare_err = String::from_utf8_lossy(&bare_force.stderr);
+    assert!(bare_err.contains("--force-help"), "got: {bare_err}");
 }

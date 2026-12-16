@@ -1,6 +1,95 @@
 import Foundation
 import NotesPeer
 
+/// Single-source-of-truth logical path lookup table computed once in O(N) via `NotesPeer.logicalPathMap`.
+struct LogicalPathCatalog {
+    struct Entry {
+        let storagePath: String
+        let logicalPath: String
+        let companionDir: String
+        let isFolderReadme: Bool
+    }
+
+    static let empty = LogicalPathCatalog(storagePaths: [])
+
+    let storagePaths: [String]
+    private let byLowerStorage: [String: Entry]
+    private let storageByLowerLogical: [String: String]
+
+    init(storagePaths: [String]) {
+        self.storagePaths = storagePaths
+        if storagePaths.isEmpty {
+            self.byLowerStorage = [:]
+            self.storageByLowerLogical = [:]
+            return
+        }
+        let mappings = logicalPathMap(existingStoragePaths: storagePaths)
+        var byStorage: [String: Entry] = [:]
+        var byLogical: [String: String] = [:]
+        byStorage.reserveCapacity(mappings.count)
+        byLogical.reserveCapacity(mappings.count)
+        for m in mappings {
+            let entry = Entry(
+                storagePath: m.storagePath,
+                logicalPath: m.logicalPath,
+                companionDir: m.companionDir,
+                isFolderReadme: m.isFolderReadme
+            )
+            byStorage[m.storagePath.lowercased()] = entry
+            byLogical[m.logicalPath.lowercased()] = m.storagePath
+        }
+        self.byLowerStorage = byStorage
+        self.storageByLowerLogical = byLogical
+    }
+
+    func entry(forStorage storagePath: String) -> Entry? {
+        byLowerStorage[storagePath.lowercased()]
+    }
+
+    func logicalPath(forStorage storagePath: String) -> String {
+        if let entry = byLowerStorage[storagePath.lowercased()] {
+            return entry.logicalPath
+        }
+        if let resolved = logicalPathForStorage(storagePath: storagePath, existingStoragePaths: storagePaths) {
+            return resolved
+        }
+        return "/" + storagePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    func companionDirectory(forStorage storagePath: String) -> String {
+        if let entry = byLowerStorage[storagePath.lowercased()] {
+            return entry.companionDir
+        }
+        return WorkspacePath.companionDirectory(for: storagePath)
+    }
+
+    func isFolderReadme(forStorage storagePath: String) -> Bool {
+        if let entry = byLowerStorage[storagePath.lowercased()] {
+            return entry.isFolderReadme
+        }
+        return WorkspacePath.isReadme(storagePath)
+    }
+
+    func resolveStoragePath(forLogical rawLogical: String) -> String? {
+        let trimmed = rawLogical.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let inner = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalized = inner.isEmpty ? "/" : "/\(inner)"
+        if let hit = storageByLowerLogical[normalized.lowercased()] {
+            return hit
+        }
+        return resolveLogicalNotePath(logicalPath: normalized, existingStoragePaths: storagePaths)
+    }
+
+    func resolveMarkdownLink(_ rawTarget: String, from sourceStoragePath: String) -> String? {
+        NotesPeer.resolveMarkdownLink(
+            rawTarget: rawTarget,
+            fromStoragePath: sourceStoragePath,
+            existingStoragePaths: storagePaths
+        )
+    }
+}
+
 enum WorkspacePath {
     static let rootReadme = "README.md"
     static let assetsDirectory = "assets"
@@ -232,8 +321,8 @@ enum WorkspacePath {
 
         var last = stack.removeLast()
         if trailingSlash {
+            last += ".md"
             stack.append(last)
-            stack.append("README.md")
         } else if !last.lowercased().hasSuffix(".md") {
             last += ".md"
             stack.append(last)
@@ -374,33 +463,72 @@ enum WorkspacePath {
     /// - `something.md` -> `["something.md"]`
     /// - `something/child.md` (when `something.md` exists) -> `["something.md", "something/child.md"]`
     /// - `trips/athens/hotels.md` (when `trips/README.md` and `trips/athens.md` exist) -> `["trips/README.md", "trips/athens.md", "trips/athens/hotels.md"]`
+    static func companionDirectory(for path: String, in catalog: LogicalPathCatalog) -> String {
+        catalog.companionDirectory(forStorage: path)
+    }
+
+    static func resolveLink(_ rawTarget: String, from sourcePath: String, in catalog: LogicalPathCatalog) -> String? {
+        catalog.resolveMarkdownLink(rawTarget, from: sourcePath)
+    }
+
+    static func fileStem(for path: String, in catalog: LogicalPathCatalog) -> String {
+        let logical = catalog.logicalPath(forStorage: path)
+        if logical == "/" {
+            return "README"
+        }
+        return logical.split(separator: "/").last.map(String.init) ?? fileStem(for: path)
+    }
+
+    static func proposeChildPath(
+        for label: String,
+        from parentPath: String,
+        existingPaths: Set<String>,
+        in catalog: LogicalPathCatalog
+    ) -> String {
+        let slug = slugify(label)
+        let dir = catalog.companionDirectory(forStorage: parentPath)
+        let lowerExisting = Set(existingPaths.map { $0.lowercased() })
+
+        func candidate(_ name: String) -> String {
+            dir.isEmpty ? "\(name).md" : "\(dir)/\(name).md"
+        }
+
+        var path = candidate(slug)
+        var suffix = 2
+        while lowerExisting.contains(path.lowercased()) {
+            path = candidate("\(slug)-\(suffix)")
+            suffix += 1
+        }
+        return path
+    }
+
     static func navigationTrail(to targetPath: String, existingPaths: Set<String>) -> [String] {
         guard let normalized = normalize(targetPath) else { return [] }
         if normalized.caseInsensitiveCompare(rootReadme) == .orderedSame {
             return []
         }
 
+        let catalog = LogicalPathCatalog(storagePaths: Array(existingPaths))
         var canonicalByLower: [String: String] = [:]
         for existing in existingPaths {
             canonicalByLower[existing.lowercased()] = existing
         }
 
         let canonicalTarget = canonicalByLower[normalized.lowercased()] ?? normalized
-        let parts = canonicalTarget.split(separator: "/").map(String.init)
-        let ancestorSegments: ArraySlice<String> = isReadme(canonicalTarget)
-            ? parts.dropLast(2)
-            : parts.dropLast(1)
+        let logicalTarget = catalog.logicalPath(forStorage: canonicalTarget)
+        if logicalTarget == "/" {
+            return []
+        }
+        let logicalParts = logicalTarget.split(separator: "/").map(String.init)
+        let ancestorSegments = logicalParts.dropLast(1)
 
         var trail: [String] = []
         var prefix = ""
         for segment in ancestorSegments {
-            prefix = prefix.isEmpty ? segment : "\(prefix)/\(segment)"
-            if let leaf = canonicalByLower["\(prefix.lowercased()).md"],
-               leaf.caseInsensitiveCompare(canonicalTarget) != .orderedSame {
-                trail.append(leaf)
-            } else if let readme = canonicalByLower["\(prefix.lowercased())/readme.md"],
-                      readme.caseInsensitiveCompare(canonicalTarget) != .orderedSame {
-                trail.append(readme)
+            prefix = "\(prefix)/\(segment)"
+            if let resolved = catalog.resolveStoragePath(forLogical: prefix),
+               resolved.caseInsensitiveCompare(canonicalTarget) != .orderedSame {
+                trail.append(resolved)
             }
         }
         trail.append(canonicalTarget)
@@ -416,7 +544,8 @@ enum WorkspacePath {
         in source: String,
         from oldSourcePath: String,
         to newSourcePath: String,
-        movedPaths: [String: String]
+        movedPaths: [String: String],
+        catalog: LogicalPathCatalog? = nil
     ) -> String {
         let doc = NoteDocument(source)
         let body = doc.body
@@ -461,7 +590,8 @@ enum WorkspacePath {
                 guard let resolvedAsset = resolveAssetLink(pathPart, from: oldSourcePath) else { continue }
                 updatedRelative = relativeLink(from: newSourcePath, to: resolvedAsset)
             } else {
-                guard let resolvedNote = resolveLink(pathPart, from: oldSourcePath) else { continue }
+                guard let resolvedNote = catalog?.resolveMarkdownLink(pathPart, from: oldSourcePath)
+                    ?? resolveLink(pathPart, from: oldSourcePath) else { continue }
                 let finalTarget = movedByLower[resolvedNote.lowercased()] ?? resolvedNote
                 updatedRelative = relativeLink(from: newSourcePath, to: finalTarget)
             }

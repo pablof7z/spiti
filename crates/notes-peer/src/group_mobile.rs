@@ -192,9 +192,8 @@ impl SyncHub {
         bump_data_revision: bool,
         bump_coverage_revision: bool,
     ) {
-        let download = read_note_download(store).ok().flatten();
-        let is_initial_sync_complete =
-            compute_initial_sync_complete(store, download.as_ref()).unwrap_or(false);
+        let (download, is_initial_sync_complete) =
+            read_sync_progress(store).unwrap_or((None, false));
         let (total_peers, connected_peers, any_catching_up, any_approval_required) =
             match self.peers.lock() {
                 Ok(peers) => {
@@ -256,30 +255,36 @@ impl SyncHub {
     }
 }
 
-pub(crate) fn compute_initial_sync_complete(
-    store: &Mutex<CheckpointStore>,
-    download: Option<&PeerNoteDownload>,
-) -> Result<bool> {
-    let storage = lock(store)?;
-    if !storage.contains(PEOPLE_ROOM)? {
-        return Ok(false);
+fn maybe_block_in_place<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
     }
-    Ok(download.is_some_and(|d| d.received == d.total))
+}
+
+fn read_sync_progress(store: &Mutex<CheckpointStore>) -> Result<(Option<PeerNoteDownload>, bool)> {
+    maybe_block_in_place(|| {
+        let storage = lock(store)?;
+        let download = if storage.contains(CATALOG_ROOM)? {
+            let (received, total) =
+                Catalog::note_download_counts(&storage.load(CATALOG_ROOM)?.document, &storage)?;
+            Some(PeerNoteDownload { received, total })
+        } else {
+            None
+        };
+        let is_initial_sync_complete = storage.contains(PEOPLE_ROOM)?
+            && download.as_ref().is_some_and(|d| d.received == d.total);
+        Ok((download, is_initial_sync_complete))
+    })
 }
 
 pub(crate) fn read_initial_sync_complete(store: &Mutex<CheckpointStore>) -> Result<bool> {
-    let download = read_note_download(store)?;
-    compute_initial_sync_complete(store, download.as_ref())
-}
-
-fn read_note_download(store: &Mutex<CheckpointStore>) -> Result<Option<PeerNoteDownload>> {
-    let storage = lock(store)?;
-    if !storage.contains(CATALOG_ROOM)? {
-        return Ok(None);
-    }
-    let (received, total) =
-        Catalog::note_download_counts(&storage.load(CATALOG_ROOM)?.document, &storage)?;
-    Ok(Some(PeerNoteDownload { received, total }))
+    Ok(read_sync_progress(store)?.1)
 }
 
 pub(crate) struct GroupMobile {

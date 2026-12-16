@@ -1,0 +1,469 @@
+use std::collections::HashMap;
+use std::fmt;
+
+use anyhow::{Result, bail, ensure};
+use unicode_casefold::UnicodeCaseFold;
+use unicode_normalization::UnicodeNormalization;
+
+use crate::workspace_path::WorkspacePath;
+
+/// Canonical extensionless, slash-prefixed logical note address (`"/"`, `"/path1"`, `"/path1/path2"`).
+///
+/// `.md` is never stripped as an extension alias: `"/projects/workout.md"` is a literal logical path
+/// whose storage file is `"projects/workout.md.md"`.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub struct LogicalPath(String);
+
+impl LogicalPath {
+    /// Parses a user/CLI/API logical path into canonical `/-prefixed` NFC form.
+    ///
+    /// - `"/"`, `"///"` -> `"/"`
+    /// - `"path1"`, `"/path1"`, `"/path1/"` -> `"/path1"`
+    /// - `"/projects/workout.md"` -> `"/projects/workout.md"` (literal)
+    pub fn parse(raw: &str) -> Result<Self> {
+        let trimmed = raw.trim();
+        ensure!(!trimmed.is_empty(), "invalid note path: {raw:?}");
+
+        let normalized: String = trimmed.nfc().collect();
+        if normalized.chars().all(|c| c == '/') {
+            return Ok(Self("/".to_owned()));
+        }
+
+        let inner = normalized.trim_matches('/');
+        ensure!(!inner.is_empty(), "invalid note path: {raw:?}");
+
+        // Validate every path segment using WorkspacePath's portable Unicode rules.
+        let _ = WorkspacePath::parse(&format!("{inner}.md"))?;
+        Ok(Self(format!("/{inner}")))
+    }
+
+    pub fn root() -> Self {
+        Self("/".to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.0 == "/"
+    }
+
+    /// Returns the path without its leading `/` (`""` for root `"/"`).
+    pub fn inner(&self) -> &str {
+        self.0.strip_prefix('/').unwrap_or(&self.0)
+    }
+
+    pub fn leaf(&self) -> Option<&str> {
+        let inner = self.inner();
+        if inner.is_empty() {
+            None
+        } else {
+            Some(inner.rsplit_once('/').map_or(inner, |(_, leaf)| leaf))
+        }
+    }
+
+    pub fn parent(&self) -> Option<Self> {
+        let inner = self.inner();
+        if inner.is_empty() {
+            return None;
+        }
+        match inner.rsplit_once('/') {
+            Some((dir, _)) => Some(Self(format!("/{dir}"))),
+            None => Some(Self::root()),
+        }
+    }
+
+    /// True if the last segment ends with `.md` (ASCII case-insensitive).
+    pub fn ends_with_md_extension(&self) -> bool {
+        self.leaf().is_some_and(|leaf| {
+            leaf.len() >= 3 && leaf[leaf.len() - 3..].eq_ignore_ascii_case(".md")
+        })
+    }
+
+    pub fn comparison_key(&self) -> String {
+        self.0.as_str().case_fold().nfc().collect()
+    }
+
+    /// Canonical storage path used when creating a brand new note at this logical address.
+    ///
+    /// - `"/"` -> `"README.md"`
+    /// - `"/path1"` -> `"path1.md"` (never `"path1/README.md"`)
+    /// - `"/path1/path2"` -> `"path1/path2.md"`
+    /// - `"/projects/workout.md"` -> `"projects/workout.md.md"`
+    pub fn storage_path_for_create(&self) -> Result<WorkspacePath> {
+        if self.is_root() {
+            WorkspacePath::parse("README.md")
+        } else {
+            WorkspacePath::parse(&format!("{}.md", self.inner()))
+        }
+    }
+}
+
+impl fmt::Display for LogicalPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Resolved logical metadata for an existing storage `WorkspacePath`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LogicalPathInfo {
+    pub storage_path: WorkspacePath,
+    pub logical_path: LogicalPath,
+    /// Directory where child notes of this page live (`""` for root, `"path1"` for `/path1`,
+    /// `"path1/README"` for `/path1/README` when `path1.md` also exists).
+    pub companion_dir: String,
+    /// True only when this storage file is root `README.md` or a solo `<dir>/README.md`
+    /// (i.e. `<dir>.md` does NOT exist). False when `path1.md` and `path1/README.md` coexist.
+    pub is_folder_readme: bool,
+}
+
+/// Result of resolving a logical path for write/create operations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ResolvedWrite {
+    Existing(WorkspacePath),
+    Create(WorkspacePath),
+}
+
+impl ResolvedWrite {
+    pub fn storage_path(&self) -> &WorkspacePath {
+        match self {
+            Self::Existing(p) | Self::Create(p) => p,
+        }
+    }
+
+    pub fn is_create(&self) -> bool {
+        matches!(self, Self::Create(_))
+    }
+}
+
+/// Single-source-of-truth bidirectional disambiguator between storage `WorkspacePath`s and
+/// canonical `LogicalPath`s for a workspace catalog.
+#[derive(Clone, Debug)]
+pub struct PathResolver {
+    storage_by_key: HashMap<String, WorkspacePath>,
+    storage_to_info: HashMap<String, LogicalPathInfo>,
+    logical_to_storage: HashMap<String, WorkspacePath>,
+}
+
+impl PathResolver {
+    pub fn new<'a>(existing: impl IntoIterator<Item = &'a WorkspacePath>) -> Self {
+        let mut storage_by_key: HashMap<String, WorkspacePath> = HashMap::new();
+        let mut ordered: Vec<WorkspacePath> = Vec::new();
+        for path in existing {
+            let key = path.comparison_key();
+            if storage_by_key.insert(key, path.clone()).is_none() {
+                ordered.push(path.clone());
+            }
+        }
+
+        let mut storage_to_info = HashMap::with_capacity(ordered.len());
+        let mut logical_to_storage = HashMap::with_capacity(ordered.len());
+
+        for storage in &ordered {
+            let info = compute_info(storage, &storage_by_key);
+            logical_to_storage.insert(info.logical_path.comparison_key(), storage.clone());
+            storage_to_info.insert(storage.comparison_key(), info);
+        }
+
+        Self {
+            storage_by_key,
+            storage_to_info,
+            logical_to_storage,
+        }
+    }
+
+    /// Returns the resolved logical metadata for any storage path (whether currently in the catalog
+    /// or newly constructed).
+    pub fn info_for_storage(&self, storage: &WorkspacePath) -> LogicalPathInfo {
+        if let Some(info) = self.storage_to_info.get(&storage.comparison_key()) {
+            return info.clone();
+        }
+        compute_info(storage, &self.storage_by_key)
+    }
+
+    /// Maps a storage path to its canonical `LogicalPath`.
+    pub fn logical_for_storage(&self, storage: &WorkspacePath) -> LogicalPath {
+        self.info_for_storage(storage).logical_path
+    }
+
+    /// Returns the companion directory for child notes of `storage`.
+    pub fn companion_dir_for_storage(&self, storage: &WorkspacePath) -> String {
+        self.info_for_storage(storage).companion_dir
+    }
+
+    /// True iff `storage` is root `README.md` or a solo `<dir>/README.md` (not shadowed by `<dir>.md`).
+    pub fn is_folder_readme(&self, storage: &WorkspacePath) -> bool {
+        self.info_for_storage(storage).is_folder_readme
+    }
+
+    /// Bijective lookup of an existing storage path by its canonical logical address.
+    pub fn resolve_existing(&self, logical: &LogicalPath) -> Option<WorkspacePath> {
+        self.logical_to_storage
+            .get(&logical.comparison_key())
+            .cloned()
+    }
+
+    /// Resolves a logical path for write/create.
+    ///
+    /// - If the logical path already exists in the catalog, returns `ResolvedWrite::Existing`.
+    /// - Otherwise returns `ResolvedWrite::Create(<inner>.md)` (or `README.md` for `/`),
+    ///   failing loudly if that storage file already backs a different logical address
+    ///   (e.g. targeting `/path1/README` when solo `path1/README.md` already backs `/path1`).
+    pub fn resolve_for_write(&self, logical: &LogicalPath) -> Result<ResolvedWrite> {
+        if let Some(existing) = self.resolve_existing(logical) {
+            return Ok(ResolvedWrite::Existing(existing));
+        }
+
+        let target = logical.storage_path_for_create()?;
+        if let Some(occupied) = self.storage_by_key.get(&target.comparison_key()) {
+            let owner = self.logical_for_storage(occupied);
+            bail!(
+                "cannot target \"{logical}\" because storage path \"{}\" already backs \"{owner}\"; use \"{owner}\" instead",
+                occupied.as_str()
+            );
+        }
+
+        Ok(ResolvedWrite::Create(target))
+    }
+
+    /// When `resolve_existing(logical)` returns `None`, checks whether the caller likely passed a
+    /// storage `.md` suffix or hidden `README` segment and returns the canonical `LogicalPath`
+    /// of the existing note they probably meant.
+    pub fn suggest_hint_for_missing(&self, logical: &LogicalPath) -> Option<LogicalPath> {
+        if self.resolve_existing(logical).is_some() {
+            return None;
+        }
+
+        // 1. Strip `.md` first so coexisting `projects/README.md` suggests `/projects/README`
+        //    rather than `/projects`.
+        if logical.ends_with_md_extension() {
+            let s = logical.as_str();
+            let without_md = &s[..s.len() - 3];
+            if let Ok(candidate) = LogicalPath::parse(without_md) {
+                if let Some(found) = self.resolve_existing(&candidate) {
+                    return Some(self.logical_for_storage(&found));
+                }
+                if let Some(parent_hint) = self.suggest_readme_parent(&candidate) {
+                    return Some(parent_hint);
+                }
+            }
+        }
+
+        // 2. Check `/README` or `/<dir>/README` when solo `README.md` backs `/` or `/<dir>`.
+        self.suggest_readme_parent(logical)
+    }
+
+    fn suggest_readme_parent(&self, candidate: &LogicalPath) -> Option<LogicalPath> {
+        if candidate
+            .leaf()
+            .is_some_and(|leaf| leaf.eq_ignore_ascii_case("README"))
+            && let Some(parent) = candidate.parent()
+            && let Some(found) = self.resolve_existing(&parent)
+            && self.is_folder_readme(&found)
+        {
+            return Some(self.logical_for_storage(&found));
+        }
+        None
+    }
+
+    /// True if `storage` is at or beneath `prefix` in the logical namespace.
+    pub fn matches_prefix(&self, storage: &WorkspacePath, prefix: &LogicalPath) -> bool {
+        if prefix.is_root() {
+            return true;
+        }
+        let logical = self.logical_for_storage(storage);
+        let logical_key = logical.comparison_key();
+        let prefix_key = prefix.comparison_key();
+        if logical_key == prefix_key {
+            return true;
+        }
+        logical_key
+            .strip_prefix(&prefix_key)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    /// Resolves a Markdown link target (either storage-valid `.md` link or extensionless logical
+    /// link) from `from_storage` to a storage `WorkspacePath`.
+    pub fn resolve_markdown_link(
+        &self,
+        raw_target: &str,
+        from_storage: &WorkspacePath,
+    ) -> Option<WorkspacePath> {
+        let mut target = raw_target.trim();
+        if target.is_empty() || is_external_url(target) {
+            return None;
+        }
+        if target.starts_with('<') && target.ends_with('>') && target.len() >= 2 {
+            target = &target[1..target.len() - 1];
+        }
+        if let Some((before, _)) = target.split_once('#') {
+            target = before;
+        }
+        if let Some((before, _)) = target.split_once('?') {
+            target = before;
+        }
+        let decoded = percent_decode(target);
+        let target = decoded.as_str();
+        if target.is_empty() || target.contains('\\') || target.contains('\0') {
+            return None;
+        }
+
+        let is_root_relative = target.starts_with('/');
+        let trailing_slash = target.ends_with('/');
+        let mut stack: Vec<String> = if is_root_relative {
+            Vec::new()
+        } else {
+            let parent = from_storage.parent_dir();
+            if parent.is_empty() {
+                Vec::new()
+            } else {
+                parent.split('/').map(ToOwned::to_owned).collect()
+            }
+        };
+
+        for part in target.split('/').filter(|p| !p.is_empty()) {
+            if part == "." {
+                continue;
+            }
+            if part == ".." {
+                stack.pop()?;
+            } else {
+                if part.starts_with('.') || part.contains(':') {
+                    return None;
+                }
+                stack.push(part.to_owned());
+            }
+        }
+
+        if stack.is_empty() {
+            let root = LogicalPath::root();
+            return self
+                .resolve_existing(&root)
+                .or_else(|| WorkspacePath::parse("README.md").ok());
+        }
+
+        let joined = stack.join("/");
+        let ends_with_md = stack.last().is_some_and(|last| {
+            last.len() >= 3 && last[last.len() - 3..].eq_ignore_ascii_case(".md")
+        });
+
+        if trailing_slash {
+            let logical = LogicalPath::parse(&joined).ok()?;
+            return self
+                .resolve_existing(&logical)
+                .or_else(|| logical.storage_path_for_create().ok());
+        }
+
+        if ends_with_md {
+            // 1. Storage-valid `.md` link (e.g. `projects/spiti/README.md` or `projects/spiti.md`).
+            if let Ok(as_storage) = WorkspacePath::parse_normalized(&joined)
+                && let Some(found) = self.storage_by_key.get(&as_storage.comparison_key())
+            {
+                return Some(found.clone());
+            }
+            // 2. Literal `.md` logical note (e.g. `/projects/workout.md` -> `projects/workout.md.md`).
+            if let Ok(as_logical) = LogicalPath::parse(&joined)
+                && let Some(found) = self.resolve_existing(&as_logical)
+            {
+                return Some(found);
+            }
+            // 3. Non-existent storage `.md` link fallback.
+            return WorkspacePath::parse_normalized(&joined).ok();
+        }
+
+        // Extensionless logical link (e.g. `/projects/spiti` or `spiti`).
+        let logical = LogicalPath::parse(&joined).ok()?;
+        self.resolve_existing(&logical)
+            .or_else(|| logical.storage_path_for_create().ok())
+    }
+}
+
+fn compute_info(
+    storage: &WorkspacePath,
+    storage_by_key: &HashMap<String, WorkspacePath>,
+) -> LogicalPathInfo {
+    let raw = storage.as_str();
+    if raw.eq_ignore_ascii_case("README.md") {
+        return LogicalPathInfo {
+            storage_path: storage.clone(),
+            logical_path: LogicalPath::root(),
+            companion_dir: String::new(),
+            is_folder_readme: true,
+        };
+    }
+
+    if storage.is_readme() {
+        let dir = storage.parent_dir();
+        let sibling_exists = WorkspacePath::parse(&format!("{dir}.md"))
+            .ok()
+            .is_some_and(|sibling| storage_by_key.contains_key(&sibling.comparison_key()));
+
+        if !sibling_exists {
+            return LogicalPathInfo {
+                storage_path: storage.clone(),
+                logical_path: LogicalPath(format!("/{dir}")),
+                companion_dir: dir.to_owned(),
+                is_folder_readme: true,
+            };
+        }
+
+        // Coexisting `<dir>.md` + `<dir>/README.md`: treat `<dir>/README.md` as an ordinary child note.
+        let leaf = raw.rsplit_once('/').map_or(raw, |(_, l)| l);
+        let leaf_stem = &leaf[..leaf.len() - 3];
+        let full_stem = format!("{dir}/{leaf_stem}");
+        return LogicalPathInfo {
+            storage_path: storage.clone(),
+            logical_path: LogicalPath(format!("/{full_stem}")),
+            companion_dir: full_stem,
+            is_folder_readme: false,
+        };
+    }
+
+    let stem = &raw[..raw.len() - 3];
+    LogicalPathInfo {
+        storage_path: storage.clone(),
+        logical_path: LogicalPath(format!("/{stem}")),
+        companion_dir: stem.to_owned(),
+        is_folder_readme: false,
+    }
+}
+
+fn is_external_url(target: &str) -> bool {
+    let Some((scheme, _)) = target.split_once(':') else {
+        return false;
+    };
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "mailto" | "tel" | "sms" | "household-member" | "spiti"
+    )
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}

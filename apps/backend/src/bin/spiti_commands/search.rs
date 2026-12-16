@@ -6,12 +6,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use notes_peer::workspace_path::WorkspacePath;
+use notes_peer::{logical_path::PathResolver, workspace_path::WorkspacePath};
 use serde_json::Value;
 use spiti::{
-    cli_path::{
-        ResolveOptions, display_cli_input_path, resolve_cli_note_path, sanitize_search_result,
-    },
+    cli_path::{missing_note_error, resolve_existing_with_hint, sanitize_search_result},
     control_socket::ControlRequest,
 };
 use uuid::Uuid;
@@ -76,30 +74,23 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Re
             == Some(group_id),
         "peer response used an unexpected search group"
     );
+    let snapshot_paths: Vec<WorkspacePath> = snapshot
+        .get("notes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|note| note.get("path").and_then(Value::as_str))
+        .filter_map(|path| WorkspacePath::parse(path).ok())
+        .collect();
+    let resolver = PathResolver::new(&snapshot_paths);
     let resolved_view_path = if let Some(raw_vp) = view_path.as_deref() {
-        let snapshot_paths: Vec<WorkspacePath> = snapshot
-            .get("notes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|note| note.get("path").and_then(Value::as_str))
-            .filter_map(|path| WorkspacePath::parse(path).ok())
-            .collect();
-        let resolved = resolve_cli_note_path(raw_vp, &snapshot_paths, ResolveOptions::READ)
+        let (logical, existing, hint) = resolve_existing_with_hint(raw_vp, &resolver)
             .with_context(|| {
-                format!(
-                    "could not open view file or resolve workspace note '{}'",
-                    display_cli_input_path(raw_vp)
-                )
+                format!("could not open view file or resolve workspace note '{raw_vp}'")
             })?;
-        let exists_in_snapshot = snapshot_paths
-            .iter()
-            .any(|p| p.comparison_key() == resolved.comparison_key());
-        ensure!(
-            exists_in_snapshot,
-            "view note not found at '{}'",
-            display_cli_input_path(raw_vp)
-        );
+        let Some(resolved) = existing else {
+            bail!("{}", missing_note_error(&logical, hint.as_ref()));
+        };
         Some(resolved.as_str().to_owned())
     } else {
         None
@@ -127,7 +118,7 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: &[String]) -> Re
     write.context("send query to search evaluator")?;
     let mut result: Value =
         serde_json::from_slice(&output.stdout).context("invalid data from search evaluator")?;
-    sanitize_search_result(&mut result);
+    sanitize_search_result(&mut result, &resolver);
     result["group_id"] = group_id.to_string().into();
     print_json(&result)
 }

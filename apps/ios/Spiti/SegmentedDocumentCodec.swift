@@ -78,6 +78,12 @@ struct SegmentedLinkListItem: Identifiable, Equatable, Hashable {
     }
 }
 
+enum MarkdownTableAlignment: Equatable {
+    case left
+    case center
+    case right
+}
+
 struct SegmentedTable: Equatable {
     var alignments: [MarkdownTableAlignment]
     var header: [String]
@@ -281,6 +287,7 @@ enum SegmentedDocumentCodec {
                    let closingIdx = matchingClosingFenceIndex(in: lines, after: lineIndex, marker: opened.marker, minCount: opened.count) {
                     flushChecklist()
                     flushLinkList()
+                    #if canImport(UIKit)
                     if opened.language?.lowercased() == "cards" {
                         let bodyLines = Array(lines[(lineIndex + 1)..<closingIdx])
                         let rawCode = bodyLines.joined(separator: "\n")
@@ -296,6 +303,7 @@ enum SegmentedDocumentCodec {
                             continue
                         }
                     }
+                    #endif
                     activeFence = (opened.marker, opened.count)
                     proseBuffer.append((line, range))
                     previousLineWasBlank = false
