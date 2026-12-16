@@ -1,9 +1,6 @@
 package io.f7z.spiti
 
-import android.os.SystemClock
-import android.view.InputDevice
-import android.view.MotionEvent
-import android.view.ViewConfiguration
+import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -50,7 +47,6 @@ import io.f7z.spiti.ui.views.SavedViewScreen
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -189,7 +185,6 @@ class KanbanBoardUiTest {
         val from = source.positionOnScreen + (source.boundsInRoot.center - source.boundsInRoot.topLeft)
         val to = target.positionOnScreen + (target.boundsInRoot.center - target.boundsInRoot.topLeft)
         dragThroughAndroid(from, to)
-        composeRule.waitUntil(3_000) { movedTo.size == 1 }
         composeRule.runOnIdle { assertEquals(listOf("done"), movedTo) }
 
         cardNode.performTouchInput { longClick() }
@@ -198,26 +193,12 @@ class KanbanBoardUiTest {
     }
 
     private fun dragThroughAndroid(from: Offset, to: Offset) {
+        // Send a real system drag so WindowManager receives motion after the app starts the transfer.
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val downTime = SystemClock.uptimeMillis()
-        fun inject(action: Int, at: Offset) {
-            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, at.x, at.y, 0)
-            try {
-                event.source = InputDevice.SOURCE_TOUCHSCREEN
-                assertTrue(automation.injectInputEvent(event, true))
-            } finally {
-                event.recycle()
-            }
+        val command = "input touchscreen draganddrop ${from.x} ${from.y} ${to.x} ${to.y} 900"
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use {
+            check(it.bufferedReader().readText().isBlank())
         }
-        // Android WindowManager owns the gesture after startTransfer, so send real input events.
-        inject(MotionEvent.ACTION_DOWN, from)
-        SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100)
-        inject(MotionEvent.ACTION_MOVE, from.copy(x = from.x + 55f))
-        SystemClock.sleep(120)
-        inject(MotionEvent.ACTION_MOVE, (from + to) / 2f)
-        inject(MotionEvent.ACTION_MOVE, to)
-        SystemClock.sleep(120)
-        inject(MotionEvent.ACTION_UP, to)
     }
 
     @Test
