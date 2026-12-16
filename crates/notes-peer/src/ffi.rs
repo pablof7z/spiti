@@ -41,6 +41,11 @@ pub enum WorkspaceError {
     Unavailable,
 }
 
+enum NoteWriteCondition<'a> {
+    Missing,
+    Unchanged(&'a str),
+}
+
 #[derive(uniffi::Record)]
 pub struct PeerNote {
     pub path: String,
@@ -686,8 +691,27 @@ impl LocalNotes {
         expected_markdown: String,
         markdown: String,
     ) -> Result<bool, WorkspaceError> {
-        self.save_notes_inner(&[(path, markdown)], &[], None, Some(&expected_markdown))
-            .map_err(|_| WorkspaceError::Save)
+        self.save_notes_inner(
+            &[(path, markdown)],
+            &[],
+            None,
+            Some(NoteWriteCondition::Unchanged(&expected_markdown)),
+        )
+        .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn create_note_if_absent(
+        &self,
+        path: String,
+        markdown: String,
+    ) -> Result<bool, WorkspaceError> {
+        self.save_notes_inner(
+            &[(path, markdown)],
+            &[],
+            None,
+            Some(NoteWriteCondition::Missing),
+        )
+        .map_err(|_| WorkspaceError::Save)
     }
 
     pub fn mark_note_saved(&self, path: String) -> Result<(), WorkspaceError> {
@@ -1241,7 +1265,7 @@ impl LocalNotes {
         notes: &[(String, String)],
         deletes: &[String],
         commit_message: Option<&str>,
-        expected_markdown: Option<&str>,
+        condition: Option<NoteWriteCondition<'_>>,
     ) -> Result<bool> {
         let parsed_deletes: Vec<WorkspacePath> = deletes
             .iter()
@@ -1264,24 +1288,32 @@ impl LocalNotes {
             .map_err(|_| anyhow::anyhow!("could not save notes"))?;
         let catalog_doc = store.load(CATALOG_ROOM)?;
         let mut catalog = Catalog::load(&catalog_doc.document)?;
-        if let Some(expected) = expected_markdown {
+        if let Some(condition) = condition {
+            if let Some(people) = GroupMobile::people(&store)? {
+                ensure!(
+                    people.is_active_peer(&self.peer.endpoint_id()),
+                    "workspace approval is required"
+                );
+            }
             let [(path, _)] = parsed_notes.as_slice() else {
-                anyhow::bail!("editor write must update a single note");
+                anyhow::bail!("conditional write must target a single note");
             };
             let key = path.comparison_key();
             let mut matching = catalog
                 .entries()
                 .filter(|entry| entry.path.comparison_key() == key);
-            let Some(entry) = matching.next() else {
-                return Ok(false);
+            let allowed = match (condition, matching.next()) {
+                (NoteWriteCondition::Missing, None) => true,
+                (NoteWriteCondition::Unchanged(expected), Some(entry))
+                    if &entry.path == path && matching.next().is_none() =>
+                {
+                    let room = format!("note/{}", entry.document);
+                    store.contains(&room)?
+                        && store.load(&room)?.document.get_text("content").to_string() == expected
+                }
+                _ => false,
             };
-            if &entry.path != path || matching.next().is_some() {
-                return Ok(false);
-            }
-            let room = format!("note/{}", entry.document);
-            if !store.contains(&room)?
-                || store.load(&room)?.document.get_text("content").to_string() != expected
-            {
+            if !allowed {
                 return Ok(false);
             }
         }

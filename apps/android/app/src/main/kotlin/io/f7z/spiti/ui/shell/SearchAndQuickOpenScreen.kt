@@ -428,7 +428,7 @@ fun SearchAndQuickOpenScreen(
                         modifier = Modifier.testTag("search-sort-layout-menu"),
                     )
 
-                    if (hasActiveSearch) {
+                    if (hasActiveSearch && canMutateHouseholdViews) {
                         Button(
                             onClick = {
                                 recordSearchIfMeaningful()
@@ -599,9 +599,9 @@ fun SearchAndQuickOpenScreen(
         SaveSavedViewSheet(
             initialTitle = defaultSummary,
             initialIcon = null,
-            initialShareWithGroup = false,
-            canShareWithGroup = canMutateHouseholdViews,
-            onConfirm = { title, icon, shareWithGroup, showCount, showUnread ->
+            initialPinned = true,
+            isShared = true,
+            onConfirm = { title, icon, pinToSidebar, showCount, showUnread ->
                 val finalFilter = composeScopedFilterGroup(
                     filterGroup = filterGroup,
                     activeScope = activeScope,
@@ -610,11 +610,8 @@ fun SearchAndQuickOpenScreen(
                 val newView = SavedView(
                     title = title,
                     icon = icon,
-                    scope = if (shareWithGroup && canMutateHouseholdViews) {
-                        SavedViewScope.HOUSEHOLD
-                    } else {
-                        SavedViewScope.PERSONAL
-                    },
+                    scope = SavedViewScope.HOUSEHOLD,
+                    isPinned = pinToSidebar,
                     filter = finalFilter,
                     sort = sort,
                     viewAs = viewAs,

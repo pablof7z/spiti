@@ -388,10 +388,9 @@ class ViewsAndSearchUiTest {
         composeRule.onNodeWithTag("quick-open-note-trips/packing.md").assertIsDisplayed()
         composeRule.onNodeWithText("Travel Plans").assertIsDisplayed()
 
-        // Save search as shared view via Save -> Share with group switch
+        // Save search as a group view and keep the personal sidebar pin.
         composeRule.onNodeWithTag("search-save-view-button").performClick()
         composeRule.onNodeWithTag("save-view-title-input").performTextReplacement("Packing Search")
-        composeRule.onNodeWithTag("save-view-share-switch").performScrollTo().performClick()
         composeRule.onNodeWithTag("save-view-confirm-button").performScrollTo().performClick()
 
         // Verify persisted in .settings.json with unknown key preserved & recent search recorded

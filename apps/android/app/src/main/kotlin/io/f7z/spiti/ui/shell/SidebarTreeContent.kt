@@ -74,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.workspace.SidebarUnseenKind
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -343,9 +344,7 @@ fun SidebarTreeContent(
                         )
 
                         if (contextNode?.id == node.id) {
-                            val isPinned = remember(node.notePath, state.notesMap) {
-                                state.index.entry(node.notePath)?.isPinned == true
-                            }
+                            val isPinned = state.isPinned(node.notePath)
                             val subtreeUnseen = remember(node, state.unseenPaths) {
                                 WorkspaceSidebarTree.unseenSubtreePaths(node, state.unseenPaths)
                             }
@@ -382,6 +381,15 @@ fun SidebarTreeContent(
                                         onClick = {
                                             contextNode = null
                                             store.markNotesSeen(subtreeUnseen)
+                                        },
+                                    )
+                                }
+                                if (state.notesMap[node.notePath]?.let { !NoteDocument(it).isLocked } == true) {
+                                    DropdownMenuItem(
+                                        text = { Text("Archive") },
+                                        onClick = {
+                                            contextNode = null
+                                            store.setArchived(node.notePath, archived = true)
                                         },
                                     )
                                 }

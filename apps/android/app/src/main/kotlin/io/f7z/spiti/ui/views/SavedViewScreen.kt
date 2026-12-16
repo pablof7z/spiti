@@ -743,30 +743,22 @@ fun SavedViewScreen(
         SaveSavedViewSheet(
             initialTitle = liveDraftView.title,
             initialIcon = draftIcon,
-            initialShareWithGroup = draftScope == SavedViewScope.HOUSEHOLD,
+            initialPinned = view.isPinned,
             initialShowCount = draftShowCount,
             initialShowUnread = draftShowUnread,
-            canShareWithGroup = canMutateHouseholdViews,
+            isShared = view.scope == SavedViewScope.HOUSEHOLD,
+            canSave = canMutateHouseholdViews || view.scope == SavedViewScope.PERSONAL,
             confirmLabel = "Apply",
-            onConfirm = { title, icon, shareWithGroup, showCount, showUnread ->
+            onConfirm = { title, icon, pinToSidebar, showCount, showUnread ->
                 draftTitle = title
                 draftIcon = icon
-                draftScope = if (shareWithGroup && canMutateHouseholdViews) {
-                    SavedViewScope.HOUSEHOLD
-                } else {
-                    SavedViewScope.PERSONAL
-                }
                 draftShowCount = showCount
                 draftShowUnread = showUnread
                 onSaveView(
                     liveDraftView.copy(
                         title = title,
                         icon = icon,
-                        scope = if (shareWithGroup && canMutateHouseholdViews) {
-                            SavedViewScope.HOUSEHOLD
-                        } else {
-                            SavedViewScope.PERSONAL
-                        },
+                        isPinned = pinToSidebar,
                         showMatchingCount = showCount,
                         showUnreadIndicator = showUnread,
                     )
@@ -2050,15 +2042,16 @@ private fun FilterRuleCriterionEditor(
 fun SaveSavedViewSheet(
     initialTitle: String,
     initialIcon: String? = null,
-    initialShareWithGroup: Boolean = false,
+    initialPinned: Boolean = true,
     initialShowCount: Boolean = true,
     initialShowUnread: Boolean = false,
-    canShareWithGroup: Boolean = true,
+    isShared: Boolean = true,
+    canSave: Boolean = true,
     confirmLabel: String = "Save View",
     onConfirm: (
         title: String,
         icon: String?,
-        shareWithGroup: Boolean,
+        pinToSidebar: Boolean,
         showCount: Boolean,
         showUnread: Boolean,
     ) -> Unit,
@@ -2067,7 +2060,7 @@ fun SaveSavedViewSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var title by remember { mutableStateOf(initialTitle) }
     var icon by remember { mutableStateOf(initialIcon?.takeIf { NoteDocument.isEmoji(it) }) }
-    var shareWithGroup by remember { mutableStateOf(initialShareWithGroup && canShareWithGroup) }
+    var pinToSidebar by remember { mutableStateOf(initialPinned) }
     var showCount by remember { mutableStateOf(initialShowCount) }
     var showUnread by remember { mutableStateOf(initialShowUnread) }
     var showEmojiDialog by remember { mutableStateOf(false) }
@@ -2136,22 +2129,22 @@ fun SaveSavedViewSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Share with group", style = MaterialTheme.typography.bodyLarge)
+                            Text("Pin to my sidebar", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                text = if (shareWithGroup) {
-                                    "Saved in shared .settings.json for everyone"
+                                text = if (isShared) {
+                                    "The view is available to this group."
                                 } else {
-                                    "Saved privately on this device"
+                                    "This view stays on this device."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Switch(
-                            checked = shareWithGroup,
-                            enabled = canShareWithGroup,
-                            onCheckedChange = { shareWithGroup = it },
-                            modifier = Modifier.testTag("save-view-share-switch"),
+                            checked = pinToSidebar,
+                            enabled = canSave,
+                            onCheckedChange = { pinToSidebar = it },
+                            modifier = Modifier.testTag("save-view-pin-switch"),
                         )
                     }
 
@@ -2195,12 +2188,12 @@ fun SaveSavedViewSheet(
                     Text("Cancel")
                 }
                 Button(
-                    enabled = title.trim().isNotEmpty(),
+                    enabled = canSave && title.trim().isNotEmpty(),
                     onClick = {
                         onConfirm(
                             title.trim(),
                             icon,
-                            shareWithGroup,
+                            pinToSidebar,
                             showCount,
                             showUnread,
                         )

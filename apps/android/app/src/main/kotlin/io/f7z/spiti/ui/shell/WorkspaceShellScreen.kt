@@ -400,13 +400,32 @@ private fun ShellMainContent(
                                 )
                                 if (!parsedDoc.isLocked) {
                                     DropdownMenuItem(
-                                        text = { Text(if (parsedDoc.isPinned) "Unpin" else "Pin") },
+                                        text = { Text(if (state.isPinned(activeNotePath)) "Unpin" else "Pin") },
                                         leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null) },
                                         onClick = {
                                             overflowExpanded = false
                                             store.togglePin(activeNotePath)
                                         },
                                     )
+                                    val entry = state.index.entry(activeNotePath)
+                                    val archiveParent = entry?.archivedAncestorPath
+                                    if (archiveParent != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Open archived parent") },
+                                            onClick = {
+                                                overflowExpanded = false
+                                                store.openNote(archiveParent)
+                                            },
+                                        )
+                                    } else if (activeNotePath != WorkspacePath.ROOT_README) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (entry?.isDirectlyArchived == true) "Restore from Archive" else "Archive") },
+                                            onClick = {
+                                                overflowExpanded = false
+                                                store.setArchived(activeNotePath, archived = entry?.isDirectlyArchived != true)
+                                            },
+                                        )
+                                    }
                                 }
                                 val rosterLookup = remember(state.roster) {
                                     state.roster?.asRosterLookup()
