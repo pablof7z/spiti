@@ -230,6 +230,7 @@ impl GroupManager {
         let interval_dur = self.reconcile_interval;
         let handle = tokio::spawn(async move {
             let mut poll = interval(interval_dur);
+            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut ticks: u64 = 0;
             loop {
                 tokio::select! {
@@ -240,8 +241,15 @@ impl GroupManager {
                         }
                     }
                 }
-                if let Err(err) = ws_bg.reconcile_files() {
-                    eprintln!("Folder reconciliation deferred for {group_id}: {err:#}");
+                let workspace = ws_bg.clone();
+                match tokio::task::spawn_blocking(move || workspace.reconcile_files()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        eprintln!("Folder reconciliation deferred for {group_id}: {err:#}");
+                    }
+                    Err(err) => {
+                        eprintln!("Folder reconciliation task failed for {group_id}: {err}");
+                    }
                 }
                 if let Ok(latest_name) = peer_bg.group_name() {
                     let changed = {

@@ -1,5 +1,39 @@
 # Mosaico Reply Hook Recipe for Spiti+
 
+## Start a new agent with #mosaico
+
+Install [dispatch-mosaico.py](../../apps/backend/deploy/hooks/dispatch-mosaico.py)
+in the daemon configuration directory. Put the standalone dispatch identity in
+`mosaico-dispatch.nsec` beside the script with mode `0600`. Set the command to the
+script's absolute path. It reads the note through Spiti, dispatches the configured
+Mosaico agent, and records the agent handle in the note's `mosaico` property.
+This property also lets the reply hook below route later edits.
+
+```json
+{
+  "id": "mosaico-dispatch",
+  "group": "personal",
+  "events": ["note.created", "note.saved", "note.updated"],
+  "where": {
+    "all": [
+      ["tags", "in", ["#mosaico"]],
+      ["property:mosaico", "empty"]
+    ]
+  },
+  "ignore_local": false,
+  "ignore_agent_edits": true,
+  "debounce_secs": 8,
+  "timeout_secs": 120,
+  "command": ["/absolute/path/to/dispatch-mosaico.py"]
+}
+```
+
+Restart the Spiti daemon after changing its hook configuration. Create a fresh
+synthetic Personal note tagged `#mosaico` and give the agent a small task.
+Check the hook log, the assigned handle, and the result in the note.
+
+## Send later changes to the assigned agent
+
 Wake up a Mosaico agent automatically whenever you edit or reply to a plan/review note in Spiti+ (on iPhone, iPad, or Mac) that carries `mosaico` frontmatter.
 
 ## 1. Create the helper script

@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Dispatch a fresh Mosaico agent for a matching Spiti note."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+WORKSPACE_MAP = [
+    ("projects/spiti", "household"),
+    ("projects/mosaico", "mosaico"),
+    ("projects/fava", "fava2"),
+    ("projects/pod0", "pod0"),
+    ("projects/tts29-29er", "tts29"),
+    ("projects/digdig", "digdig"),
+    ("projects/cut-tracker", "cut-tracker"),
+    ("projects/tools/opensidian", "opensidian"),
+    ("projects/kalymnos-guidebook", "kalymnos-app"),
+    ("projects/echo123", "echo123"),
+]
+
+def resolve_workspace(path: str) -> str:
+    lower = path.lstrip("/").lower()
+    for prefix, ws in WORKSPACE_MAP:
+        if lower == prefix or lower.startswith(prefix + "/"):
+            return ws
+    return "household"
+
+
+def run_spiti(group: str, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["spiti", "--group", group, *args],
+        capture_output=True, text=True, timeout=15, check=True, env=env,
+    )
+
+
+def dispatch(group: str, path: str) -> str:
+    workspace = resolve_workspace(path)
+    state_dir = Path(__file__).resolve().parent
+    target = os.environ.get("SPITI_DISPATCH_TARGET", "agy")
+    prompt = (
+        "Pablo queued work in a Personal Spiti+ note tagged #mosaico. "
+        f"Read it with `spiti --group {shlex.quote(group)} read {shlex.quote(path)}`. "
+        "Carry out the request and record your result in that note using spiti edit. "
+        "Use your Mosaico pubkey as SPITI_SESSION_ID when editing the note."
+    )
+    command = [
+        "mosaico", "dispatch", "--workspace", workspace, target,
+        "--nsec-file", str(state_dir / "mosaico-dispatch.nsec"),
+        "--json", "--message", "-",
+    ]
+    for attempt in range(5):
+        result = subprocess.run(command, input=prompt, text=True, capture_output=True)
+        if result.returncode == 0:
+            handle = json.loads(result.stdout)["handle"].removeprefix("@")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}", handle):
+                raise ValueError("Mosaico returned an invalid session handle")
+            return handle
+        if "does not exist" not in result.stderr or "publish: channel" not in result.stderr or attempt == 4:
+            raise RuntimeError(result.stderr.strip() or "Mosaico dispatch failed")
+        time.sleep(2)
+    raise RuntimeError("Mosaico dispatch failed")
+
+
+def main() -> None:
+    payload = json.load(sys.stdin)
+    group = payload["group_id"]
+    path = payload["path"]
+    if (payload.get("frontmatter") or {}).get("mosaico"):
+        return
+    state = Path(__file__).resolve().parent / "dispatch-claims"
+    state.mkdir(mode=0o700, exist_ok=True)
+    identity = hashlib.sha256(f"{group}\n{path}".encode()).hexdigest()
+    receipt = state / f"{identity}.receipt"
+    with (state / f"{identity}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        note = json.loads(run_spiti(group, "read", path, "--json").stdout)
+        if note.get("mosaico") or (note.get("properties") or {}).get("mosaico"):
+            receipt.unlink(missing_ok=True)
+            return
+        if receipt.exists():
+            handle = receipt.read_text().strip()
+        else:
+            handle = dispatch(group, path)
+            tmp_receipt = receipt.with_suffix(".tmp")
+            tmp_receipt.write_text(handle)
+            tmp_receipt.replace(receipt)
+        run_spiti(
+            group, "edit", path, "--prop", f"mosaico={handle}",
+            env={**os.environ, "SPITI_SESSION_ID": "mosaico-hook"},
+        )
+        receipt.unlink()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        sys.exit("Spiti note read or claim failed")
+    except (RuntimeError, ValueError, KeyError) as error:
+        sys.exit(str(error))
