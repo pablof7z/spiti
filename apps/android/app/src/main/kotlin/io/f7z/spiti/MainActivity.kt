@@ -2,6 +2,7 @@ package io.f7z.spiti
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var store: WorkspaceStore
     private lateinit var agentStore: AgentStore
     private var deepLinkSignal by mutableIntStateOf(0)
+    private var commandPaletteRequested by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,16 +57,33 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(commandPaletteRequested) {
+                if (commandPaletteRequested) showingSettings = false
+            }
+
             SpitiTheme(appearance = appearance) {
                 SpitiAppRoot(
                     store = store,
                     agentStore = agentStore,
                     showingSettings = showingSettings,
+                    commandPaletteRequested = commandPaletteRequested,
+                    onCommandPaletteHandled = { commandPaletteRequested = false },
                     onOpenSettings = { showingSettings = true },
                     onCloseSettings = { showingSettings = false },
                 )
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_P && (event.isCtrlPressed || event.isMetaPressed) &&
+            !event.isShiftPressed && !event.isAltPressed &&
+            ::store.isInitialized && store.uiState.value.activeGroupId != null
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) commandPaletteRequested = true
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -87,6 +106,8 @@ private fun SpitiAppRoot(
     store: WorkspaceStore,
     agentStore: AgentStore,
     showingSettings: Boolean,
+    commandPaletteRequested: Boolean,
+    onCommandPaletteHandled: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
 ) {
@@ -137,6 +158,8 @@ private fun SpitiAppRoot(
                 agentStore = agentStore,
                 state = state,
                 onOpenSettings = onOpenSettings,
+                commandPaletteRequested = commandPaletteRequested,
+                onCommandPaletteHandled = onCommandPaletteHandled,
             )
         }
     }

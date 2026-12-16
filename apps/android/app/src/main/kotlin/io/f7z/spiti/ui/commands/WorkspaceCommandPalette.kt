@@ -94,7 +94,7 @@ fun WorkspaceCommandPalette(
                             when (event.key) {
                                 Key.DirectionDown -> { selectedId = CommandPalette.move(selection, 1, matches); true }
                                 Key.DirectionUp -> { selectedId = CommandPalette.move(selection, -1, matches); true }
-                                Key.Enter, Key.NumPadEnter -> { run(selection); true }
+                                Key.Enter -> { run(selection); true }
                                 Key.Escape -> { onDismiss(); true }
                                 else -> false
                             }

@@ -75,6 +75,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.LayeredSettingsResolver
+import io.f7z.spiti.domain.views.PathQuickActions
+import io.f7z.spiti.domain.views.QuickActionSurface
+import io.f7z.spiti.domain.views.ResolvedQuickAction
+import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.workspace.SidebarUnseenKind
 import io.f7z.spiti.domain.workspace.WorkspacePath
@@ -100,6 +105,8 @@ fun SidebarTreeContent(
     onCreateNote: (inDirectory: String) -> Unit,
     onOpenSettings: () -> Unit,
     onManageGroups: () -> Unit,
+    onRunQuickAction: ((ResolvedQuickAction) -> Unit)? = null,
+    onConfigureQuickActions: ((SettingsPathTarget) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var expandedIds by remember(state.activeGroupId) { mutableStateOf(setOf<String>()) }
@@ -352,6 +359,25 @@ fun SidebarTreeContent(
                                 expanded = true,
                                 onDismissRequest = { contextNode = null },
                             ) {
+                                val actionTarget = LayeredSettingsResolver.target(node.notePath, node.title)
+                                val groupId = state.activeGroupId
+                                if (groupId != null && state.canMutateGroupSettings && onRunQuickAction != null) {
+                                    for (action in PathQuickActions.resolve(
+                                        actionTarget.scopePath, QuickActionSurface.SIDEBAR, groupId,
+                                        state.localSettings, state.sharedPathSettings,
+                                    )) {
+                                        DropdownMenuItem(text = { Text(action.action.name) }, onClick = {
+                                            contextNode = null
+                                            onRunQuickAction(action)
+                                        })
+                                    }
+                                }
+                                if (onConfigureQuickActions != null) {
+                                    DropdownMenuItem(text = { Text("Quick Action Settings") }, onClick = {
+                                        contextNode = null
+                                        onConfigureQuickActions(actionTarget)
+                                    })
+                                }
                                 DropdownMenuItem(
                                     text = { Text("New Note Inside") },
                                     leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },

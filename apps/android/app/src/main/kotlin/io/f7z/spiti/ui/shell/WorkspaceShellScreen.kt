@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EditNote
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.Warning
@@ -45,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +67,12 @@ import androidx.compose.ui.window.DialogProperties
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.AttachedViewSpec
+import io.f7z.spiti.domain.views.CommandSearchItem
+import io.f7z.spiti.domain.views.LayeredSettingsResolver
+import io.f7z.spiti.domain.views.PathQuickActions
+import io.f7z.spiti.domain.views.QuickActionSurface
+import io.f7z.spiti.domain.views.ResolvedQuickAction
+import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewDocument
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
@@ -74,6 +83,11 @@ import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.agent.AgentSessionsScreen
+import io.f7z.spiti.ui.commands.LocalQuickActionPropertyChoices
+import io.f7z.spiti.ui.commands.QuickActionsSettings
+import io.f7z.spiti.ui.commands.WorkspaceCommand
+import io.f7z.spiti.ui.commands.WorkspaceCommandPalette
+import io.f7z.spiti.ui.commands.createQuickActionNote
 import io.f7z.spiti.ui.editor.NoteChangesScreen
 import io.f7z.spiti.ui.editor.NotePropertiesSheet
 import io.f7z.spiti.ui.editor.PageSettingsSheet
@@ -83,6 +97,7 @@ import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
 import io.f7z.spiti.ui.views.ContactDetailScreen
 import io.f7z.spiti.ui.views.PageViewsSettingsSheet
 import io.f7z.spiti.ui.views.SavedViewScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -91,11 +106,37 @@ fun WorkspaceShellScreen(
     agentStore: AgentStore,
     state: WorkspaceUiState,
     onOpenSettings: () -> Unit,
+    commandPaletteRequested: Boolean = false,
+    onCommandPaletteHandled: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var showSearchDialog by rememberSaveable { mutableStateOf(false) }
     var searchInitialQuery by rememberSaveable { mutableStateOf("") }
     var searchInitialTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+
+    var configuredActions by remember(state.activeGroupId) { mutableStateOf<SettingsPathTarget?>(null) }
+    var actionError by remember(state.activeGroupId) { mutableStateOf<String?>(null) }
+    var actionInProgress by remember(state.activeGroupId) { mutableStateOf(false) }
+    val runAction: (ResolvedQuickAction) -> Unit = run@{ action ->
+        val groupId = state.activeGroupId ?: return@run
+        if (actionInProgress || !state.canMutateGroupSettings) return@run
+        actionInProgress = true
+        scope.launch {
+            try {
+                val path = createQuickActionNote(store, groupId, action)
+                if (store.uiState.value.activeGroupId == groupId) {
+                    store.openNote(path, startInEditing = action.action.openInEditMode)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                actionError = "Couldn't create the note for ${action.action.name}."
+            } finally {
+                actionInProgress = false
+            }
+        }
+    }
 
     val openSearchWith: (query: String, tags: Set<String>) -> Unit = { query, tags ->
         searchInitialQuery = query
@@ -119,6 +160,8 @@ fun WorkspaceShellScreen(
                             onCreateNote = { dir -> store.createNote(inDirectory = dir) },
                             onOpenSettings = onOpenSettings,
                             onManageGroups = onOpenSettings,
+                            onRunQuickAction = runAction,
+                            onConfigureQuickActions = { configuredActions = it },
                         )
                     }
                 },
@@ -132,6 +175,10 @@ fun WorkspaceShellScreen(
                     onOpenSearch = { openSearchWith("", emptySet()) },
                     onOpenSearchTag = { tag -> openSearchWith("", setOf(tag)) },
                     onOpenSettings = onOpenSettings,
+                    commandPaletteRequested = commandPaletteRequested,
+                    onCommandPaletteHandled = onCommandPaletteHandled,
+                    onRunQuickAction = runAction,
+                    onConfigureQuickActions = { configuredActions = it },
                 )
             }
         } else {
@@ -161,6 +208,14 @@ fun WorkspaceShellScreen(
                                 scope.launch { drawerState.close() }
                                 onOpenSettings()
                             },
+                            onRunQuickAction = {
+                                scope.launch { drawerState.close() }
+                                runAction(it)
+                            },
+                            onConfigureQuickActions = {
+                                scope.launch { drawerState.close() }
+                                configuredActions = it
+                            },
                         )
                     }
                 },
@@ -175,9 +230,47 @@ fun WorkspaceShellScreen(
                     onOpenSearch = { openSearchWith("", emptySet()) },
                     onOpenSearchTag = { tag -> openSearchWith("", setOf(tag)) },
                     onOpenSettings = onOpenSettings,
+                    commandPaletteRequested = commandPaletteRequested,
+                    onCommandPaletteHandled = onCommandPaletteHandled,
+                    onRunQuickAction = runAction,
+                    onConfigureQuickActions = { configuredActions = it },
                 )
             }
         }
+    }
+
+    val target = configuredActions
+    val groupId = state.activeGroupId
+    if (target != null && groupId != null) {
+        QuickActionsSettings(
+            path = target.scopePath,
+            personalActions = PathQuickActions.definedPersonal(target.scopePath, groupId, state.localSettings),
+            sharedActions = PathQuickActions.definedShared(target.scopePath, state.sharedPathSettings),
+            canEditShared = state.canMutateGroupSettings,
+            onSavePersonal = { actions ->
+                val current = store.uiState.value
+                if (groupId == current.activeGroupId) {
+                    store.updateLocalSettings(PathQuickActions.updatedPersonal(actions, target.scopePath, groupId, current.localSettings))
+                }
+            },
+            onSaveShared = { actions ->
+                val current = store.uiState.value
+                if (groupId == current.activeGroupId && current.canMutateGroupSettings) {
+                    PathQuickActions.updatedShared(actions, target, current.sharedPathSettings).forEach { (path, node) ->
+                        store.updateSharedPathSettings(path, node)
+                    }
+                }
+            },
+            onDismiss = { configuredActions = null },
+        )
+    }
+
+    actionError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { actionError = null },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { actionError = null }) { Text("OK") } },
+        )
     }
 
     if (showSearchDialog) {
@@ -265,6 +358,10 @@ private fun ShellMainContent(
     onOpenSearch: () -> Unit,
     onOpenSearchTag: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    commandPaletteRequested: Boolean,
+    onCommandPaletteHandled: () -> Unit,
+    onRunQuickAction: (ResolvedQuickAction) -> Unit,
+    onConfigureQuickActions: (SettingsPathTarget) -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     val activeNotePath = state.destination.activeNotePath
@@ -273,6 +370,27 @@ private fun ShellMainContent(
     val attachments = remember(persistedMarkdown) { SavedViewDocument.attachedViews(persistedMarkdown) }
     val selectedAttachmentId = (state.destination as? WorkspaceDestination.Note)?.attachedViewId
     val selectedAttachment = attachments.firstOrNull { it.id == selectedAttachmentId }
+
+    val groupId = state.activeGroupId
+    val scopePath = activeNotePath?.let(LayeredSettingsResolver::scopePath) ?: "/"
+    val pageActions = remember(scopePath, groupId, state.localSettings, state.sharedPathSettings, state.canMutateGroupSettings) {
+        if (groupId == null || !state.canMutateGroupSettings) emptyList() else PathQuickActions.resolve(
+            scopePath, QuickActionSurface.PAGE, groupId, state.localSettings, state.sharedPathSettings,
+        )
+    }
+    val propertyChoices = remember(activeNotePath, parsedDoc.noteType, groupId, state.localSettings, state.sharedPathSettings) {
+        if (activeNotePath == null || groupId == null) emptyMap() else PathQuickActions.allowedPropertyValues(
+            activeNotePath, parsedDoc.noteType, groupId, state.localSettings, state.sharedPathSettings,
+        )
+    }
+    var actionsExpanded by remember(groupId, activeNotePath) { mutableStateOf(false) }
+    var showCommandPalette by remember(groupId) { mutableStateOf(false) }
+    LaunchedEffect(commandPaletteRequested) {
+        if (commandPaletteRequested) {
+            showCommandPalette = true
+            onCommandPaletteHandled()
+        }
+    }
     val activeView = remember(state.destination, state.allSavedViews) {
         val viewId = (state.destination as? WorkspaceDestination.SavedViewDest)?.viewId
         if (viewId != null) {
@@ -389,6 +507,31 @@ private fun ShellMainContent(
                         Icon(Icons.Default.EditNote, contentDescription = "Create note")
                     }
 
+                    if (pageActions.isNotEmpty()) {
+                        Box {
+                            IconButton(onClick = { actionsExpanded = true }) {
+                                Icon(Icons.Default.Bolt, contentDescription = "Quick Actions")
+                            }
+                            DropdownMenu(expanded = actionsExpanded, onDismissRequest = { actionsExpanded = false }) {
+                                for (action in pageActions) {
+                                    DropdownMenuItem(text = { Text(action.action.name) }, onClick = {
+                                        actionsExpanded = false
+                                        onRunQuickAction(action)
+                                    })
+                                }
+                            }
+                        }
+                    }
+
+                    if ((activeNotePath == null || activeNotePath !in state.notesMap || pendingSubNote != null) && groupId != null) {
+                        IconButton(
+                            onClick = { showCommandPalette = true },
+                            modifier = Modifier.testTag("open-command-palette"),
+                        ) {
+                            Icon(Icons.Default.Terminal, contentDescription = "Command Palette")
+                        }
+                    }
+
                     if (activeNotePath != null && state.notesMap.containsKey(activeNotePath) && pendingSubNote == null) {
                         if (editingContact) {
                             TextButton(
@@ -437,6 +580,14 @@ private fun ShellMainContent(
                                 expanded = overflowExpanded,
                                 onDismissRequest = { overflowExpanded = false },
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Command Palette") },
+                                    modifier = Modifier.testTag("open-command-palette"),
+                                    onClick = {
+                                        overflowExpanded = false
+                                        showCommandPalette = true
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Page Settings") },
                                     leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
@@ -680,28 +831,30 @@ private fun ShellMainContent(
                             onEdit = { editingContact = true },
                         )
                     } else {
-                        SegmentedNoteEditorScreen(
-                            notePath = currentPath,
-                            state = state,
-                            onSaveNote = { path, markdown -> store.saveNote(path, markdown) },
-                            onSaveLinkedNote = { result -> store.saveLinkedNote(result) },
-                            onSaveAsset = { assetPath, bytes -> store.saveAsset(assetPath, bytes) },
-                            readAssetBytes = { assetPath -> store.readAssetBytes(assetPath) },
-                            onEditingModeChange = { editing ->
-                                store.setEditingMode(editing) {
-                                    if (!editing) editingContact = false
-                                }
-                            },
-                            onOpenNote = { path -> store.openNote(path) },
-                            onOpenTag = onOpenSearchTag,
-                            onOpenPendingSubNote = { pending -> pendingSubNote = pending },
-                            onDraftChange = { path, base, markdown ->
-                                store.stageEditorDraft(state.activeGroupId, path, base, markdown)
-                            },
-                            onPresenceSelectionChange = { start, end ->
-                                store.updatePresenceSelection(start, end)
-                            },
-                        )
+                        CompositionLocalProvider(LocalQuickActionPropertyChoices provides propertyChoices) {
+                            SegmentedNoteEditorScreen(
+                                notePath = currentPath,
+                                state = state,
+                                onSaveNote = { path, markdown -> store.saveNote(path, markdown) },
+                                onSaveLinkedNote = { result -> store.saveLinkedNote(result) },
+                                onSaveAsset = { assetPath, bytes -> store.saveAsset(assetPath, bytes) },
+                                readAssetBytes = { assetPath -> store.readAssetBytes(assetPath) },
+                                onEditingModeChange = { editing ->
+                                    store.setEditingMode(editing) {
+                                        if (!editing) editingContact = false
+                                    }
+                                },
+                                onOpenNote = { path -> store.openNote(path) },
+                                onOpenTag = onOpenSearchTag,
+                                onOpenPendingSubNote = { pending -> pendingSubNote = pending },
+                                onDraftChange = { path, base, markdown ->
+                                    store.stageEditorDraft(state.activeGroupId, path, base, markdown)
+                                },
+                                onPresenceSelectionChange = { start, end ->
+                                    store.updatePresenceSelection(start, end)
+                                },
+                            )
+                        }
                     }
                 }
                 WorkspaceDestination.Agent -> {
@@ -736,6 +889,61 @@ private fun ShellMainContent(
         }
     }
 
+    if (showCommandPalette && groupId != null) {
+        val commands = buildList<WorkspaceCommand> {
+            fun addCommand(id: String, title: String, category: String, subtitle: String? = null, perform: () -> Unit) {
+                add(WorkspaceCommand(CommandSearchItem(id, title, category, subtitle), perform))
+            }
+            if (state.canMutateGroupSettings) {
+                for (action in PathQuickActions.resolve(scopePath, QuickActionSurface.PALETTE, groupId, state.localSettings, state.sharedPathSettings)) {
+                    addCommand("quick:${action.id}", action.action.name, "Quick Actions", action.targetDirectory.ifEmpty { "/" }) {
+                        onRunQuickAction(action)
+                    }
+                }
+                addCommand("new-note", "Create note", "Note") {
+                    store.createNote(inDirectory = activeNotePath?.let(WorkspacePath::parentDirectory).orEmpty())
+                }
+            }
+            if (activeNotePath != null && activeNotePath in state.notesMap) {
+                if (state.canMutateGroupSettings && !parsedDoc.isLocked) {
+                    addCommand("save-note", "Save note", "Note") { store.setEditingMode(false) }
+                    addCommand("pin-note", if (state.isPinned(activeNotePath)) "Unpin note" else "Pin note", "Note") {
+                        store.togglePin(activeNotePath)
+                    }
+                    if (activeNotePath != WorkspacePath.ROOT_README) {
+                        addCommand("delete-note", "Delete note", "Note") { showDeleteConfirm = true }
+                    }
+                }
+                if (state.canMutateGroupSettings && parsedDoc.canBeUnlocked(state.roster?.asRosterLookup(), state.resolvedDisplayName)) {
+                    addCommand("lock-note", if (parsedDoc.isLocked) "Unlock note" else "Lock note", "Note") {
+                        store.toggleLock(activeNotePath)
+                    }
+                }
+                addCommand("note-settings", "Page Settings", "Note") { showPageSettings = true }
+                addCommand("note-history", "Changes", "Note") { showChangesScreen = true }
+                addCommand("copy-markdown", "Copy Markdown", "Clipboard") { clipboard.setText(AnnotatedString(persistedMarkdown)) }
+                addCommand("copy-path", "Copy path", "Clipboard") { clipboard.setText(AnnotatedString(activeNotePath)) }
+                addCommand("copy-wikilink", "Copy wikilink", "Clipboard") {
+                    clipboard.setText(AnnotatedString("[[${activeNotePath.substringBeforeLast('.')}]]"))
+                }
+                NotesInviteLinkParser.buildNoteDeepLinkUrl(groupId, activeNotePath)?.let { link ->
+                    addCommand("copy-note-link", "Copy Spiti link", "Clipboard") { clipboard.setText(AnnotatedString(link)) }
+                }
+            }
+            addCommand("open-search", "Quick Open and Search", "Navigation", perform = onOpenSearch)
+            addCommand("open-home", "Home", "Navigation") { store.selectDestination(WorkspaceDestination.Home) }
+            addCommand("open-agent", "Agent", "Navigation") { store.selectDestination(WorkspaceDestination.Agent) }
+            for (view in state.allSavedViews) {
+                addCommand("view:${view.id}", view.title, "Views") { store.selectDestination(WorkspaceDestination.SavedViewDest(view.id)) }
+            }
+            for (group in state.joinedGroups) {
+                addCommand("group:${group.id}", group.name, "Groups") { store.switchGroup(group.id) }
+            }
+            addCommand("open-settings", "Settings", "Settings", perform = onOpenSettings)
+        }
+        WorkspaceCommandPalette(commands, groupId, onDismiss = { showCommandPalette = false })
+    }
+
     if (showPageSettings && activeNotePath != null) {
         val noteTitle = parsedDoc.title?.takeIf { it.isNotBlank() }
             ?: WorkspacePath.displayName(activeNotePath)
@@ -749,6 +957,9 @@ private fun ShellMainContent(
             onToggleLock = { store.toggleLock(activeNotePath) },
             onOpenProperties = { showPropertiesSheet = true },
             onOpenChanges = { showChangesScreen = true },
+            onOpenQuickActions = {
+                onConfigureQuickActions(LayeredSettingsResolver.target(activeNotePath, noteTitle))
+            },
             onDismiss = { showPageSettings = false },
             onOpenViews = { showAttachedViews = true },
         )
@@ -769,21 +980,23 @@ private fun ShellMainContent(
     }
 
     if (showPropertiesSheet && activeNotePath != null) {
-        NotePropertiesSheet(
-            document = parsedDoc,
-            roster = state.roster,
-            isReadOnly = parsedDoc.isLocked,
-            workspacePropertyKeys = state.index.allPropertyKeys,
-            onPropertyChange = { change ->
-                if (!parsedDoc.isLocked) {
-                    val updated = change.applyTo(persistedMarkdown)
-                    if (updated != persistedMarkdown) {
-                        store.saveNote(activeNotePath, updated)
+        CompositionLocalProvider(LocalQuickActionPropertyChoices provides propertyChoices) {
+            NotePropertiesSheet(
+                document = parsedDoc,
+                roster = state.roster,
+                isReadOnly = parsedDoc.isLocked,
+                workspacePropertyKeys = state.index.allPropertyKeys,
+                onPropertyChange = { change ->
+                    if (!parsedDoc.isLocked) {
+                        val updated = change.applyTo(persistedMarkdown)
+                        if (updated != persistedMarkdown) {
+                            store.saveNote(activeNotePath, updated)
+                        }
                     }
-                }
-            },
-            onDismiss = { showPropertiesSheet = false },
-        )
+                },
+                onDismiss = { showPropertiesSheet = false },
+            )
+        }
     }
 
     if (showDeleteConfirm && activeNotePath != null) {
