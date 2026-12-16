@@ -179,6 +179,25 @@ class OnboardingAndShellUiTest {
     }
 
     @Test
+    fun editingALinkTitlePersistsWhenLeavingTheNoteWithTheFieldFocused() {
+        createGroupFromOnboarding(groupName = "Linked pages", displayName = "Elena")
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication
+        val store = app.workspaceStore
+        val parent = "projects/plan.md"
+        store.createNoteAtPath(parent, "# Plan\n\n- [[existing.md]]\n")
+        composeRule.waitUntil(10_000) { parent in store.uiState.value.notesMap }
+        store.openNote(parent)
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("markdown-link-display-title-0").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("markdown-link-display-title-0").performClick()
+        composeRule.onNodeWithTag("markdown-link-edit-title-0").performTextReplacement("New linked title")
+        store.openNote("README.md")
+        composeRule.waitUntil(10_000) { store.uiState.value.destination.activeNotePath == "README.md" }
+        assertEquals("# Plan\n\n- [[existing.md|New linked title]]\n", store.uiState.value.notesMap[parent])
+    }
+
+    @Test
     fun deletedNoteOffersDraftRecoveryAndCanLeaveAfterDiscard() {
         createGroupFromOnboarding(groupName = "Draft recovery", displayName = "Elena")
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as SpitiApplication

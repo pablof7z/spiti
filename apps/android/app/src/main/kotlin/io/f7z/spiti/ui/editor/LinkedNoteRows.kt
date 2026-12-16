@@ -129,6 +129,8 @@ private data class InlineLinkEdit(
     val target: String = "",
     val original: LinkedRow? = null,
     val displayedTitle: String = "",
+    val lastStaged: String? = null,
+    val lastObserved: String? = null,
 )
 
 private data class LinkDrag(val owner: Any, val source: Int)
@@ -173,7 +175,7 @@ internal fun LinkedNoteRows(
 
     val visibleRows = rows.mapIndexedNotNull { index, row ->
         val linkedPath = row.item.target?.let(resolveNote)
-        if (linkedPath != null && isArchivedNote(linkedPath)) null else Triple(index, row, linkedPath)
+        if (linkedPath != null && isArchivedNote(linkedPath) && editor?.index != index) null else Triple(index, row, linkedPath)
     }
     val visibleIndices = visibleRows.map { it.first }
     fun moveRow(index: Int, neighbor: Int) = editRows {
@@ -227,16 +229,36 @@ internal fun LinkedNoteRows(
         error = null
     }
 
-    fun commitExisting(): Boolean {
-        val change = editor ?: return true
+    fun stageExisting(change: InlineLinkEdit): Boolean {
         val row = change.original ?: return true
         val target = change.target.singleLineValue()
         val next = row.editing(change.primary.text.singleLineValue(), target, change.displayedTitle)
-        if (target.isBlank() || next == null || rows.getOrNull(change.index) != row) {
+        val current = rows.getOrNull(change.index)?.raw
+        if (current == null || (current != row.raw && current != change.lastStaged && current != change.lastObserved)) {
+            editor = change
+            error = "This link changed while you were editing. Your changes are still here."
+            return false
+        }
+        if (target.isBlank() || next == null) {
+            editor = change
             error = "Check the note path or URL. Your changes are still here."
             return false
         }
-        if (next != row.raw) editRows { this[change.index] = next }
+        editor = change.copy(lastStaged = next, lastObserved = current)
+        error = null
+        if (next != (change.lastStaged ?: current)) editRows { this[change.index] = next }
+        return true
+    }
+
+    fun updateExisting(index: Int, update: (InlineLinkEdit) -> InlineLinkEdit) {
+        val active = editor?.takeIf { it.index == index } ?: return
+        stageExisting(update(active))
+    }
+
+    fun commitExisting(): Boolean {
+        val change = editor ?: return true
+        if (change.original == null) return true
+        if (!stageExisting(change)) return false
         editor = null
         return true
     }
@@ -467,7 +489,8 @@ internal fun LinkedNoteRows(
                 ListItem(
                     headlineContent = {
                         LinkInput(
-                            value = active.primary, onValueChange = { editor = active.copy(primary = it); error = null },
+                            value = active.primary,
+                            onValueChange = { value -> updateExisting(index) { it.copy(primary = value) } },
                             label = "Display title", tag = "markdown-link-edit-title-$index",
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.focusRequester(titleFocus),
@@ -487,7 +510,8 @@ internal fun LinkedNoteRows(
                                 onTab = { backwards -> if (backwards) titleFocus.requestFocus() else moveFromEdit(index, 1) },
                             ) { style, input, decoration ->
                                 BasicTextField(
-                                    value = active.target, onValueChange = { editor = active.copy(target = it); error = null },
+                                    value = active.target,
+                                    onValueChange = { value -> updateExisting(index) { it.copy(target = value) } },
                                     modifier = input, textStyle = style, singleLine = true,
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -497,7 +521,7 @@ internal fun LinkedNoteRows(
                             }
                             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                             if (targetFocused) LinkSuggestions(suggestions) { path ->
-                                editor = active.copy(target = WorkspacePath.relativeLink(sourcePath, path))
+                                updateExisting(index) { it.copy(target = WorkspacePath.relativeLink(sourcePath, path)) }
                                 titleFocus.requestFocus()
                             }
                         }
