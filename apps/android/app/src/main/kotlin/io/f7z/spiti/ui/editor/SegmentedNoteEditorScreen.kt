@@ -495,12 +495,13 @@ private fun LiveDocumentContent(
         if (requestInitialFocus && !isLocked) titleFocus.requestFocus()
     }
 
-    fun focusProse(id: String, range: Utf16Range, atEnd: Boolean = true) {
+    fun focusProse(id: String, range: Utf16Range, atEnd: Boolean = true, offset: Int? = null) {
         if (isLocked) return
         val snippet = range.substring(doc.body)
         focusedItemId = null
         editingProse = EditableProse(id, range)
-        fieldValue = TextFieldValue(snippet, TextRange(if (atEnd) snippet.length else 0))
+        val caret = offset?.coerceIn(0, snippet.length) ?: if (atEnd) snippet.length else 0
+        fieldValue = TextFieldValue(snippet, TextRange(caret))
         onEditingModeChange(true)
     }
 
@@ -915,6 +916,11 @@ private fun LiveDocumentContent(
                                     } else {
                                         null
                                     },
+                                    onEditAt = if (!isLocked && segmentRange != null) {
+                                        { offset -> focusProse(segment.id, segmentRange, offset = offset) }
+                                    } else {
+                                        null
+                                    },
                                     onReplaceBlock = if (!isLocked && segmentRange != null) {
                                         { tableRange, replacement ->
                                             val start = segmentRange.start + tableRange.start
@@ -1253,6 +1259,7 @@ fun MarkdownReadContent(
     onOpenTag: (tag: String) -> Unit,
     collaborators: List<PresenceInput> = emptyList(),
     onEdit: (() -> Unit)? = null,
+    onEditAt: ((Int) -> Unit)? = null,
     onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -1283,6 +1290,7 @@ fun MarkdownReadContent(
                     onOpenTag = onOpenTag,
                     onOpenExternalUrl = { url -> runCatching { uriHandler.openUri(url) } },
                     collaborators = collaborators,
+                    onEditAt = onEditAt,
                     onReplaceBlock = onReplaceBlock,
                     onWidgetFocus = onWidgetFocus,
                 )
@@ -1305,6 +1313,7 @@ private fun RenderGfmBlock(
     onOpenTag: (tag: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     collaborators: List<PresenceInput>,
+    onEditAt: ((Int) -> Unit)? = null,
     onReplaceBlock: ((Utf16Range, String) -> Unit)? = null,
     onWidgetFocus: (Boolean) -> Unit = {},
 ) {
@@ -1338,6 +1347,9 @@ private fun RenderGfmBlock(
                 onOpenNote = onOpenNote,
                 onOpenTag = onOpenTag,
                 onOpenExternalUrl = onOpenExternalUrl,
+                onEditAt = onEditAt?.let { edit ->
+                    { offset -> edit(block.offset + offset + if (block.crlf) block.text.take(offset).count { it == '\n' } else 0) }
+                },
                 collaborators = collaborators,
             )
         }
@@ -1728,7 +1740,7 @@ private fun LiveTable(
                                         modifier = Modifier.fillMaxWidth()
                                             .testTag("table-cell-$row-$column")
                                             .then(if (onReplace == null) Modifier else Modifier
-                                                .editOnUnclaimedTap(begin)
+                                                .editOnUnclaimedTap { begin() }
                                                 .semantics { onClick(label = "Edit cell") { begin(); true } }),
                                     )
                                 }
@@ -1760,11 +1772,12 @@ private fun InlineMarkdownText(
     onOpenTag: (tag: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     collaborators: List<PresenceInput> = emptyList(),
+    onEditAt: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val annotated = remember(text, sourcePath, notesMap, roster, primaryColor, codeBg) {
+    val inline = remember(text, sourcePath, notesMap, roster, primaryColor, codeBg, onEditAt != null) {
         buildInlineMarkdownAnnotatedString(
             text = text,
             sourcePath = sourcePath,
@@ -1775,19 +1788,27 @@ private fun InlineMarkdownText(
             onOpenNote = onOpenNote,
             onOpenTag = onOpenTag,
             onOpenExternalUrl = onOpenExternalUrl,
+            trackOffsets = onEditAt != null,
         )
     }
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
+    val latestEdit by rememberUpdatedState(onEditAt)
+    val latestOffsets by rememberUpdatedState(inline.offsets)
+    val hitArea = if (onEditAt == null) Modifier else Modifier.editOnUnclaimedTap { tap ->
+        textLayout?.getOffsetForPosition(tap)?.let { offset ->
+            latestOffsets?.getOrNull(offset)?.let { latestEdit?.invoke(it) }
+        }
+    }
     Text(
-        text = annotated,
+        text = inline.text,
         style = style,
         onTextLayout = { textLayout = it },
-        modifier = modifier.drawBehind {
+        modifier = modifier.then(hitArea).drawBehind {
             val layout = textLayout ?: return@drawBehind
             drawCollaboratorIndicators(
                 layout = layout,
-                textLength = annotated.text.length,
+                textLength = inline.text.length,
                 collaborators = collaborators,
             )
         },
@@ -1859,12 +1880,12 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCollaboratorInd
     }
 }
 
-private fun Modifier.editOnUnclaimedTap(onEdit: () -> Unit): Modifier = pointerInput(Unit) {
+private fun Modifier.editOnUnclaimedTap(onEdit: (Offset) -> Unit): Modifier = pointerInput(Unit) {
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = true)
         val up = waitForUpOrCancellation() ?: return@awaitEachGesture
         up.consume()
-        onEdit()
+        onEdit(up.position)
     }
 }
 
@@ -1872,7 +1893,7 @@ private fun Modifier.editOnUnclaimedTap(onEdit: () -> Unit): Modifier = pointerI
 
 private sealed interface GfmBlock {
     data class Heading(val level: Int, val text: String) : GfmBlock
-    data class Paragraph(val text: String) : GfmBlock
+    data class Paragraph(val text: String, val offset: Int, val crlf: Boolean) : GfmBlock
     data class Blockquote(val children: List<GfmBlock>) : GfmBlock
     data class CodeBlock(val language: String?, val code: String) : GfmBlock
     data class Cards(val spec: MarkdownCards, val code: String, val range: Utf16Range) : GfmBlock
@@ -1907,12 +1928,16 @@ private object GfmReadParser {
         }
         val out = mutableListOf<GfmBlock>()
         val paragraphBuf = mutableListOf<String>()
+        var firstParagraphLine = 0
 
         fun flushParagraph() {
             if (paragraphBuf.isEmpty()) return
-            val joined = paragraphBuf.joinToString("\n").trim()
-            if (joined.isNotEmpty()) {
-                out.add(GfmBlock.Paragraph(joined))
+            val joined = paragraphBuf.joinToString("\n")
+            val trimmed = joined.trim()
+            if (trimmed.isNotEmpty()) {
+                val leading = joined.indexOf(trimmed)
+                val crlf = rawLines[firstParagraphLine].endsWith("\r")
+                out.add(GfmBlock.Paragraph(trimmed, offsets[firstParagraphLine] + leading, crlf))
             }
             paragraphBuf.clear()
         }
@@ -2067,6 +2092,7 @@ private object GfmReadParser {
                 continue
             }
 
+            if (paragraphBuf.isEmpty()) firstParagraphLine = i
             paragraphBuf.add(line)
             i++
         }
@@ -2108,6 +2134,8 @@ private val INLINE_MARKDOWN_TOKEN_REGEX = Regex(
     """(`[^`\r\n]+`|\*\*\*[^*\r\n]+\*\*\*|\*\*[^*\r\n]+\*\*|__[^_\r\n]+__|\*[^*\r\n]+\*|_[^_\r\n]+_|~~[^~\r\n]+~~|\[\[[^\]\r\n]+\]\]|\[[^\]\r\n]+\]\([^)\r\n]+\)|\[[^\]\r\n]+\.md\]|https?://\S+)"""
 )
 
+private data class InlinePresentation(val text: AnnotatedString, val offsets: IntArray?)
+
 private fun buildInlineMarkdownAnnotatedString(
     text: String,
     sourcePath: String,
@@ -2118,7 +2146,8 @@ private fun buildInlineMarkdownAnnotatedString(
     onOpenNote: (path: String) -> Unit,
     onOpenTag: (tag: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
-): AnnotatedString {
+    trackOffsets: Boolean,
+): InlinePresentation {
     val nonHashtagRanges = mutableListOf<Utf16Range>()
     val builder = AnnotatedString.Builder()
     var cursor = 0
@@ -2129,14 +2158,22 @@ private fun buildInlineMarkdownAnnotatedString(
         if (mStart < cursor) continue
         if (mStart > cursor) {
             builder.append(text.substring(cursor, mStart))
+            sourceOffsets?.addAll(cursor until mStart)
         }
 
         val token = match.value
+        fun appendToken(visible: String) {
+            builder.append(visible)
+            val found = token.indexOf(visible).coerceAtLeast(0)
+            for (index in visible.indices) {
+                sourceOffsets?.add((mStart + found + index).coerceAtMost(mEnd - 1))
+            }
+        }
         when {
             token.startsWith("`") && token.endsWith("`") && token.length >= 2 -> {
                 val inner = token.substring(1, token.length - 1)
                 val s = builder.length
-                builder.append(inner)
+                appendToken(inner)
                 val e = builder.length
                 val color = MarkdownCardColor.parse(inner, allowNamed = false)
                     ?.asColor()?.compositeOver(codeBg)
@@ -2150,7 +2187,7 @@ private fun buildInlineMarkdownAnnotatedString(
             token.startsWith("***") && token.endsWith("***") && token.length >= 6 -> {
                 val inner = token.substring(3, token.length - 3)
                 val s = builder.length
-                builder.append(inner)
+                appendToken(inner)
                 builder.addStyle(
                     SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic),
                     start = s,
@@ -2160,19 +2197,19 @@ private fun buildInlineMarkdownAnnotatedString(
             (token.startsWith("**") && token.endsWith("**") || token.startsWith("__") && token.endsWith("__")) && token.length >= 4 -> {
                 val inner = token.substring(2, token.length - 2)
                 val s = builder.length
-                builder.append(inner)
+                appendToken(inner)
                 builder.addStyle(SpanStyle(fontWeight = FontWeight.Bold), start = s, end = builder.length)
             }
             (token.startsWith("*") && token.endsWith("*") || token.startsWith("_") && token.endsWith("_")) && token.length >= 2 -> {
                 val inner = token.substring(1, token.length - 1)
                 val s = builder.length
-                builder.append(inner)
+                appendToken(inner)
                 builder.addStyle(SpanStyle(fontStyle = FontStyle.Italic), start = s, end = builder.length)
             }
             token.startsWith("~~") && token.endsWith("~~") && token.length >= 4 -> {
                 val inner = token.substring(2, token.length - 2)
                 val s = builder.length
-                builder.append(inner)
+                appendToken(inner)
                 builder.addStyle(
                     SpanStyle(textDecoration = TextDecoration.LineThrough),
                     start = s,
@@ -2204,10 +2241,10 @@ private fun buildInlineMarkdownAnnotatedString(
                             onOpenNote(resolved)
                         }
                     )
-                    builder.append(label)
+                    appendToken(label)
                     builder.pop()
                 } else {
-                    builder.append(label)
+                    appendToken(label)
                 }
                 nonHashtagRanges.add(Utf16Range(s, builder.length))
             }
@@ -2219,7 +2256,7 @@ private fun buildInlineMarkdownAnnotatedString(
                 if (target.lowercase(Locale.ROOT).startsWith("household-member:")) {
                     val member = roster?.memberForReference(token)
                     val displayMention = if (member != null) "@${member.name}" else rawLabel
-                    builder.append(displayMention)
+                    appendToken(displayMention)
                     builder.addStyle(
                         SpanStyle(color = primaryColor, fontWeight = FontWeight.Medium),
                         start = s,
@@ -2239,7 +2276,7 @@ private fun buildInlineMarkdownAnnotatedString(
                             onOpenExternalUrl(target)
                         }
                     )
-                    builder.append(rawLabel)
+                    appendToken(rawLabel)
                     builder.pop()
                 } else {
                     val resolved = resolveNoteLinkPath(target, sourcePath, notesMap.keys)
@@ -2257,10 +2294,10 @@ private fun buildInlineMarkdownAnnotatedString(
                                 onOpenNote(resolved)
                             }
                         )
-                        builder.append(rawLabel)
+                        appendToken(rawLabel)
                         builder.pop()
                     } else {
-                        builder.append(rawLabel)
+                        appendToken(rawLabel)
                     }
                 }
                 nonHashtagRanges.add(Utf16Range(s, builder.length))
@@ -2284,10 +2321,10 @@ private fun buildInlineMarkdownAnnotatedString(
                             onOpenNote(resolved)
                         }
                     )
-                    builder.append(label)
+                    appendToken(label)
                     builder.pop()
                 } else {
-                    builder.append(label)
+                    appendToken(label)
                 }
                 nonHashtagRanges.add(Utf16Range(s, builder.length))
             }
@@ -2306,11 +2343,11 @@ private fun buildInlineMarkdownAnnotatedString(
                         onOpenExternalUrl(token)
                     }
                 )
-                builder.append(token)
+                appendToken(token)
                 builder.pop()
                 nonHashtagRanges.add(Utf16Range(s, builder.length))
             }
-            else -> builder.append(token)
+            else -> appendToken(token)
         }
 
         cursor = mEnd
@@ -2318,7 +2355,9 @@ private fun buildInlineMarkdownAnnotatedString(
 
     if (cursor < text.length) {
         builder.append(text.substring(cursor))
+        sourceOffsets?.addAll(cursor until text.length)
     }
+    sourceOffsets?.add(text.length)
 
     // Apply authoritative hashtags ONLY via WorkspaceHashtags.spans(in:) from :core-domain.
     val plain = builder.toAnnotatedString().text
@@ -2339,7 +2378,7 @@ private fun buildInlineMarkdownAnnotatedString(
         )
     }
 
-    return builder.toAnnotatedString()
+    return InlinePresentation(builder.toAnnotatedString(), sourceOffsets?.toIntArray())
 }
 
 private fun resolveNoteLinkPath(

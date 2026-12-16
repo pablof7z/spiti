@@ -9,10 +9,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -185,11 +187,16 @@ class EditorAndHistoryUiTest {
 
         // Tap ordinary prose once. The note stays mounted and the checklist remains interactive.
         composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasText("Bring snacks", substring = true))
-        composeRule.onAllNodesWithTag("markdown-read-content").onFirst().performClick()
+        composeRule.onNodeWithText("Bring snacks", substring = true).performTouchInput {
+            click(Offset(1f, 2f))
+        }
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("note-editor-field").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("editor-formatting-toolbar").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("note-editor-field").performTextInput("A")
+        assertTrue(NoteDocument(latestSaved).body.contains("ABring **snacks**"))
 
         // Trigger inline property promotion under `# Family Plan` (`Key: value` + Enter).
         composeRule.onNodeWithTag("note-editor-field").performTextReplacement("Priority: High")
