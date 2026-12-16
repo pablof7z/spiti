@@ -26,38 +26,20 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 
 class FileBackedSavedViewTests {
+    private fun fixture(name: String): String {
+        val relativePath = "tests/fixtures/views/$name"
+        return generateSequence(File(".").canonicalFile) { it.parentFile }
+            .map { File(it, relativePath) }.first(File::isFile).readText()
+    }
+
     @Test
     fun `file views read and write the Swift payload while keeping frontmatter and unknown keys`() {
-        val markdown = """
-            ---
-            type: view
-            icon: rectangle.split.3x1
-            color: mint
-            ---
-            # Projects
-
-            ```spiti-view
-            {
-                "where": {"all":[["type","=","note"],["path","under","Projects"]]},
-                "sort": "-updatedAt",
-                "viewAs": "kanban",
-                "archived": "include",
-                "kanbanConfig": {
-                    "columns": [
-                        {"id":"not-now","title":"Not Now","color":"slate","startsFolded":1,"rules":[]},
-                        {"id":"done","title":"Done","color":"green","rules":[{"id":"done-status","key":"status","target":{"kind":"value","value":"done"}}]}
-                    ],
-                    "showMaybeColumn": 1,
-                    "maybeStartsFolded": 1
-                },
-                "extensionData": {"a":true}
-            }
-            ```
-        """.trimIndent()
+        val markdown = fixture("file-backed-kanban.md")
         val path = "views/work.md"
         val view = checkNotNull(SavedViewDocument.parse(path, markdown))
         assertEquals(path, view.id)
@@ -83,29 +65,7 @@ class FileBackedSavedViewTests {
 
     @Test
     fun `host attachments read Yams sequences and preserve adjacent source when replacing a view`() {
-        val host = """
-            ---
-            color: blue
-            views:
-            - /views/base
-            - id: next
-              name: Next
-              extends: /views/base
-              archived: include
-              viewAs: calendar
-              sort: due
-              where:
-                all:
-                - - due
-                  - '>='
-                  - [0, days, in the future]
-                - any: [[tags, in, [urgent]], [mentions, in, [current_user]]]
-              extra:
-                useMemberColor: true
-            project: North
-            ---
-            # Host
-        """.trimIndent()
+        val host = fixture("attached-views.md")
         val entries = SavedViewDocument.attachedViews(host)
         assertEquals(listOf("note:views/base.md", "overlay:next"), entries.map { it.id })
         val overlay = (entries[1] as AttachedViewSpec.Overlay).overlay

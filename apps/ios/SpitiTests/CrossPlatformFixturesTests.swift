@@ -44,6 +44,8 @@ final class CrossPlatformFixturesTests: XCTestCase {
             "views/contacts-cases.json",
             "views/workspace-path-and-tree-cases.json",
             "views/invites-links-cases.json",
+            "views/file-backed-kanban.md",
+            "views/attached-views.md",
             "agent/signing-cases.json",
             "agent/sse-stream-sample.txt",
             "agent/sse-expected.json",
@@ -72,6 +74,39 @@ final class CrossPlatformFixturesTests: XCTestCase {
         XCTAssertEqual(reparsed.appearanceFont, node.appearanceFont)
         XCTAssertEqual(reparsed.appearanceHeadingFont, node.appearanceHeadingFont)
         XCTAssertEqual(reparsed.appearanceFontSize, node.appearanceFontSize)
+    }
+
+    func testFileBackedViewsAndAttachmentsUseTheSharedWire() throws {
+        let source = try String(contentsOf: fixturesRoot.appendingPathComponent("views/file-backed-kanban.md"),
+                                encoding: .utf8)
+        let path = "views/work.md"
+        let view = try XCTUnwrap(SavedViewDocument.parse(path: path, markdown: source))
+        XCTAssertEqual(view.title, "Projects")
+        XCTAssertEqual(view.icon, "rectangle.split.3x1")
+        XCTAssertEqual(view.viewAs, .kanban)
+        XCTAssertEqual(view.archived, .include)
+        XCTAssertEqual(view.sort, .defaultRecent)
+        XCTAssertEqual(view.effectiveKanbanConfig.columns.map(\.id), ["not-now", "__maybe__", "done"])
+        XCTAssertTrue(view.effectiveKanbanConfig.columns[1].startsFolded)
+        XCTAssertEqual(view.filter.ruleCount, 2)
+        let serialized = SavedViewDocument.serialize(view, existingMarkdown: source)
+        XCTAssertEqual(NoteDocument(serialized).propertyValue(forKey: "color"), "mint")
+        let decoded = try XCTUnwrap(SavedViewDocument.parse(path: path, markdown: serialized))
+        XCTAssertEqual(decoded.effectiveKanbanConfig, view.effectiveKanbanConfig)
+        XCTAssertEqual(decoded.filter.ruleCount, view.filter.ruleCount)
+
+        let host = try String(contentsOf: fixturesRoot.appendingPathComponent("views/attached-views.md"),
+                              encoding: .utf8)
+        let attachments = NoteDocument(host).attachedViews
+        XCTAssertEqual(attachments.map(\.id), ["note:views/base.md", "overlay:next"])
+        guard case .overlay(let overlay) = try XCTUnwrap(attachments.last) else {
+            return XCTFail("Expected the fixture’s Calendar overlay")
+        }
+        XCTAssertEqual(overlay.extendsPath, "views/base.md")
+        XCTAssertEqual(overlay.viewAs, .calendar)
+        let update = try NoteDocument(host).settingAttachedViews(Array(attachments.reversed()))
+        XCTAssertEqual(NoteDocument(update).attachedViews.map(\.id), Array(attachments.map(\.id).reversed()))
+        XCTAssertEqual(NoteDocument(update).propertyValue(forKey: "project"), "North")
     }
 
     func testHashtagFixturesMatchWorkspaceHashtags() throws {
