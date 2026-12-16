@@ -1,6 +1,7 @@
 package io.f7z.spiti
 
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -200,20 +201,18 @@ class KanbanBoardUiTest {
     private fun dragThroughAndroid(from: Offset, to: Offset) {
         // Send a real system drag so WindowManager receives motion after the app starts the transfer.
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        fun touch(action: String, point: Offset) = "input touchscreen motionevent $action ${point.x} ${point.y}"
-        val move = (from + to) / 2f
-        val command = listOf(
-            touch("DOWN", from),
-            "sleep 1",
-            touch("MOVE", move),
-            "sleep 0.2",
-            touch("MOVE", to),
-            "sleep 0.2",
-            touch("UP", to),
-        ).joinToString(" && ")
-        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use {
-            check(it.bufferedReader().readText().isBlank())
+        fun touch(action: String, point: Offset) {
+            val command = "input touchscreen motionevent $action ${point.x} ${point.y}"
+            ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use {
+                check(it.bufferedReader().readText().isBlank())
+            }
         }
+        touch("DOWN", from)
+        SystemClock.sleep(800)
+        touch("MOVE", (from + to) / 2f)
+        SystemClock.sleep(120)
+        touch("MOVE", to)
+        touch("UP", to)
     }
 
     @Test
