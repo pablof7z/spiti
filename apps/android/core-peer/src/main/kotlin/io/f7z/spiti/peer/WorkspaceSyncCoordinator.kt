@@ -30,7 +30,8 @@ import uniffi.notes_peer.PeerSyncSnapshot
  */
 class WorkspaceSyncCoordinator(
     private val notes: LocalNotes,
-    private val onDataRevisionChanged: suspend (ULong) -> Unit,
+    private val onDataRevisionChanged: suspend () -> Unit,
+    private val onCoverageRevisionChanged: suspend () -> Unit,
 ) : DefaultLifecycleObserver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -45,7 +46,6 @@ class WorkspaceSyncCoordinator(
     private var syncLoopJob: Job? = null
     private var presenceLoopJob: Job? = null
     private var active = false
-    private var lastDataRevision: ULong = 0uL
 
     fun attachToProcessLifecycle() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
@@ -114,11 +114,12 @@ class WorkspaceSyncCoordinator(
 
         val initial = notes.syncSnapshot()
         _syncSnapshot.value = initial
-        lastDataRevision = initial.dataRevision
         _collaborators.value = notes.collaborators()
 
         syncLoopJob = scope.launch {
             var afterRevision = initial.revision
+            var lastDataRevision = initial.dataRevision
+            var lastCoverageRevision = initial.coverageRevision
             while (isActive) {
                 try {
                     afterRevision = notes.waitForSyncChange(afterRevision)
@@ -126,7 +127,11 @@ class WorkspaceSyncCoordinator(
                     _syncSnapshot.value = next
                     if (next.dataRevision != lastDataRevision) {
                         lastDataRevision = next.dataRevision
-                        onDataRevisionChanged(next.dataRevision)
+                        lastCoverageRevision = next.coverageRevision
+                        onDataRevisionChanged()
+                    } else if (next.coverageRevision != lastCoverageRevision) {
+                        lastCoverageRevision = next.coverageRevision
+                        onCoverageRevisionChanged()
                     }
                 } catch (e: CancellationException) {
                     runCatching { notes.interruptSyncWait() }

@@ -598,6 +598,18 @@ class WorkspaceStore(
                     }
                 }
             },
+            onCoverageRevisionChanged = {
+                scope.launch {
+                    storeMutex.withLock {
+                        if (activeNotes !== notes) return@withLock
+                        val pending = withContext(Dispatchers.IO) {
+                            runCatching { notes.pendingNotePaths().toSet() }.getOrNull()
+                        } ?: return@withLock
+                        val snapshot = _uiState.value.syncSnapshot ?: return@withLock
+                        applySyncSnapshot(snapshot, pending)
+                    }
+                }
+            },
         )
 
     private suspend fun startCoordinatorForLocked(notes: LocalNotes) {
@@ -704,15 +716,10 @@ class WorkspaceStore(
         }
     }
 
-    private fun applySyncSnapshot(snap: PeerSyncSnapshot) {
-        val pendingEmpty = _uiState.value.pendingPaths.isEmpty()
-        val nextStatus = when (snap.phase) {
-            PeerSyncPhase.APPROVAL_REQUIRED -> SyncStatus.APPROVAL_REQUIRED
-            PeerSyncPhase.SYNCED -> if (pendingEmpty) SyncStatus.SYNCED else SyncStatus.WAITING
-            PeerSyncPhase.SYNCING -> SyncStatus.SYNCING
-            PeerSyncPhase.WAITING -> SyncStatus.WAITING
-        }
+    private fun applySyncSnapshot(snap: PeerSyncSnapshot, pendingPaths: Set<String>? = null) {
         _uiState.update { current ->
+            val pending = pendingPaths ?: current.pendingPaths
+            val nextStatus = syncStatus(snap.phase, pending)
             val nextBanner = if (nextStatus == SyncStatus.APPROVAL_REQUIRED) {
                 "Sharing paused. This device was removed from the group."
             } else if (current.syncStatus == SyncStatus.APPROVAL_REQUIRED && nextStatus != SyncStatus.APPROVAL_REQUIRED) {
@@ -723,9 +730,17 @@ class WorkspaceStore(
             current.copy(
                 syncStatus = nextStatus,
                 syncSnapshot = snap,
+                pendingPaths = pending,
                 statusBanner = nextBanner,
             )
         }
+    }
+
+    private fun syncStatus(phase: PeerSyncPhase, pendingPaths: Set<String>): SyncStatus = when (phase) {
+        PeerSyncPhase.APPROVAL_REQUIRED -> SyncStatus.APPROVAL_REQUIRED
+        PeerSyncPhase.SYNCED -> if (pendingPaths.isEmpty()) SyncStatus.SYNCED else SyncStatus.WAITING
+        PeerSyncPhase.SYNCING -> SyncStatus.SYNCING
+        PeerSyncPhase.WAITING -> SyncStatus.WAITING
     }
 
     private fun applyCollaborators(raw: List<PeerPresence>) {
@@ -899,13 +914,7 @@ class WorkspaceStore(
         )
 
         _uiState.update { current ->
-            val nextStatus = when (snapshotData.syncSnapshot?.phase) {
-                PeerSyncPhase.APPROVAL_REQUIRED -> SyncStatus.APPROVAL_REQUIRED
-                PeerSyncPhase.SYNCED -> if (pending.isEmpty()) SyncStatus.SYNCED else SyncStatus.WAITING
-                PeerSyncPhase.SYNCING -> SyncStatus.SYNCING
-                PeerSyncPhase.WAITING -> SyncStatus.WAITING
-                null -> current.syncStatus
-            }
+            val nextStatus = snapshotData.syncSnapshot?.let { syncStatus(it.phase, pending) } ?: current.syncStatus
             val missingNote = current.destination is WorkspaceDestination.Note &&
                 current.destination.path !in notesMap &&
                 editorDraft?.note != EditorNote(snapshotData.groupId, current.destination.path)
