@@ -112,6 +112,7 @@ import io.f7z.spiti.domain.markdown.ChecklistSegment
 import io.f7z.spiti.domain.markdown.CodeFenceInput
 import io.f7z.spiti.domain.markdown.EditableProse
 import io.f7z.spiti.domain.markdown.MarkdownCard
+import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.MarkdownCardColor
 import io.f7z.spiti.domain.markdown.MarkdownCards
 import io.f7z.spiti.domain.markdown.MarkdownTable
@@ -1423,6 +1424,17 @@ private fun RenderGfmBlock(
                 }
             }
         }
+        is GfmBlock.LinkList -> LinkedNoteRows(
+            rows = block.rows,
+            newline = block.newline,
+            notesMap = notesMap,
+            resolveNote = { resolveNoteLinkPath(it, sourcePath, notesMap.keys) },
+            onOpenNote = onOpenNote,
+            onOpenExternalUrl = onOpenExternalUrl,
+            onReplace = onReplaceBlock?.let { replace ->
+                { source -> replace(block.range, source) }
+            },
+        )
         is GfmBlock.ListItem -> {
             Row(
                 modifier = Modifier
@@ -1864,6 +1876,11 @@ private sealed interface GfmBlock {
     data class Blockquote(val children: List<GfmBlock>) : GfmBlock
     data class CodeBlock(val language: String?, val code: String) : GfmBlock
     data class Cards(val spec: MarkdownCards, val code: String, val range: Utf16Range) : GfmBlock
+    data class LinkList(
+        val rows: List<LinkedRow>,
+        val range: Utf16Range,
+        val newline: String,
+    ) : GfmBlock
     data class ListItem(val marker: String, val indentLevel: Int, val text: String) : GfmBlock
     data class Table(val table: MarkdownTable, val range: Utf16Range) : GfmBlock
     data object HorizontalRule : GfmBlock
@@ -2005,6 +2022,21 @@ private object GfmReadParser {
                 continue
             }
 
+            val rows = if (i == 0 || !isTopLevelBullet(lines[i - 1])) {
+                linkedGroup(lines, i)
+            } else {
+                emptyList()
+            }
+            if (rows.isNotEmpty()) {
+                flushParagraph()
+                val start = i
+                i += rows.size
+                val range = Utf16Range(offsets[start], offsets[i - 1] + lines[i - 1].length)
+                val newline = if ("\r\n" in markdown) "\r\n" else "\n"
+                out.add(GfmBlock.LinkList(rows, range, newline))
+                continue
+            }
+
             val ul = UNORDERED_LIST_REGEX.matchEntire(line)
             if (ul != null) {
                 flushParagraph()
@@ -2041,6 +2073,24 @@ private object GfmReadParser {
 
         flushParagraph()
         return out
+    }
+
+    private fun isTopLevelBullet(line: String): Boolean =
+        UNORDERED_LIST_REGEX.matchEntire(line)?.groupValues?.get(1) == ""
+
+    private fun linkedGroup(lines: List<String>, start: Int): List<LinkedRow> {
+        val rows = mutableListOf<LinkedRow>()
+        var index = start
+        while (index < lines.size) {
+            val line = lines[index]
+            val match = UNORDERED_LIST_REGEX.matchEntire(line) ?: break
+            if (match.groupValues[1].isNotEmpty()) return emptyList()
+            val link = MarkdownBlocks.parseItemLink(match.groupValues[3])
+            if (link.target == null) return emptyList()
+            rows.add(LinkedRow(line, link))
+            index++
+        }
+        return rows
     }
 
     private fun countIndentColumns(prefix: String): Int {

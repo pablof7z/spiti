@@ -98,6 +98,8 @@ class EditorAndHistoryUiTest {
             |
             |- [ ] Bring the map
             |
+            |- [[groceries.md|Groceries list]]
+            |
             || Item | Qty |
             || --- | --- |
             || Apples | 4 |
@@ -166,6 +168,11 @@ class EditorAndHistoryUiTest {
 
         composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasTestTag("markdown-card-0"))
         composeRule.onNodeWithTag("markdown-card-0").performClick()
+        assertEquals("groceries.md", openedNote)
+        composeRule.onNodeWithTag("note-editor-field").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("note-reader-list").performScrollToNode(hasTestTag("markdown-link-row-0"))
+        composeRule.onNodeWithTag("markdown-link-row-0").performClick()
         assertEquals("groceries.md", openedNote)
         composeRule.onNodeWithTag("note-editor-field").assertDoesNotExist()
 

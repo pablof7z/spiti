@@ -1514,7 +1514,7 @@ object MarkdownBlocks {
         val mdMatch = MARKDOWN_LINK_FULL_REGEX.matcher(trimmed)
         if (mdMatch.matches()) {
             val label = mdMatch.group(1)
-            val target = mdMatch.group(2)
+            val target = mdMatch.group(2).removeSurrounding("<", ">")
             if (target.lowercase(Locale.ROOT).startsWith("household-member:")) {
                 return ItemLink(label = content, target = null, isExternal = false)
             }
