@@ -423,7 +423,7 @@ object PathQuickActions {
                 }
                 if (value.isEmpty()) doc.source else doc.settingPerson(
                     NoteDocument.PersonField.ASSIGNED_TO,
-                    if (member == null || roster == null) value else member.reference(roster),
+                    if (member == null) value else member.reference(roster),
                 )
             }
             else -> when {

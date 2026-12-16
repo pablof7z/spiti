@@ -65,6 +65,7 @@ if [[ -n "$ios_device" ]]; then
         "$runner" --host ./gradlew --no-daemon :core-peer:assembleDebugAndroidTest --console=plain
     ) 2>&1 | tee "$artifacts_dir/android-exchange-build.log"
 
+    rm -f "$artifacts_dir/exchange-passed"
     "$runner" --emulator bash -s -- "$artifacts_dir" "${ios_build_args[@]}" <<'MOBILE_EXCHANGE'
 set -euo pipefail
 artifacts="$1"
@@ -84,7 +85,7 @@ cleanup() {
         wait "$ios_pid" 2>/dev/null || true
     fi
     if [[ -n "$android_target" ]]; then
-        adb shell run-as "$android_target" rm -f "files/$android_offer" "files/$android_offer.pending" || true
+        adb shell -n run-as "$android_target" rm -f "files/$android_offer" "files/$android_offer.pending" || true
     fi
     rm -rf "$exchange"
 }
@@ -98,7 +99,7 @@ TEST_RUNNER_SPITI_MOBILE_EXCHANGE_DIR="$exchange" xcodebuild "$@" \
     -only-testing:SpitiTests/MobilePeerExchangeTests \
     -test-timeouts-enabled YES -default-test-execution-time-allowance 360 \
     -maximum-test-execution-time-allowance 360 test-without-building \
-    > "$artifacts/ios-exchange.log" 2>&1 &
+    < /dev/null > "$artifacts/ios-exchange.log" 2>&1 &
 ios_pid=$!
 deadline=$((SECONDS + 180))
 until [[ -s "$exchange/invite" ]]; do
@@ -126,7 +127,7 @@ cd apps/android
     "-Pandroid.testInstrumentationRunnerArguments.mobileExchangePairingToken=$pairing_token" \
     "-Pandroid.testInstrumentationRunnerArguments.mobileExchangeInactiveGroup=$inactive_group" \
     "-Pandroid.testInstrumentationRunnerArguments.mobileExchangeOfferFilename=$android_offer" \
-    > "$artifacts/android-exchange.log" 2>&1 &
+    < /dev/null > "$artifacts/android-exchange.log" 2>&1 &
 android_pid=$!
 
 deadline=$((SECONDS + 240))
@@ -136,11 +137,11 @@ until [[ -e "$exchange/android-pairing" ]]; do
         exit 1
     fi
     if [[ -z "$android_target" ]]; then
-        android_target="$(adb shell pm list instrumentation | tr -d '\r' | \
+        android_target="$(adb shell -n pm list instrumentation | tr -d '\r' | \
             sed -n 's|^instrumentation:io\.f7z\.spiti\.peer\.test/[^ ]* (target=\([^)]*\))$|\1|p')"
     fi
     if [[ -n "$android_target" ]] &&
-        adb exec-out run-as "$android_target" cat "files/$android_offer" > "$exchange/android-pairing.partial" 2>/dev/null &&
+        adb exec-out run-as "$android_target" cat "files/$android_offer" </dev/null > "$exchange/android-pairing.partial" 2>/dev/null &&
         [[ $(wc -l < "$exchange/android-pairing.partial") -eq 2 ]]; then
         mv "$exchange/android-pairing.partial" "$exchange/android-pairing"
         break
@@ -157,8 +158,13 @@ touch "$exchange/android-passed"
 
 wait "$ios_pid"
 ios_pid=
+touch "$artifacts/exchange-passed"
 echo "iPhone and Android verified shared data, paired devices, and revoked their sync access in both directions."
 MOBILE_EXCHANGE
+    if [[ ! -f "$artifacts_dir/exchange-passed" ]]; then
+        echo "The mobile exchange did not complete. See $artifacts_dir." >&2
+        exit 1
+    fi
 fi
 
 if [[ -n "$daylight_serial" ]]; then

@@ -1051,7 +1051,6 @@ class WorkspaceStore(
                     inFlightAssetFetches.clear()
                     latestFingerprints = emptyMap()
 
-                    runCatching { onGroupRemoved(groupId) }
                     _uiState.update {
                         it.copy(
                             joinedGroups = nextRegistry.groups,
@@ -1475,6 +1474,7 @@ class WorkspaceStore(
                         }
                     }
 
+                    runCatching { onGroupRemoved(groupId) }
                     _uiState.update {
                         it.copy(
                             joinedGroups = nextRegistry.groups,
