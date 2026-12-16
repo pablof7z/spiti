@@ -1,0 +1,2487 @@
+package io.f7z.spiti.state
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import io.f7z.spiti.domain.invites.NotesInviteLinkParser
+import io.f7z.spiti.domain.invites.ParsedSpitiLink
+import io.f7z.spiti.domain.markdown.ChecklistSegment
+import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.markdown.RosterLookup
+import io.f7z.spiti.domain.markdown.RosterMember
+import io.f7z.spiti.domain.markdown.SegmentedDocument
+import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
+import io.f7z.spiti.domain.views.AppearanceSettings
+import io.f7z.spiti.domain.views.LayeredSettingsResolver
+import io.f7z.spiti.domain.views.LocalSettingsDocument
+import io.f7z.spiti.domain.views.LocalSettingsStore
+import io.f7z.spiti.domain.views.PersonalViewsStore
+import io.f7z.spiti.domain.views.QuickOpenItem
+import io.f7z.spiti.domain.views.QuickOpenRanker
+import io.f7z.spiti.domain.views.RecentSearchEntry
+import io.f7z.spiti.domain.views.RecentSearchesStore
+import io.f7z.spiti.domain.views.SavedView
+import io.f7z.spiti.domain.views.SavedViewEvaluationResult
+import io.f7z.spiti.domain.views.SavedViewEvaluator
+import io.f7z.spiti.domain.views.SavedViewScope
+import io.f7z.spiti.domain.views.SavedViewSidebarSummary
+import io.f7z.spiti.domain.views.SettingsNode
+import io.f7z.spiti.domain.workspace.HouseholdMember
+import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.workspace.NoteChangeEntry
+import io.f7z.spiti.domain.workspace.PresenceInput
+import io.f7z.spiti.domain.workspace.SeenChangeStore
+import io.f7z.spiti.domain.workspace.SeenNoteFingerprint
+import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
+import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.domain.workspace.WorkspacePath
+import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
+import io.f7z.spiti.domain.workspace.WorkspaceSidebarTree
+import io.f7z.spiti.ui.editor.PromotedSubNoteResult
+import io.f7z.spiti.ui.editor.mapPeerNoteChanges
+import io.f7z.spiti.ui.views.upsertSavedViewToStores
+import io.f7z.spiti.peer.DeviceIdentity
+import io.f7z.spiti.peer.DevicePairingClient
+import io.f7z.spiti.peer.GroupRegistry
+import io.f7z.spiti.peer.JoinedGroupEntry
+import io.f7z.spiti.peer.LocalStorageLayout
+import io.f7z.spiti.peer.UserProfile
+import io.f7z.spiti.peer.WorkspaceSyncCoordinator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import uniffi.notes_peer.DevicePairingHost
+import uniffi.notes_peer.LocalNotes
+import uniffi.notes_peer.PeerAsset
+import uniffi.notes_peer.PeerDevice
+import uniffi.notes_peer.PeerNote
+import uniffi.notes_peer.PeerNoteWrite
+import uniffi.notes_peer.PeerPresence
+import uniffi.notes_peer.PeerRoster
+import uniffi.notes_peer.PeerSyncPhase
+import uniffi.notes_peer.PeerSyncSnapshot
+import uniffi.notes_peer.WorkspaceException
+import uniffi.notes_peer.inspectInvite
+import uniffi.notes_peer.normalizeAssetPath
+import uniffi.notes_peer.normalizeNotePath
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.time.Instant
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+enum class SyncStatus(val label: String) {
+    LOCAL_ONLY("Offline"),
+    WAITING("Connecting"),
+    SYNCING("Syncing"),
+    SYNCED("Synced"),
+    APPROVAL_REQUIRED("Removed"),
+}
+
+sealed interface WorkspaceDestination {
+    data object Home : WorkspaceDestination
+    data object Agent : WorkspaceDestination
+    data class SavedViewDest(val viewId: String) : WorkspaceDestination
+    data class Note(val path: String, val startInEditing: Boolean = false) : WorkspaceDestination
+
+    val activeNotePath: String?
+        get() = when (this) {
+            Home -> WorkspacePath.ROOT_README
+            is Note -> path
+            Agent, is SavedViewDest -> null
+        }
+}
+
+sealed interface ExternalLinkPrompt {
+    data class ConfirmJoin(val token: String, val groupName: String) : ExternalLinkPrompt
+    data class ConfirmSwitch(val entry: JoinedGroupEntry) : ExternalLinkPrompt
+}
+
+data class LinkedDeviceSummary(
+    val key: DeviceKey,
+    val displayName: String,
+    val deviceClass: String?,
+    val isCurrentDevice: Boolean,
+    val groupIds: List<String>,
+) {
+    sealed interface DeviceKey {
+        data class DeviceId(val id: String) : DeviceKey
+        data class LegacyEndpoint(val endpoint: String) : DeviceKey
+    }
+
+    val id: String
+        get() = when (key) {
+            is DeviceKey.DeviceId -> "id:${key.id}"
+            is DeviceKey.LegacyEndpoint -> "ep:${key.endpoint}"
+        }
+
+    val groupCountLabel: String
+        get() = if (groupIds.size == 1) "1 group" else "${groupIds.size} groups"
+}
+
+data class PairingHostSession(
+    val host: DevicePairingHost,
+    val pairingUrl: String,
+)
+
+data class WorkspaceUiState(
+    val isInitialized: Boolean = false,
+    val isBusy: Boolean = false,
+    val joinedGroups: List<JoinedGroupEntry> = emptyList(),
+    val activeGroupId: String? = null,
+    val activeGroupName: String = "",
+    val deviceIdentity: DeviceIdentity? = null,
+    val displayName: String = "",
+    val avatarBytes: ByteArray? = null,
+    val roster: HouseholdRoster? = null,
+    val syncStatus: SyncStatus = SyncStatus.WAITING,
+    val syncSnapshot: PeerSyncSnapshot? = null,
+    val collaborators: List<PresenceInput> = emptyList(),
+    val notesMap: Map<String, String> = emptyMap(),
+    val updatedAtByPath: Map<String, Long> = emptyMap(),
+    val pendingPaths: Set<String> = emptySet(),
+    val unseenPaths: Set<String> = emptySet(),
+    val hasUnseenContacts: Boolean = false,
+    val autoHidePropertyKeys: List<String> = WorkspaceStore.DEFAULT_AUTO_HIDE_KEYS,
+    val sharedPathSettings: Map<String, SettingsNode> = emptyMap(),
+    val localSettings: LocalSettingsDocument = LocalSettingsDocument(),
+    val personalViews: List<SavedView> = emptyList(),
+    val index: WorkspaceIndex = WorkspaceIndex(emptyList(), emptyList(), emptyList()),
+    val sidebarTree: List<WorkspaceSidebarNode> = emptyList(),
+    val savedViewSummaries: List<SavedViewSidebarSummary> = emptyList(),
+    val pinnedItems: List<WorkspaceEntrySummary> = emptyList(),
+    val linkedDevices: List<LinkedDeviceSummary> = emptyList(),
+    val destination: WorkspaceDestination = WorkspaceDestination.Home,
+    val isEditingNote: Boolean = false,
+    val errorMessage: String? = null,
+    val statusBanner: String? = null,
+    val externalPrompt: ExternalLinkPrompt? = null,
+    val assetRevision: Int = 0,
+) {
+    val needsOnboarding: Boolean
+        get() = isInitialized && activeGroupId == null
+
+    val resolvedDisplayName: String
+        get() {
+            val local = displayName.trim()
+            if (local.isNotEmpty()) return local
+            val rosterName = roster?.currentMember?.name?.trim().orEmpty()
+            return rosterName.ifEmpty { "Household Member" }
+        }
+
+    val resolvedGroupTitle: String
+        get() {
+            val active = activeGroupName.trim()
+            if (active.isNotEmpty()) return active
+            val entryName = joinedGroups.firstOrNull { it.id == activeGroupId }?.name?.trim().orEmpty()
+            return entryName.ifEmpty { "Spiti+" }
+        }
+
+    val canIssueInvite: Boolean
+        get() = syncStatus != SyncStatus.APPROVAL_REQUIRED && roster?.currentMember != null
+
+    val canMutateGroupSettings: Boolean
+        get() = activeGroupId != null && syncStatus != SyncStatus.APPROVAL_REQUIRED
+
+    val householdSavedViews: List<SavedView>
+        get() = LayeredSettingsResolver.resolvedHouseholdSavedViews(sharedPathSettings)
+
+    val allSavedViews: List<SavedView>
+        get() = (householdSavedViews + personalViews).distinctBy { it.id }
+
+    fun resolvedAppearance(forNotePath: String? = destination.activeNotePath): AppearanceSettings {
+        val scope = forNotePath?.let { LayeredSettingsResolver.scopePath(it) } ?: "/"
+        val groupKey = activeGroupId ?: LocalSettingsDocument.LOCAL_GROUP_KEY
+        return LayeredSettingsResolver.resolveAppearance(
+            groupKey = groupKey,
+            path = scope,
+            local = localSettings,
+            shared = sharedPathSettings,
+        ).effective
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is WorkspaceUiState) return false
+        return isInitialized == other.isInitialized &&
+            isBusy == other.isBusy &&
+            joinedGroups == other.joinedGroups &&
+            activeGroupId == other.activeGroupId &&
+            activeGroupName == other.activeGroupName &&
+            deviceIdentity == other.deviceIdentity &&
+            displayName == other.displayName &&
+            (avatarBytes contentEquals other.avatarBytes) &&
+            roster == other.roster &&
+            syncStatus == other.syncStatus &&
+            syncSnapshot == other.syncSnapshot &&
+            collaborators == other.collaborators &&
+            notesMap == other.notesMap &&
+            updatedAtByPath == other.updatedAtByPath &&
+            pendingPaths == other.pendingPaths &&
+            unseenPaths == other.unseenPaths &&
+            hasUnseenContacts == other.hasUnseenContacts &&
+            autoHidePropertyKeys == other.autoHidePropertyKeys &&
+            sharedPathSettings == other.sharedPathSettings &&
+            localSettings == other.localSettings &&
+            personalViews == other.personalViews &&
+            index == other.index &&
+            sidebarTree == other.sidebarTree &&
+            savedViewSummaries == other.savedViewSummaries &&
+            pinnedItems == other.pinnedItems &&
+            linkedDevices == other.linkedDevices &&
+            destination == other.destination &&
+            isEditingNote == other.isEditingNote &&
+            errorMessage == other.errorMessage &&
+            statusBanner == other.statusBanner &&
+            externalPrompt == other.externalPrompt &&
+            assetRevision == other.assetRevision
+    }
+
+    override fun hashCode(): Int {
+        var result = isInitialized.hashCode()
+        result = 31 * result + isBusy.hashCode()
+        result = 31 * result + (activeGroupId?.hashCode() ?: 0)
+        result = 31 * result + activeGroupName.hashCode()
+        result = 31 * result + displayName.hashCode()
+        result = 31 * result + (avatarBytes?.contentHashCode() ?: 0)
+        result = 31 * result + syncStatus.hashCode()
+        result = 31 * result + notesMap.hashCode()
+        result = 31 * result + unseenPaths.hashCode()
+        result = 31 * result + destination.hashCode()
+        result = 31 * result + isEditingNote.hashCode()
+        result = 31 * result + assetRevision
+        return result
+    }
+}
+
+class WorkspaceStore(
+    private val context: Context,
+    private val storageLayout: LocalStorageLayout,
+) : DefaultLifecycleObserver {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val storeMutex = Mutex()
+    private val indexCache = WorkspaceIndex.PageCache()
+
+    private val _uiState = MutableStateFlow(WorkspaceUiState())
+    val uiState: StateFlow<WorkspaceUiState> = _uiState.asStateFlow()
+
+    @Volatile
+    var localFixture: Boolean = false
+        private set
+
+    private var activeNotes: LocalNotes? = null
+    private var activeCoordinator: WorkspaceSyncCoordinator? = null
+    private var activeGroupDir: String? = null
+    private var snapshotCollectJob: Job? = null
+    private var collaboratorCollectJob: Job? = null
+    private var seenChangeStore: SeenChangeStore? = null
+    private var personalViewsStore: PersonalViewsStore? = null
+    private var recentSearchesStore: RecentSearchesStore? = null
+    private var localSettingsStore: LocalSettingsStore = LocalSettingsStore(storageLayout.rootDir)
+    private var latestFingerprints: Map<String, SeenNoteFingerprint> = emptyMap()
+    private val cachedAssets = ConcurrentHashMap<String, ByteArray>()
+    private val inFlightAssetFetches = ConcurrentHashMap.newKeySet<String>()
+    private var isForeground: Boolean = false
+    private var openPathForPresence: String? = WorkspacePath.ROOT_README
+    private var editingForPresence: Boolean = false
+
+    init {
+        Handler(Looper.getMainLooper()).post {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        }
+        scope.launch {
+            initializeFromDisk()
+        }
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        isForeground = true
+        scope.launch {
+            storeMutex.withLock {
+                startActiveCoordinatorLocked()
+            }
+        }
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        isForeground = false
+        scope.launch {
+            storeMutex.withLock {
+                pauseActiveCoordinatorLocked()
+            }
+        }
+    }
+
+    suspend fun resetForTest(localFixture: Boolean) {
+        storeMutex.withLock {
+            this.localFixture = localFixture
+            closeActiveSessionLocked()
+            cachedAssets.clear()
+            inFlightAssetFetches.clear()
+            latestFingerprints = emptyMap()
+            _uiState.value = WorkspaceUiState(isInitialized = false)
+        }
+    }
+
+    suspend fun reloadAfterTestReset() {
+        initializeFromDisk()
+    }
+
+    private suspend fun initializeFromDisk() {
+        storeMutex.withLock {
+            val identity = withContext(Dispatchers.IO) {
+                localSettingsStore = LocalSettingsStore(storageLayout.rootDir)
+                storageLayout.loadOrCreateDeviceIdentity()
+            }
+            val profile = withContext(Dispatchers.IO) { storageLayout.loadProfile() }
+            val avatar = withContext(Dispatchers.IO) { storageLayout.loadProfileAvatar() }
+            val registry = withContext(Dispatchers.IO) { storageLayout.loadGroupRegistry() }
+            val localSettings = withContext(Dispatchers.IO) { localSettingsStore.load() }
+
+            _uiState.update {
+                it.copy(
+                    isInitialized = true,
+                    deviceIdentity = identity,
+                    displayName = profile.displayName,
+                    avatarBytes = avatar,
+                    joinedGroups = registry.groups,
+                    localSettings = localSettings,
+                )
+            }
+
+            val targetEntry = registry.groups.firstOrNull { it.id == registry.activeGroupId }
+                ?: registry.groups.firstOrNull()
+
+            if (targetEntry != null) {
+                runCatching {
+                    openGroupLocked(targetEntry, identity)
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            activeGroupId = null,
+                            errorMessage = err.message ?: "Couldn't open saved workspace.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun openGroupLocked(
+        entry: JoinedGroupEntry,
+        identity: DeviceIdentity,
+    ) {
+        closeActiveSessionLocked()
+        val sqlitePath = withContext(Dispatchers.IO) {
+            storageLayout.workspaceSqlitePath(entry.dir)
+        }
+        val notes = withContext(Dispatchers.IO) {
+            LocalNotes.open(sqlitePath).also { instance ->
+                runCatching {
+                    instance.setDeviceMetadata(
+                        deviceId = identity.deviceId,
+                        deviceName = identity.deviceName,
+                        deviceClass = identity.deviceClass,
+                    )
+                }
+            }
+        }
+
+        val groupDirFile = withContext(Dispatchers.IO) { storageLayout.groupDir(entry.dir) }
+        activeNotes = notes
+        activeGroupDir = entry.dir
+        seenChangeStore = SeenChangeStore(groupDirFile)
+        personalViewsStore = PersonalViewsStore(groupDirFile)
+        recentSearchesStore = RecentSearchesStore(groupDirFile)
+        cachedAssets.clear()
+        inFlightAssetFetches.clear()
+        latestFingerprints = emptyMap()
+
+        reconcileProfileWithGroupRosterLocked(notes)
+        reloadActiveStateLocked(notes, entry.id, entry.name)
+        markNoteSeenLocked(WorkspacePath.ROOT_README)
+        startCoordinatorForLocked(notes)
+    }
+
+    private suspend fun reconcileProfileWithGroupRosterLocked(notes: LocalNotes) {
+        val (profile, avatar, roster) = withContext(Dispatchers.IO) {
+            val p = storageLayout.loadProfile()
+            val a = storageLayout.loadProfileAvatar()
+            val r = notes.roster()?.toDomainRoster()
+            Triple(p, a, r)
+        }
+        val currentMember = roster?.currentMember
+        val localName = profile.displayName.trim()
+        if (localName.isNotEmpty() && currentMember != null) {
+            withContext(Dispatchers.IO) {
+                if (currentMember.name != localName) {
+                    runCatching { notes.setDisplayName(localName) }
+                }
+                if (!(currentMember.avatarBytes contentEquals avatar)) {
+                    runCatching { notes.setAvatar(avatar) }
+                }
+            }
+        } else if (localName.isEmpty() && currentMember != null) {
+            val memberName = currentMember.name.trim()
+            if (memberName.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    storageLayout.saveProfile(UserProfile(displayName = memberName))
+                }
+            }
+            if (avatar == null && currentMember.avatarBytes != null) {
+                withContext(Dispatchers.IO) {
+                    storageLayout.saveProfileAvatar(currentMember.avatarBytes)
+                }
+            }
+        }
+    }
+
+    private suspend fun startCoordinatorForLocked(notes: LocalNotes) {
+        val coord = WorkspaceSyncCoordinator(
+            notes = notes,
+            onDataRevisionChanged = {
+                scope.launch {
+                    storeMutex.withLock {
+                        val currentNotes = activeNotes ?: return@withLock
+                        if (currentNotes === notes) {
+                            val currentId = _uiState.value.activeGroupId ?: return@withLock
+                            val currentName = _uiState.value.activeGroupName
+                            reloadActiveStateLocked(currentNotes, currentId, currentName)
+                        }
+                    }
+                }
+            },
+        )
+        activeCoordinator = coord
+
+        snapshotCollectJob = scope.launch {
+            coord.syncSnapshot.collect { snap ->
+                if (snap != null) {
+                    applySyncSnapshot(snap)
+                }
+            }
+        }
+        collaboratorCollectJob = scope.launch {
+            coord.collaborators.collect { raw ->
+                applyCollaborators(raw)
+            }
+        }
+
+        if (isForeground) {
+            startActiveCoordinatorLocked()
+        }
+    }
+
+    private suspend fun startActiveCoordinatorLocked() {
+        val coord = activeCoordinator ?: return
+        val notes = activeNotes ?: return
+        val canStart = withContext(Dispatchers.IO) {
+            runCatching {
+                val snap = notes.syncSnapshot()
+                if (snap.phase == PeerSyncPhase.APPROVAL_REQUIRED) {
+                    false
+                } else {
+                    notes.groupName() != null && notes.roster()?.currentMemberId != null
+                }
+            }.getOrDefault(false)
+        }
+        if (!canStart) {
+            val snap = withContext(Dispatchers.IO) { runCatching { notes.syncSnapshot() }.getOrNull() }
+            if (snap != null) applySyncSnapshot(snap)
+            return
+        }
+        try {
+            coord.setActive(true)
+            updatePresenceLocked()
+        } catch (_: WorkspaceException.ApprovalRequired) {
+            _uiState.update { it.copy(syncStatus = SyncStatus.APPROVAL_REQUIRED) }
+        } catch (_: Throwable) {
+            _uiState.update { it.copy(syncStatus = SyncStatus.WAITING) }
+        }
+    }
+
+    private suspend fun pauseActiveCoordinatorLocked() {
+        val coord = activeCoordinator ?: return
+        runCatching { coord.setActive(false) }
+    }
+
+    private suspend fun closeActiveSessionLocked() {
+        snapshotCollectJob?.cancel()
+        snapshotCollectJob = null
+        collaboratorCollectJob?.cancel()
+        collaboratorCollectJob = null
+        val coord = activeCoordinator
+        activeCoordinator = null
+        if (coord != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { coord.close() }
+            }
+        }
+        val notes = activeNotes
+        activeNotes = null
+        activeGroupDir = null
+        if (notes != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { notes.close() }
+            }
+        }
+    }
+
+    private fun applySyncSnapshot(snap: PeerSyncSnapshot) {
+        val pendingEmpty = _uiState.value.pendingPaths.isEmpty()
+        val nextStatus = when (snap.phase) {
+            PeerSyncPhase.APPROVAL_REQUIRED -> SyncStatus.APPROVAL_REQUIRED
+            PeerSyncPhase.SYNCED -> if (pendingEmpty) SyncStatus.SYNCED else SyncStatus.WAITING
+            PeerSyncPhase.SYNCING -> SyncStatus.SYNCING
+            PeerSyncPhase.WAITING -> SyncStatus.WAITING
+        }
+        _uiState.update { current ->
+            val nextBanner = if (nextStatus == SyncStatus.APPROVAL_REQUIRED) {
+                "Sharing paused. This device was removed from the group."
+            } else if (current.syncStatus == SyncStatus.APPROVAL_REQUIRED && nextStatus != SyncStatus.APPROVAL_REQUIRED) {
+                null
+            } else {
+                current.statusBanner
+            }
+            current.copy(
+                syncStatus = nextStatus,
+                syncSnapshot = snap,
+                statusBanner = nextBanner,
+            )
+        }
+    }
+
+    private fun applyCollaborators(raw: List<PeerPresence>) {
+        val roster = _uiState.value.roster
+        val inputs = raw.map {
+            PresenceInput(
+                endpoint = it.endpoint,
+                name = it.name,
+                editing = it.editing,
+                selectionStart = it.selectionStart?.toInt(),
+                selectionEnd = it.selectionEnd?.toInt(),
+            )
+        }
+        val deduped = roster?.deduplicatedPresence(inputs) ?: inputs
+        _uiState.update { it.copy(collaborators = deduped) }
+    }
+
+    private suspend fun reloadActiveStateLocked(
+        notes: LocalNotes,
+        fallbackGroupId: String,
+        fallbackGroupName: String,
+    ) {
+        val snapshotData = withContext(Dispatchers.IO) {
+            val savedNotes = notes.notes()
+            val savedAssets = runCatching { notes.assets() }.getOrDefault(emptyList())
+            val roster = notes.roster()?.toDomainRoster()
+            val groupId = notes.groupId() ?: fallbackGroupId
+            val groupName = notes.groupName() ?: fallbackGroupName
+            val autoHide = runCatching { notes.autoHideProperties() }
+                .getOrDefault(DEFAULT_AUTO_HIDE_KEYS)
+            val rawPathSettings = runCatching { notes.pathSettings() }.getOrDefault(emptyMap())
+            val syncSnap = runCatching { notes.syncSnapshot() }.getOrNull()
+            val profile = storageLayout.loadProfile()
+            val avatar = storageLayout.loadProfileAvatar()
+            val localSettings = localSettingsStore.load()
+            val registry = storageLayout.loadGroupRegistry()
+            LoadedWorkspaceSnapshot(
+                savedNotes = savedNotes,
+                savedAssets = savedAssets,
+                roster = roster,
+                groupId = groupId,
+                groupName = groupName,
+                autoHide = autoHide,
+                rawPathSettings = rawPathSettings,
+                syncSnapshot = syncSnap,
+                profile = profile,
+                avatar = avatar,
+                localSettings = localSettings,
+                registry = registry,
+            )
+        }
+
+        val notesMap = LinkedHashMap<String, String>(snapshotData.savedNotes.size)
+        val updatedAtMap = LinkedHashMap<String, Long>(snapshotData.savedNotes.size)
+        val pending = HashSet<String>()
+        val fingerprints = ArrayList<SeenNoteFingerprint>(snapshotData.savedNotes.size)
+        for (n in snapshotData.savedNotes) {
+            notesMap[n.path] = n.markdown
+            updatedAtMap[n.path] = n.updatedAtMs
+            if (n.pending) pending.add(n.path)
+            fingerprints.add(
+                SeenNoteFingerprint(
+                    noteId = n.noteId,
+                    path = n.path,
+                    remoteVersion = n.remoteVersion,
+                    contentHash = n.contentHash,
+                )
+            )
+        }
+        latestFingerprints = fingerprints.associateBy { it.path.lowercase(Locale.ROOT) }
+
+        var assetChanged = false
+        val liveAssetPaths = snapshotData.savedAssets.mapTo(HashSet()) { it.path }
+        val staleKeys = cachedAssets.keys.filter { it !in liveAssetPaths }
+        for (k in staleKeys) {
+            cachedAssets.remove(k)
+            assetChanged = true
+        }
+        for (asset in snapshotData.savedAssets) {
+            val prev = cachedAssets[asset.path]
+            if (prev == null || !(prev contentEquals asset.bytes)) {
+                cachedAssets[asset.path] = asset.bytes
+                assetChanged = true
+            }
+        }
+
+        val decodedPathSettings = LinkedHashMap<String, SettingsNode>()
+        for ((p, rawJson) in snapshotData.rawPathSettings) {
+            val node = SettingsNode.fromJson(rawJson)
+            if (node != null && !node.isEmpty) {
+                decodedPathSettings[p] = node
+            }
+        }
+
+        val sortedPaths = notesMap.keys.sorted()
+        val builtIndex = indexCache.build(
+            paths = sortedPaths,
+            textForPath = { notesMap[it] ?: "" },
+            modifiedAtMsForPath = { updatedAtMap[it] ?: 0L },
+        )
+        val tree = WorkspaceSidebarTree.build(
+            entries = builtIndex.entries,
+            textForPath = { notesMap[it] ?: "" },
+        )
+
+        val isInitialSyncComplete = snapshotData.syncSnapshot?.isInitialSyncComplete == true
+        var nextUnseen = withContext(Dispatchers.IO) {
+            seenChangeStore?.reconcile(
+                notes = fingerprints,
+                isInitialSyncComplete = isInitialSyncComplete,
+            ) ?: emptySet()
+        }
+
+        val visiblePath = _uiState.value.destination.activeNotePath
+        if (isForeground && visiblePath != null) {
+            val lower = visiblePath.lowercase(Locale.ROOT)
+            val fp = latestFingerprints[lower]
+            if (lower in nextUnseen && fp != null) {
+                withContext(Dispatchers.IO) {
+                    seenChangeStore?.markSeen(listOf(fp))
+                }
+                nextUnseen = nextUnseen - lower
+            }
+        }
+
+        val hasUnseenContacts = nextUnseen.isNotEmpty() && builtIndex.entries.any {
+            it.isContact && it.path.lowercase(Locale.ROOT) in nextUnseen
+        }
+
+        val personalViews = (personalViewsStore?.views ?: emptyList()).distinctBy { it.id }
+        val householdViews = LayeredSettingsResolver.resolvedHouseholdSavedViews(decodedPathSettings)
+            .distinctBy { it.id }
+        val pinnedViews = (householdViews.filter { it.isPinned } + personalViews.filter { it.isPinned })
+            .distinctBy { it.id }
+        val evalCtx = SavedViewEvaluator.Context(
+            index = builtIndex,
+            textForPath = { notesMap[it] ?: "" },
+            currentMemberId = snapshotData.roster?.currentMember?.id,
+            unseenPaths = nextUnseen,
+        )
+        val viewSummaries = pinnedViews.map { SavedViewEvaluator.sidebarSummary(it, evalCtx) }
+
+        val updatedRegistry = syncRegistryNameIfChanged(
+            registry = snapshotData.registry,
+            groupId = snapshotData.groupId,
+            groupName = snapshotData.groupName,
+        )
+        val devices = loadLinkedDevicesInternal(
+            activeNotes = notes,
+            activeGroupId = snapshotData.groupId,
+            joinedGroups = updatedRegistry.groups,
+            identity = _uiState.value.deviceIdentity,
+        )
+
+        _uiState.update { current ->
+            val nextStatus = when (snapshotData.syncSnapshot?.phase) {
+                PeerSyncPhase.APPROVAL_REQUIRED -> SyncStatus.APPROVAL_REQUIRED
+                PeerSyncPhase.SYNCED -> if (pending.isEmpty()) SyncStatus.SYNCED else SyncStatus.WAITING
+                PeerSyncPhase.SYNCING -> SyncStatus.SYNCING
+                PeerSyncPhase.WAITING -> SyncStatus.WAITING
+                null -> current.syncStatus
+            }
+            val safeDest = if (current.destination is WorkspaceDestination.Note &&
+                current.destination.path !in notesMap
+            ) {
+                WorkspaceDestination.Home
+            } else {
+                current.destination
+            }
+            current.copy(
+                isInitialized = true,
+                joinedGroups = updatedRegistry.groups,
+                activeGroupId = snapshotData.groupId,
+                activeGroupName = snapshotData.groupName,
+                displayName = snapshotData.profile.displayName,
+                avatarBytes = snapshotData.avatar,
+                roster = snapshotData.roster,
+                syncStatus = nextStatus,
+                syncSnapshot = snapshotData.syncSnapshot,
+                notesMap = notesMap,
+                updatedAtByPath = updatedAtMap,
+                pendingPaths = pending,
+                unseenPaths = nextUnseen,
+                hasUnseenContacts = hasUnseenContacts,
+                autoHidePropertyKeys = snapshotData.autoHide,
+                sharedPathSettings = decodedPathSettings,
+                localSettings = snapshotData.localSettings,
+                personalViews = personalViews,
+                index = builtIndex,
+                sidebarTree = tree,
+                savedViewSummaries = viewSummaries,
+                pinnedItems = builtIndex.pinnedItems,
+                linkedDevices = devices,
+                destination = safeDest,
+                assetRevision = if (assetChanged) current.assetRevision + 1 else current.assetRevision,
+            )
+        }
+    }
+
+    private suspend fun syncRegistryNameIfChanged(
+        registry: GroupRegistry,
+        groupId: String,
+        groupName: String,
+    ): GroupRegistry {
+        val idx = registry.groups.indexOfFirst { it.id == groupId }
+        if (idx >= 0 && registry.groups[idx].name != groupName && groupName.isNotBlank()) {
+            val updatedList = registry.groups.toMutableList()
+            updatedList[idx] = updatedList[idx].copy(name = groupName)
+            val next = registry.copy(groups = updatedList, activeGroupId = groupId)
+            withContext(Dispatchers.IO) {
+                storageLayout.saveGroupRegistry(next)
+            }
+            return next
+        }
+        return registry
+    }
+
+    fun createGroup(name: String, displayName: String, onSuccess: () -> Unit = {}) {
+        val trimmedGroup = name.trim()
+        val trimmedDisplay = displayName.trim().ifEmpty { _uiState.value.displayName.trim() }
+        if (trimmedGroup.isEmpty() || trimmedDisplay.isEmpty()) {
+            setError("Enter a group name and your display name.")
+            return
+        }
+        if (trimmedGroup.toByteArray(Charsets.UTF_8).size > MAX_NAME_UTF8_BYTES ||
+            trimmedDisplay.toByteArray(Charsets.UTF_8).size > MAX_NAME_UTF8_BYTES
+        ) {
+            setError("Names must be 120 bytes or fewer.")
+            return
+        }
+
+        scope.launch {
+            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            try {
+                storeMutex.withLock {
+                    val identity = _uiState.value.deviceIdentity
+                        ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
+                    val stagingId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+                    val dir = withContext(Dispatchers.IO) { storageLayout.allocateGroupDir(stagingId) }
+                    val sqlitePath = withContext(Dispatchers.IO) { storageLayout.workspaceSqlitePath(dir) }
+                    val existingAvatar = withContext(Dispatchers.IO) { storageLayout.loadProfileAvatar() }
+
+                    val createdNotes = withContext(Dispatchers.IO) {
+                        val notes = LocalNotes.open(sqlitePath)
+                        try {
+                            notes.createGroup(trimmedGroup, trimmedDisplay, localFixture)
+                            notes.setDeviceMetadata(
+                                deviceId = identity.deviceId,
+                                deviceName = identity.deviceName,
+                                deviceClass = identity.deviceClass,
+                            )
+                            if (existingAvatar != null) {
+                                runCatching { notes.setAvatar(existingAvatar) }
+                            }
+                            notes.saveNote(WorkspacePath.ROOT_README, "# $trimmedGroup\n")
+                            storageLayout.saveProfile(UserProfile(displayName = trimmedDisplay))
+                        } catch (t: Throwable) {
+                            runCatching { notes.close() }
+                            storageLayout.groupDir(dir).deleteRecursively()
+                            throw t
+                        }
+                        notes
+                    }
+
+                    val realGroupId = withContext(Dispatchers.IO) { createdNotes.groupId() }
+                        ?: throw IllegalStateException("Group ID missing after createGroup")
+                    val entry = JoinedGroupEntry(id = realGroupId, name = trimmedGroup, dir = dir)
+                    val nextRegistry = withContext(Dispatchers.IO) {
+                        val current = storageLayout.loadGroupRegistry()
+                        val updated = current.copy(
+                            groups = current.groups.filterNot { it.id == realGroupId } + entry,
+                            activeGroupId = realGroupId,
+                        )
+                        storageLayout.saveGroupRegistry(updated)
+                        updated
+                    }
+
+                    closeActiveSessionLocked()
+                    activeNotes = createdNotes
+                    activeGroupDir = dir
+                    val groupDirFile = withContext(Dispatchers.IO) { storageLayout.groupDir(dir) }
+                    seenChangeStore = SeenChangeStore(groupDirFile)
+                    personalViewsStore = PersonalViewsStore(groupDirFile)
+                    recentSearchesStore = RecentSearchesStore(groupDirFile)
+                    cachedAssets.clear()
+                    inFlightAssetFetches.clear()
+                    latestFingerprints = emptyMap()
+
+                    _uiState.update {
+                        it.copy(
+                            joinedGroups = nextRegistry.groups,
+                            destination = WorkspaceDestination.Home,
+                            isEditingNote = false,
+                        )
+                    }
+                    reloadActiveStateLocked(createdNotes, realGroupId, trimmedGroup)
+                    startCoordinatorForLocked(createdNotes)
+                }
+                onSuccess()
+            } catch (t: Throwable) {
+                android.util.Log.e("WorkspaceStore", "createGroup failed: ${t::class.java.name}", t)
+                setError(t.message ?: "Couldn't create the group (${t::class.java.simpleName}). Try again.")
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun joinOrPairByInput(rawInput: String, onSuccess: () -> Unit = {}) {
+        val extracted = NotesInviteLinkParser.extractInviteOrPairUrl(rawInput)
+        val parsed = extracted?.let { NotesInviteLinkParser.parse(it) }
+        if (parsed == null) {
+            setError("That doesn't look like a valid Spiti+ invite or pairing link.")
+            return
+        }
+        when (parsed) {
+            is ParsedSpitiLink.GroupInvite -> joinGroupByToken(parsed.token, onSuccess)
+            is ParsedSpitiLink.DevicePairing -> pairWithToken(parsed.token, onSuccess)
+            is ParsedSpitiLink.NoteDeepLink -> setError("Open note links after joining a group.")
+        }
+    }
+
+    fun handleIncomingLink(rawUrl: String) {
+        val parsed = NotesInviteLinkParser.parse(rawUrl) ?: return
+        when (parsed) {
+            is ParsedSpitiLink.NoteDeepLink -> handleNoteDeepLink(parsed)
+            is ParsedSpitiLink.DevicePairing -> pairWithToken(parsed.token)
+            is ParsedSpitiLink.GroupInvite -> handleExternalInviteToken(parsed.token)
+        }
+    }
+
+    private fun handleExternalInviteToken(token: String) {
+        val state = _uiState.value
+        if (state.isBusy) return
+        if (state.activeGroupId == null && state.joinedGroups.isEmpty()) {
+            joinGroupByToken(token)
+            return
+        }
+        val info = runCatching { inspectInvite(token) }.getOrNull()
+        val targetGroupId = info?.groupId?.lowercase(Locale.ROOT)
+        val existing = targetGroupId?.let { gid ->
+            state.joinedGroups.firstOrNull { it.id.equals(gid, ignoreCase = true) }
+        }
+        if (existing != null) {
+            if (existing.id.equals(state.activeGroupId, ignoreCase = true)) {
+                setError("You're already in \"${existing.name}\".")
+            } else {
+                _uiState.update {
+                    it.copy(externalPrompt = ExternalLinkPrompt.ConfirmSwitch(existing))
+                }
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                externalPrompt = ExternalLinkPrompt.ConfirmJoin(
+                    token = token,
+                    groupName = info?.groupName?.ifBlank { "this group" } ?: "this group",
+                )
+            )
+        }
+    }
+
+    fun dismissExternalPrompt() {
+        _uiState.update { it.copy(externalPrompt = null) }
+    }
+
+    fun confirmExternalPrompt() {
+        val prompt = _uiState.value.externalPrompt ?: return
+        _uiState.update { it.copy(externalPrompt = null) }
+        when (prompt) {
+            is ExternalLinkPrompt.ConfirmJoin -> joinGroupByToken(prompt.token)
+            is ExternalLinkPrompt.ConfirmSwitch -> switchGroup(prompt.entry.id)
+        }
+    }
+
+    private fun handleNoteDeepLink(link: ParsedSpitiLink.NoteDeepLink) {
+        scope.launch {
+            val targetGroupId = link.groupId
+            val currentGroupId = _uiState.value.activeGroupId
+            if (targetGroupId != null && !targetGroupId.equals(currentGroupId, ignoreCase = true)) {
+                val entry = _uiState.value.joinedGroups.firstOrNull {
+                    it.id.equals(targetGroupId, ignoreCase = true)
+                }
+                if (entry == null) {
+                    setError("That household isn't linked on this device.")
+                    return@launch
+                }
+                switchGroupInternal(entry.id)
+            }
+            val normalized = normalizeNotePath(link.path) ?: link.path
+            val exists = _uiState.value.notesMap.containsKey(normalized)
+            if (exists) {
+                openNote(normalized)
+            } else {
+                setError("That note is no longer in this workspace.")
+            }
+        }
+    }
+
+    fun joinGroupByToken(token: String, onSuccess: () -> Unit = {}) {
+        scope.launch {
+            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            try {
+                storeMutex.withLock {
+                    val info = withContext(Dispatchers.IO) { runCatching { inspectInvite(token) }.getOrNull() }
+                    val existing = info?.groupId?.let { gid ->
+                        _uiState.value.joinedGroups.firstOrNull { it.id.equals(gid, ignoreCase = true) }
+                    }
+                    if (existing != null) {
+                        if (existing.id.equals(_uiState.value.activeGroupId, ignoreCase = true)) {
+                            throw IllegalStateException("You're already in \"${existing.name}\".")
+                        }
+                        val identity = _uiState.value.deviceIdentity
+                            ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
+                        openGroupLocked(existing, identity)
+                        return@withLock
+                    }
+
+                    val identity = _uiState.value.deviceIdentity
+                        ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
+                    val stagingId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+                    val dir = withContext(Dispatchers.IO) { storageLayout.allocateGroupDir(stagingId) }
+                    val sqlitePath = withContext(Dispatchers.IO) { storageLayout.workspaceSqlitePath(dir) }
+
+                    val enrolledNotes = withContext(Dispatchers.IO) {
+                        val notes = LocalNotes.open(sqlitePath)
+                        try {
+                            notes
+                        } catch (t: Throwable) {
+                            runCatching { notes.close() }
+                            storageLayout.groupDir(dir).deleteRecursively()
+                            throw t
+                        }
+                    }
+
+                    try {
+                        enrolledNotes.enroll(token, localFixture)
+                        withContext(Dispatchers.IO) {
+                            enrolledNotes.setDeviceMetadata(
+                                deviceId = identity.deviceId,
+                                deviceName = identity.deviceName,
+                                deviceClass = identity.deviceClass,
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { enrolledNotes.close() }
+                            storageLayout.groupDir(dir).deleteRecursively()
+                        }
+                        throw t
+                    }
+
+                    val realGroupId = withContext(Dispatchers.IO) { enrolledNotes.groupId() ?: info?.groupId }
+                        ?: throw IllegalStateException("Couldn't resolve group ID after enroll.")
+                    val realGroupName = withContext(Dispatchers.IO) {
+                        enrolledNotes.groupName() ?: info?.groupName ?: "Shared Group"
+                    }
+                    val entry = JoinedGroupEntry(id = realGroupId, name = realGroupName, dir = dir)
+
+                    val nextRegistry = withContext(Dispatchers.IO) {
+                        val current = storageLayout.loadGroupRegistry()
+                        val updated = current.copy(
+                            groups = current.groups.filterNot { it.id == realGroupId } + entry,
+                            activeGroupId = realGroupId,
+                        )
+                        storageLayout.saveGroupRegistry(updated)
+                        updated
+                    }
+
+                    closeActiveSessionLocked()
+                    activeNotes = enrolledNotes
+                    activeGroupDir = dir
+                    val groupDirFile = withContext(Dispatchers.IO) { storageLayout.groupDir(dir) }
+                    seenChangeStore = SeenChangeStore(groupDirFile)
+                    personalViewsStore = PersonalViewsStore(groupDirFile)
+                    recentSearchesStore = RecentSearchesStore(groupDirFile)
+                    cachedAssets.clear()
+                    inFlightAssetFetches.clear()
+                    latestFingerprints = emptyMap()
+
+                    reconcileProfileWithGroupRosterLocked(enrolledNotes)
+                    _uiState.update {
+                        it.copy(
+                            joinedGroups = nextRegistry.groups,
+                            destination = WorkspaceDestination.Home,
+                            isEditingNote = false,
+                        )
+                    }
+                    reloadActiveStateLocked(enrolledNotes, realGroupId, realGroupName)
+                    startCoordinatorForLocked(enrolledNotes)
+                }
+                onSuccess()
+            } catch (e: WorkspaceException.InvalidInvite) {
+                setError("This invite is invalid or for a different workspace.")
+            } catch (e: WorkspaceException.ApprovalRequired) {
+                setError("This invite may have been revoked. Ask a member for a fresh invite.")
+            } catch (t: Throwable) {
+                setError(t.message ?: "Couldn't reach a peer in this group. Try again when a member is online.")
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun pairWithToken(token: String, onSuccess: () -> Unit = {}) {
+        scope.launch {
+            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            try {
+                var addedCount = 0
+                storeMutex.withLock {
+                    val identity = _uiState.value.deviceIdentity
+                        ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
+                    val existingIds = _uiState.value.joinedGroups.map { it.id }
+                    val result = DevicePairingClient.pair(
+                        token = token,
+                        identity = identity,
+                        existingGroupIds = existingIds,
+                        localFixture = localFixture,
+                    )
+                    if (result.groups.isEmpty()) {
+                        addedCount = 0
+                        return@withLock
+                    }
+
+                    val stagedDirs = mutableListOf<String>()
+                    val stagedEntries = mutableListOf<Pair<JoinedGroupEntry, Boolean>>()
+                    try {
+                        withContext(Dispatchers.IO) {
+                            for (bundle in result.groups) {
+                                val stagingId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+                                val dir = storageLayout.allocateGroupDir(stagingId)
+                                stagedDirs.add(dir)
+                                val sqlitePath = storageLayout.workspaceSqlitePath(dir)
+                                val notes = LocalNotes.open(sqlitePath)
+                                try {
+                                    notes.enrollPaired(
+                                        secretKey = bundle.secretKey,
+                                        peopleSnapshot = bundle.peopleSnapshot,
+                                        deviceId = identity.deviceId,
+                                        deviceName = identity.deviceName,
+                                        deviceClass = identity.deviceClass,
+                                        localFixture = localFixture,
+                                    )
+                                    val resolvedName = notes.groupName() ?: bundle.groupName
+                                    stagedEntries.add(
+                                        JoinedGroupEntry(
+                                            id = bundle.groupId,
+                                            name = resolvedName,
+                                            dir = dir,
+                                        ) to bundle.isActive,
+                                    )
+                                } finally {
+                                    notes.close()
+                                }
+                            }
+
+                            val trimmedName = result.displayName.trim()
+                            if (trimmedName.isNotEmpty()) {
+                                storageLayout.saveProfile(UserProfile(displayName = trimmedName))
+                            }
+                            if (result.avatar != null) {
+                                storageLayout.saveProfileAvatar(result.avatar)
+                            }
+                        }
+
+                        val targetEntry = stagedEntries.firstOrNull { it.second }?.first
+                            ?: stagedEntries.first().first
+
+                        val nextRegistry = withContext(Dispatchers.IO) {
+                            val current = storageLayout.loadGroupRegistry()
+                            val addedIds = stagedEntries.map { it.first.id }.toSet()
+                            val merged = current.groups.filterNot { it.id in addedIds } + stagedEntries.map { it.first }
+                            val updated = current.copy(
+                                groups = merged,
+                                activeGroupId = targetEntry.id,
+                            )
+                            storageLayout.saveGroupRegistry(updated)
+                            updated
+                        }
+
+                        _uiState.update {
+                            it.copy(
+                                joinedGroups = nextRegistry.groups,
+                                destination = WorkspaceDestination.Home,
+                                isEditingNote = false,
+                            )
+                        }
+                        openGroupLocked(targetEntry, identity)
+                        addedCount = stagedEntries.size
+                    } catch (t: Throwable) {
+                        withContext(Dispatchers.IO) {
+                            for (dir in stagedDirs) {
+                                storageLayout.groupDir(dir).deleteRecursively()
+                            }
+                        }
+                        throw t
+                    }
+                }
+                if (addedCount == 0) {
+                    _uiState.update {
+                        it.copy(statusBanner = "This device is already linked to all of those groups.")
+                    }
+                }
+                onSuccess()
+            } catch (t: Throwable) {
+                setError("Couldn't link with that device. Keep Add a Device open on the other device and try again.")
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun switchGroup(groupId: String) {
+        scope.launch {
+            switchGroupInternal(groupId)
+        }
+    }
+
+    private suspend fun switchGroupInternal(groupId: String) {
+        storeMutex.withLock {
+            if (groupId == _uiState.value.activeGroupId) return
+            val entry = _uiState.value.joinedGroups.firstOrNull { it.id == groupId } ?: return
+            val identity = _uiState.value.deviceIdentity
+                ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
+            withContext(Dispatchers.IO) {
+                val current = storageLayout.loadGroupRegistry()
+                storageLayout.saveGroupRegistry(current.copy(activeGroupId = entry.id))
+            }
+            _uiState.update {
+                it.copy(
+                    destination = WorkspaceDestination.Home,
+                    isEditingNote = false,
+                )
+            }
+            openGroupLocked(entry, identity)
+        }
+    }
+
+    fun leaveGroup(groupId: String) {
+        scope.launch {
+            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            try {
+                storeMutex.withLock {
+                    val registry = withContext(Dispatchers.IO) { storageLayout.loadGroupRegistry() }
+                    val target = registry.groups.firstOrNull { it.id == groupId } ?: return@withLock
+                    val remaining = registry.groups.filterNot { it.id == groupId }
+                    val wasActive = groupId == _uiState.value.activeGroupId
+                    val nextActive = if (wasActive) remaining.firstOrNull() else {
+                        remaining.firstOrNull { it.id == _uiState.value.activeGroupId } ?: remaining.firstOrNull()
+                    }
+                    val nextRegistry = registry.copy(
+                        groups = remaining,
+                        activeGroupId = nextActive?.id,
+                    )
+                    if (wasActive) {
+                        closeActiveSessionLocked()
+                    }
+                    withContext(Dispatchers.IO) {
+                        storageLayout.saveGroupRegistry(nextRegistry)
+                        storageLayout.groupDir(target.dir).deleteRecursively()
+                        val localDoc = localSettingsStore.load()
+                        if (localDoc.groupPaths.containsKey(groupId)) {
+                            localSettingsStore.save(
+                                localDoc.copy(groupPaths = localDoc.groupPaths - groupId)
+                            )
+                        }
+                    }
+
+                    _uiState.update {
+                        it.copy(
+                            joinedGroups = nextRegistry.groups,
+                            destination = WorkspaceDestination.Home,
+                            isEditingNote = false,
+                        )
+                    }
+
+                    if (wasActive) {
+                        if (nextActive != null) {
+                            val identity = _uiState.value.deviceIdentity
+                                ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
+                            openGroupLocked(nextActive, identity)
+                        } else {
+                            cachedAssets.clear()
+                            inFlightAssetFetches.clear()
+                            latestFingerprints = emptyMap()
+                            _uiState.update {
+                                it.copy(
+                                    activeGroupId = null,
+                                    activeGroupName = "",
+                                    roster = null,
+                                    notesMap = emptyMap(),
+                                    updatedAtByPath = emptyMap(),
+                                    pendingPaths = emptySet(),
+                                    unseenPaths = emptySet(),
+                                    hasUnseenContacts = false,
+                                    index = WorkspaceIndex(emptyList(), emptyList(), emptyList()),
+                                    sidebarTree = emptyList(),
+                                    savedViewSummaries = emptyList(),
+                                    pinnedItems = emptyList(),
+                                    linkedDevices = emptyList(),
+                                    syncStatus = SyncStatus.LOCAL_ONLY,
+                                    syncSnapshot = null,
+                                    collaborators = emptyList(),
+                                    statusBanner = null,
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                setError(t.message ?: "Couldn't leave group.")
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun renameGroup(newName: String, onResult: (Boolean) -> Unit = {}) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || trimmed.toByteArray(Charsets.UTF_8).size > MAX_NAME_UTF8_BYTES) {
+            setError("Enter a group name (1–120 bytes).")
+            onResult(false)
+            return
+        }
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.renameGroup(trimmed)
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, trimmed)
+                }
+                onResult(true)
+            } catch (t: Throwable) {
+                setError("Couldn't rename group.")
+                onResult(false)
+            }
+        }
+    }
+
+    fun updateProfile(displayName: String, avatarBytes: ByteArray?, onResult: (Boolean) -> Unit = {}) {
+        val trimmed = displayName.trim()
+        if (trimmed.isEmpty() || trimmed.toByteArray(Charsets.UTF_8).size > MAX_NAME_UTF8_BYTES) {
+            setError("Enter a display name (1–120 bytes).")
+            onResult(false)
+            return
+        }
+        if (avatarBytes != null && (avatarBytes.isEmpty() || avatarBytes.size > MAX_AVATAR_HARD_BYTES)) {
+            setError("Profile photo must be 128 KiB or smaller.")
+            onResult(false)
+            return
+        }
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val activeId = _uiState.value.activeGroupId
+                    val groups = _uiState.value.joinedGroups
+                    withContext(Dispatchers.IO) {
+                        storageLayout.saveProfile(UserProfile(displayName = trimmed))
+                        storageLayout.saveProfileAvatar(avatarBytes)
+
+                        val notes = activeNotes
+                        if (notes != null) {
+                            notes.setDisplayName(trimmed)
+                            notes.setAvatar(avatarBytes)
+                            notes.nudgeSync()
+                        }
+                        // Propagate name & avatar across all other joined groups
+                        for (entry in groups) {
+                            if (entry.id == activeId) continue
+                            val sqlitePath = storageLayout.workspaceSqlitePath(entry.dir)
+                            if (File(sqlitePath).exists()) {
+                                runCatching {
+                                    LocalNotes.open(sqlitePath).use { otherNotes ->
+                                        otherNotes.setDisplayName(trimmed)
+                                        otherNotes.setAvatar(avatarBytes)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val notes = activeNotes
+                    if (notes != null && activeId != null) {
+                        reloadActiveStateLocked(notes, activeId, _uiState.value.activeGroupName)
+                        updatePresenceLocked()
+                    } else {
+                        _uiState.update {
+                            it.copy(displayName = trimmed, avatarBytes = avatarBytes)
+                        }
+                    }
+                }
+                onResult(true)
+            } catch (t: Throwable) {
+                setError("Couldn't update your profile.")
+                onResult(false)
+            }
+        }
+    }
+
+    fun updateProfileAvatarFromUri(uri: Uri, onResult: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                processAvatarFromUri(context, uri)
+            }
+            if (bytes == null) {
+                setError("Couldn't process that photo. Try another image.")
+                onResult(false)
+                return@launch
+            }
+            val currentName = _uiState.value.resolvedDisplayName
+            updateProfile(currentName, bytes, onResult)
+        }
+    }
+
+    suspend fun issueInviteUrl(recipientName: String): Result<String> {
+        val trimmed = recipientName.trim()
+        if (trimmed.isEmpty() || trimmed.toByteArray(Charsets.UTF_8).size > MAX_NAME_UTF8_BYTES) {
+            return Result.failure(IllegalArgumentException("Enter a valid recipient name."))
+        }
+        return runCatching {
+            storeMutex.withLock {
+                val notes = activeNotes ?: throw IllegalStateException("No active group")
+                val token = withContext(Dispatchers.IO) {
+                    notes.issueInvite(trimmed)
+                }
+                val gid = _uiState.value.activeGroupId
+                if (gid != null) {
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+                NotesInviteLinkParser.buildInviteHttpsUrl(token)
+            }
+        }
+    }
+
+    fun removeMember(personId: String) {
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.removeMember(personId)
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't remove member. Try again.")
+            }
+        }
+    }
+
+    fun setAutoHidePropertyKeys(keys: List<String>) {
+        val cleaned = keys.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase(Locale.ROOT) }
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.setAutoHideProperties(cleaned)
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't update group properties.")
+            }
+        }
+    }
+
+    suspend fun startPairingHost(): Result<PairingHostSession> {
+        return runCatching {
+            storeMutex.withLock {
+                val notes = activeNotes ?: throw IllegalStateException("No active group")
+                val activeId = _uiState.value.activeGroupId
+                val inactivePaths = withContext(Dispatchers.IO) {
+                    _uiState.value.joinedGroups
+                        .filter { it.id != activeId }
+                        .map { storageLayout.workspaceSqlitePath(it.dir) }
+                }
+                val host = DevicePairingClient.startHost(
+                    activeGroup = notes,
+                    inactiveStatePaths = inactivePaths,
+                    displayName = _uiState.value.resolvedDisplayName,
+                    avatar = _uiState.value.avatarBytes,
+                    localFixture = localFixture,
+                )
+                val url = NotesInviteLinkParser.buildPairHttpsUrl(host.pairingToken())
+                PairingHostSession(host = host, pairingUrl = url)
+            }
+        }
+    }
+
+    fun refreshAfterPairingHost() {
+        scope.launch {
+            storeMutex.withLock {
+                val notes = activeNotes ?: return@withLock
+                val gid = _uiState.value.activeGroupId ?: return@withLock
+                reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+            }
+        }
+    }
+
+    fun refreshLinkedDevices() {
+        scope.launch {
+            storeMutex.withLock {
+                val notes = activeNotes
+                val gid = _uiState.value.activeGroupId
+                val groups = _uiState.value.joinedGroups
+                val devices = loadLinkedDevicesInternal(
+                    activeNotes = notes,
+                    activeGroupId = gid,
+                    joinedGroups = groups,
+                    identity = _uiState.value.deviceIdentity,
+                )
+                _uiState.update { it.copy(linkedDevices = devices) }
+            }
+        }
+    }
+
+    fun removeLinkedDevice(device: LinkedDeviceSummary) {
+        if (device.isCurrentDevice) return
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val activeId = _uiState.value.activeGroupId
+                    val groups = _uiState.value.joinedGroups
+                    val notes = activeNotes
+                    val targetDeviceId: String?
+                    val targetEndpoint: String?
+                    when (device.key) {
+                        is LinkedDeviceSummary.DeviceKey.DeviceId -> {
+                            targetDeviceId = device.key.id
+                            targetEndpoint = null
+                        }
+                        is LinkedDeviceSummary.DeviceKey.LegacyEndpoint -> {
+                            targetDeviceId = null
+                            targetEndpoint = device.key.endpoint
+                        }
+                    }
+
+                    for (entry in groups) {
+                        if (entry.id !in device.groupIds) continue
+                        if (entry.id == activeId && notes != null) {
+                            withContext(Dispatchers.IO) {
+                                notes.removeDevice(targetDeviceId, targetEndpoint)
+                                notes.nudgeSync()
+                            }
+                        } else {
+                            val statePath = withContext(Dispatchers.IO) {
+                                storageLayout.workspaceSqlitePath(entry.dir)
+                            }
+                            DevicePairingClient.removeDevice(
+                                statePath = statePath,
+                                deviceId = targetDeviceId,
+                                endpoint = targetEndpoint,
+                            )
+                        }
+                    }
+
+                    if (notes != null && activeId != null) {
+                        reloadActiveStateLocked(notes, activeId, _uiState.value.activeGroupName)
+                    } else {
+                        val updatedDevices = loadLinkedDevicesInternal(
+                            activeNotes = notes,
+                            activeGroupId = activeId,
+                            joinedGroups = groups,
+                            identity = _uiState.value.deviceIdentity,
+                        )
+                        _uiState.update { it.copy(linkedDevices = updatedDevices) }
+                    }
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't remove that device. Try again.")
+            }
+        }
+    }
+
+    private suspend fun loadLinkedDevicesInternal(
+        activeNotes: LocalNotes?,
+        activeGroupId: String?,
+        joinedGroups: List<JoinedGroupEntry>,
+        identity: DeviceIdentity?,
+    ): List<LinkedDeviceSummary> = withContext(Dispatchers.IO) {
+        val perGroup = mutableListOf<Pair<String, List<PeerDevice>>>()
+        for (entry in joinedGroups) {
+            val devices = if (entry.id == activeGroupId && activeNotes != null) {
+                runCatching { activeNotes.linkedDevices() }.getOrDefault(emptyList())
+            } else {
+                val path = storageLayout.workspaceSqlitePath(entry.dir)
+                runCatching { DevicePairingClient.linkedDevices(path) }.getOrDefault(emptyList())
+            }
+            perGroup.add(entry.id to devices)
+        }
+        if (perGroup.isEmpty() && activeNotes != null && activeGroupId != null) {
+            val devices = runCatching { activeNotes.linkedDevices() }.getOrDefault(emptyList())
+            perGroup.add(activeGroupId to devices)
+        }
+        aggregateDevices(perGroup, identity)
+    }
+
+    fun selectDestination(dest: WorkspaceDestination) {
+        val editing = (dest as? WorkspaceDestination.Note)?.startInEditing == true
+        _uiState.update {
+            it.copy(
+                destination = dest,
+                isEditingNote = editing,
+            )
+        }
+        val path = dest.activeNotePath
+        if (path != null) {
+            scope.launch {
+                storeMutex.withLock {
+                    markNoteSeenLocked(path)
+                    openPathForPresence = path
+                    editingForPresence = editing && !NoteDocument(_uiState.value.notesMap[path].orEmpty()).isLocked
+                    updatePresenceLocked()
+                }
+            }
+        } else {
+            scope.launch {
+                storeMutex.withLock {
+                    openPathForPresence = null
+                    editingForPresence = false
+                    updatePresenceLocked()
+                }
+            }
+        }
+    }
+
+    fun openNote(path: String, startInEditing: Boolean = false) {
+        val normalized = normalizeNotePath(path) ?: WorkspacePath.normalize(path) ?: path
+        val dest = if (normalized.equals(WorkspacePath.ROOT_README, ignoreCase = true)) {
+            WorkspaceDestination.Home
+        } else {
+            WorkspaceDestination.Note(normalized, startInEditing = startInEditing)
+        }
+        selectDestination(dest)
+    }
+
+    fun setEditingMode(editing: Boolean) {
+        val path = _uiState.value.destination.activeNotePath ?: return
+        val doc = NoteDocument(_uiState.value.notesMap[path].orEmpty())
+        val effectiveEditing = editing && !doc.isLocked
+        _uiState.update { it.copy(isEditingNote = effectiveEditing) }
+        scope.launch {
+            storeMutex.withLock {
+                openPathForPresence = path
+                editingForPresence = effectiveEditing
+                updatePresenceLocked()
+            }
+        }
+    }
+
+    private suspend fun updatePresenceLocked() {
+        val coord = activeCoordinator ?: return
+        val name = _uiState.value.resolvedDisplayName
+        runCatching {
+            coord.setOpenNote(
+                path = openPathForPresence,
+                displayName = name,
+                editing = editingForPresence,
+            )
+        }
+    }
+
+    private suspend fun markNoteSeenLocked(rawPath: String) {
+        val lower = rawPath.lowercase(Locale.ROOT)
+        val fp = latestFingerprints[lower] ?: return
+        val store = seenChangeStore ?: return
+        val changed = withContext(Dispatchers.IO) { store.markSeen(listOf(fp)) }
+        if (changed || lower in _uiState.value.unseenPaths) {
+            val nextUnseen = _uiState.value.unseenPaths - lower
+            val hasUnseenContacts = nextUnseen.isNotEmpty() && _uiState.value.index.entries.any {
+                it.isContact && it.path.lowercase(Locale.ROOT) in nextUnseen
+            }
+            _uiState.update { current ->
+                current.copy(
+                    unseenPaths = nextUnseen,
+                    hasUnseenContacts = hasUnseenContacts,
+                )
+            }
+        }
+    }
+
+    fun markNotesSeen(paths: List<String>) {
+        if (paths.isEmpty()) return
+        scope.launch {
+            storeMutex.withLock {
+                val matched = paths.mapNotNull { latestFingerprints[it.lowercase(Locale.ROOT)] }
+                if (matched.isEmpty()) return@withLock
+                withContext(Dispatchers.IO) {
+                    seenChangeStore?.markSeen(matched)
+                }
+                val removedLower = matched.map { it.path.lowercase(Locale.ROOT) }.toSet()
+                val nextUnseen = _uiState.value.unseenPaths - removedLower
+                val hasUnseenContacts = nextUnseen.isNotEmpty() && _uiState.value.index.entries.any {
+                    it.isContact && it.path.lowercase(Locale.ROOT) in nextUnseen
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        unseenPaths = nextUnseen,
+                        hasUnseenContacts = hasUnseenContacts,
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveNote(rawPath: String, markdown: String) {
+        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
+        val existing = _uiState.value.notesMap[path]
+        if (existing == markdown) return
+        if (existing != null && NoteDocument(existing).isLocked) {
+            setError("This note is locked. Unlock it before editing.")
+            return
+        }
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val latestExisting = _uiState.value.notesMap[path]
+                    if (latestExisting == markdown) return@withLock
+                    if (latestExisting != null && NoteDocument(latestExisting).isLocked) {
+                        setError("This note is locked. Unlock it before editing.")
+                        return@withLock
+                    }
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.saveNote(path, markdown)
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't save note.")
+            }
+        }
+    }
+
+    fun createNote(inDirectory: String = "", title: String = "New Note") {
+        val cleanTitle = title.trim().ifEmpty { "New Note" }
+        scope.launch {
+            try {
+                var createdPath: String? = null
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    val slug = WorkspacePath.slugify(cleanTitle)
+                    val candidate = availablePath(inDirectory.trim('/'), slug, _uiState.value.notesMap.keys)
+                    var initial = "# $cleanTitle\n\n"
+                    initial = runCatching {
+                        NoteDocument(initial).settingCreatedAt(Instant.now())
+                    }.getOrDefault(initial)
+                    val roster = _uiState.value.roster
+                    val creatorRef = roster?.currentMember?.reference(roster)
+                    if (creatorRef != null) {
+                        initial = runCatching {
+                            NoteDocument(initial).settingPerson(NoteDocument.PersonField.CREATED_BY, creatorRef)
+                        }.getOrDefault(initial)
+                    }
+                    withContext(Dispatchers.IO) {
+                        notes.saveNote(candidate, initial)
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                    createdPath = candidate
+                }
+                createdPath?.let { path ->
+                    openNote(path, startInEditing = true)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't create note.")
+            }
+        }
+    }
+
+    fun toggleChecklistItem(
+        rawPath: String,
+        itemId: String,
+        persistedDocument: SegmentedDocument? = null,
+    ) {
+        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
+        val currentText = _uiState.value.notesMap[path] ?: return
+        val doc = NoteDocument(currentText)
+        if (doc.isLocked) {
+            setError("This note is locked.")
+            return
+        }
+        val segmented = persistedDocument ?: SegmentedDocumentCodec.parse(doc.body)
+        val updatedBody = SegmentedDocumentCodec.toggleAndSortChecklist(
+            inBody = doc.body,
+            persistedDocument = segmented,
+            itemId = itemId,
+        ) ?: return
+        val updatedSource = doc.replacingBody(updatedBody)
+        saveNote(path, updatedSource)
+    }
+
+    fun togglePin(rawPath: String) {
+        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
+        val currentText = _uiState.value.notesMap[path] ?: return
+        val doc = NoteDocument(currentText)
+        if (doc.isLocked) return
+        val updated = runCatching { doc.settingPinned(!doc.isPinned) }.getOrNull() ?: return
+        saveNote(path, updated)
+    }
+
+    fun toggleLock(rawPath: String) {
+        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
+        val currentText = _uiState.value.notesMap[path] ?: return
+        val doc = NoteDocument(currentText)
+        val roster = _uiState.value.roster
+        val lookup = roster?.toRosterLookup()
+        if (doc.isLocked && !doc.canBeUnlocked(lookup, _uiState.value.resolvedDisplayName)) {
+            setError("Only the member who locked this note can unlock it.")
+            return
+        }
+        val nextLocked = !doc.isLocked
+        val byRef = if (nextLocked) {
+            val currentMember = roster?.currentMember
+            if (currentMember != null) currentMember.reference(roster) else _uiState.value.resolvedDisplayName
+        } else {
+            null
+        }
+        val updated = runCatching { doc.settingLocked(nextLocked, by = byRef) }.getOrNull() ?: return
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.saveNote(path, updated)
+                        notes.nudgeSync()
+                    }
+                    if (nextLocked) {
+                        _uiState.update { it.copy(isEditingNote = false) }
+                        editingForPresence = false
+                        updatePresenceLocked()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't update lock state.")
+            }
+        }
+    }
+
+    fun deleteNotes(rawPaths: List<String>) {
+        val normalizedPaths = rawPaths.mapNotNull { normalizeNotePath(it) ?: WorkspacePath.normalize(it) }
+            .distinct()
+        val initialDeletable = normalizedPaths.filter { path ->
+            !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
+                _uiState.value.notesMap[path]?.let { !NoteDocument(it).isLocked } == true
+        }
+        if (initialDeletable.isEmpty()) return
+
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val currentNotesMap = _uiState.value.notesMap
+                    val deletable = initialDeletable.filter { path ->
+                        !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
+                            currentNotesMap[path]?.let { !NoteDocument(it).isLocked } == true
+                    }
+                    if (deletable.isEmpty()) return@withLock
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.applyWorkspaceChanges(writes = emptyList(), deletes = deletable)
+                        notes.nudgeSync()
+                    }
+                    val activePath = _uiState.value.destination.activeNotePath
+                    if (activePath != null && deletable.any { it.equals(activePath, ignoreCase = true) }) {
+                        _uiState.update {
+                            it.copy(destination = WorkspaceDestination.Home, isEditingNote = false)
+                        }
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't delete notes.")
+            }
+        }
+    }
+
+    fun moveNode(node: WorkspaceSidebarNode, toDirectory: String) {
+        if (!WorkspaceSidebarTree.canMove(node, toDirectory)) return
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    val currentMap = _uiState.value.notesMap
+                    val destDir = toDirectory.trim('/')
+                    val lowerExisting = currentMap.keys.map { it.lowercase(Locale.ROOT) }.toSet()
+                    val pathMapping = linkedMapOf<String, String>()
+
+                    if (node.isDirectory) {
+                        val sourceDir = node.childDirectory.trim('/')
+                        if (sourceDir.isEmpty()) return@withLock
+                        val baseName = sourceDir.substringAfterLast('/')
+                        val targetDir = availableDirectory(destDir, baseName, lowerExisting)
+                        val prefix = "${sourceDir.lowercase(Locale.ROOT)}/"
+                        for (existingPath in currentMap.keys) {
+                            if (existingPath.lowercase(Locale.ROOT).startsWith(prefix)) {
+                                val suffix = existingPath.drop(sourceDir.length + 1)
+                                pathMapping[existingPath] = "$targetDir/$suffix"
+                            }
+                        }
+                    } else {
+                        val sourcePath = node.notePath
+                        if (sourcePath !in currentMap) return@withLock
+                        val stem = WorkspacePath.fileStem(sourcePath)
+                        val oldCompanion = WorkspacePath.companionDirectory(sourcePath)
+                        val companionPrefix = "${oldCompanion.lowercase(Locale.ROOT)}/"
+                        val children = currentMap.keys.filter { it.lowercase(Locale.ROOT).startsWith(companionPrefix) }
+                        val newPath = availableNotePathForMove(destDir, stem, children.isNotEmpty(), lowerExisting)
+                        pathMapping[sourcePath] = newPath
+                        if (children.isNotEmpty()) {
+                            val newCompanion = WorkspacePath.companionDirectory(newPath)
+                            for (child in children) {
+                                val suffix = child.drop(oldCompanion.length + 1)
+                                pathMapping[child] = "$newCompanion/$suffix"
+                            }
+                        }
+                    }
+                    if (pathMapping.isEmpty()) return@withLock
+
+                    val writes = mutableListOf<PeerNoteWrite>()
+                    val deletes = pathMapping.keys.toList()
+                    val movedOldLower = deletes.map { it.lowercase(Locale.ROOT) }.toSet()
+
+                    for ((oldPath, newPath) in pathMapping) {
+                        val original = currentMap[oldPath].orEmpty()
+                        val rewritten = WorkspacePath.rewriteRelativeLinks(
+                            source = original,
+                            fromOldSourcePath = oldPath,
+                            toNewSourcePath = newPath,
+                            movedPaths = pathMapping,
+                        )
+                        writes.add(PeerNoteWrite(path = newPath, markdown = rewritten))
+                    }
+                    for ((otherPath, original) in currentMap) {
+                        if (otherPath.lowercase(Locale.ROOT) in movedOldLower) continue
+                        val rewritten = WorkspacePath.rewriteRelativeLinks(
+                            source = original,
+                            fromOldSourcePath = otherPath,
+                            toNewSourcePath = otherPath,
+                            movedPaths = pathMapping,
+                        )
+                        if (rewritten != original) {
+                            writes.add(PeerNoteWrite(path = otherPath, markdown = rewritten))
+                        }
+                    }
+
+                    val preMoveFingerprints = latestFingerprints
+                    val preMoveUnseen = _uiState.value.unseenPaths
+
+                    val afterNotes = withContext(Dispatchers.IO) {
+                        notes.applyWorkspaceChanges(writes = writes, deletes = deletes)
+                        notes.nudgeSync()
+                        notes.notes()
+                    }
+                    val byLowerAfter = afterNotes.associateBy { it.path.lowercase(Locale.ROOT) }
+                    withContext(Dispatchers.IO) {
+                        for ((oldPath, newPath) in pathMapping) {
+                            val lowerOld = oldPath.lowercase(Locale.ROOT)
+                            val newNote = byLowerAfter[newPath.lowercase(Locale.ROOT)] ?: continue
+                            seenChangeStore?.recordLocalMove(
+                                oldNoteId = preMoveFingerprints[lowerOld]?.noteId,
+                                wasUnseen = lowerOld in preMoveUnseen,
+                                newNote = SeenNoteFingerprint(
+                                    noteId = newNote.noteId,
+                                    path = newNote.path,
+                                    remoteVersion = newNote.remoteVersion,
+                                    contentHash = newNote.contentHash,
+                                ),
+                            )
+                        }
+                    }
+
+                    val activePath = _uiState.value.destination.activeNotePath
+                    val remappedDest = activePath?.let { pathMapping[it] }?.let { WorkspaceDestination.Note(it) }
+                    if (remappedDest != null) {
+                        _uiState.update { it.copy(destination = remappedDest) }
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't move note.")
+            }
+        }
+    }
+
+    fun evaluateSavedView(view: SavedView, extraSearch: String = ""): SavedViewEvaluationResult {
+        val state = _uiState.value
+        val ctx = SavedViewEvaluator.Context(
+            index = state.index,
+            textForPath = { state.notesMap[it].orEmpty() },
+            currentMemberId = state.roster?.currentMember?.id,
+            unseenPaths = state.unseenPaths,
+        )
+        return SavedViewEvaluator.evaluate(view, extraSearchText = extraSearch, context = ctx)
+    }
+
+    fun quickSearch(query: String): List<QuickOpenItem> {
+        val state = _uiState.value
+        return QuickOpenRanker.rank(
+            rawQuery = query,
+            entries = state.index.entries,
+            history = emptyMap(),
+        )
+    }
+
+    fun readAssetBytes(rawPath: String): ByteArray? {
+        val normalized = WorkspacePath.normalizeAsset(rawPath) ?: return null
+        cachedAssets[normalized]?.let { return it }
+        if (activeNotes != null && inFlightAssetFetches.add(normalized)) {
+            scope.launch {
+                try {
+                    val notes = activeNotes ?: return@launch
+                    val loaded = withContext(Dispatchers.IO) {
+                        val key = normalizeAssetPath(rawPath) ?: normalized
+                        runCatching { notes.readAsset(key) }.getOrNull()
+                    }
+                    if (loaded != null) {
+                        cachedAssets[normalized] = loaded
+                        _uiState.update { it.copy(assetRevision = it.assetRevision + 1) }
+                    }
+                } finally {
+                    inFlightAssetFetches.remove(normalized)
+                }
+            }
+        }
+        return null
+    }
+
+    fun activeLocalNotesOrNull(): LocalNotes? = activeNotes
+
+    fun activeGroupDirOrNull(): File? = activeGroupDir?.let { storageLayout.groupDir(it) }
+
+    fun saveLinkedNote(result: PromotedSubNoteResult) {
+        val parentPath = normalizeNotePath(result.parentPath) ?: WorkspacePath.normalize(result.parentPath) ?: return
+        val childPath = normalizeNotePath(result.childPath) ?: WorkspacePath.normalize(result.childPath) ?: return
+        val existingParent = _uiState.value.notesMap[parentPath]
+        val existingChild = _uiState.value.notesMap[childPath]
+        if ((existingParent != null && NoteDocument(existingParent).isLocked) ||
+            (existingChild != null && NoteDocument(existingChild).isLocked)
+        ) {
+            setError("This note is locked. Unlock it before editing.")
+            return
+        }
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val latestParent = _uiState.value.notesMap[parentPath]
+                    val latestChild = _uiState.value.notesMap[childPath]
+                    if ((latestParent != null && NoteDocument(latestParent).isLocked) ||
+                        (latestChild != null && NoteDocument(latestChild).isLocked)
+                    ) {
+                        setError("This note is locked. Unlock it before editing.")
+                        return@withLock
+                    }
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.saveLinkedNote(
+                            parent = parentPath,
+                            parentMarkdown = result.parentMarkdown,
+                            child = childPath,
+                            childMarkdown = result.childMarkdown,
+                        )
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't save linked note.")
+            }
+        }
+    }
+
+    suspend fun saveAsset(assetPath: String, bytes: ByteArray): Boolean {
+        val normalized = normalizeAssetPath(assetPath) ?: WorkspacePath.normalizeAsset(assetPath) ?: return false
+        return try {
+            storeMutex.withLock {
+                val notes = activeNotes ?: return@withLock false
+                withContext(Dispatchers.IO) {
+                    notes.saveAsset(normalized, bytes)
+                    notes.nudgeSync()
+                }
+                cachedAssets[normalized] = bytes
+                _uiState.update { it.copy(assetRevision = it.assetRevision + 1) }
+                true
+            }
+        } catch (_: Throwable) {
+            setError("Couldn't save attachment.")
+            false
+        }
+    }
+
+    fun updatePresenceSelection(start: Int?, end: Int?) {
+        scope.launch {
+            val notes = activeNotes ?: return@launch
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    notes.updatePresenceSelection(
+                        start = start?.takeIf { it >= 0 }?.toUInt(),
+                        end = end?.takeIf { it >= 0 }?.toUInt(),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun loadNoteChanges(rawPath: String): List<NoteChangeEntry> {
+        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return emptyList()
+        val notes = activeNotes ?: return emptyList()
+        val state = _uiState.value
+        return withContext(Dispatchers.IO) {
+            val raw = runCatching { notes.noteChanges(path) }.getOrDefault(emptyList())
+            mapPeerNoteChanges(
+                rawChanges = raw,
+                localDisplayName = state.resolvedDisplayName,
+                roster = state.roster,
+            )
+        }
+    }
+
+    fun restoreNoteVersion(rawPath: String, markdown: String) {
+        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
+        val existing = _uiState.value.notesMap[path]
+        if (existing != null && NoteDocument(existing).isLocked) {
+            setError("This note is locked. Unlock it before restoring.")
+            return
+        }
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val latestExisting = _uiState.value.notesMap[path]
+                    if (latestExisting != null && NoteDocument(latestExisting).isLocked) {
+                        setError("This note is locked. Unlock it before restoring.")
+                        return@withLock
+                    }
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        notes.restoreNote(path, markdown)
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't restore note version.")
+            }
+        }
+    }
+
+    fun upsertSavedView(view: SavedView) {
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    val pStore = personalViewsStore ?: return@withLock
+                    val currentShared = _uiState.value.sharedPathSettings
+                    withContext(Dispatchers.IO) {
+                        upsertSavedViewToStores(
+                            view = view,
+                            currentSharedSettings = currentShared,
+                            personalViewsStore = pStore,
+                            onWriteSharedRootSettings = { rootKey, updatedNode ->
+                                notes.setPathSettings(rootKey, updatedNode.toJsonString())
+                                notes.nudgeSync()
+                            },
+                        )
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't save view.")
+            }
+        }
+    }
+
+    fun deleteSavedView(view: SavedView) {
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    val pStore = personalViewsStore ?: return@withLock
+                    val currentShared = _uiState.value.sharedPathSettings
+                    withContext(Dispatchers.IO) {
+                        if (view.scope == SavedViewScope.HOUSEHOLD) {
+                            val remaining = LayeredSettingsResolver.resolvedHouseholdSavedViews(currentShared)
+                                .filterNot { it.id == view.id }
+                            val (rootKey, rootNode) = LayeredSettingsResolver.updatedRootNodeForSavedViews(
+                                views = remaining,
+                                shared = currentShared,
+                            )
+                            notes.setPathSettings(rootKey, rootNode.toJsonString())
+                            notes.nudgeSync()
+                        } else {
+                            pStore.delete(view.id)
+                        }
+                    }
+                    val activeDest = _uiState.value.destination
+                    if (activeDest is WorkspaceDestination.SavedViewDest && activeDest.viewId == view.id) {
+                        _uiState.update { it.copy(destination = WorkspaceDestination.Home, isEditingNote = false) }
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't delete view.")
+            }
+        }
+    }
+
+    fun updateLocalSettings(next: LocalSettingsDocument) {
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        localSettingsStore.save(next)
+                    }
+                    _uiState.update { it.copy(localSettings = next) }
+                    val notes = activeNotes
+                    val gid = _uiState.value.activeGroupId
+                    if (notes != null && gid != null) {
+                        reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                    }
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't save appearance settings.")
+            }
+        }
+    }
+
+    fun updateSharedPathSettings(scopePath: String, node: SettingsNode?) {
+        scope.launch {
+            try {
+                storeMutex.withLock {
+                    val notes = activeNotes ?: return@withLock
+                    val gid = _uiState.value.activeGroupId ?: return@withLock
+                    withContext(Dispatchers.IO) {
+                        val json = node?.takeUnless { it.isEmpty }?.toJsonString()
+                        notes.setPathSettings(scopePath, json)
+                        notes.nudgeSync()
+                    }
+                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
+                }
+            } catch (_: Throwable) {
+                setError("Couldn't update shared folder settings.")
+            }
+        }
+    }
+
+    fun recentSearchesStoreOrNull(): RecentSearchesStore? = recentSearchesStore
+
+    fun recordRecentSearch(entry: RecentSearchEntry) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { recentSearchesStore?.record(entry) }
+            }
+        }
+    }
+
+    fun deleteRecentSearch(id: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { recentSearchesStore?.delete(id) }
+            }
+        }
+    }
+
+    fun clearRecentSearches() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { recentSearchesStore?.clear() }
+            }
+        }
+    }
+
+    fun createNoteAtPath(path: String, markdown: String): String? {
+        val normalized = normalizeNotePath(path) ?: WorkspacePath.normalize(path)
+            ?: return "Invalid note path."
+        val exists = _uiState.value.notesMap.keys.any { it.equals(normalized, ignoreCase = true) }
+        if (exists) {
+            return "A note already exists at $normalized."
+        }
+        saveNote(normalized, markdown)
+        return null
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun clearStatusBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    private fun setError(message: String) {
+        _uiState.update { it.copy(errorMessage = message) }
+    }
+
+    companion object {
+        const val MAX_NAME_UTF8_BYTES = 120
+        const val AVATAR_MAX_DIMENSION = 256
+        const val AVATAR_TARGET_MAX_BYTES = 120_000
+        const val MAX_AVATAR_HARD_BYTES = 128 * 1024
+        val DEFAULT_AUTO_HIDE_KEYS = listOf("short-description", "description")
+
+        fun processAvatarFromUri(context: Context, uri: Uri): ByteArray? {
+            return runCatching {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                val decoded = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                prepareAvatarJpeg(decoded)
+            }.getOrNull()
+        }
+
+        fun prepareAvatarJpeg(bitmap: Bitmap): ByteArray? {
+            if (bitmap.width <= 0 || bitmap.height <= 0) return null
+            val side = minOf(bitmap.width, bitmap.height)
+            val x = (bitmap.width - side) / 2
+            val y = (bitmap.height - side) / 2
+            val square = Bitmap.createBitmap(bitmap, x, y, side, side)
+            val targetSide = minOf(side, AVATAR_MAX_DIMENSION).coerceAtLeast(1)
+            val scaled = if (square.width == targetSide && square.height == targetSide) {
+                square
+            } else {
+                Bitmap.createScaledBitmap(square, targetSide, targetSide, true)
+            }
+            val qualities = intArrayOf(82, 72, 60, 48, 36)
+            for (q in qualities) {
+                val out = ByteArrayOutputStream()
+                if (scaled.compress(Bitmap.CompressFormat.JPEG, q, out)) {
+                    val bytes = out.toByteArray()
+                    if (bytes.size <= AVATAR_TARGET_MAX_BYTES) return bytes
+                }
+            }
+            val fallbackSide = minOf(160, targetSide)
+            val smaller = Bitmap.createScaledBitmap(scaled, fallbackSide, fallbackSide, true)
+            val out = ByteArrayOutputStream()
+            smaller.compress(Bitmap.CompressFormat.JPEG, 45, out)
+            val bytes = out.toByteArray()
+            return bytes.takeIf { it.size <= MAX_AVATAR_HARD_BYTES }
+        }
+
+        private fun availablePath(directory: String, slug: String, existingPaths: Set<String>): String {
+            val prefix = if (directory.isEmpty()) "" else "$directory/"
+            val lowerExisting = existingPaths.map { it.lowercase(Locale.ROOT) }.toSet()
+            var candidate = "$prefix$slug.md"
+            var suffix = 2
+            while (candidate.lowercase(Locale.ROOT) in lowerExisting) {
+                candidate = "$prefix$slug-$suffix.md"
+                suffix++
+            }
+            return candidate
+        }
+
+        private fun availableDirectory(
+            directory: String,
+            name: String,
+            existingLowerPaths: Set<String>,
+        ): String {
+            val prefix = if (directory.isEmpty()) "" else "$directory/"
+            fun collides(dir: String): Boolean {
+                val lower = dir.lowercase(Locale.ROOT)
+                return "$lower.md" in existingLowerPaths || existingLowerPaths.any { it.startsWith("$lower/") }
+            }
+            var candidate = "$prefix$name"
+            var suffix = 2
+            while (collides(candidate)) {
+                candidate = "$prefix$name-$suffix"
+                suffix++
+            }
+            return candidate
+        }
+
+        private fun availableNotePathForMove(
+            directory: String,
+            stem: String,
+            hasChildren: Boolean,
+            existingLowerPaths: Set<String>,
+        ): String {
+            val prefix = if (directory.isEmpty()) "" else "$directory/"
+            fun collides(candidateStem: String): Boolean {
+                val file = "$prefix$candidateStem.md".lowercase(Locale.ROOT)
+                if (file in existingLowerPaths) return true
+                if (hasChildren) {
+                    val dirPrefix = "$prefix$candidateStem/".lowercase(Locale.ROOT)
+                    if (existingLowerPaths.any { it.startsWith(dirPrefix) }) return true
+                }
+                return false
+            }
+            var candidateStem = stem
+            var suffix = 2
+            while (collides(candidateStem)) {
+                candidateStem = "$stem-$suffix"
+                suffix++
+            }
+            return "$prefix$candidateStem.md"
+        }
+
+        private fun aggregateDevices(
+            groups: List<Pair<String, List<PeerDevice>>>,
+            identity: DeviceIdentity?,
+        ): List<LinkedDeviceSummary> {
+            data class Acc(
+                var displayName: String? = null,
+                var deviceClass: String? = null,
+                var isCurrentDevice: Boolean = false,
+                val groupIds: MutableList<String> = mutableListOf(),
+            )
+            val map = linkedMapOf<LinkedDeviceSummary.DeviceKey, Acc>()
+            val localIdLower = identity?.deviceId?.lowercase(Locale.ROOT)
+
+            for ((groupId, devices) in groups) {
+                for (device in devices) {
+                    val parsedId = device.deviceId?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
+                    val key = if (parsedId != null) {
+                        LinkedDeviceSummary.DeviceKey.DeviceId(parsedId)
+                    } else {
+                        LinkedDeviceSummary.DeviceKey.LegacyEndpoint(device.endpoint)
+                    }
+                    val acc = map.getOrPut(key) { Acc() }
+                    if (acc.displayName == null) {
+                        val n = device.deviceName?.trim()
+                        if (!n.isNullOrEmpty()) acc.displayName = n
+                    }
+                    if (acc.deviceClass == null) {
+                        val c = device.deviceClass?.trim()
+                        if (!c.isNullOrEmpty()) acc.deviceClass = c
+                    }
+                    if (device.isCurrentEndpoint || (parsedId != null && parsedId == localIdLower)) {
+                        acc.isCurrentDevice = true
+                    }
+                    if (groupId !in acc.groupIds) {
+                        acc.groupIds.add(groupId)
+                    }
+                }
+            }
+
+            return map.entries.map { (key, acc) ->
+                val fallbackName = if (acc.isCurrentDevice && identity != null) {
+                    identity.deviceName
+                } else {
+                    "Linked Device"
+                }
+                LinkedDeviceSummary(
+                    key = key,
+                    displayName = acc.displayName ?: fallbackName,
+                    deviceClass = acc.deviceClass ?: if (acc.isCurrentDevice) identity?.deviceClass else null,
+                    isCurrentDevice = acc.isCurrentDevice,
+                    groupIds = acc.groupIds.toList(),
+                )
+            }.sortedWith { lhs, rhs ->
+                if (lhs.isCurrentDevice != rhs.isCurrentDevice) {
+                    if (lhs.isCurrentDevice) -1 else 1
+                } else {
+                    val nameCmp = lhs.displayName.compareTo(rhs.displayName, ignoreCase = true)
+                    if (nameCmp != 0) nameCmp else lhs.id.compareTo(rhs.id)
+                }
+            }
+        }
+    }
+}
+
+private data class LoadedWorkspaceSnapshot(
+    val savedNotes: List<PeerNote>,
+    val savedAssets: List<PeerAsset>,
+    val roster: HouseholdRoster?,
+    val groupId: String,
+    val groupName: String,
+    val autoHide: List<String>,
+    val rawPathSettings: Map<String, String>,
+    val syncSnapshot: PeerSyncSnapshot?,
+    val profile: UserProfile,
+    val avatar: ByteArray?,
+    val localSettings: LocalSettingsDocument,
+    val registry: GroupRegistry,
+)
+
+private fun PeerRoster.toDomainRoster(): HouseholdRoster = HouseholdRoster(
+    currentMemberId = currentMemberId,
+    members = members.map { p ->
+        HouseholdMember(
+            id = p.id,
+            name = p.name,
+            detail = p.detail,
+            active = p.active,
+            avatarBytes = p.avatar,
+            endpoints = p.endpoints,
+        )
+    },
+)
+
+private fun HouseholdRoster.toRosterLookup(): RosterLookup = RosterLookup(
+    currentMemberId = currentMemberId,
+    members = members.map { m ->
+        RosterMember(
+            id = m.id,
+            name = m.name,
+            detail = m.detail,
+            active = m.active,
+        )
+    },
+)

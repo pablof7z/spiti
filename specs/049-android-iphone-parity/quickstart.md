@@ -1,0 +1,31 @@
+# Verify Android and iPhone parity
+
+## Build and baseline checks
+
+Push the candidate to `origin` and fetch it in a disposable M1 worktree. Verify `git rev-parse HEAD` against the candidate. On M1 from the repo root:
+
+```sh
+runner="$HOME/.agents/skills/m1-simulator-tests/run-android.sh"
+"$runner" --host apps/android/scripts/build-notes-peer.sh
+cd apps/android
+"$runner" --host ./gradlew --no-daemon assembleDebug testDebugUnitTest
+"$runner" --emulator ./gradlew --no-daemon connectedDebugAndroidTest
+```
+
+Collect the Gradle reports before deleting the test worktree. Use the receiver's UUID for a disposable iPhone simulator. Build the matching NotesPeer package and run the cross-platform fixture tests with `xcodebuild test -project apps/ios/Spiti.xcodeproj -scheme Spiti -destination "id=<uuid>" -only-testing:SpitiTests/CrossPlatformFixturesTests`. Run the repository's Bazel checks for shared Rust and both platform guardrail scripts.
+
+## App scenarios
+
+Run in a disposable group with synthetic members and records.
+
+| Scenario | Verification |
+| --- | --- |
+| Invite and join, then pair in both directions | Compare stable group IDs, profile, names and assets. Change a note offline and converge on both apps. Revoke a device from an inactive group and confirm denial after reconnection. |
+| Groups and members | Warm two groups, switch repeatedly during background sync, and compare the resulting drafts and history. Hide and reveal a member across clients and compare choices, history and membership. |
+| Editor | From a note in the sidebar, edit prose, select a link, toggle a nested todo, add a table row and edit cards/code. Exercise hardware arrows and Backspace with the IME open. Save a draft and archive/restore a branch. Inspect the other client's rendered note and the persisted Markdown. |
+| Views and navigation | Find a README-backed folder by title and a descendant by ancestor title. Edit a view and its attachment on both clients, pin it as one member, then check another member's list. Move and create a Kanban card in a constrained column. Verify nested filters, mentions, relative windows and archive controls. |
+| Calendar, Contacts and Quick Actions | Create a timed event over a DST boundary in a scoped view, inspect export bytes and cross-client dates, import a test contact and try visible detail actions. Run a child-scoped template Quick Action and verify the result on iPhone. |
+| Agent and explicit save | Stream and cancel a synthetic session, follow a note link, and compare its attribution. Verify an explicit save marker after a durable note write and ordinary edits through the configured debounce path. |
+| Layout | Inspect handset and Daylight screenshots in light and dark with normal and large text. Exercise keyboard, Back, touch and accessibility actions through their normal entry points. |
+
+Select the Daylight USB serial through the M1 runner. Confirm the model and API before installing the verified APK. Record installation, launch and interactive outcomes separately from emulator results.

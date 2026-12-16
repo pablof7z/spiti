@@ -1,0 +1,44 @@
+{
+  "expectedLastEventSeq": 18,
+  "expectedEvents": [
+    { "type": "turn_started", "seq": 10, "turnId": "turn-1" },
+    {
+      "type": "activity",
+      "seq": 11,
+      "turnId": "turn-1",
+      "activityId": "act-1",
+      "kind": "readingNote",
+      "label": "Reading projects/kitchen.md",
+      "notePath": "projects/kitchen.md",
+      "state": "running"
+    },
+    { "type": "text_delta", "seq": 12, "turnId": "turn-1", "delta": "Athens 🏛️ — " },
+    { "type": "note_link", "seq": 13, "turnId": "turn-1", "path": "projects/kitchen.md", "action": "edited" },
+    {
+      "type": "activity",
+      "seq": 14,
+      "turnId": "turn-1",
+      "activityId": "act-1",
+      "kind": "editingNote",
+      "label": "Updated projects/kitchen.md",
+      "notePath": "projects/kitchen.md",
+      "state": "done"
+    },
+    { "type": "text_delta", "seq": 15, "turnId": "turn-1", "delta": "Ελληνικά checklist ready." },
+    {
+      "type": "turn_completed",
+      "seq": 16,
+      "turnId": "turn-1",
+      "title": "Kitchen Plan",
+      "editedPaths": ["projects/kitchen.md"]
+    },
+    { "type": "turn_stopped", "seq": 17, "turnId": "turn-2" },
+    {
+      "type": "turn_failed",
+      "seq": 18,
+      "turnId": "turn-3",
+      "errorCode": "model_error",
+      "message": "Rate limit hit"
+    }
+  ]
+}

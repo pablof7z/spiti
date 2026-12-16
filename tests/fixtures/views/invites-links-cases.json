@@ -1,0 +1,88 @@
+{
+  "inviteAndPairCases": [
+    {
+      "raw": "https://notes.f7z.io/invite#peer.abc123_XYZ-9",
+      "expectedKind": "groupInvite",
+      "expectedToken": "abc123_XYZ-9",
+      "expectedHttps": "https://notes.f7z.io/invite#peer.abc123_XYZ-9",
+      "expectedDeepLink": "spiti://invite#peer.abc123_XYZ-9"
+    },
+    {
+      "raw": "spiti://invite#peer.abc123_XYZ-9",
+      "expectedKind": "groupInvite",
+      "expectedToken": "abc123_XYZ-9",
+      "expectedHttps": "https://notes.f7z.io/invite#peer.abc123_XYZ-9",
+      "expectedDeepLink": "spiti://invite#peer.abc123_XYZ-9"
+    },
+    {
+      "raw": "https://notes.f7z.io/pair#pair.pairToken_01",
+      "expectedKind": "devicePairing",
+      "expectedToken": "pairToken_01",
+      "expectedHttps": "https://notes.f7z.io/pair#pair.pairToken_01",
+      "expectedDeepLink": "spiti://pair#pair.pairToken_01"
+    },
+    {
+      "raw": "spiti://pair#pair.pairToken_01",
+      "expectedKind": "devicePairing",
+      "expectedToken": "pairToken_01",
+      "expectedHttps": "https://notes.f7z.io/pair#pair.pairToken_01",
+      "expectedDeepLink": "spiti://pair#pair.pairToken_01"
+    },
+    {
+      "raw": "https://evil.example/invite#peer.abc123",
+      "expectedKind": null
+    },
+    {
+      "raw": "https://notes.f7z.io/invite?extra=1#peer.abc123",
+      "expectedKind": null
+    },
+    {
+      "raw": "spiti://invite#wrong.abc123",
+      "expectedKind": null
+    },
+    {
+      "raw": "spiti://pair#pair.invalid!char",
+      "expectedKind": null
+    }
+  ],
+  "clipboardExtractCases": [
+    {
+      "text": "Join our household notes: (https://notes.f7z.io/invite#peer.tok_99), thanks!",
+      "expectedUrl": "https://notes.f7z.io/invite#peer.tok_99"
+    },
+    {
+      "text": "Tap spiti://pair#pair.dev_22. to link your phone.",
+      "expectedUrl": "spiti://pair#pair.dev_22"
+    },
+    {
+      "text": "No invite URLs here https://notes.f7z.io/other#peer.123",
+      "expectedUrl": null
+    }
+  ],
+  "noteDeepLinkCases": [
+    {
+      "groupId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "path": "trips/crete summer+fun.md",
+      "itemId": "due:trips/crete summer+fun.md",
+      "expectedUrl": "spiti://note?group=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee&path=trips/crete%20summer+fun.md&item=due:trips/crete%20summer+fun.md"
+    },
+    {
+      "groupId": null,
+      "path": "README.md",
+      "itemId": null,
+      "expectedUrl": "spiti://note?group=local&path=README.md"
+    },
+    {
+      "rawUrl": "spiti://note?group=not-a-uuid&path=README.md",
+      "expectedValid": false
+    },
+    {
+      "rawUrl": "spiti://note?group=local&path=../secret.md",
+      "expectedValid": false
+    },
+    {
+      "rawUrl": "https://example.com/note?path=README.md",
+      "expectedValid": false
+    }
+  ]
+}

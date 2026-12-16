@@ -35,6 +35,8 @@ impl PeerNetwork {
                 .relay_mode(RelayMode::Disabled),
             Self::Public => public_endpoint_builder(),
         };
+        #[cfg(target_os = "android")]
+        let builder = builder.ca_tls_config(iroh::tls::CaTlsConfig::embedded());
         Ok(builder
             .secret_key(key)
             .alpns(vec![alpn.to_vec()])
@@ -52,6 +54,53 @@ pub(crate) fn public_endpoint_builder() -> Builder {
             .with_fallback_mode(FallbackMode::Eager)
             .build(),
     )
+}
+
+/// Registers Android's `JavaVM` and global `Application` `Context` with Iroh's
+/// `n0-dns-resolver` (`ndk_context`) so system Wi-Fi/VPN DNS servers are read
+/// via `ConnectivityManager` without panicking. Called once from Kotlin
+/// (`io.f7z.spiti.peer.AndroidDnsInit.nativeInitContext`) on `Application.onCreate`.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_io_f7z_spiti_peer_AndroidDnsInit_nativeInitContext(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    application_context: *mut std::ffi::c_void,
+) {
+    use std::ffi::c_void;
+    use std::sync::Once;
+
+    // Standard JNI 1.1+ JNINativeInterface table offsets:
+    // index 21 = NewGlobalRef(JNIEnv*, jobject) -> jobject
+    // index 219 = GetJavaVM(JNIEnv*, JavaVM**) -> jint
+    const JNI_NEW_GLOBAL_REF_INDEX: usize = 21;
+    const JNI_GET_JAVA_VM_INDEX: usize = 219;
+
+    static INIT: Once = Once::new();
+    if env.is_null() || application_context.is_null() {
+        return;
+    }
+
+    INIT.call_once(|| unsafe {
+        let vtable = *(env as *const *const *const c_void);
+        if vtable.is_null() {
+            return;
+        }
+        let new_global_ref: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(*vtable.add(JNI_NEW_GLOBAL_REF_INDEX));
+        let get_java_vm: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32 =
+            std::mem::transmute(*vtable.add(JNI_GET_JAVA_VM_INDEX));
+
+        let mut vm: *mut c_void = std::ptr::null_mut();
+        if get_java_vm(env, &mut vm) != 0 || vm.is_null() {
+            return;
+        }
+        let global_ctx = new_global_ref(env, application_context);
+        if global_ctx.is_null() {
+            return;
+        }
+        iroh::dns::install_android_jni_context(vm, global_ctx);
+    });
 }
 
 /// One ordered Iroh stream, carrying upstream Loro Protocol messages.

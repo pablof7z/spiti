@@ -1,0 +1,44 @@
+{
+  "todayDate": "2026-12-13",
+  "memberIds": {
+    "pablo": "11111111-1111-4111-8111-111111111111",
+    "elena": "22222222-2222-4222-8222-222222222222"
+  },
+  "notes": [
+    {
+      "path": "projects/kitchen.md",
+      "updatedAtMs": 1765612800000,
+      "content": "---\ndue: 2026-12-14\nAssigned to: \"[@Elena](household-member:22222222-2222-4222-8222-222222222222)\"\n---\n# Kitchen Renovation #home\n\n- [ ] Order tiles #urgent\n  - [ ] Measure backsplash [@Pablo](household-member:11111111-1111-4111-8111-111111111111)\n- [x] Pick faucet color\n- [ ] [Painter Quotes](kitchen/painter-quotes.md)\n\n```markdown\n- [ ] Fake checklist inside code fence #ignored\n```\n"
+    },
+    {
+      "path": "projects/kitchen/painter-quotes.md",
+      "updatedAtMs": 1765526400000,
+      "content": "# Painter Quotes\n\n- [ ] Call Nikos for estimate\n- [ ] Compare priming bids\n"
+    },
+    {
+      "path": "README.md",
+      "updatedAtMs": 1765440000000,
+      "content": "---\ndue: 2026-12-10\n---\n# Household\n\n- [ ] Pay water bill #bills\n- [ ] Check roof gutter #home\n- [ ] Renew passport #admin\n"
+    }
+  ],
+  "expectedTotalOpenCount": 8,
+  "expectedKitchenOpenTexts": [
+    "Order tiles #urgent",
+    "Measure backsplash @Pablo",
+    "Painter Quotes"
+  ],
+  "expectedFirstOrderEffectiveTags": ["home", "urgent"],
+  "expectedNestedMeasureEffectiveTags": ["home"],
+  "expectedNestedMeasureEffectiveMembers": [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+  ],
+  "expectedSortOrders": {
+    "mostRecent": ["projects/kitchen.md", "projects/kitchen/painter-quotes.md", "README.md"],
+    "oldestFirst": ["README.md", "projects/kitchen/painter-quotes.md", "projects/kitchen.md"],
+    "dueDate": ["README.md", "projects/kitchen.md", "projects/kitchen/painter-quotes.md"],
+    "pageName": ["README.md", "projects/kitchen.md", "projects/kitchen/painter-quotes.md"],
+    "mostTodos": ["projects/kitchen.md", "README.md", "projects/kitchen/painter-quotes.md"]
+  },
+  "expectedOutlinePainterNoteNestedUnderKitchen": true
+}

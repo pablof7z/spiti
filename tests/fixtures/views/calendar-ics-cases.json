@@ -1,0 +1,69 @@
+{
+  "groupId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  "nowIsoUtc": "2026-12-13T10:30:00Z",
+  "zoneId": "UTC",
+  "viewTitle": "Family Calendar, 2026; Plaka\nSpring",
+  "expectedSuggestedFilename": "family-calendar-2026-plaka-spring.ics",
+  "notes": [
+    {
+      "path": "events/dentist.md",
+      "updatedAtMs": 1765612800000,
+      "content": "---\ndate: 2026-12-19\n---\n# Dentist Appointment\nBring insurance card.\n"
+    },
+    {
+      "path": "tasks/insurance.md",
+      "updatedAtMs": 1765612800000,
+      "content": "---\ndue: 2026-12-10\n---\n# Renew Car Insurance\n"
+    },
+    {
+      "path": "tasks/invalid-timed-due.md",
+      "updatedAtMs": 1765612800000,
+      "content": "---\ndue: 2026-12-10 14:00\n---\n# Invalid Timed Due Must Be Ignored\n"
+    },
+    {
+      "path": "trips/crete summer+fun.md",
+      "updatedAtMs": 1765612800000,
+      "content": "---\ndate-range: 2026-12-18..2026-12-20\n---\n# Crete Ferry\n"
+    },
+    {
+      "path": "events/standup.md",
+      "updatedAtMs": 1765612800000,
+      "content": "---\ndate-range: 2026-12-19 09:00..10:30\n---\n# Morning Standup\n"
+    },
+    {
+      "path": "events/plumber.md",
+      "updatedAtMs": 1765612800000,
+      "content": "---\ndate-range: 2026-12-19 09:30..11:00\n---\n# Plumber Visit\n"
+    },
+    {
+      "path": "events/lunch.md",
+      "updatedAtMs": 1765612800000,
+      "content": "---\ndate-range: 2026-12-19 10:30..11:30\n---\n# Lunch With Yiannis\n"
+    }
+  ],
+  "expectedItemIds": [
+    "events/dentist.md#date",
+    "tasks/insurance.md#due",
+    "trips/crete summer+fun.md#date-range",
+    "events/standup.md#date-range",
+    "events/plumber.md#date-range",
+    "events/lunch.md#date-range"
+  ],
+  "overlapTestDay": "2026-12-19",
+  "expectedOverlapLayouts": [
+    { "id": "events/standup.md#date-range", "startMinute": 540, "endMinute": 630, "column": 0, "columnCount": 2 },
+    { "id": "events/plumber.md#date-range", "startMinute": 570, "endMinute": 660, "column": 1, "columnCount": 2 },
+    { "id": "events/lunch.md#date-range", "startMinute": 630, "endMinute": 690, "column": 0, "columnCount": 2 }
+  ],
+  "dragMathCases": [
+    { "y": 547.0, "hourHeight": 60.0, "expectedSnappedMinute": 540 },
+    { "y": 558.0, "hourHeight": 60.0, "expectedSnappedMinute": 555 },
+    { "day": "2026-12-19", "anchorMinute": 1435, "currentMinute": 1440, "expectedStartMin": 1425, "expectedEndMin": 1440 }
+  ],
+  "expectedIcsOutput": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spiti+//Calendar View//EN\r\nCALSCALE:GREGORIAN\r\nX-WR-CALNAME:Family Calendar\\, 2026\\; Plaka\\nSpring\r\nBEGIN:VEVENT\r\nUID:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee-tasks/insurance.md#due@spiti.app\r\nDTSTAMP:20261213T103000Z\r\nDTSTART;VALUE=DATE:20261210\r\nDTEND;VALUE=DATE:20261211\r\nSUMMARY:Due: Renew Car Insurance\r\nURL:spiti://note?group=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee&path=tasks/insurance.md&item=tasks/insurance.md%23due\r\nDESCRIPTION:Exported from Spiti+ (Family Calendar\\, 2026\\; Plaka\\nSpring). Edit in Spiti+.\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee-trips/crete_summer+fun.md#date-range@spiti.app\r\nDTSTAMP:20261213T103000Z\r\nDTSTART;VALUE=DATE:20261218\r\nDTEND;VALUE=DATE:20261221\r\nSUMMARY:Crete Ferry\r\nURL:spiti://note?group=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee&path=trips/crete%20summer+fun.md&item=trips/crete%20summer+fun.md%23date-range\r\nDESCRIPTION:Exported from Spiti+ (Family Calendar\\, 2026\\; Plaka\\nSpring). Edit in Spiti+.\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee-events/standup.md#date-range@spiti.app\r\nDTSTAMP:20261213T103000Z\r\nDTSTART:20261219T090000Z\r\nDTEND:20261219T103000Z\r\nSUMMARY:Morning Standup\r\nURL:spiti://note?group=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee&path=events/standup.md&item=events/standup.md%23date-range\r\nDESCRIPTION:Exported from Spiti+ (Family Calendar\\, 2026\\; Plaka\\nSpring). Edit in Spiti+.\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "icsSubsetItemIds": [
+    "tasks/insurance.md#due",
+    "trips/crete summer+fun.md#date-range",
+    "events/standup.md#date-range"
+  ]
+}

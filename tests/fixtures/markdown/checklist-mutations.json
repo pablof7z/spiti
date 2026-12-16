@@ -1,0 +1,123 @@
+{
+  "toggleAndSortCases": [
+    {
+      "name": "checking_parent_sinks_parent_with_child_subtree",
+      "body": "# Errands\n\n- [ ] First task\n  - [ ] Subtask A\n- [ ] Second task\n",
+      "lineSubstring": "- [ ] First task",
+      "expectedDidReorder": true,
+      "expectedBody": "# Errands\n\n- [ ] Second task\n- [x] First task\n  - [ ] Subtask A\n"
+    },
+    {
+      "name": "checking_middle_item_with_children_sinks_to_bottom",
+      "body": "Shopping\n- [ ] Milk\n- [ ] Bread\n  - [ ] Sourdough\n- [ ] Eggs",
+      "lineSubstring": "- [ ] Bread",
+      "expectedDidReorder": true,
+      "expectedBody": "Shopping\n- [ ] Milk\n- [ ] Eggs\n- [x] Bread\n  - [ ] Sourdough"
+    },
+    {
+      "name": "unchecking_checked_item_moves_above_remaining_checked_items",
+      "body": "- [ ] Milk\n- [x] Eggs\n- [x] Bread",
+      "lineSubstring": "- [x] Bread",
+      "expectedDidReorder": true,
+      "expectedBody": "- [ ] Milk\n- [ ] Bread\n- [x] Eggs"
+    },
+    {
+      "name": "nested_child_sorts_only_within_parent_children",
+      "body": "- [ ] Parent A\n  - [ ] Child 1\n  - [ ] Child 2\n- [ ] Parent B",
+      "lineSubstring": "  - [ ] Child 1",
+      "expectedDidReorder": true,
+      "expectedBody": "- [ ] Parent A\n  - [ ] Child 2\n  - [x] Child 1\n- [ ] Parent B"
+    }
+  ],
+  "interactiveMutationCases": [
+    {
+      "name": "append_quick_add_item",
+      "body": "# Errands\n\n- [ ] Milk\n- [ ] Bread\n",
+      "action": "append",
+      "newTitle": "Butter",
+      "expectedBody": "# Errands\n\n- [ ] Milk\n- [ ] Bread\n- [ ] Butter\n"
+    },
+    {
+      "name": "append_empty_reuses_trailing_empty_item",
+      "body": "# Errands\n\n- [ ] Milk\n- [ ] ",
+      "action": "append",
+      "newTitle": "",
+      "expectedBody": "# Errands\n\n- [ ] Milk\n- [ ] "
+    },
+    {
+      "name": "edit_item_title",
+      "body": "# Errands\n\n- [ ] Milk\n- [ ] Bread\n",
+      "action": "editTitle",
+      "itemIndex": 1,
+      "newTitle": "Sourdough",
+      "expectedBody": "# Errands\n\n- [ ] Milk\n- [ ] Sourdough\n"
+    },
+    {
+      "name": "indent_item_clamped_to_level_2",
+      "body": "# Errands\n\n- [ ] Milk\n- [ ] Butter\n",
+      "action": "indent",
+      "itemIndex": 1,
+      "delta": 1,
+      "expectedBody": "# Errands\n\n- [ ] Milk\n  - [ ] Butter\n"
+    },
+    {
+      "name": "outdent_item_to_zero",
+      "body": "# Errands\n\n- [ ] Milk\n  - [ ] Butter\n",
+      "action": "indent",
+      "itemIndex": 1,
+      "delta": -1,
+      "expectedBody": "# Errands\n\n- [ ] Milk\n- [ ] Butter\n"
+    },
+    {
+      "name": "reorder_branch_with_children_down",
+      "body": "# Errands\n\n- [ ] Milk\n- [ ] Sourdough\n  - [ ] Butter\n",
+      "action": "reorder",
+      "itemIndex": 0,
+      "targetIndex": 1,
+      "expectedBody": "# Errands\n\n- [ ] Sourdough\n  - [ ] Butter\n- [ ] Milk\n"
+    },
+    {
+      "name": "delete_branch_removes_parent_and_nested_children",
+      "body": "# Errands\n\n- [ ] Sourdough\n  - [ ] Butter\n- [ ] Milk\n",
+      "action": "delete",
+      "itemIndex": 0,
+      "expectedBody": "# Errands\n\n- [ ] Milk\n"
+    },
+    {
+      "name": "insert_after_item_inherits_indent",
+      "body": "# Errands\n\n- [ ] Parent\n  - [ ] Child 1\n",
+      "action": "insertAfter",
+      "itemIndex": 1,
+      "newTitle": "Child 2",
+      "expectedBody": "# Errands\n\n- [ ] Parent\n  - [ ] Child 1\n  - [ ] Child 2\n"
+    },
+    {
+      "name": "return_on_empty_item_exits_in_reading_mode",
+      "body": "# Errands\n\n- [ ] Milk\n- [ ] \n",
+      "action": "insertAfterNoBreakout",
+      "itemIndex": 1,
+      "newTitle": "",
+      "expectedBody": "# Errands\n\n- [ ] Milk\n"
+    }
+  ],
+  "memberMentionExtractionCases": [
+    {
+      "name": "strips_mention_and_matches_member",
+      "text": "Pick up #clothes @user1",
+      "members": [
+        { "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "name": "user1" }
+      ],
+      "expectedCleanedText": "Pick up #clothes",
+      "expectedMemberId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    },
+    {
+      "name": "matches_first_name_prefix_and_strips_trailing_punctuation",
+      "text": "Call @Alex, about roof",
+      "members": [
+        { "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "name": "Alex Smith" }
+      ],
+      "expectedCleanedText": "Call about roof",
+      "expectedMemberId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    }
+  ]
+}

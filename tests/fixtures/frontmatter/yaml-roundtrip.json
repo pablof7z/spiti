@@ -1,0 +1,217 @@
+{
+  "roundTripEdits": [
+    {
+      "name": "crlf_pin_emoji_and_comment_preservation",
+      "input": "---\r\ndue: 2027-01-15\r\n# keep this comment\r\n---\r\n# Plan\r\n- [ ] Call\r\n",
+      "setPinned": true,
+      "setIcon": "🏗️",
+      "expectedBody": "# Plan\r\n- [ ] Call\r\n",
+      "expectedDueDate": "2027-01-15",
+      "expectedIcon": "🏗️",
+      "expectedPinned": true,
+      "expectedHasUnsupported": false
+    },
+    {
+      "name": "removing_last_property_with_frontmatter_like_body",
+      "input": "---\nLabel: Sample\n---\n---\nExample: preserved\n---\nSample note",
+      "removeKey": "Label",
+      "expectedBody": "---\nExample: preserved\n---\nSample note",
+      "expectedCustomPropertyCount": 0
+    },
+    {
+      "name": "closing_delimiter_at_eof_inserts_one_separator",
+      "input": "---\r\nLocation: Athens\r\n---",
+      "replaceBody": "Body",
+      "expectedBody": "",
+      "expectedReplacedOutput": "---\r\nLocation: Athens\r\n---\r\nBody"
+    },
+    {
+      "name": "absorbs_trailing_blank_lines_losslessly",
+      "input": "---\nicon: 🗂️\n---\n\n# Questions\n\n- Inbox\n",
+      "setPinned": true,
+      "expectedBody": "# Questions\n\n- Inbox\n",
+      "expectedOutput": "---\nicon: 🗂️\npinned: true\n---\n\n# Questions\n\n- Inbox\n"
+    },
+    {
+      "name": "unicode_and_multiline_property_roundtrip",
+      "input": "Notes",
+      "setKey": " Shelf: # \"a\" ",
+      "setValue": "Café 👩🏽‍🤝‍👩🏻\nSecond line\t# text\r\nLast line\u2028After separator",
+      "renameToKey": "Budget?",
+      "renameToValue": "",
+      "expectedBody": "Notes",
+      "expectedRenamedKey": "Budget?",
+      "expectedRenamedValue": ""
+    },
+    {
+      "name": "preserves_crlf_collections_and_updates_quoted_unicode_key",
+      "input": "---\r\n# Keep this\r\n\"🌿\" : \"old\"\r\nTags: [one, {two: \"a ] # b\"}] # preserve\r\nCount: 3\r\n---\r\nPacking",
+      "setKey": "🌿",
+      "setValue": "new",
+      "renameFromKey": "🌿",
+      "expectedBody": "Packing",
+      "expectedOutput": "---\r\n# Keep this\r\n\"🌿\": \"new\"\r\nTags: [one, {two: \"a ] # b\"}] # preserve\r\nCount: 3\r\n---\r\nPacking",
+      "expectedHasUnsupported": true
+    },
+    {
+      "name": "contact_type_case_insensitive_and_comment",
+      "input": "---\nType: Contact # household\n---\n# Maria\n",
+      "expectedIsContact": true,
+      "expectedNoteType": "Contact",
+      "expectedHasUnsupported": false
+    }
+  ],
+  "validationErrors": [
+    {
+      "name": "duplicate_key_nfc_bom",
+      "input": "---\n\"Café\": \"Bag\"\n---\nPacking",
+      "action": "set",
+      "key": "  CAFE\u0301\uFEFF",
+      "value": "Other",
+      "expectedError": "DUPLICATE_KEY"
+    },
+    {
+      "name": "reserved_assigned_to",
+      "input": "Packing",
+      "action": "set",
+      "key": " Assigned to ",
+      "value": "Jordan",
+      "expectedError": "RESERVED_KEY"
+    },
+    {
+      "name": "reserved_lock",
+      "input": "---\nlock: true\n---\n# House Rules\n",
+      "action": "set",
+      "key": "lock",
+      "value": "true",
+      "expectedError": "RESERVED_KEY"
+    },
+    {
+      "name": "reserved_locked_by_space",
+      "input": "---\nlock: true\nlocked_by: Pablo\n---\n# House Rules\n",
+      "action": "set",
+      "key": "locked by",
+      "value": "Other",
+      "expectedError": "RESERVED_KEY"
+    },
+    {
+      "name": "reserved_remove_locked_by",
+      "input": "---\nlock: true\nlocked_by: Pablo\n---\n# House Rules\n",
+      "action": "remove",
+      "key": "Locked_By",
+      "expectedError": "RESERVED_KEY"
+    },
+    {
+      "name": "invalid_blank_key",
+      "input": "Packing",
+      "action": "set",
+      "key": "  ",
+      "value": "Other",
+      "expectedError": "INVALID_KEY"
+    },
+    {
+      "name": "invalid_newline_key",
+      "input": "Packing",
+      "action": "set",
+      "key": "Broken\nKey",
+      "value": "Other",
+      "expectedError": "INVALID_KEY"
+    },
+    {
+      "name": "invalid_vtab_key",
+      "input": "Packing",
+      "action": "set",
+      "key": "Broken\u000BKey",
+      "value": "Other",
+      "expectedError": "INVALID_KEY"
+    },
+    {
+      "name": "invalid_nul_key",
+      "input": "Packing",
+      "action": "set",
+      "key": "Broken\u0000Key",
+      "value": "Other",
+      "expectedError": "INVALID_KEY"
+    },
+    {
+      "name": "unsupported_numeric_property_remove",
+      "input": "---\nLocation: Athens # trip\nCount: 3\n---\nBody",
+      "action": "remove",
+      "key": "Count",
+      "expectedError": "UNSUPPORTED_PROPERTY"
+    },
+    {
+      "name": "invalid_icon_letters",
+      "input": "Body",
+      "action": "setIcon",
+      "value": "ab",
+      "expectedError": "INVALID_ICON"
+    },
+    {
+      "name": "invalid_icon_digit",
+      "input": "Body",
+      "action": "setIcon",
+      "value": "1",
+      "expectedError": "INVALID_ICON"
+    }
+  ],
+  "opaqueHeaders": [
+    "---",
+    "---\nMissing closing delimiter\nBody",
+    "---\nTheme: dark\n theme: light\n---\nBody",
+    "---\nTheme: dark\n\"THEME\": light\n---\nBody",
+    "---\nTags: [gear,\nLocation: Athens\n---\nBody",
+    "---\nNotes: \"draft\nLocation: Athens\n---\nBody"
+  ],
+  "emojiValidation": [
+    { "value": "🏗️", "expectedValid": true },
+    { "value": "👨‍👩‍👧‍👦", "expectedValid": true },
+    { "value": "🇬🇷", "expectedValid": true },
+    { "value": "🍳", "expectedValid": true },
+    { "value": "🗂️", "expectedValid": true },
+    { "value": "👩🏽‍🤝‍👩🏻", "expectedValid": true },
+    { "value": "1️⃣", "expectedValid": true },
+    { "value": "ab", "expectedValid": false },
+    { "value": "1", "expectedValid": false },
+    { "value": "😀😁", "expectedValid": false },
+    { "value": "", "expectedValid": false }
+  ],
+  "linkedDescriptions": [
+    {
+      "name": "valid_short_and_multiline_description_ignores_nested",
+      "input": "---\nshort-description: 'Calm & quiet'\ndescription: |-\n  First **line**.\n  Second line.\nnested:\n  short-description: Ignore this\n---\n# Kitchen\n",
+      "expectedShort": "Calm & quiet",
+      "expectedLong": "First **line**.\nSecond line."
+    },
+    {
+      "name": "omits_boolean_description",
+      "input": "---\nshort-description: true\n---\n",
+      "expectedShort": null,
+      "expectedLong": null
+    },
+    {
+      "name": "omits_array_description",
+      "input": "---\ndescription: [one, two]\n---\n",
+      "expectedShort": null,
+      "expectedLong": null
+    },
+    {
+      "name": "omits_unterminated_array",
+      "input": "---\ndescription: [unterminated\n---\n",
+      "expectedShort": null,
+      "expectedLong": null
+    },
+    {
+      "name": "omits_blank_quoted_description",
+      "input": "---\ndescription: \"  \"\n---\n",
+      "expectedShort": null,
+      "expectedLong": null
+    },
+    {
+      "name": "ignores_body_key_without_frontmatter",
+      "input": "# Heading\ndescription: Body text",
+      "expectedShort": null,
+      "expectedLong": null
+    }
+  ]
+}

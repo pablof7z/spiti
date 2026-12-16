@@ -1,0 +1,988 @@
+package io.f7z.spiti.domain.views
+
+import io.f7z.spiti.domain.markdown.MemberReference
+import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.workspace.DomainCollator
+import io.f7z.spiti.domain.workspace.TypoQuery
+import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
+import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.domain.workspace.WorkspacePath
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Locale
+
+data class SavedViewEvaluationResult(
+    val entries: List<WorkspaceEntrySummary>,
+    val todoGroups: List<WorkspaceTodoPageGroup>,
+    val calendarItems: List<WorkspaceCalendarItem>,
+    val matchingNotePaths: Set<String>,
+    val matchingCount: Int,
+    val hasUnread: Boolean
+) {
+    companion object {
+        val EMPTY = SavedViewEvaluationResult(
+            entries = emptyList(),
+            todoGroups = emptyList(),
+            calendarItems = emptyList(),
+            matchingNotePaths = emptySet(),
+            matchingCount = 0,
+            hasUnread = false
+        )
+    }
+}
+
+object SavedViewEvaluator {
+    class Context(
+        val index: WorkspaceIndex,
+        val textForPath: (String) -> String,
+        val currentMemberId: String?,
+        unseenPaths: Set<String> = emptySet(),
+        val now: Instant = Instant.now(),
+        val zoneId: ZoneId = ZoneId.systemDefault()
+    ) {
+        val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
+        val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
+    }
+
+    fun evaluate(
+        view: SavedView,
+        extraSearchText: String = "",
+        context: Context
+    ): SavedViewEvaluationResult {
+        var effectiveGroup = view.filter
+        val trimmedExtra = extraSearchText.trim()
+        if (trimmedExtra.isNotEmpty()) {
+            val textRule = FilterNode.Rule(
+                FilterRule(
+                    id = "__extra_search__",
+                    field = FilterField.Text,
+                    op = FilterOperator.CONTAINS,
+                    value = FilterValue.Str(trimmedExtra)
+                )
+            )
+            effectiveGroup = if (effectiveGroup.match == FilterMatchMode.ALL) {
+                effectiveGroup.copy(children = effectiveGroup.children + textRule)
+            } else {
+                FilterGroup(
+                    id = "__extra_wrapper__",
+                    match = FilterMatchMode.ALL,
+                    children = listOf(FilterNode.Group(effectiveGroup), textRule)
+                )
+            }
+        }
+
+        return when (view.viewAs) {
+            SavedViewPresentation.TODOS -> evaluateTodos(effectiveGroup, view.sort, context)
+            SavedViewPresentation.CALENDAR -> evaluateCalendar(effectiveGroup, view.sort, context)
+            SavedViewPresentation.CONTACTS, SavedViewPresentation.NOTES -> evaluateEntries(
+                group = effectiveGroup,
+                sort = view.sort,
+                contactsOnlyDefault = view.viewAs == SavedViewPresentation.CONTACTS,
+                context = context
+            )
+        }
+    }
+
+    fun sidebarSummary(view: SavedView, context: Context): SavedViewSidebarSummary {
+        val result = evaluate(view, context = context)
+        return SavedViewSidebarSummary(
+            view = view,
+            matchingCount = result.matchingCount,
+            hasUnread = result.hasUnread
+        )
+    }
+
+    fun matchesPathPrefix(candidatePath: String, prefix: String): Boolean {
+        val cleanedPrefix = prefix.trim().trim('/').lowercase(Locale.ROOT)
+        if (cleanedPrefix.isEmpty()) return true
+        val normalizedCandidate = (WorkspacePath.normalize(candidatePath) ?: candidatePath)
+            .trim('/')
+            .lowercase(Locale.ROOT)
+        val stemPrefix = if (cleanedPrefix.endsWith(".md")) cleanedPrefix.dropLast(3) else cleanedPrefix
+        return normalizedCandidate == cleanedPrefix ||
+            normalizedCandidate == "$stemPrefix.md" ||
+            normalizedCandidate == "$stemPrefix/readme.md" ||
+            normalizedCandidate.startsWith("$stemPrefix/")
+    }
+
+    private fun evaluateTodos(
+        group: FilterGroup,
+        sort: SavedViewSort,
+        context: Context
+    ): SavedViewEvaluationResult {
+        val matchedGroups = mutableListOf<WorkspaceTodoPageGroup>()
+        val matchingPaths = mutableSetOf<String>()
+        var totalMatchingItems = 0
+
+        for (pageGroup in context.index.todos.sourceGroups) {
+            val entry = context.index.entry(pageGroup.pagePath)
+            val createdAtDay = entry?.createdAt?.atZone(context.zoneId)?.toLocalDate()
+            val updatedAtDay = Instant.ofEpochMilli(pageGroup.updatedAtMs).atZone(context.zoneId).toLocalDate()
+            val calendarDate = entry?.calendarDate
+            val dateRangeStartDay = entry?.dateRangeStartMs?.let {
+                Instant.ofEpochMilli(it).atZone(context.zoneId).toLocalDate()
+            }
+            val pageText = context.textForPath(pageGroup.pagePath)
+
+            val matchedOpen = mutableListOf<WorkspaceTodoItem>()
+            val matchedCompleted = mutableListOf<WorkspaceTodoItem>()
+
+            for (item in pageGroup.allItems) {
+                val target = EvalTarget(
+                    itemKind = "todo",
+                    isContact = pageGroup.isContact,
+                    hasTodo = true,
+                    hasCalendarDate = pageGroup.dueDate != null || calendarDate != null || dateRangeStartDay != null,
+                    status = if (item.isChecked) "done" else "open",
+                    path = pageGroup.pagePath,
+                    title = pageGroup.title,
+                    searchableText = "${pageGroup.title}\n${item.displayText}\n${pageGroup.pagePath}",
+                    tags = item.effectiveTags,
+                    memberIds = item.effectiveMemberIds,
+                    dueDate = pageGroup.dueDate,
+                    calendarDate = calendarDate,
+                    dateRangeStartDay = dateRangeStartDay,
+                    createdAtDay = createdAtDay,
+                    updatedAtDay = updatedAtDay,
+                    properties = pageGroup.frontmatterProperties,
+                    fallbackPageText = pageText
+                )
+                if (evaluateGroup(group, target, context)) {
+                    if (item.isChecked) matchedCompleted.add(item) else matchedOpen.add(item)
+                }
+            }
+
+            val matchedCount = matchedOpen.size + matchedCompleted.size
+            if (matchedCount > 0) {
+                val visibleItems = if (matchedOpen.isEmpty()) matchedCompleted else matchedOpen
+                val collapsedCompleted = if (matchedOpen.isEmpty()) emptyList() else matchedCompleted
+                var filteredGroup = pageGroup.copy(
+                    items = visibleItems,
+                    completedItems = collapsedCompleted
+                )
+                if (matchedOpen.isNotEmpty() && matchedCompleted.isNotEmpty()) {
+                    filteredGroup = pageGroup.copy(
+                        items = (matchedOpen + matchedCompleted).sortedBy { it.lineLocation },
+                        completedItems = emptyList()
+                    )
+                }
+                matchedGroups.add(filteredGroup)
+                matchingPaths.add(pageGroup.pagePath.lowercase(Locale.ROOT))
+                totalMatchingItems += matchedCount
+            }
+        }
+
+        val sortedGroups = sortTodoGroups(matchedGroups, sort, context.index)
+        val hasUnread = matchingPaths.any { it in context.unseenPaths }
+        return SavedViewEvaluationResult(
+            entries = sortedGroups.mapNotNull { context.index.entry(it.pagePath) },
+            todoGroups = sortedGroups,
+            calendarItems = emptyList(),
+            matchingNotePaths = matchingPaths,
+            matchingCount = totalMatchingItems,
+            hasUnread = hasUnread
+        )
+    }
+
+    private fun evaluateCalendar(
+        group: FilterGroup,
+        sort: SavedViewSort,
+        context: Context
+    ): SavedViewEvaluationResult {
+        val matched = mutableListOf<WorkspaceCalendarItem>()
+        val matchingPaths = mutableSetOf<String>()
+
+        for (item in context.index.calendar.items) {
+            val entry = context.index.entry(item.pagePath)
+            val createdAtDay = entry?.createdAt?.atZone(context.zoneId)?.toLocalDate()
+            val updatedAtDay = Instant.ofEpochMilli(item.updatedAtMs).atZone(context.zoneId).toLocalDate()
+            val itemStartDay = Instant.ofEpochMilli(item.startEpochMs).atZone(context.zoneId).toLocalDate()
+            val entryCalDate = entry?.calendarDate
+            val entryRangeStartDay = entry?.dateRangeStartMs?.let {
+                Instant.ofEpochMilli(it).atZone(context.zoneId).toLocalDate()
+            }
+            val target = EvalTarget(
+                itemKind = "calendar",
+                isContact = item.isContact,
+                hasTodo = false,
+                hasCalendarDate = true,
+                status = null,
+                path = item.pagePath,
+                title = item.title,
+                searchableText = "${item.title}\n${item.pagePath}",
+                tags = item.effectiveTags,
+                memberIds = item.effectiveMemberIds,
+                dueDate = item.dueDate,
+                calendarDate = if (item.kind == WorkspaceCalendarItemKind.DATE) itemStartDay else entryCalDate,
+                dateRangeStartDay = if (item.kind == WorkspaceCalendarItemKind.DATE_RANGE) itemStartDay else entryRangeStartDay,
+                createdAtDay = createdAtDay,
+                updatedAtDay = updatedAtDay,
+                properties = item.frontmatterProperties,
+                fallbackPageText = null
+            )
+            if (evaluateGroup(group, target, context)) {
+                matched.add(item)
+                matchingPaths.add(item.pagePath.lowercase(Locale.ROOT))
+            }
+        }
+
+        val sorted = sortCalendarItems(matched, sort, context.index)
+        val hasUnread = matchingPaths.any { it in context.unseenPaths }
+        return SavedViewEvaluationResult(
+            entries = emptyList(),
+            todoGroups = emptyList(),
+            calendarItems = sorted,
+            matchingNotePaths = matchingPaths,
+            matchingCount = sorted.size,
+            hasUnread = hasUnread
+        )
+    }
+
+    private fun evaluateEntries(
+        group: FilterGroup,
+        sort: SavedViewSort,
+        contactsOnlyDefault: Boolean,
+        context: Context
+    ): SavedViewEvaluationResult {
+        val todoGroupsByPath = context.index.todos.sourceGroups
+            .associateBy { it.pagePath.lowercase(Locale.ROOT) }
+        val calendarPathsLower = context.index.calendar.items
+            .mapTo(mutableSetOf()) { it.pagePath.lowercase(Locale.ROOT) }
+        val todoMatchedPaths = if (contactsOnlyDefault) {
+            emptySet()
+        } else {
+            evaluateTodos(group, sort, context).matchingNotePaths
+        }
+
+        val matched = mutableListOf<WorkspaceEntrySummary>()
+        val matchingPaths = mutableSetOf<String>()
+
+        for (entry in context.index.entries) {
+            if (contactsOnlyDefault && !entry.isContact) continue
+            val lowerPath = entry.path.lowercase(Locale.ROOT)
+            val todoGroup = todoGroupsByPath[lowerPath]
+            val hasTodo = todoGroup != null
+            val hasOpenTodo = todoGroup?.allItems?.any { !it.isChecked } == true
+            val derivedStatus = if (hasTodo) (if (hasOpenTodo) "open" else "done") else null
+            val hasCalendar = lowerPath in calendarPathsLower
+            val kind = if (entry.isContact) "contact" else "note"
+            val searchable = listOfNotNull(entry.title, entry.path, entry.preview, entry.phone, entry.email, entry.role)
+                .joinToString("\n")
+            val createdAtDay = entry.createdAt?.atZone(context.zoneId)?.toLocalDate()
+            val updatedAtDay = Instant.ofEpochMilli(entry.updatedAtMs).atZone(context.zoneId).toLocalDate()
+            val rangeStartDay = entry.dateRangeStartMs?.let {
+                Instant.ofEpochMilli(it).atZone(context.zoneId).toLocalDate()
+            }
+
+            val target = EvalTarget(
+                itemKind = kind,
+                isContact = entry.isContact,
+                hasTodo = hasTodo,
+                hasCalendarDate = hasCalendar,
+                status = derivedStatus,
+                path = entry.path,
+                title = entry.title,
+                searchableText = searchable,
+                tags = entry.tags.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) },
+                memberIds = entry.effectiveMemberIds,
+                dueDate = entry.dueDate,
+                calendarDate = entry.calendarDate,
+                dateRangeStartDay = rangeStartDay,
+                createdAtDay = createdAtDay,
+                updatedAtDay = updatedAtDay,
+                properties = entry.frontmatterProperties,
+                fallbackPageText = null
+            )
+            if (lowerPath in todoMatchedPaths || evaluateGroup(group, target, context)) {
+                matched.add(entry)
+                matchingPaths.add(lowerPath)
+            }
+        }
+
+        val sorted = sortEntries(matched, sort)
+        val hasUnread = matchingPaths.any { it in context.unseenPaths }
+        return SavedViewEvaluationResult(
+            entries = sorted,
+            todoGroups = emptyList(),
+            calendarItems = emptyList(),
+            matchingNotePaths = matchingPaths,
+            matchingCount = sorted.size,
+            hasUnread = hasUnread
+        )
+    }
+
+    private data class EvalTarget(
+        val itemKind: String,
+        val isContact: Boolean,
+        val hasTodo: Boolean,
+        val hasCalendarDate: Boolean,
+        val status: String?,
+        val path: String,
+        val title: String,
+        val searchableText: String,
+        val tags: Set<String>,
+        val memberIds: Set<String>,
+        val dueDate: LocalDate?,
+        val calendarDate: LocalDate?,
+        val dateRangeStartDay: LocalDate?,
+        val createdAtDay: LocalDate?,
+        val updatedAtDay: LocalDate,
+        val properties: Map<String, String>,
+        val fallbackPageText: String?
+    )
+
+    private fun evaluateGroup(group: FilterGroup, target: EvalTarget, context: Context): Boolean {
+        val nonEmptyChildren = group.children.filter { node ->
+            when (node) {
+                is FilterNode.Group -> node.group.children.isNotEmpty()
+                is FilterNode.Rule -> true
+            }
+        }
+        if (nonEmptyChildren.isEmpty()) return true
+        return when (group.match) {
+            FilterMatchMode.ALL -> nonEmptyChildren.all { evaluateNode(it, target, context) }
+            FilterMatchMode.ANY -> nonEmptyChildren.any { evaluateNode(it, target, context) }
+        }
+    }
+
+    private fun evaluateNode(node: FilterNode, target: EvalTarget, context: Context): Boolean = when (node) {
+        is FilterNode.Group -> evaluateGroup(node.group, target, context)
+        is FilterNode.Rule -> evaluateRule(node.rule, target, context)
+    }
+
+    private fun evaluateRule(rule: FilterRule, target: EvalTarget, context: Context): Boolean = when (rule.field) {
+        FilterField.Type -> evaluateTypeRule(rule.op, rule.value, target)
+        FilterField.Status -> evaluateStatusRule(rule.op, rule.value, target)
+        FilterField.Assigned -> evaluateAssignedRule(rule.op, rule.value, target, context.currentMemberId)
+        FilterField.Path -> evaluatePathRule(rule.op, rule.value, target.path)
+        FilterField.Tags -> evaluateTagsRule(rule.op, rule.value, target.tags)
+        FilterField.Due -> evaluateDateRule(rule.op, rule.value, target.dueDate, context)
+        FilterField.Date -> evaluateDateRule(rule.op, rule.value, target.calendarDate ?: target.dateRangeStartDay, context)
+        FilterField.DateRange -> evaluateDateRule(rule.op, rule.value, target.dateRangeStartDay, context)
+        FilterField.CreatedAt -> evaluateDateRule(rule.op, rule.value, target.createdAtDay, context)
+        FilterField.UpdatedAt -> evaluateDateRule(rule.op, rule.value, target.updatedAtDay, context)
+        FilterField.Text -> evaluateTextRule(rule.op, rule.value, target, context)
+        is FilterField.Property -> evaluatePropertyRule(rule.field.key, rule.op, rule.value, target.properties)
+    }
+
+    private fun evaluateTypeRule(op: FilterOperator, value: FilterValue, target: EvalTarget): Boolean {
+        val wanted = value.listValue.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+        if (wanted.isEmpty()) return true
+
+        fun matchesSingle(raw: String): Boolean = when (raw) {
+            "todo", "todos" -> target.itemKind == "todo" || target.hasTodo
+            "contact", "contacts" -> target.isContact
+            "calendar", "event", "events" -> target.itemKind == "calendar" || target.hasCalendarDate
+            "note", "notes" -> !target.isContact
+            else -> target.properties["type"]?.lowercase(Locale.ROOT) == raw || target.itemKind == raw
+        }
+
+        return when (op) {
+            FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> wanted.none(::matchesSingle)
+            else -> wanted.any(::matchesSingle)
+        }
+    }
+
+    private fun evaluateStatusRule(op: FilterOperator, value: FilterValue, target: EvalTarget): Boolean {
+        val actual = (target.status ?: target.properties["status"] ?: "").lowercase(Locale.ROOT)
+        val wanted = value.listValue.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+        return when (op) {
+            FilterOperator.EXISTS -> actual.isNotEmpty()
+            FilterOperator.IS_EMPTY -> actual.isEmpty()
+            FilterOperator.EQUALS, FilterOperator.IN_LIST -> wanted.isNotEmpty() && actual in wanted
+            FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> wanted.isEmpty() || actual !in wanted
+            else -> true
+        }
+    }
+
+    private fun evaluateAssignedRule(
+        op: FilterOperator,
+        value: FilterValue,
+        target: EvalTarget,
+        currentMemberId: String?
+    ): Boolean {
+        when (op) {
+            FilterOperator.IS_EMPTY -> return target.memberIds.isEmpty()
+            FilterOperator.EXISTS -> return target.memberIds.isNotEmpty()
+            else -> {}
+        }
+        val tokens = value.listValue.map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return true
+
+        fun matchesToken(token: String): Boolean {
+            val lower = token.lowercase(Locale.ROOT)
+            if (lower == SavedViewAssigneeToken.UNASSIGNED) {
+                return target.memberIds.isEmpty()
+            }
+            if (lower == SavedViewAssigneeToken.CURRENT_USER || lower == "me") {
+                val me = currentMemberId ?: return false
+                return target.memberIds.any { it.equals(me, ignoreCase = true) }
+            }
+            val uuid = MemberReference.parseUuid(token) ?: return false
+            return target.memberIds.any { it.equals(uuid, ignoreCase = true) }
+        }
+
+        return when (op) {
+            FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> tokens.none(::matchesToken)
+            else -> tokens.any(::matchesToken)
+        }
+    }
+
+    private fun evaluatePathRule(op: FilterOperator, value: FilterValue, path: String): Boolean {
+        val prefixes = value.listValue.map { it.trim() }.filter { it.isNotEmpty() }
+        if (prefixes.isEmpty()) return true
+        val matched = prefixes.any { matchesPathPrefix(path, it) }
+        return when (op) {
+            FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> !matched
+            else -> matched
+        }
+    }
+
+    private fun evaluateTagsRule(op: FilterOperator, value: FilterValue, tags: Set<String>): Boolean {
+        when (op) {
+            FilterOperator.IS_EMPTY -> return tags.isEmpty()
+            FilterOperator.EXISTS -> return tags.isNotEmpty()
+            else -> {}
+        }
+        val normalizedWanted = value.listValue
+            .map { it.trim('#', ' ', '\t', '\n', '\r').lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (normalizedWanted.isEmpty()) return true
+
+        val hasAny = normalizedWanted.any { it in tags }
+        return when (op) {
+            FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> !hasAny
+            else -> hasAny
+        }
+    }
+
+    private fun evaluateDateRule(
+        op: FilterOperator,
+        value: FilterValue,
+        candidateDay: LocalDate?,
+        context: Context
+    ): Boolean {
+        when (op) {
+            FilterOperator.EXISTS -> return candidateDay != null
+            FilterOperator.IS_EMPTY -> return candidateDay == null
+            else -> {}
+        }
+        if (candidateDay == null) {
+            return op == FilterOperator.NOT_EQUALS
+        }
+        val today = context.today
+        val dateValue = when (value) {
+            is FilterValue.DateVal -> value.value
+            is FilterValue.Str -> {
+                val preset = DateFilterPreset.fromRaw(value.value)
+                if (preset != null) FilterDateValue.Preset(preset) else FilterDateValue.Absolute(value.value)
+            }
+            else -> return true
+        }
+
+        return when (dateValue) {
+            is FilterDateValue.Preset -> {
+                val matched = when (dateValue.preset) {
+                    DateFilterPreset.HAS_DATE -> true
+                    DateFilterPreset.OVERDUE -> candidateDay.isBefore(today)
+                    DateFilterPreset.TODAY -> candidateDay == today
+                    DateFilterPreset.NEXT_7_DAYS -> {
+                        val cutoff = today.plusDays(7)
+                        !candidateDay.isBefore(today) && !candidateDay.isAfter(cutoff)
+                    }
+                    DateFilterPreset.PAST_7_DAYS -> {
+                        val cutoff = today.minusDays(7)
+                        !candidateDay.isBefore(cutoff) && !candidateDay.isAfter(today)
+                    }
+                }
+                if (op == FilterOperator.NOT_EQUALS) !matched else matched
+            }
+            is FilterDateValue.RelativeDays -> {
+                val threshold = today.plusDays(dateValue.days.toLong())
+                compareDays(candidateDay, op, threshold)
+            }
+            is FilterDateValue.Absolute -> {
+                val parsed = NoteDocument.parseCreatedAt(dateValue.iso, context.zoneId)
+                    ?: return false
+                val threshold = parsed.atZone(context.zoneId).toLocalDate()
+                compareDays(candidateDay, op, threshold)
+            }
+        }
+    }
+
+    private fun compareDays(lhs: LocalDate, op: FilterOperator, threshold: LocalDate): Boolean = when (op) {
+        FilterOperator.EQUALS -> lhs == threshold
+        FilterOperator.NOT_EQUALS -> lhs != threshold
+        FilterOperator.LESS_THAN -> lhs.isBefore(threshold)
+        FilterOperator.LESS_THAN_OR_EQUAL -> !lhs.isAfter(threshold)
+        FilterOperator.GREATER_THAN -> lhs.isAfter(threshold)
+        FilterOperator.GREATER_THAN_OR_EQUAL -> !lhs.isBefore(threshold)
+        else -> lhs == threshold
+    }
+
+    private fun evaluateTextRule(
+        op: FilterOperator,
+        value: FilterValue,
+        target: EvalTarget,
+        context: Context
+    ): Boolean {
+        val query = value.stringValue.trim()
+        if (query.isEmpty()) return true
+        val matches = if (query.startsWith("#")) {
+            val tagQuery = query.drop(1).lowercase(Locale.ROOT)
+            tagQuery.isNotEmpty() && target.tags.any { it.contains(tagQuery) }
+        } else if (target.searchableText.contains(query, ignoreCase = true)) {
+            true
+        } else {
+            val fullText = target.fallbackPageText ?: context.textForPath(target.path)
+            if (fullText.contains(query, ignoreCase = true)) {
+                true
+            } else {
+                val typo = TypoQuery.parse(query)
+                typo != null && (typo.matches(target.title) || typo.matches(fullText))
+            }
+        }
+        return if (op == FilterOperator.NOT_EQUALS) !matches else matches
+    }
+
+    private fun evaluatePropertyRule(
+        key: String,
+        op: FilterOperator,
+        value: FilterValue,
+        properties: Map<String, String>
+    ): Boolean {
+        val normalizedKey = key.trim().lowercase(Locale.ROOT)
+        val actual = properties[normalizedKey]
+        when (op) {
+            FilterOperator.EXISTS -> return !actual.isNullOrEmpty()
+            FilterOperator.IS_EMPTY -> return actual.isNullOrEmpty()
+            else -> {}
+        }
+        if (actual == null) {
+            return op == FilterOperator.NOT_EQUALS || op == FilterOperator.NOT_IN_LIST
+        }
+        val wanted = value.listValue.map { it.trim() }.filter { it.isNotEmpty() }
+        if (wanted.isEmpty()) return true
+        return when (op) {
+            FilterOperator.EQUALS, FilterOperator.IN_LIST -> wanted.any { actual.equals(it, ignoreCase = true) }
+            FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST -> wanted.none { actual.equals(it, ignoreCase = true) }
+            FilterOperator.CONTAINS -> wanted.any { actual.contains(it, ignoreCase = true) }
+            FilterOperator.STARTS_WITH -> wanted.any {
+                actual.lowercase(Locale.ROOT).startsWith(it.lowercase(Locale.ROOT))
+            }
+            else -> true
+        }
+    }
+
+    fun sortEntries(entries: List<WorkspaceEntrySummary>, sort: SavedViewSort): List<WorkspaceEntrySummary> {
+        val asc = sort.direction == SavedViewSortDirection.ASCENDING
+        return entries.sortedWith { lhs, rhs ->
+            val cmp = when (sort.field) {
+                SavedViewSortField.UPDATED_AT, SavedViewSortField.MATCHING_COUNT -> {
+                    if (lhs.updatedAtMs != rhs.updatedAtMs) {
+                        if (asc) lhs.updatedAtMs.compareTo(rhs.updatedAtMs) else rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
+                    } else 0
+                }
+                SavedViewSortField.CREATED_AT -> compareOptional(lhs.createdAt, rhs.createdAt, asc)
+                SavedViewSortField.DUE -> compareOptional(lhs.dueDate, rhs.dueDate, asc)
+                SavedViewSortField.TITLE -> {
+                    val t = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
+                    if (asc) t else -t
+                }
+            }
+            if (cmp != 0) cmp else DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
+        }
+    }
+
+    fun sortTodoGroups(
+        groups: List<WorkspaceTodoPageGroup>,
+        sort: SavedViewSort,
+        index: WorkspaceIndex
+    ): List<WorkspaceTodoPageGroup> {
+        val asc = sort.direction == SavedViewSortDirection.ASCENDING
+        return groups.sortedWith { lhs, rhs ->
+            val cmp = when (sort.field) {
+                SavedViewSortField.UPDATED_AT -> if (lhs.updatedAtMs != rhs.updatedAtMs) {
+                    if (asc) lhs.updatedAtMs.compareTo(rhs.updatedAtMs) else rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
+                } else 0
+                SavedViewSortField.CREATED_AT -> compareOptional(
+                    index.entry(lhs.pagePath)?.createdAt,
+                    index.entry(rhs.pagePath)?.createdAt,
+                    asc
+                )
+                SavedViewSortField.DUE -> compareOptional(lhs.dueDate, rhs.dueDate, asc)
+                SavedViewSortField.MATCHING_COUNT -> if (lhs.items.size != rhs.items.size) {
+                    if (asc) lhs.items.size.compareTo(rhs.items.size) else rhs.items.size.compareTo(lhs.items.size)
+                } else 0
+                SavedViewSortField.TITLE -> {
+                    val t = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
+                    if (asc) t else -t
+                }
+            }
+            if (cmp != 0) cmp else DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
+        }
+    }
+
+    fun sortCalendarItems(
+        items: List<WorkspaceCalendarItem>,
+        sort: SavedViewSort,
+        index: WorkspaceIndex
+    ): List<WorkspaceCalendarItem> {
+        val asc = sort.direction == SavedViewSortDirection.ASCENDING
+        return items.sortedWith { lhs, rhs ->
+            val cmp = when (sort.field) {
+                SavedViewSortField.DUE -> if (lhs.startEpochMs != rhs.startEpochMs) {
+                    if (asc) lhs.startEpochMs.compareTo(rhs.startEpochMs) else rhs.startEpochMs.compareTo(lhs.startEpochMs)
+                } else 0
+                SavedViewSortField.UPDATED_AT, SavedViewSortField.MATCHING_COUNT ->
+                    if (lhs.updatedAtMs != rhs.updatedAtMs) {
+                        if (asc) lhs.updatedAtMs.compareTo(rhs.updatedAtMs) else rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
+                    } else 0
+                SavedViewSortField.CREATED_AT -> compareOptional(
+                    index.entry(lhs.pagePath)?.createdAt,
+                    index.entry(rhs.pagePath)?.createdAt,
+                    asc
+                )
+                SavedViewSortField.TITLE -> {
+                    val t = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
+                    if (asc) t else -t
+                }
+            }
+            if (cmp != 0) cmp else lhs.startEpochMs.compareTo(rhs.startEpochMs)
+        }
+    }
+
+    private fun <T : Comparable<T>> compareOptional(lhs: T?, rhs: T?, asc: Boolean): Int {
+        if (lhs == rhs) return 0
+        return when {
+            lhs != null && rhs != null -> if (asc) lhs.compareTo(rhs) else rhs.compareTo(lhs)
+            lhs != null -> -1
+            else -> 1
+        }
+    }
+}
+
+class SavedViewStickyRetention {
+    companion object {
+        const val NON_MATCHING_OPACITY = 0.55
+    }
+
+    data class ResetKey(
+        val viewId: String,
+        val filter: FilterGroup,
+        val viewAs: SavedViewPresentation,
+        val searchQuery: String = ""
+    ) {
+        val normalizedSearchQuery: String = searchQuery.trim()
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is ResetKey) return false
+            return viewId == other.viewId &&
+                filter == other.filter &&
+                viewAs == other.viewAs &&
+                normalizedSearchQuery == other.normalizedSearchQuery
+        }
+
+        override fun hashCode(): Int {
+            var result = viewId.hashCode()
+            result = 31 * result + filter.hashCode()
+            result = 31 * result + viewAs.hashCode()
+            result = 31 * result + normalizedSearchQuery.hashCode()
+            return result
+        }
+    }
+
+    data class RetainedTodo(
+        val id: String,
+        val pagePath: String,
+        val displayText: String,
+        val lineLocation: Int
+    )
+
+    data class RetainedCalendarItem(
+        val id: String,
+        val pagePath: String
+    )
+
+    private data class PageTodoSignature(
+        val id: String,
+        val displayText: String
+    )
+
+    data class Resolved(
+        val entries: List<WorkspaceEntrySummary>,
+        val nonMatchingEntryPaths: Set<String>,
+        val allowedTodoItemIds: Set<String>,
+        val nonMatchingTodoItemIds: Set<String>,
+        val todoGroups: List<WorkspaceTodoPageGroup>,
+        val nonMatchingTodoGroupPaths: Set<String>,
+        val calendarItems: List<WorkspaceCalendarItem>,
+        val nonMatchingCalendarItemIds: Set<String>
+    ) {
+        fun isEmpty(forPresentation: SavedViewPresentation): Boolean = when (forPresentation) {
+            SavedViewPresentation.TODOS -> allowedTodoItemIds.isEmpty()
+            SavedViewPresentation.CALENDAR -> calendarItems.isEmpty()
+            SavedViewPresentation.NOTES, SavedViewPresentation.CONTACTS -> entries.isEmpty()
+        }
+    }
+
+    var resetKey: ResetKey? = null
+        private set
+    var seenTodos: List<RetainedTodo> = emptyList()
+        private set
+    var seenEntryPaths: Set<String> = emptySet()
+        private set
+    var seenCalendarItems: List<RetainedCalendarItem> = emptyList()
+        private set
+    private var lastPageTodoSignatures: Map<String, List<PageTodoSignature>> = emptyMap()
+
+    fun sync(evaluation: SavedViewEvaluationResult, key: ResetKey, index: WorkspaceIndex) {
+        val liveTodos = evaluation.todoGroups.flatMap { it.allItems }.map {
+            RetainedTodo(
+                id = it.id,
+                pagePath = it.pagePath.lowercase(Locale.ROOT),
+                displayText = it.displayText,
+                lineLocation = it.lineLocation
+            )
+        }
+        val liveEntryPaths = evaluation.entries.map { it.path.lowercase(Locale.ROOT) }.toSet()
+        val liveCalendar = evaluation.calendarItems.map {
+            RetainedCalendarItem(id = it.id, pagePath = it.pagePath.lowercase(Locale.ROOT))
+        }
+        val currentSignatures = pageTodoSignatures(index)
+
+        if (resetKey != key) {
+            resetKey = key
+            seenTodos = liveTodos
+            seenEntryPaths = liveEntryPaths
+            seenCalendarItems = liveCalendar
+            lastPageTodoSignatures = currentSignatures
+            return
+        }
+
+        val reconciledTodos = reconcileTodos(index).toMutableList()
+        val trackedTodoIds = reconciledTodos.mapTo(mutableSetOf()) { it.id }
+        for (todo in liveTodos) {
+            if (trackedTodoIds.add(todo.id)) {
+                reconciledTodos.add(todo)
+            }
+        }
+        seenTodos = reconciledTodos
+
+        val existingEntryPaths = index.entries.map { it.path.lowercase(Locale.ROOT) }.toSet()
+        seenEntryPaths = seenEntryPaths.intersect(existingEntryPaths) + liveEntryPaths
+
+        val reconciledCalendar = reconcileCalendarItems(index).toMutableList()
+        val trackedCalendarIds = reconciledCalendar.mapTo(mutableSetOf()) { it.id }
+        for (item in liveCalendar) {
+            if (trackedCalendarIds.add(item.id)) {
+                reconciledCalendar.add(item)
+            }
+        }
+        seenCalendarItems = reconciledCalendar
+        lastPageTodoSignatures = currentSignatures
+    }
+
+    fun clear() {
+        resetKey = null
+        seenTodos = emptyList()
+        seenEntryPaths = emptySet()
+        seenCalendarItems = emptyList()
+        lastPageTodoSignatures = emptyMap()
+    }
+
+    fun resolved(
+        evaluation: SavedViewEvaluationResult,
+        key: ResetKey,
+        view: SavedView,
+        index: WorkspaceIndex
+    ): Resolved {
+        val sameSession = resetKey == key
+        val activeSeenTodos = if (sameSession) reconcileTodos(index) else emptyList()
+        val activeSeenEntryPaths = if (sameSession) seenEntryPaths else emptySet()
+        val activeSeenCalendar = if (sameSession) reconcileCalendarItems(index) else emptyList()
+
+        val liveTodoIds = evaluation.todoGroups.flatMap { it.allItems }.mapTo(mutableSetOf()) { it.id }
+        val reconciledSeenTodoIds = activeSeenTodos.mapTo(mutableSetOf()) { it.id }
+        val nonMatchingTodoIds = reconciledSeenTodoIds - liveTodoIds
+        val allowedTodoIds = liveTodoIds + nonMatchingTodoIds
+
+        val resolvedTodoGroups: List<WorkspaceTodoPageGroup>
+        val nonMatchingTodoGroupPaths: Set<String>
+        if (nonMatchingTodoIds.isEmpty()) {
+            resolvedTodoGroups = evaluation.todoGroups
+            nonMatchingTodoGroupPaths = emptySet()
+        } else {
+            val groups = mutableListOf<WorkspaceTodoPageGroup>()
+            val staleGroupPaths = mutableSetOf<String>()
+            for (pageGroup in index.todos.sourceGroups) {
+                val liveItems = pageGroup.allItems.filter { it.id in liveTodoIds }
+                val staleItems = pageGroup.allItems.filter { it.id in nonMatchingTodoIds }
+                if (liveItems.isEmpty() && staleItems.isEmpty()) continue
+                val groupItems = if (liveItems.isNotEmpty()) {
+                    liveItems
+                } else {
+                    staleGroupPaths.add(pageGroup.pagePath.lowercase(Locale.ROOT))
+                    staleItems
+                }
+                groups.add(
+                    WorkspaceTodoPageGroup(
+                        pagePath = pageGroup.pagePath,
+                        title = pageGroup.title,
+                        icon = pageGroup.icon,
+                        isContact = pageGroup.isContact,
+                        directoryLabel = pageGroup.directoryLabel,
+                        topLevelFolder = pageGroup.topLevelFolder,
+                        updatedAtMs = pageGroup.updatedAtMs,
+                        dueDate = pageGroup.dueDate,
+                        pageTags = pageGroup.pageTags,
+                        assignedToMemberId = pageGroup.assignedToMemberId,
+                        assignedToFallbackName = pageGroup.assignedToFallbackName,
+                        frontmatterProperties = pageGroup.frontmatterProperties,
+                        items = groupItems,
+                        completedItems = emptyList()
+                    )
+                )
+            }
+            resolvedTodoGroups = SavedViewEvaluator.sortTodoGroups(groups, view.sort, index)
+            nonMatchingTodoGroupPaths = staleGroupPaths
+        }
+
+        val liveEntryPaths = evaluation.entries.mapTo(mutableSetOf()) { it.path.lowercase(Locale.ROOT) }
+        val candidateStaleEntryPaths = activeSeenEntryPaths - liveEntryPaths
+        val resolvedEntries: List<WorkspaceEntrySummary>
+        val nonMatchingEntryPaths: Set<String>
+        if (candidateStaleEntryPaths.isEmpty()) {
+            resolvedEntries = evaluation.entries
+            nonMatchingEntryPaths = emptySet()
+        } else {
+            val surviving = index.entries.filter { it.path.lowercase(Locale.ROOT) in candidateStaleEntryPaths }
+            if (surviving.isEmpty()) {
+                resolvedEntries = evaluation.entries
+                nonMatchingEntryPaths = emptySet()
+            } else {
+                nonMatchingEntryPaths = surviving.mapTo(mutableSetOf()) { it.path.lowercase(Locale.ROOT) }
+                resolvedEntries = SavedViewEvaluator.sortEntries(evaluation.entries + surviving, view.sort)
+            }
+        }
+
+        val liveCalendarIds = evaluation.calendarItems.mapTo(mutableSetOf()) { it.id }
+        val reconciledSeenCalendarIds = activeSeenCalendar.mapTo(mutableSetOf()) { it.id }
+        val candidateStaleCalendarIds = reconciledSeenCalendarIds - liveCalendarIds
+        val resolvedCalendarItems: List<WorkspaceCalendarItem>
+        val nonMatchingCalendarIds: Set<String>
+        if (candidateStaleCalendarIds.isEmpty()) {
+            resolvedCalendarItems = evaluation.calendarItems
+            nonMatchingCalendarIds = emptySet()
+        } else {
+            val surviving = index.calendar.items.filter { it.id in candidateStaleCalendarIds }
+            if (surviving.isEmpty()) {
+                resolvedCalendarItems = evaluation.calendarItems
+                nonMatchingCalendarIds = emptySet()
+            } else {
+                nonMatchingCalendarIds = surviving.mapTo(mutableSetOf()) { it.id }
+                resolvedCalendarItems = SavedViewEvaluator.sortCalendarItems(
+                    evaluation.calendarItems + surviving,
+                    view.sort,
+                    index
+                )
+            }
+        }
+
+        return Resolved(
+            entries = resolvedEntries,
+            nonMatchingEntryPaths = nonMatchingEntryPaths,
+            allowedTodoItemIds = allowedTodoIds,
+            nonMatchingTodoItemIds = nonMatchingTodoIds,
+            todoGroups = resolvedTodoGroups,
+            nonMatchingTodoGroupPaths = nonMatchingTodoGroupPaths,
+            calendarItems = resolvedCalendarItems,
+            nonMatchingCalendarItemIds = nonMatchingCalendarIds
+        )
+    }
+
+    private fun pageTodoSignatures(index: WorkspaceIndex): Map<String, List<PageTodoSignature>> =
+        index.todos.sourceGroups.associate { group ->
+            group.pagePath.lowercase(Locale.ROOT) to group.allItems.map {
+                PageTodoSignature(id = it.id, displayText = it.displayText)
+            }
+        }
+
+    private fun reconcileTodos(index: WorkspaceIndex): List<RetainedTodo> {
+        if (seenTodos.isEmpty()) return emptyList()
+        val currentByPage = index.todos.sourceGroups.associate {
+            it.pagePath.lowercase(Locale.ROOT) to it.allItems
+        }
+        val claimedIds = mutableSetOf<String>()
+        val matched = mutableMapOf<Int, RetainedTodo>()
+
+        // Pass 1: exact ID and exact displayText
+        seenTodos.forEachIndexed { idx, retained ->
+            val pageItems = currentByPage[retained.pagePath] ?: return@forEachIndexed
+            val hit = pageItems.firstOrNull {
+                it.id !in claimedIds && it.id == retained.id && it.displayText == retained.displayText
+            } ?: return@forEachIndexed
+            claimedIds.add(hit.id)
+            matched[idx] = RetainedTodo(hit.id, retained.pagePath, hit.displayText, hit.lineLocation)
+        }
+
+        // Pass 2: same pagePath + exact displayText (nearest offset shift)
+        seenTodos.forEachIndexed { idx, retained ->
+            if (idx in matched) return@forEachIndexed
+            val pageItems = currentByPage[retained.pagePath] ?: return@forEachIndexed
+            val hit = pageItems
+                .filter { it.id !in claimedIds && it.displayText == retained.displayText }
+                .minByOrNull { kotlin.math.abs(it.lineLocation - retained.lineLocation) }
+                ?: return@forEachIndexed
+            claimedIds.add(hit.id)
+            matched[idx] = RetainedTodo(hit.id, retained.pagePath, hit.displayText, hit.lineLocation)
+        }
+
+        // Pass 3: in-place text edit at exact same ID (rejecting unrelated items shifted onto same offset)
+        seenTodos.forEachIndexed { idx, retained ->
+            if (idx in matched) return@forEachIndexed
+            val pageItems = currentByPage[retained.pagePath] ?: return@forEachIndexed
+            val hit = pageItems.firstOrNull { it.id !in claimedIds && it.id == retained.id }
+                ?: return@forEachIndexed
+            val prevSigs = lastPageTodoSignatures[retained.pagePath].orEmpty()
+            val existedAtDifferentOffset = prevSigs.any {
+                it.displayText == hit.displayText && it.id != retained.id
+            }
+            if (existedAtDifferentOffset) return@forEachIndexed
+            claimedIds.add(hit.id)
+            matched[idx] = RetainedTodo(hit.id, retained.pagePath, hit.displayText, hit.lineLocation)
+        }
+
+        return seenTodos.indices.mapNotNull { matched[it] }
+    }
+
+    private fun reconcileCalendarItems(index: WorkspaceIndex): List<RetainedCalendarItem> {
+        if (seenCalendarItems.isEmpty()) return emptyList()
+        val currentItems = index.calendar.items
+        val claimedIds = mutableSetOf<String>()
+        val matched = mutableMapOf<Int, RetainedCalendarItem>()
+
+        seenCalendarItems.forEachIndexed { idx, retained ->
+            val hit = currentItems.firstOrNull { it.id !in claimedIds && it.id == retained.id }
+            if (hit != null) {
+                claimedIds.add(hit.id)
+                matched[idx] = RetainedCalendarItem(hit.id, hit.pagePath.lowercase(Locale.ROOT))
+            }
+        }
+
+        seenCalendarItems.forEachIndexed { idx, retained ->
+            if (idx in matched) return@forEachIndexed
+            val hit = currentItems.firstOrNull {
+                it.id !in claimedIds && it.pagePath.lowercase(Locale.ROOT) == retained.pagePath
+            }
+            if (hit != null) {
+                claimedIds.add(hit.id)
+                matched[idx] = RetainedCalendarItem(hit.id, hit.pagePath.lowercase(Locale.ROOT))
+            }
+        }
+
+        return seenCalendarItems.indices.mapNotNull { matched[it] }
+    }
+}

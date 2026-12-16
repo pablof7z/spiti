@@ -1,0 +1,8 @@
+# Shared behavior and verification contract
+
+- `crates/notes-peer` is the authoritative wire, identity, synchronization and revocation implementation. Generate the Android Kotlin and Apple Swift bindings from the same revision. Exercise both invite and pairing directions through the apps. Check rejected and revoked paths with disposable identities.
+- `apps/ios/Spiti/SavedViewModels.swift` and the shared search grammar establish the view wire fixture. Add fixtures from current iPhone output, including one-level extends, column-zero attached YAML sequences, ordered columns, canonical folder paths and per-member pins. Read the Android serialization back through Swift and compare the actual fields.
+- `SegmentedDocumentCodec` owns the Markdown format. Preserve unknown frontmatter, supported blocks, blank lines, Unicode and source paths. Capture actual generated Markdown from both platforms after interactions. Include a remote edit during a local draft and a failed write retry.
+- Exercise save marker semantics as an actual peer write followed by daemon behavior. Record successful flush, unedited leave, repeated Done, and failure. Test automation against an isolated destination only.
+- L1 codec/JVM and L2 guardrails support L3 native peer and L4 app instrumentation. L5 requires a shared synthetic group with the Android app and iPhone app both active. Compare note bytes, metadata, assets and roster/pairing behavior on both sides. A loopback test, independent test suite or emulator launch can prove its own layer.
+- Capture the tested Git SHA, ABI, Android API and device, iPhone OS, test names, expected values, actual values and appearance settings. Keep the acceptance table open when a path remains unobserved.

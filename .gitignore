@@ -12,3 +12,9 @@ xcuserdata/
 *.xcuserstate
 /target/
 /bazel-*
+apps/android/.gradle/
+apps/android/**/build/
+apps/android/core-peer/src/main/jniLibs/
+apps/android/local.properties
+*.iml
+.idea/

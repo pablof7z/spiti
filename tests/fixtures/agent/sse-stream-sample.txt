@@ -1,0 +1,38 @@
+: keepalive
+
+id: 10
+event: turn_started
+data: {"turn_id":"turn-1","session_id":"sess-1"}
+
+id: 11
+event: activity
+data: {"turn_id":"turn-1","activity_id":"act-1","kind":"readingNote","label":"Reading projects/kitchen.md","note_path":"projects/kitchen.md","state":"running"}
+
+id: 12
+event: text_delta
+data: {"turn_id":"turn-1","delta":"Athens 🏛️ — "}
+
+id: 13
+event: note_link
+data: {"turn_id":"turn-1","path":"projects/kitchen.md","action":"edited"}
+
+id: 14
+event: activity
+data: {"turn_id":"turn-1","activity_id":"act-1","kind":"editingNote","label":"Updated projects/kitchen.md","note_path":"projects/kitchen.md","state":"done"}
+
+id: 15
+event: text_delta
+data: {"turn_id":"turn-1","delta":"Ελληνικά checklist ready."}
+
+id: 16
+event: turn_completed
+data: {"turn_id":"turn-1","title":"Kitchen Plan","edited_paths":["projects/kitchen.md"]}
+
+id: 17
+event: turn_stopped
+data: {"turn_id":"turn-2"}
+
+id: 18
+event: turn_failed
+data: {"turn_id":"turn-3","error_code":"model_error","message":"Rate limit hit"}
+

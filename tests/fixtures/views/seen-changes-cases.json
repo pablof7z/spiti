@@ -1,0 +1,123 @@
+{
+  "emptyBlake3Hex": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+  "scenarios": [
+    {
+      "name": "no_bootstrap_before_initial_sync_complete",
+      "steps": [
+        {
+          "action": "reconcile",
+          "isInitialSyncComplete": false,
+          "notes": [
+            { "noteId": "id-1", "path": "README.md", "remoteVersion": "2:1", "contentHash": "h1" }
+          ],
+          "expectedUnseenPaths": [],
+          "expectedBootstrapped": false
+        },
+        {
+          "action": "reconcile",
+          "isInitialSyncComplete": true,
+          "notes": [
+            { "noteId": "id-1", "path": "README.md", "remoteVersion": "2:1", "contentHash": "h1" },
+            { "noteId": "id-2", "path": "path1/path2/path3.md", "remoteVersion": "2:4", "contentHash": "h2" }
+          ],
+          "expectedUnseenPaths": [],
+          "expectedBootstrapped": true
+        }
+      ]
+    },
+    {
+      "name": "remote_move_transfers_seen_only_for_non_empty_matching_hash",
+      "steps": [
+        {
+          "action": "reconcile",
+          "isInitialSyncComplete": true,
+          "notes": [
+            { "noteId": "old-id", "path": "path1/old.md", "remoteVersion": "2:1", "contentHash": "same-hash-123" },
+            { "noteId": "empty-old-id", "path": "empty-old.md", "remoteVersion": "2:1", "contentHash": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" }
+          ],
+          "expectedUnseenPaths": [],
+          "expectedBootstrapped": true
+        },
+        {
+          "action": "reconcile",
+          "isInitialSyncComplete": true,
+          "notes": [
+            { "noteId": "new-id", "path": "path1/renamed.md", "remoteVersion": "2:1", "contentHash": "same-hash-123" },
+            { "noteId": "empty-new-id", "path": "empty-new.md", "remoteVersion": "2:2", "contentHash": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" }
+          ],
+          "expectedUnseenPaths": ["empty-new.md"],
+          "expectedBootstrapped": true
+        },
+        {
+          "action": "reconcile",
+          "isInitialSyncComplete": true,
+          "notes": [
+            { "noteId": "new-id-edited", "path": "path1/edited-move.md", "remoteVersion": "2:5", "contentHash": "different-hash" }
+          ],
+          "expectedUnseenPaths": ["path1/edited-move.md"],
+          "expectedBootstrapped": true
+        }
+      ]
+    },
+    {
+      "name": "local_move_preserves_unseen_even_with_empty_remote_version",
+      "steps": [
+        {
+          "action": "reconcile",
+          "isInitialSyncComplete": true,
+          "notes": [
+            { "noteId": "seen-id", "path": "seen.md", "remoteVersion": "2:1", "contentHash": "hs" },
+            { "noteId": "unseen-id", "path": "unseen.md", "remoteVersion": "2:1", "contentHash": "hu" }
+          ],
+          "expectedUnseenPaths": [],
+          "expectedBootstrapped": true
+        },
+        {
+          "action": "reconcile",
+          "isInitialSyncComplete": true,
+          "notes": [
+            { "noteId": "seen-id", "path": "seen.md", "remoteVersion": "2:1", "contentHash": "hs" },
+            { "noteId": "unseen-id", "path": "unseen.md", "remoteVersion": "2:2", "contentHash": "hu2" }
+          ],
+          "expectedUnseenPaths": ["unseen.md"],
+          "expectedBootstrapped": true
+        },
+        {
+          "action": "recordLocalMove",
+          "oldNoteId": "unseen-id",
+          "wasUnseen": true,
+          "newNote": { "noteId": "unseen-moved-id", "path": "folder/unseen.md", "remoteVersion": "", "contentHash": "hu2" },
+          "activeNotesAfterMove": [
+            { "noteId": "seen-id", "path": "seen.md", "remoteVersion": "2:1", "contentHash": "hs" },
+            { "noteId": "unseen-moved-id", "path": "folder/unseen.md", "remoteVersion": "", "contentHash": "hu2" }
+          ],
+          "expectedUnseenPaths": ["folder/unseen.md"]
+        },
+        {
+          "action": "markSeen",
+          "notesToMark": [
+            { "noteId": "unseen-moved-id", "path": "folder/unseen.md", "remoteVersion": "", "contentHash": "hu2" }
+          ],
+          "expectedChanged": true,
+          "activeNotesAfterMark": [
+            { "noteId": "seen-id", "path": "seen.md", "remoteVersion": "2:1", "contentHash": "hs" },
+            { "noteId": "unseen-moved-id", "path": "folder/unseen.md", "remoteVersion": "", "contentHash": "hu2" }
+          ],
+          "expectedUnseenPaths": []
+        },
+        {
+          "action": "markSeen",
+          "notesToMark": [
+            { "noteId": "unseen-moved-id", "path": "folder/unseen.md", "remoteVersion": "", "contentHash": "hu2" }
+          ],
+          "expectedChanged": false,
+          "activeNotesAfterMark": [
+            { "noteId": "seen-id", "path": "seen.md", "remoteVersion": "2:1", "contentHash": "hs" },
+            { "noteId": "unseen-moved-id", "path": "folder/unseen.md", "remoteVersion": "", "contentHash": "hu2" }
+          ],
+          "expectedUnseenPaths": []
+        }
+      ]
+    }
+  ]
+}

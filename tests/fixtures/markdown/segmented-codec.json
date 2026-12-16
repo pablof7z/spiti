@@ -1,0 +1,99 @@
+{
+  "roundTripCases": [
+    {
+      "name": "fenced_code_containing_checklist_and_image_stays_prose",
+      "input": "# Docs\n\n```markdown\n- [ ] example task\n![diagram](diagram.png)\n```\n",
+      "expectedTitle": "Docs",
+      "expectedHasLeadingTitle": true,
+      "expectedSegmentKinds": ["prose"],
+      "expectedSerialized": "# Docs\n\n```markdown\n- [ ] example task\n![diagram](diagram.png)\n```\n"
+    },
+    {
+      "name": "checklist_wikilink_alias_roundtrip",
+      "input": "# Groceries\n\n- [ ] [[items/milk.md|Organic Whole Milk]]\n",
+      "expectedTitle": "Groceries",
+      "expectedHasLeadingTitle": true,
+      "expectedSegmentKinds": ["checklist"],
+      "expectedSerialized": "# Groceries\n\n- [ ] [[items/milk.md|Organic Whole Milk]]\n"
+    },
+    {
+      "name": "checklist_deep_indentation_roundtrip",
+      "input": "# Plan\n\n- [ ] Level 0\n  - [ ] Level 1\n    - [ ] Level 2\n      - [ ] Level 3\n        - [ ] Level 4\n",
+      "expectedTitle": "Plan",
+      "expectedHasLeadingTitle": true,
+      "expectedSegmentKinds": ["checklist"],
+      "expectedSerialized": "# Plan\n\n- [ ] Level 0\n  - [ ] Level 1\n    - [ ] Level 2\n      - [ ] Level 3\n        - [ ] Level 4\n"
+    },
+    {
+      "name": "empty_leading_title_roundtrip",
+      "input": "# \n\nBody paragraph\n",
+      "expectedTitle": "",
+      "expectedHasLeadingTitle": true,
+      "expectedSegmentKinds": ["prose"],
+      "expectedProseTexts": ["Body paragraph"],
+      "expectedSerialized": "# \n\nBody paragraph\n"
+    },
+    {
+      "name": "mixed_prose_checklist_and_standalone_images",
+      "input": "# Kitchen\n\nIntro note\n\n- [ ] Paint\n\n![Photo](assets/20261208-b78b2a82.jpg)\n\n![Nested](../assets/20261209-1234abcd.jpg)\n",
+      "expectedTitle": "Kitchen",
+      "expectedHasLeadingTitle": true,
+      "expectedSegmentKinds": ["prose", "checklist", "image", "image"],
+      "expectedSerialized": "# Kitchen\n\nIntro note\n\n- [ ] Paint\n\n![Photo](assets/20261208-b78b2a82.jpg)\n\n![Nested](../assets/20261209-1234abcd.jpg)\n"
+    }
+  ],
+  "applyingChangesCases": [
+    {
+      "name": "title_rename_preserves_star_checkbox_and_six_space_indent",
+      "body": "# Kitchen\n\n* [X] [[paint.md|Paint walls]]\n      - [ ] Child\n\n```markdown\n- [X] Example\n```",
+      "newTitle": "Dining room",
+      "expectedBody": "# Dining room\n\n* [X] [[paint.md|Paint walls]]\n      - [ ] Child\n\n```markdown\n- [X] Example\n```"
+    },
+    {
+      "name": "uncheck_preserves_star_marker_and_untouched_fence",
+      "body": "# Kitchen\n\n* [X] [[paint.md|Paint walls]]\n      - [ ] Child\n\n```markdown\n- [X] Example\n```",
+      "toggleFirstChecklistItem": true,
+      "expectedBody": "# Kitchen\n\n* [ ] [[paint.md|Paint walls]]\n      - [ ] Child\n\n```markdown\n- [X] Example\n```"
+    }
+  ],
+  "removingProseLinesCases": [
+    {
+      "name": "removes_bullet_and_child_lines_preserving_remaining_markdown",
+      "body": "# Plan\n\n- [[🧰 kit.md|Tool kit]]\n  - Extra parts\n- Keep this\n\n* [X] Done",
+      "blockIndex": 0,
+      "linesStart": 0,
+      "linesEndInclusive": 1,
+      "expectedBody": "# Plan\n\n- Keep this\n\n* [X] Done"
+    }
+  ],
+  "leadNoteCases": [
+    {
+      "name": "ignores_footer_prose_below_checklist_and_inserts_lead_note",
+      "source": "# Groceries\n\n- [ ] Milk\n- [ ] Eggs\n\nRemember to bring reusable bags.\n",
+      "expectedExtracted": "",
+      "updateNoteText": "Shop at Trader Joe's",
+      "titleFallback": "Groceries",
+      "expectedUpdatedSource": "# Groceries\n\nShop at Trader Joe's\n\n- [ ] Milk\n- [ ] Eggs\n\nRemember to bring reusable bags.\n"
+    },
+    {
+      "name": "lead_note_edit_unchanged_conflicting_and_replace",
+      "source": "# Paint\n\nBlue\n\n* [X] [[brush.md|Big brush]]\n\nKeep this.",
+      "expectedExtracted": "Blue",
+      "unchangedBaseline": "White",
+      "unchangedDraft": "White",
+      "conflictingBaseline": "White",
+      "conflictingDraft": "Green",
+      "replaceBaseline": "Blue",
+      "replaceDraft": "Green",
+      "titleFallback": "Paint",
+      "expectedReplacedSource": "# Paint\n\nGreen\n\n* [X] [[brush.md|Big brush]]\n\nKeep this."
+    }
+  ],
+  "reconcileIdsCases": [
+    {
+      "name": "preserves_block_ids_across_remote_prose_insertion",
+      "initialBody": "# Doc\n\nHello world\n\n- [ ] Milk\n",
+      "updatedBody": "# Doc\n\nRemote intro\n\nHello world\n\n- [ ] Milk\n- [ ] Eggs\n"
+    }
+  ]
+}

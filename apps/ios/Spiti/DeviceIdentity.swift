@@ -54,9 +54,9 @@ struct DeviceIdentity: Codable, Equatable {
         switch deviceClass?.lowercased() {
         case "mac":
             return "laptopcomputer"
-        case "ipad":
+        case "ipad", "android-tablet":
             return "ipad"
-        case "iphone":
+        case "iphone", "android":
             return "iphone"
         default:
             return "desktopcomputer"

@@ -29,6 +29,8 @@ on:
       - apps/ios/scripts/build-notes-peer.sh
       - apps/ios/scripts/check-ios-guardrails.py
       - apps/ios/project.yml
+      - apps/android/**
+      - tests/fixtures/**
       - .github/workflows/notes-peer.yml
   workflow_dispatch:
 
@@ -79,3 +81,9 @@ jobs:
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi
       - run: apps/ios/scripts/build-notes-peer.sh
       - run: xcodebuild -project apps/ios/Spiti.xcodeproj -scheme Spiti -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+
+  android-guardrails:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 apps/android/scripts/check-android-guardrails.py
