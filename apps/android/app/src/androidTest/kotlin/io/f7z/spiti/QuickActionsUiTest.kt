@@ -39,6 +39,38 @@ class QuickActionsUiTest {
     }).around(compose)
 
     @Test
+    fun settingsShowSharedActionsWhileLegacyPersonalOverridesStillRun() {
+        val store = app.workspaceStore
+        compose.runOnIdle { store.createGroup("Workshop", "Ada") }
+        compose.waitUntil(15_000) { store.uiState.value.activeGroupId != null }
+        val groupId = requireNotNull(store.uiState.value.activeGroupId)
+        val shared = PathQuickAction(name = "Log a task", id = "log-task")
+        val personal = shared.copy(name = "My task capture")
+        compose.runOnIdle {
+            val current = store.uiState.value
+            val root = current.sharedPathSettings["/"] ?: SettingsNode()
+            store.updateSharedPathSettings("/", PathQuickActions.withActions(root, listOf(shared)))
+            store.updateLocalSettings(PathQuickActions.updatedPersonal(listOf(personal), "/", groupId, current.localSettings))
+        }
+        compose.waitUntil(10_000) {
+            val current = store.uiState.value
+            PathQuickActions.definedShared("/", current.sharedPathSettings).singleOrNull() == shared &&
+                PathQuickActions.definedPersonal("/", groupId, current.localSettings).singleOrNull() == personal
+        }
+
+        compose.onNodeWithTag("note-more-menu").performClick()
+        compose.onNodeWithText("Page Settings").performClick()
+        compose.onNodeWithTag("page-settings-quick-actions").performClick()
+        compose.onNodeWithText(shared.name).assertIsDisplayed()
+        compose.onNodeWithText(personal.name).assertDoesNotExist()
+        compose.onNodeWithText("Only for me").assertDoesNotExist()
+        compose.onNodeWithText("Done").performClick()
+
+        compose.onNodeWithContentDescription("Quick Actions").performClick()
+        compose.onNodeWithText(personal.name).assertIsDisplayed()
+    }
+
+    @Test
     fun pageActionCreatesAStoredNoteAndPaletteOpensFromTouchAndKeyboard() {
         val store = app.workspaceStore
         compose.runOnIdle { store.createGroup("Workshop", "Ada") }

@@ -250,15 +250,11 @@ fun WorkspaceShellScreen(
     if (target != null && groupId != null) {
         QuickActionsSettings(
             path = target.scopePath,
-            personalActions = PathQuickActions.definedPersonal(target.scopePath, groupId, state.localSettings),
             sharedActions = PathQuickActions.definedShared(target.scopePath, state.sharedPathSettings),
+            inheritedActions = PathQuickActions.resolve(
+                target.scopePath, QuickActionSurface.PAGE, groupId, state.localSettings, state.sharedPathSettings,
+            ).filterNot { it.definedAt.equals(target.scopePath, ignoreCase = true) },
             canEditShared = state.canMutateGroupSettings,
-            onSavePersonal = { actions ->
-                val current = store.uiState.value
-                if (groupId == current.activeGroupId) {
-                    store.updateLocalSettings(PathQuickActions.updatedPersonal(actions, target.scopePath, groupId, current.localSettings))
-                }
-            },
             onSaveShared = { actions ->
                 val current = store.uiState.value
                 if (groupId == current.activeGroupId && current.canMutateGroupSettings) {

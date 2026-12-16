@@ -10,7 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,24 +27,18 @@ import io.f7z.spiti.domain.views.PathQuickAction
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionProperty
 import io.f7z.spiti.domain.views.QuickActionScope
+import io.f7z.spiti.domain.views.ResolvedQuickAction
 
 @Composable
 fun QuickActionsSettings(
     path: String,
-    personalActions: List<PathQuickAction>,
     sharedActions: List<PathQuickAction>,
+    inheritedActions: List<ResolvedQuickAction>,
     canEditShared: Boolean,
-    onSavePersonal: (List<PathQuickAction>) -> Unit,
     onSaveShared: (List<PathQuickAction>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var personal by remember { mutableStateOf(!canEditShared) }
-    var editing by remember { mutableStateOf<PathQuickAction?>(null) }
-    val actions = if (personal) personalActions else sharedActions
-
-    fun save(items: List<PathQuickAction>) {
-        if (personal) onSavePersonal(items) else onSaveShared(items)
-    }
+    var editing by remember(path, canEditShared) { mutableStateOf<PathQuickAction?>(null) }
 
     val action = editing
     if (action != null) {
@@ -53,11 +47,19 @@ fun QuickActionsSettings(
             anchor = path,
             onCancel = { editing = null },
             onSave = { updated ->
-                save(if (action.id.isBlank()) actions + updated else actions.map { if (it.id == action.id) updated else it })
+                val updatedActions = if (action.id.isBlank()) {
+                    sharedActions + updated
+                } else {
+                    sharedActions.map { if (it.id == action.id) updated else it }
+                }
+                onSaveShared(updatedActions)
                 editing = null
             },
             onRemove = action.id.takeIf(String::isNotBlank)?.let { id ->
-                { save(actions.filterNot { it.id == id }); editing = null }
+                {
+                    onSaveShared(sharedActions.filterNot { it.id == id })
+                    editing = null
+                }
             },
         )
         return
@@ -68,15 +70,32 @@ fun QuickActionsSettings(
         title = { Text("Quick Actions") },
         text = {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()).testTag("quick-actions-settings")) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !personal, enabled = canEditShared, onClick = { personal = false }, label = { Text("Group") })
-                    FilterChip(selected = personal, onClick = { personal = true }, label = { Text("Only for me") })
+                if (sharedActions.isEmpty()) {
+                    Text("No Quick Actions on this path", style = MaterialTheme.typography.bodyMedium)
                 }
-                for (item in actions) {
-                    TextButton(onClick = { editing = item }, modifier = Modifier.fillMaxWidth()) { Text(item.name) }
+                for (item in sharedActions) {
+                    TextButton(
+                        enabled = canEditShared,
+                        onClick = { editing = item },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(item.name) }
                 }
-                TextButton(onClick = { editing = PathQuickAction(name = "") }, modifier = Modifier.testTag("quick-action-add")) {
-                    Text("Add action")
+                TextButton(
+                    enabled = canEditShared,
+                    onClick = { editing = PathQuickAction(name = "") },
+                    modifier = Modifier.testTag("quick-action-add"),
+                ) { Text("Add Quick Action") }
+                if (inheritedActions.isNotEmpty()) {
+                    Text("Inherited", style = MaterialTheme.typography.titleSmall)
+                    for (inherited in inheritedActions) {
+                        val destination = inherited.targetDirectory.ifEmpty { "/" }
+                        Text(inherited.action.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "From ${inherited.definedAt} → $destination",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         },
