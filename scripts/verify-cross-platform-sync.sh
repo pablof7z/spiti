@@ -63,7 +63,8 @@ if [[ -n "$ios_device" ]]; then
     if [[ "$exchange_only" == false ]]; then
         xcodebuild "${ios_build_args[@]}" \
             -resultBundlePath "$artifacts_dir/ios-fixtures.xcresult" \
-            -only-testing:SpitiTests/CrossPlatformFixturesTests test-without-building \
+            -only-testing:SpitiTests/CrossPlatformFixturesTests -only-testing:SpitiTests/KanbanTests \
+            test-without-building \
             2>&1 | tee "$artifacts_dir/ios-fixtures.log"
     fi
     (
