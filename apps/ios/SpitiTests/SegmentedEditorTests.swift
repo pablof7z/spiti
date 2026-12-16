@@ -1662,4 +1662,86 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertFalse(tv.canPerformAction(backspaceCmd.action!, withSender: nil))
         XCTAssertFalse(tv.canPerformAction(forwardDeleteCmd.action!, withSender: nil))
     }
+
+    @MainActor
+    func testSegmentedLinkListInLazyVStackSizesWithoutReEntrantLayoutCrash() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-link-list-layout-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let store = try WorkspaceStore(rootDirectory: tmp)
+        let items = (1...8).map { idx in
+            SegmentedLinkListItem(
+                target: "projects/item-\(idx)/README.md",
+                label: "Project \(idx) with a descriptive title that may wrap across lines",
+                alias: nil,
+                usesWikilink: false
+            )
+        }
+
+        let section = ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                SegmentedLinkListSection(
+                    items: items,
+                    store: store,
+                    parentPath: "projects/README.md",
+                    appearance: .default,
+                    allowsEditing: true,
+                    onOpenLink: { _ in },
+                    onAddItem: { _ in },
+                    onCreateNoteForTitle: { _ in nil },
+                    onUpdateItem: { _ in },
+                    onRemoveItem: { _ in },
+                    onReorder: { _, _ in },
+                    onMoveItem: { _, _ in },
+                    onEditRawMarkdown: {},
+                    blockID: UUID()
+                )
+            }
+        }
+
+        let host = UIHostingController(rootView: section)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 800))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+
+        // Pump the run loop so UIKit's layoutSubviews() and async intrinsic-size invalidation settle.
+        for _ in 0..<5 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        }
+
+        func findCollectionView(in root: UIView) -> SelfSizingLinkListCollectionView? {
+            if let cv = root as? SelfSizingLinkListCollectionView { return cv }
+            for subview in root.subviews {
+                if let found = findCollectionView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        let collectionView = try XCTUnwrap(
+            findCollectionView(in: host.view),
+            "Expected SelfSizingLinkListCollectionView in SegmentedLinkListSection hierarchy"
+        )
+        let contentHeight = ceil(collectionView.collectionViewLayout.collectionViewContentSize.height)
+        XCTAssertGreaterThan(contentHeight, 200, "Expected non-trivial measured height for 8 link rows")
+        XCTAssertEqual(collectionView.bounds.height, contentHeight, accuracy: 2.0)
+
+        // Resize narrower to force row wrapping and confirm height settles without crashing.
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 800)
+        host.view.frame = window.bounds
+        for _ in 0..<5 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        }
+        let wrappedContentHeight = ceil(collectionView.collectionViewLayout.collectionViewContentSize.height)
+        XCTAssertGreaterThanOrEqual(wrappedContentHeight, contentHeight)
+        XCTAssertEqual(collectionView.bounds.height, wrappedContentHeight, accuracy: 2.0)
+    }
 }
