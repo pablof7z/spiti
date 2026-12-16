@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.f7z.spiti.domain.views.PathQuickAction
@@ -18,6 +19,7 @@ import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionProperty
 import io.f7z.spiti.domain.views.SettingsNode
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -94,10 +96,21 @@ class QuickActionsUiTest {
         compose.waitUntil(10_000) {
             store.uiState.value.sharedPathSettings["/"]?.let(PathQuickActions::fromNode)?.isNotEmpty() == true
         }
-        compose.onNodeWithContentDescription("Quick Actions").performClick()
-        compose.onNodeWithText("Log a task").performClick()
+        val original = store.uiState.value.notesMap
+        fun openAction() {
+            compose.onNodeWithContentDescription("Quick Actions").performClick()
+            compose.onNodeWithText("Log a task").performClick()
+            compose.onNodeWithTag("note-reading-title").assertIsFocused()
+            compose.onNodeWithText("Recorded by Ada.").assertIsDisplayed()
+        }
+        openAction()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitUntil(5_000) { store.uiState.value.destination.activeNotePath == "README.md" }
+        assertEquals(original, store.uiState.value.notesMap)
 
-        val path = "tasks/task-for-workshop.md"
+        openAction()
+        compose.onNodeWithTag("note-reading-title").performTextReplacement("Trip checklist")
+        val path = "tasks/trip-checklist.md"
         compose.waitUntil(10_000) {
             store.uiState.value.destination.activeNotePath == path &&
                 store.uiState.value.notesMap[path]?.contains("Recorded by Ada.") == true

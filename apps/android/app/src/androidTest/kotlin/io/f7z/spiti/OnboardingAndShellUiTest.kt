@@ -122,10 +122,41 @@ class OnboardingAndShellUiTest {
 
         // Verify the created note shows in the Notes sidebar tree
         openSidebarIfCompact()
-        composeRule.onNodeWithTag("sidebar-note-new-note.md").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-note-groceries.md").performScrollTo().assertIsDisplayed()
         composeRule.onNode(
-            hasText("Groceries") and androidx.compose.ui.test.hasTestTag("sidebar-note-new-note.md")
+            hasText("Groceries") and androidx.compose.ui.test.hasTestTag("sidebar-note-groceries.md")
         ).assertIsDisplayed()
+    }
+
+    @Test
+    fun untouchedNewNoteAndQuickOpenDraftsStayOutOfTheWorkspace() {
+        createGroupFromOnboarding(groupName = "Workshop", displayName = "Elena")
+        val store = (composeRule.activity.application as SpitiApplication).workspaceStore
+        val original = store.uiState.value.notesMap
+
+        composeRule.onNodeWithTag("shell-new-note-button").performClick()
+        composeRule.onNodeWithTag("note-reading-title").assertIsDisplayed()
+        composeRule.onNodeWithTag("toolbar-done").performClick()
+        composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.waitUntil(5_000) { store.uiState.value.destination.activeNotePath == "README.md" }
+        assertEquals(original, store.uiState.value.notesMap)
+
+        fun openCreateFromQuickOpen() {
+            composeRule.onNodeWithTag("shell-search-button").performClick()
+            composeRule.onNodeWithTag("search-query-field").performTextInput("projects/notes.md")
+            composeRule.onNodeWithTag("quick-open-create-row").performClick()
+            composeRule.onNodeWithTag("note-reading-title").assertIsDisplayed()
+        }
+        openCreateFromQuickOpen()
+        composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.waitUntil(5_000) { store.uiState.value.destination.activeNotePath == "README.md" }
+        assertEquals(original, store.uiState.value.notesMap)
+
+        openCreateFromQuickOpen()
+        composeRule.onNodeWithTag("note-reading-title").performTextReplacement("Renamed title")
+        composeRule.onNodeWithTag("toolbar-done").performClick()
+        composeRule.waitUntil(5_000) { store.uiState.value.notesMap["projects/notes.md"]?.contains("Renamed title") == true }
+        assertEquals(original.keys + "projects/notes.md", store.uiState.value.notesMap.keys)
     }
 
     @Test
