@@ -264,6 +264,24 @@ fn conditional_editor_write_preserves_a_newer_note() -> Result<()> {
 }
 
 #[test]
+fn conditional_deletion_preserves_a_newer_note() -> Result<()> {
+    let fixture = tempdir()?;
+    let db_path = fixture.path().join("guarded-delete.sqlite");
+    let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
+    peer.create_group("Home".into(), "Pablo".into(), true)?;
+    let path = "views/work.md";
+    let latest = "# Updated view\n";
+    peer.save_note(path.into(), latest.into())?;
+
+    assert!(!peer.delete_note_if_unchanged(path.into(), "# Previous view\n".into())?);
+    assert!(!peer.delete_note_if_unchanged("Views/work.md".into(), latest.into())?);
+    assert_eq!(peer.notes()?[0].markdown, latest);
+    assert!(peer.delete_note_if_unchanged(path.into(), latest.into())?);
+    assert!(peer.notes()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn companion_creation_requires_the_original_parent_and_an_unused_child_path() -> Result<()> {
     let fixture = tempdir()?;
     let peer = LocalNotes::open(

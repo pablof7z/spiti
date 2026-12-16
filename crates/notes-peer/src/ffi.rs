@@ -704,6 +704,20 @@ impl LocalNotes {
         .map_err(|_| WorkspaceError::Save)
     }
 
+    pub fn delete_note_if_unchanged(
+        &self,
+        path: String,
+        expected_markdown: String,
+    ) -> Result<bool, WorkspaceError> {
+        self.save_notes_inner(
+            &[],
+            std::slice::from_ref(&path),
+            None,
+            &[(&path, NoteWriteCondition::Unchanged(&expected_markdown))],
+        )
+        .map_err(|_| WorkspaceError::Save)
+    }
+
     pub fn create_note_if_absent(
         &self,
         path: String,
