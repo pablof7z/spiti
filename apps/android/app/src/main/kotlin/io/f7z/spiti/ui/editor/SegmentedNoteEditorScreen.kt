@@ -509,9 +509,7 @@ private fun LiveDocumentContent(
     val titleFocus = remember(notePath) { FocusRequester() }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(notePath) {
-        if (requestInitialFocus && !isLocked) titleFocus.requestFocus()
-    }
+    var needsInitialTitleFocus by remember(notePath) { mutableStateOf(requestInitialFocus) }
 
     val latestDocumentReader by rememberUpdatedState(readCurrentDocument)
     val latestLock by rememberUpdatedState(isLocked)
@@ -736,6 +734,12 @@ private fun LiveDocumentContent(
                                 modifier = Modifier.weight(1f).testTag("note-reading-title"),
                             )
                         } else {
+                            LaunchedEffect(needsInitialTitleFocus) {
+                                if (needsInitialTitleFocus) {
+                                    titleFocus.requestFocus()
+                                    needsInitialTitleFocus = false
+                                }
+                            }
                             BasicTextField(
                                 value = if (titleFocused) titleDraft else segmented.title,
                                 onValueChange = { next ->
