@@ -27,15 +27,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         owner.typeText("iPhone Reviewer")
         app.buttons["create-group-submit"].tap()
 
-        openNotesTab(app)
-        let edit = app.buttons["note-edit-toggle"]
-        if edit.waitForExistence(timeout: 5), edit.label == "Edit" { edit.tap() }
+        let canvas = app.otherElements["note-body-canvas"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        canvas.tap()
         let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        editor.tap()
         editor.typeText("iPhone live exchange marker")
         if app.buttons["Dismiss keyboard"].exists { app.buttons["Dismiss keyboard"].tap() }
-        openHomeTab(app)
         openSettings(app)
 
         for id in ["settings-groups-row", "settings-group-row", "group-members-row", "members-invite-button"] {
@@ -63,10 +61,8 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let done = app.buttons["settings-done-button"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 10), app.debugDescription)
         done.tap()
-        openNotesTab(app)
         let drawer = app.buttons["scope-title-button"].firstMatch
-        XCTAssertTrue(drawer.waitForExistence(timeout: 10))
-        drawer.tap()
+        if drawer.isHittable && drawer.label == "Open sidebar" { drawer.tap() }
         let received = app.descendants(matching: .any)["sidebar-note-android-live-note.md"].firstMatch
         XCTAssertTrue(received.waitForExistence(timeout: 150), "The Android note did not appear on iPhone")
         received.tap()
