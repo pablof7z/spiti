@@ -797,6 +797,15 @@ pub async fn apply_tree_edit(
                     for (p, text) in generated {
                         overlay.set_text(p, text);
                     }
+                    if let Some(items_to_add) = &patch.add {
+                        let rendered = overlay
+                            .get_text(&note_path)
+                            .map(str::to_owned)
+                            .unwrap_or_default();
+                        let updated =
+                            append_items_to_note(&mut overlay, &note_path, &rendered, items_to_add)?;
+                        overlay.set_text(note_path, updated);
+                    }
                 }
                 ResolvedTarget::ExistingNote(note_path) => {
                     let current_text = overlay
@@ -934,8 +943,11 @@ pub async fn apply_tree_edit(
                     } else if patch.requires_child_file() {
                         // Case 2: Transparent promotion of an inline item to an Option A child note!
                         if patch.replace.is_some() {
+                            let target_display = LogicalPath::parse(raw_path)
+                                .map(|l| l.as_str().to_owned())
+                                .unwrap_or_else(|_| raw_path.to_owned());
                             blocked.push(TreeEditResult {
-                                path: overlay.display_path(&parent_path),
+                                path: target_display,
                                 status: "conflict".into(),
                                 change_id: None,
                                 message: Some(
@@ -1207,7 +1219,14 @@ fn apply_note_patch(
         updated = updated.replacen(&replace.old, &replace.new, 1);
     }
     if let Some(new_content) = &patch.content {
-        touched_for_baseline_check.push((note_path.clone(), "overwrite", skip_read_check));
+        let is_existing = overlay
+            .notes
+            .get(&note_path.comparison_key())
+            .and_then(|n| n.original.as_ref())
+            .is_some();
+        if is_existing {
+            touched_for_baseline_check.push((note_path.clone(), "overwrite", skip_read_check));
+        }
         let existing_fm = Frontmatter::parse(&updated)?;
         let mut merged_props = existing_fm.properties_map()?;
         for (k, v) in &patch.properties {
@@ -1238,6 +1257,15 @@ fn apply_note_patch(
         )?;
         for (p, text) in generated {
             overlay.set_text(p, text);
+        }
+        if let Some(items_to_add) = &patch.add {
+            let rendered = overlay
+                .get_text(note_path)
+                .map(str::to_owned)
+                .unwrap_or_default();
+            let updated_with_items =
+                append_items_to_note(overlay, note_path, &rendered, items_to_add)?;
+            overlay.set_text(note_path.clone(), updated_with_items);
         }
         return Ok(());
     }

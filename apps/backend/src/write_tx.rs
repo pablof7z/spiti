@@ -84,6 +84,14 @@ pub(crate) fn validate_staged_writes(
                 message: "note exceeds 8 MiB size limit".into(),
             }));
         }
+        if write.original.is_none() && write.current.is_some() && files.read(write.path)?.is_some()
+        {
+            return Ok(Some(WriteViolation {
+                path: write.path.clone(),
+                is_existing: false,
+                message: "an unreconciled Markdown file already exists on disk at this path".into(),
+            }));
+        }
     }
 
     let has_existing = writes.iter().any(|w| w.original.is_some());
