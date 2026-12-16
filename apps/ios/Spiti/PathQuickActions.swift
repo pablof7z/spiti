@@ -658,23 +658,12 @@ enum PathQuickActionResolver {
         shared: [String: SettingsNode]
     ) -> [(action: PathQuickAction, isPersonal: Bool)] {
         let normalized = LayeredSettingsResolver.normalizePath(scopePath)
-        let personal = LayeredSettingsResolver.explicitPersonalQuickActions(
-            groupKey: groupKey,
-            at: normalized,
-            in: local
-        )
         let sharedList = LayeredSettingsResolver.explicitSharedQuickActions(
             at: normalized,
             in: shared
         )
         var seenIDs: Set<String> = []
         var combined: [(action: PathQuickAction, isPersonal: Bool)] = []
-        for item in personal {
-            let idKey = item.id.lowercased()
-            if seenIDs.insert(idKey).inserted {
-                combined.append((item, true))
-            }
-        }
         for item in sharedList {
             let idKey = item.id.lowercased()
             if seenIDs.insert(idKey).inserted {

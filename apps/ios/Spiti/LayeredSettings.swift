@@ -841,31 +841,19 @@ enum LayeredSettingsResolver {
         skipPersonalAtLeaf: Bool
     ) -> (Value, FontSettingSource) {
         let chain = ancestors(of: normalizedPath)
-        // Walk deepest-first for non-root paths (depth >= 1).
+        // Walk deepest-first for non-root paths (depth >= 1). Page/path settings are strictly group-level (shared).
         for index in stride(from: chain.count - 1, through: 1, by: -1) {
             let current = chain[index]
-            let isLeaf = (index == chain.count - 1)
-            if !(isLeaf && skipPersonalAtLeaf),
-               let personal = explicitPersonalValue(keyPath: keyPath, groupKey: groupKey, at: current, in: local)
-            {
-                return (personal, .personalPath(current))
-            }
             if let sharedVal = explicitSharedValue(keyPath: keyPath, at: current, in: shared) {
                 return (sharedVal, .sharedPath(current))
             }
         }
-        // Depth 0 ("/"): personal group root > app-level personal (when non-default) > shared root > system default.
-        let rootIsLeaf = (chain.count == 1)
-        if !(rootIsLeaf && skipPersonalAtLeaf),
-           let rootPersonal = explicitPersonalValue(keyPath: keyPath, groupKey: groupKey, at: "/", in: local)
-        {
-            return (rootPersonal, .personalPath("/"))
+        // Depth 0 ("/"): shared group root > app-level personal default (when non-default) > system default.
+        if let rootShared = explicitSharedValue(keyPath: keyPath, at: "/", in: shared) {
+            return (rootShared, .sharedPath("/"))
         }
         if let appVal = local.app[keyPath: keyPath], appVal != defaultValue {
             return (appVal, .appPersonal)
-        }
-        if let rootShared = explicitSharedValue(keyPath: keyPath, at: "/", in: shared) {
-            return (rootShared, .sharedPath("/"))
         }
         return (defaultValue, .systemDefault)
     }
@@ -1233,12 +1221,6 @@ enum LayeredSettingsResolver {
         guard chain.count > 1 else { return (false, .systemDefault) }
         for index in stride(from: chain.count - 1, through: 1, by: -1) {
             let current = chain[index]
-            let isLeaf = (index == chain.count - 1)
-            if !(isLeaf && skipPersonalAtLeaf),
-               let personal = explicitPersonalValue(keyPath: \.isHidden, groupKey: groupKey, at: current, in: local)
-            {
-                return (personal, .personalPath(current))
-            }
             if let sharedVal = explicitSharedValue(keyPath: \.isHidden, at: current, in: shared) {
                 return (sharedVal, .sharedPath(current))
             }
@@ -1344,7 +1326,6 @@ enum LayeredSettingsResolver {
     ) -> [HiddenPathOverride] {
         var displayByLower: [String: String] = [:]
         var sharedHidden: Set<String> = []
-        var personalHidden: Set<String> = []
 
         for (dirPath, node) in shared {
             let normDir = normalizePath(dirPath)
@@ -1363,23 +1344,13 @@ enum LayeredSettingsResolver {
             }
         }
 
-        if let personalMap = local.groupPaths[groupKey] {
-            for (path, node) in personalMap where node.isHidden == true {
-                let norm = normalizePath(path)
-                guard norm != "/" else { continue }
-                let lower = norm.lowercased()
-                displayByLower[lower] = displayByLower[lower] ?? norm
-                personalHidden.insert(lower)
-            }
-        }
-
         return displayByLower
             .sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
             .map { lower, displayPath in
                 HiddenPathOverride(
                     scopePath: displayPath,
                     isSharedHidden: sharedHidden.contains(lower),
-                    isPersonalHidden: personalHidden.contains(lower)
+                    isPersonalHidden: false
                 )
             }
     }

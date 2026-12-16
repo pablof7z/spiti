@@ -55,14 +55,11 @@ final class HiddenPathsTests: XCTestCase {
             LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/views-2/note", local: local, shared: shared).value
         )
 
-        // Personal child override (hidden: false) overrides shared ancestor hidden: true, and prunes back cleanly.
+        // Stale personal child override (hidden: false) is ignored; group-level shared ancestor hidden: true stays authoritative.
         LayeredSettingsResolver.setPersonalPathHidden(false, groupKey: groupKey, path: "/views/public", local: &local, shared: shared)
         let rPublic = LayeredSettingsResolver.resolveHidden(groupKey: groupKey, path: "/views/public/doc", local: local, shared: shared)
-        XCTAssertFalse(rPublic.value)
-        XCTAssertEqual(rPublic.source, .personalPath("/views/public"))
-
-        LayeredSettingsResolver.setPersonalPathHidden(true, groupKey: groupKey, path: "/views/public", local: &local, shared: shared)
-        XCTAssertNil(local.groupPaths[groupKey], "Setting back to inherited true should auto-prune personal override")
+        XCTAssertTrue(rPublic.value)
+        XCTAssertEqual(rPublic.source, .sharedPath("/views"))
 
         // Unhiding /views prunes the shared node (preserving unknown keys when present).
         var withExtra = shared["/views"]!
@@ -320,7 +317,7 @@ final class HiddenPathsTests: XCTestCase {
         let target = LayeredSettingsResolver.target(forNotePath: "views/README.md", title: "Views")
         let advancedVC = UIHostingController(
             rootView: NavigationStack {
-                PathAdvancedContentView(store: store, sync: sync, target: target, defaultScope: .everyoneInGroup)
+                PathAdvancedContentView(store: store, sync: sync, target: target)
             }
         )
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))

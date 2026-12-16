@@ -21,7 +21,7 @@ extension EnvironmentValues {
     }
 }
 
-/// Manages path-specific Quick Actions inside Path Settings and Page Settings.
+/// Manages path-specific Quick Actions declared directly on a path (declared-only view).
 struct PathQuickActionsManagerView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -30,7 +30,7 @@ struct PathQuickActionsManagerView: View {
     @State private var editingTarget: EditingTarget?
     @State private var errorMessage: String?
 
-    private enum EditingTarget: Identifiable {
+    private enum EditingTarget: Identifiable, Hashable {
         case create
         case edit(PathQuickAction)
 
@@ -67,17 +67,13 @@ struct PathQuickActionsManagerView: View {
         Set(configuredActions.map(\.id))
     }
 
-    private var inheritedActions: [ResolvedPathQuickAction] {
-        store.inheritedQuickActions(forScopePath: target.scopePath)
-    }
-
     var body: some View {
         List {
             if configuredActions.isEmpty {
                 ContentUnavailableView {
                     Label("No Quick Actions", systemImage: "bolt")
                 } description: {
-                    Text("Create one-tap note actions with relative folders, templates, split-pane opening, and preconfigured properties.")
+                    Text("Add a one-tap action to create notes in a folder with optional templates and properties.")
                 } actions: {
                     Button("Add Quick Action") {
                         editingTarget = .create
@@ -126,27 +122,6 @@ struct PathQuickActionsManagerView: View {
                 }
             }
 
-            if !inheritedActions.isEmpty {
-                Section("Inherited") {
-                    ForEach(inheritedActions) { resolved in
-                        HStack(spacing: 12) {
-                            Image(systemName: resolved.action.icon)
-                                .font(.body)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(resolved.action.name)
-                                    .foregroundStyle(.primary)
-                                Text("From \(resolved.definedAtScopePath) → \(resolved.displayTargetPath)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                }
-            }
-
             if let errorMessage {
                 Section {
                     Text(errorMessage)
@@ -169,12 +144,12 @@ struct PathQuickActionsManagerView: View {
                 .accessibilityIdentifier("path-settings-add-quick-action-button")
             }
         }
-        .sheet(item: $editingTarget) { editTarget in
+        .navigationDestination(item: $editingTarget) { editTarget in
             let existing: PathQuickAction? = {
                 if case .edit(let action) = editTarget { return action }
                 return nil
             }()
-            PathQuickActionEditorSheet(
+            PathQuickActionEditorView(
                 store: store,
                 scopePath: target.scopePath,
                 existing: existing,
@@ -201,11 +176,14 @@ struct PathQuickActionsManagerView: View {
     }
 
     private func summary(for action: PathQuickAction) -> String {
-        var parts: [String] = [action.scope.displayName]
+        var parts: [String] = []
         if !action.targetPath.isEmpty {
             parts.append(action.targetPath)
         }
         parts.append(action.openMode.displayName)
+        if action.scope != .thisPath {
+            parts.append(action.scope.displayName)
+        }
         if !action.properties.isEmpty {
             let count = action.properties.count
             parts.append(count == 1 ? "1 property" : "\(count) properties")
@@ -225,8 +203,8 @@ struct PathQuickActionsManagerView: View {
     }
 }
 
-/// Native Form sheet for creating or editing a single Path Quick Action.
-struct PathQuickActionEditorSheet: View {
+/// Pushed editor for a single Path Quick Action using progressive disclosure and inline property editing (zero modal stacking).
+struct PathQuickActionEditorView: View {
     @ObservedObject var store: WorkspaceStore
     let scopePath: String
     let existing: PathQuickAction?
@@ -244,18 +222,51 @@ struct PathQuickActionEditorSheet: View {
     @State private var defaultTitle: String
     @State private var bodyTemplate: String
     @State private var openMode: QuickActionOpenMode
-    @State private var properties: [QuickActionPropertySpec]
-    @State private var propertyEditTarget: PropertyEditTarget?
+    @State private var propertyDrafts: [PropertyDraft]
 
-    private enum PropertyEditTarget: Identifiable {
-        case create
-        case edit(index: Int, spec: QuickActionPropertySpec)
+    @State private var showsIconPicker = false
+    @State private var showsTemplateOptions: Bool
+    @State private var showsPropertiesSection: Bool
+    @State private var showsScopeSection: Bool
 
-        var id: String {
-            switch self {
-            case .create: return "__new_prop__"
-            case .edit(let index, let spec): return "\(index)::\(spec.id)"
-            }
+    private struct PropertyDraft: Identifiable, Equatable {
+        let id = UUID()
+        var key: String
+        var defaultValue: String
+        var allowedValuesText: String
+
+        var trimmedKey: String {
+            key.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        var parsedChoices: [String] {
+            QuickActionPropertySpec.parseAllowedValuesCSV(allowedValuesText)
+        }
+
+        var isReservedSystemKey: Bool {
+            !trimmedKey.isEmpty && !QuickActionPropertySpec.isSupportedKey(trimmedKey) && NoteDocument.isValidKey(trimmedKey)
+        }
+
+        var isInvalidKeySyntax: Bool {
+            !trimmedKey.isEmpty && !NoteDocument.isValidKey(trimmedKey)
+        }
+
+        var spec: QuickActionPropertySpec? {
+            guard !trimmedKey.isEmpty, QuickActionPropertySpec.isSupportedKey(trimmedKey) else { return nil }
+            let trimmedDefault = defaultValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let choices = parsedChoices
+            let resolvedDefault: String? = {
+                guard !trimmedDefault.isEmpty else { return nil }
+                if !choices.isEmpty {
+                    return choices.first(where: { $0.caseInsensitiveCompare(trimmedDefault) == .orderedSame })
+                }
+                return trimmedDefault
+            }()
+            return QuickActionPropertySpec(
+                key: trimmedKey,
+                defaultValue: resolvedDefault,
+                allowedValues: choices
+            )
         }
     }
 
@@ -274,15 +285,31 @@ struct PathQuickActionEditorSheet: View {
         self.onSave = onSave
         self.onDelete = onDelete
 
+        let initialTemplatePath = existing?.templatePath ?? ""
+        let initialDefaultTitle = existing?.defaultTitle ?? ""
+        let initialBodyTemplate = existing?.bodyTemplate ?? ""
+        let initialScope = existing?.scope ?? .thisPath
+        let initialProps: [PropertyDraft] = (existing?.properties ?? []).map { prop in
+            PropertyDraft(
+                key: prop.key,
+                defaultValue: prop.defaultValue ?? "",
+                allowedValuesText: prop.allowedValues.joined(separator: ", ")
+            )
+        }
+
         _name = State(initialValue: existing?.name ?? "")
         _icon = State(initialValue: existing?.icon ?? PathQuickAction.defaultIcon)
-        _actionScope = State(initialValue: existing?.scope ?? .thisPath)
+        _actionScope = State(initialValue: initialScope)
         _targetPath = State(initialValue: existing?.targetPath ?? "")
-        _templatePath = State(initialValue: existing?.templatePath ?? "")
-        _defaultTitle = State(initialValue: existing?.defaultTitle ?? "")
-        _bodyTemplate = State(initialValue: existing?.bodyTemplate ?? "")
+        _templatePath = State(initialValue: initialTemplatePath)
+        _defaultTitle = State(initialValue: initialDefaultTitle)
+        _bodyTemplate = State(initialValue: initialBodyTemplate)
         _openMode = State(initialValue: existing?.openMode ?? .splitRight)
-        _properties = State(initialValue: existing?.properties ?? [])
+        _propertyDrafts = State(initialValue: initialProps)
+
+        _showsTemplateOptions = State(initialValue: !initialTemplatePath.isEmpty || !initialDefaultTitle.isEmpty || !initialBodyTemplate.isEmpty)
+        _showsPropertiesSection = State(initialValue: !initialProps.isEmpty)
+        _showsScopeSection = State(initialValue: initialScope != .thisPath)
     }
 
     private var trimmedName: String {
@@ -293,8 +320,20 @@ struct PathQuickActionEditorSheet: View {
         PathQuickActionResolver.isValidTargetPath(targetPath)
     }
 
+    private var hasInvalidPropertyDraft: Bool {
+        var seen: Set<String> = []
+        for draft in propertyDrafts {
+            let trimmed = draft.trimmedKey
+            if trimmed.isEmpty { continue }
+            if !QuickActionPropertySpec.isSupportedKey(trimmed) { return true }
+            let norm = NoteDocument.normalizedKey(trimmed)
+            if !seen.insert(norm).inserted { return true }
+        }
+        return false
+    }
+
     private var canSave: Bool {
-        !trimmedName.isEmpty && targetPathIsValid
+        !trimmedName.isEmpty && targetPathIsValid && !hasInvalidPropertyDraft
     }
 
     private var availableTemplateNotes: [(path: String, title: String)] {
@@ -343,32 +382,35 @@ struct PathQuickActionEditorSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Action") {
-                    TextField("Name", text: $name, prompt: Text("e.g. New bug"))
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    Button {
+                        showsIconPicker = true
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color(uiColor: .tertiarySystemFill))
+                                .frame(width: 36, height: 36)
+                            Image(systemName: icon)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Choose Icon")
+                    .accessibilityIdentifier("quick-action-icon-picker")
+                    .popover(isPresented: $showsIconPicker, arrowEdge: .bottom) {
+                        iconGridPopover
+                    }
+
+                    TextField("Action name", text: $name, prompt: Text("e.g. New bug"))
+                        .font(.body)
                         .accessibilityIdentifier("quick-action-name-field")
-
-                    Picker("Icon", selection: $icon) {
-                        ForEach(iconChoices, id: \.self) { symbol in
-                            Label(symbol, systemImage: symbol).tag(symbol)
-                        }
-                    }
-
-                    Picker("Applies To", selection: $actionScope) {
-                        ForEach(QuickActionScope.allCases) { scopeCase in
-                            Text(scopeCase.displayName).tag(scopeCase)
-                        }
-                    }
-                    .accessibilityIdentifier("quick-action-scope-picker")
-
-                    Text(actionScope.description(forScopePath: scopePath))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
 
-                Section("Destination & Template") {
-                    TextField("Relative Path", text: $targetPath, prompt: Text("e.g. work-items"))
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Folder", text: $targetPath, prompt: Text("Same folder, or e.g. bugs"))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("quick-action-target-path-field")
@@ -382,329 +424,207 @@ struct PathQuickActionEditorSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
 
-                    Picker("Template Note", selection: $templatePath) {
+                Picker("Open in", selection: $openMode) {
+                    ForEach(QuickActionOpenMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .accessibilityIdentifier("quick-action-open-mode-picker")
+            }
+
+            Section {
+                DisclosureGroup("Template", isExpanded: $showsTemplateOptions) {
+                    Picker("Note", selection: $templatePath) {
                         Text("None").tag("")
                         if hasUnlistedTemplatePath {
                             Text(templatePath).tag(templatePath)
                         }
                         ForEach(availableTemplateNotes, id: \.path) { item in
-                            Text("\(item.title) (\(item.path))").tag(item.path)
+                            Text(item.title).tag(item.path)
                         }
                     }
                     .accessibilityIdentifier("quick-action-template-picker")
 
-                    TextField("Default Title", text: $defaultTitle, prompt: Text("Blank to type on create"))
+                    TextField("Default title", text: $defaultTitle, prompt: Text("Leave blank to type on create"))
                         .accessibilityIdentifier("quick-action-default-title-field")
 
                     if templatePath.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Template Body")
+                            Text("Body")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             TextEditor(text: $bodyTemplate)
-                                .frame(minHeight: 88)
+                                .frame(minHeight: 72)
                                 .font(.body)
                                 .accessibilityIdentifier("quick-action-body-template-field")
-                            Text("Supports {{date}}, {{parent}}, and {{user}}.")
+                            Text("Variables: {{date}}, {{parent}}, {{user}}")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
                     }
                 }
 
-                Section("Open Behavior") {
-                    Picker("Open In", selection: $openMode) {
-                        ForEach(QuickActionOpenMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .accessibilityIdentifier("quick-action-open-mode-picker")
-                }
-
-                Section("Properties") {
-                    ForEach(Array(properties.enumerated()), id: \.element.id) { index, prop in
-                        Button {
-                            propertyEditTarget = .edit(index: index, spec: prop)
-                        } label: {
+                DisclosureGroup("Properties", isExpanded: $showsPropertiesSection) {
+                    ForEach($propertyDrafts) { $draft in
+                        let choices = draft.parsedChoices
+                        let isDuplicate: Bool = {
+                            let norm = NoteDocument.normalizedKey(draft.trimmedKey)
+                            guard !norm.isEmpty else { return false }
+                            return propertyDrafts.filter { NoteDocument.normalizedKey($0.trimmedKey) == norm }.count > 1
+                        }()
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(prop.key)
-                                        .foregroundStyle(.primary)
-                                    Text(propertySummary(for: prop))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
+                                TextField("Key", text: $draft.key, prompt: Text("e.g. status"))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .font(.subheadline.weight(.medium))
+                                if choices.isEmpty {
+                                    TextField("Default", text: $draft.defaultValue, prompt: Text("Optional default"))
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .font(.subheadline)
+                                } else {
+                                    Picker("Default", selection: $draft.defaultValue) {
+                                        Text("None").tag("")
+                                        ForEach(choices, id: \.self) { choice in
+                                            Text(choice).tag(choice)
+                                        }
+                                    }
+                                    .labelsHidden()
                                 }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
+                                Button(role: .destructive) {
+                                    propertyDrafts.removeAll { $0.id == draft.id }
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove property")
+                            }
+
+                            TextField(
+                                "Choices",
+                                text: $draft.allowedValuesText,
+                                prompt: Text("Optional choices (comma-separated)")
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                            if draft.isReservedSystemKey {
+                                Text("“\(draft.trimmedKey)” is managed automatically by Spiti+.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            } else if draft.isInvalidKeySyntax {
+                                Text("Use letters, numbers, hyphens, or underscores.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            } else if isDuplicate {
+                                Text("Duplicate property key.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
                             }
                         }
-                        .buttonStyle(.plain)
-                    }
-                    .onDelete { offsets in
-                        properties.remove(atOffsets: offsets)
+                        .padding(.vertical, 2)
                     }
 
                     Button {
-                        propertyEditTarget = .create
+                        propertyDrafts.append(PropertyDraft(key: "", defaultValue: "", allowedValuesText: ""))
                     } label: {
                         Label("Add Property", systemImage: "plus")
                     }
                     .accessibilityIdentifier("quick-action-add-property-button")
                 }
 
-                if existing != nil {
-                    Section {
-                        Button("Delete Quick Action", role: .destructive) {
-                            onDelete()
-                            dismiss()
+                DisclosureGroup("Scope", isExpanded: $showsScopeSection) {
+                    Picker("Applies to", selection: $actionScope) {
+                        ForEach(QuickActionScope.allCases) { scopeCase in
+                            Text(scopeCase.displayName).tag(scopeCase)
                         }
                     }
-                }
-            }
-            .navigationTitle(existing == nil ? "New Quick Action" : "Edit Quick Action")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let resolvedID = existing?.id ?? PathQuickAction.makeID(
-                            from: trimmedName,
-                            existingIDs: existingIDs
-                        )
-                        let action = PathQuickAction(
-                            id: resolvedID,
-                            name: trimmedName,
-                            icon: icon,
-                            scope: actionScope,
-                            targetPath: targetPath,
-                            templatePath: templatePath.isEmpty ? nil : templatePath,
-                            bodyTemplate: templatePath.isEmpty ? bodyTemplate : nil,
-                            defaultTitle: defaultTitle.isEmpty ? nil : defaultTitle,
-                            openMode: openMode,
-                            properties: properties,
-                            order: existing?.order ?? existingIDs.count
-                        )
-                        onSave(action)
-                        dismiss()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.spitiAccent)
-                    .disabled(!canSave)
-                    .accessibilityIdentifier("quick-action-save-button")
-                }
-            }
-            .sheet(item: $propertyEditTarget) { propTarget in
-                let existingSpec: QuickActionPropertySpec? = {
-                    if case .edit(_, let spec) = propTarget { return spec }
-                    return nil
-                }()
-                QuickActionPropertyEditorSheet(
-                    existing: existingSpec,
-                    existingKeys: Set(properties.map(\.id)),
-                    onSave: { newSpec in
-                        if case .edit(let idx, _) = propTarget, properties.indices.contains(idx) {
-                            properties[idx] = newSpec
-                        } else {
-                            properties.removeAll { $0.id == newSpec.id }
-                            properties.append(newSpec)
-                        }
-                    },
-                    onDelete: {
-                        if case .edit(let idx, _) = propTarget, properties.indices.contains(idx) {
-                            properties.remove(at: idx)
-                        }
-                    }
-                )
-            }
-        }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-    }
+                    .accessibilityIdentifier("quick-action-scope-picker")
 
-    private func propertySummary(for prop: QuickActionPropertySpec) -> String {
-        var parts: [String] = []
-        if let value = prop.defaultValue, !value.isEmpty {
-            parts.append("Default: \(value)")
-        } else {
-            parts.append("No default")
-        }
-        if !prop.allowedValues.isEmpty {
-            parts.append("Choices: \(prop.allowedValues.joined(separator: ", "))")
-        }
-        return parts.joined(separator: " · ")
-    }
-}
-
-/// Native Form sheet to configure a Quick Action's frontmatter property key, default value, and allowed choices.
-struct QuickActionPropertyEditorSheet: View {
-    let existing: QuickActionPropertySpec?
-    let existingKeys: Set<String>
-    let onSave: (QuickActionPropertySpec) -> Void
-    let onDelete: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var key: String
-    @State private var defaultValue: String
-    @State private var allowedValuesText: String
-
-    init(
-        existing: QuickActionPropertySpec?,
-        existingKeys: Set<String>,
-        onSave: @escaping (QuickActionPropertySpec) -> Void,
-        onDelete: @escaping () -> Void
-    ) {
-        self.existing = existing
-        self.existingKeys = existingKeys
-        self.onSave = onSave
-        self.onDelete = onDelete
-
-        _key = State(initialValue: existing?.key ?? "")
-        let initialChoices = existing?.allowedValues ?? []
-        let rawDefault = existing?.defaultValue ?? ""
-        let normalizedInitialDefault: String = {
-            guard !initialChoices.isEmpty, !rawDefault.isEmpty else { return rawDefault }
-            return initialChoices.first(where: { $0.caseInsensitiveCompare(rawDefault) == .orderedSame }) ?? ""
-        }()
-        _defaultValue = State(initialValue: normalizedInitialDefault)
-        _allowedValuesText = State(initialValue: initialChoices.joined(separator: ", "))
-    }
-
-    private var trimmedKey: String {
-        key.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var parsedChoices: [String] {
-        QuickActionPropertySpec.parseAllowedValuesCSV(allowedValuesText)
-    }
-
-    private var isDuplicateKey: Bool {
-        let norm = NoteDocument.normalizedKey(trimmedKey)
-        guard !norm.isEmpty else { return false }
-        if let existing, existing.id == norm { return false }
-        return existingKeys.contains(norm)
-    }
-
-    private var isReservedSystemKey: Bool {
-        !trimmedKey.isEmpty && !QuickActionPropertySpec.isSupportedKey(trimmedKey) && NoteDocument.isValidKey(trimmedKey)
-    }
-
-    private var canSave: Bool {
-        !trimmedKey.isEmpty && QuickActionPropertySpec.isSupportedKey(trimmedKey) && !isDuplicateKey
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Property") {
-                    TextField("Key", text: $key, prompt: Text("e.g. type, severity"))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("quick-action-property-key-field")
-
-                    if isDuplicateKey {
-                        Text("This property is already configured on this action.")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    } else if isReservedSystemKey {
-                        Text("This property name is managed automatically by Spiti+.")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-
-                Section("Allowed Choices") {
-                    TextField(
-                        "Comma-separated choices",
-                        text: $allowedValuesText,
-                        prompt: Text("e.g. low, medium, high, critical")
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onChange(of: allowedValuesText) { _, _ in
-                        let choices = parsedChoices
-                        guard !choices.isEmpty, !defaultValue.isEmpty else { return }
-                        if let exactMatch = choices.first(where: { $0.caseInsensitiveCompare(defaultValue) == .orderedSame }) {
-                            if defaultValue != exactMatch {
-                                defaultValue = exactMatch
-                            }
-                        } else {
-                            defaultValue = ""
-                        }
-                    }
-                    .accessibilityIdentifier("quick-action-property-choices-field")
-
-                    Text("Leave blank for free text. When set, notes show a picker with these choices.")
+                    Text(actionScope.description(forScopePath: scopePath))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-
-                Section("Default Value") {
-                    if !parsedChoices.isEmpty {
-                        Picker("Default", selection: $defaultValue) {
-                            Text("None (pick later)").tag("")
-                            ForEach(parsedChoices, id: \.self) { choice in
-                                Text(choice).tag(choice)
-                            }
-                        }
-                        .accessibilityIdentifier("quick-action-property-default-picker")
-                    } else {
-                        TextField("Value", text: $defaultValue, prompt: Text("e.g. bug"))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .accessibilityIdentifier("quick-action-property-default-field")
-                    }
-                }
-
-                if existing != nil {
-                    Section {
-                        Button("Remove Property", role: .destructive) {
-                            onDelete()
-                            dismiss()
-                        }
-                    }
-                }
             }
-            .navigationTitle(existing == nil ? "Add Property" : "Edit Property")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let choices = parsedChoices
-                        let trimmedDefault = defaultValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let effectiveDefault: String? = {
-                            if trimmedDefault.isEmpty { return nil }
-                            if !choices.isEmpty, !choices.contains(where: { $0.caseInsensitiveCompare(trimmedDefault) == .orderedSame }) {
-                                return nil
-                            }
-                            return trimmedDefault
-                        }()
-                        let spec = QuickActionPropertySpec(
-                            key: trimmedKey,
-                            defaultValue: effectiveDefault,
-                            allowedValues: choices
-                        )
-                        onSave(spec)
+
+            if existing != nil {
+                Section {
+                    Button("Delete Quick Action", role: .destructive) {
+                        onDelete()
                         dismiss()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.spitiAccent)
-                    .disabled(!canSave)
-                    .accessibilityIdentifier("quick-action-property-save-button")
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .formStyle(.grouped)
+        .navigationTitle(existing == nil ? "New Quick Action" : "Quick Action")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                    let resolvedID = existing?.id ?? PathQuickAction.makeID(
+                        from: trimmedName,
+                        existingIDs: existingIDs
+                    )
+                    let resolvedProperties = propertyDrafts.compactMap(\.spec)
+                    let action = PathQuickAction(
+                        id: resolvedID,
+                        name: trimmedName,
+                        icon: icon,
+                        scope: actionScope,
+                        targetPath: targetPath,
+                        templatePath: templatePath.isEmpty ? nil : templatePath,
+                        bodyTemplate: templatePath.isEmpty ? bodyTemplate : nil,
+                        defaultTitle: defaultTitle.isEmpty ? nil : defaultTitle,
+                        openMode: openMode,
+                        properties: resolvedProperties,
+                        order: existing?.order ?? existingIDs.count
+                    )
+                    onSave(action)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.spitiAccent)
+                .disabled(!canSave)
+                .accessibilityIdentifier("quick-action-save-button")
+            }
+        }
+    }
+
+    private var iconGridPopover: some View {
+        let columns = Array(repeating: GridItem(.fixed(36), spacing: 8), count: 5)
+        return VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(iconChoices, id: \.self) { symbol in
+                    let selected = symbol == icon
+                    Button {
+                        icon = symbol
+                        showsIconPicker = false
+                    } label: {
+                        Image(systemName: symbol)
+                            .font(.system(size: 16, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                            .frame(width: 36, height: 36)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(selected ? Color(uiColor: .secondarySystemFill) : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(selected ? Color.primary.opacity(0.35) : Color.clear, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(symbol)
+                }
+            }
+        }
+        .padding(12)
+        .presentationCompactAdaptation(.popover)
     }
 }
 

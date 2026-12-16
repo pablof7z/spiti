@@ -13,6 +13,7 @@ struct QuickOpenView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var hotkeys = HotkeysStore.shared
     @State private var query = ""
+    @State private var scope: QuickOpenScope?
     @State private var rankedItems: [QuickOpenItem]
     @State private var selectedItemID: String?
     @State private var historySnapshot: [String: QuickOpenHistoryEntry]
@@ -82,6 +83,9 @@ struct QuickOpenView: View {
         .onChange(of: query) { _, _ in
             refreshRankedItems(resetSelection: true)
         }
+        .onChange(of: scope) { _, _ in
+            refreshRankedItems(resetSelection: true)
+        }
         .onChange(of: showHiddenPaths) { _, _ in
             refreshRankedItems(resetSelection: false)
         }
@@ -103,6 +107,7 @@ struct QuickOpenView: View {
             entries: store.index.entries.filter { !$0.isArchived },
             history: historySnapshot,
             activeFolder: activeFolder,
+            scopeDirectory: scope?.directoryPath,
             limit: 50,
             includeHidden: showHiddenPaths,
             isHiddenFolder: { dir in
@@ -118,23 +123,31 @@ struct QuickOpenView: View {
     }
 
     private var searchHeader: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .font(.body)
                 .accessibilityHidden(true)
 
+            if let scope {
+                scopeBreadcrumbPrefix(scope)
+                    .layoutPriority(0)
+            }
+
             QuickOpenTextField(
                 text: $query,
-                placeholder: "Jump to or create a note…",
+                placeholder: scope == nil ? "Jump to or create a note…" : "Open or create in \(scope?.breadcrumbs.last?.title ?? "")…",
                 onMoveUp: { moveSelection(by: -1) },
                 onMoveDown: { moveSelection(by: 1) },
                 onTab: { completeSelectedItem() },
+                onBackspaceWhenEmpty: { popScopeLevel() },
                 onSubmit: { submitSelectedItem() },
                 onShiftSubmit: { submitTypedCreateIfPossible() },
                 onTogglePin: { togglePinOnSelectedItem() },
                 onCancel: onDismiss
             )
+            .frame(minWidth: 120)
+            .layoutPriority(1)
             .fixedSize(horizontal: false, vertical: true)
 
             if store.hasAnyHiddenPaths || showHiddenPaths {
@@ -153,9 +166,13 @@ struct QuickOpenView: View {
                 .accessibilityIdentifier("quick-open-toggle-hidden")
             }
 
-            if !query.isEmpty {
+            if !query.isEmpty || scope != nil {
                 Button {
-                    query = ""
+                    if !query.isEmpty {
+                        query = ""
+                    } else {
+                        scope = nil
+                    }
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
@@ -172,6 +189,48 @@ struct QuickOpenView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func scopeBreadcrumbPrefix(_ activeScope: QuickOpenScope) -> some View {
+        let resolved = resolvedBreadcrumbs(from: activeScope.breadcrumbs)
+        return HStack(spacing: 4) {
+            ForEach(resolved.indices, id: \.self) { index in
+                if index > 0 {
+                    Image(systemName: "chevron.forward")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                Button {
+                    scope = activeScope.truncated(to: index)
+                } label: {
+                    HStack(spacing: 3) {
+                        if let icon = resolved[index].icon {
+                            QuickOpenIconView(icon: icon, size: 13)
+                        }
+                        Text(resolved[index].title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            Image(systemName: "chevron.forward")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemFill))
+        )
+        .frame(maxWidth: 280, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Scoped to \(activeScope.breadcrumbs.map(\.title).joined(separator: ", "))")
+        .accessibilityIdentifier("quick-open-scope-breadcrumbs")
     }
 
     private func resultsList(items: [QuickOpenItem], activeItemID: String?) -> some View {
@@ -279,7 +338,20 @@ struct QuickOpenView: View {
 
     private func completeSelectedItem() {
         guard let item = selectedItem else { return }
-        query = item.completionText
+        if let nextScope = QuickOpenRanker.scopeForTab(
+            item: item,
+            entries: store.index.entries.filter { !$0.isArchived }
+        ) {
+            scope = nextScope
+            query = ""
+            return
+        }
+        query = item.displayTitle
+    }
+
+    private func popScopeLevel() {
+        guard let current = scope else { return }
+        scope = current.popped()
     }
 
     private func submitSelectedItem() {
@@ -291,7 +363,16 @@ struct QuickOpenView: View {
     }
 
     private func submitTypedCreateIfPossible() {
-        guard let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: query) else {
+        let rawInput: String = {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "" }
+            if let scope {
+                let relative = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                return relative.isEmpty ? "" : "\(scope.directoryPath)/\(relative)"
+            }
+            return trimmed
+        }()
+        guard let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: rawInput) else {
             submitSelectedItem()
             return
         }
@@ -308,7 +389,11 @@ struct QuickOpenView: View {
     }
 
     private func resolvedBreadcrumbs(for item: QuickOpenItem) -> [QuickOpenResolvedBreadcrumb] {
-        item.breadcrumbs.map { crumb in
+        resolvedBreadcrumbs(from: item.breadcrumbs)
+    }
+
+    private func resolvedBreadcrumbs(from breadcrumbs: [QuickOpenBreadcrumb]) -> [QuickOpenResolvedBreadcrumb] {
+        breadcrumbs.map { crumb in
             let readmePath = "\(crumb.directoryPath)/README.md"
             let icon: QuickOpenResolvedIcon?
             if let image = store.noteIconImage(forPath: readmePath, frontmatterIcon: crumb.icon) {
@@ -579,6 +664,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
     var onTab: (() -> Void)? = nil
+    var onBackspaceWhenEmpty: (() -> Void)? = nil
     let onSubmit: () -> Void
     var onShiftSubmit: (() -> Void)? = nil
     var onTogglePin: (() -> Void)? = nil
@@ -610,6 +696,9 @@ struct QuickOpenTextField: UIViewRepresentable {
 
     func updateUIView(_ uiView: KeyCommandTextField, context: Context) {
         context.coordinator.parent = self
+        if uiView.placeholder != placeholder {
+            uiView.placeholder = placeholder
+        }
         if uiView.text != text {
             uiView.text = text
             let end = uiView.endOfDocument
@@ -646,6 +735,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         func moveUp() { parent.onMoveUp() }
         func moveDown() { parent.onMoveDown() }
         func tabComplete() { parent.onTab?() }
+        func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty?() }
         func shiftSubmit() { parent.onShiftSubmit?() }
         func togglePin() { parent.onTogglePin?() }
         func cancel() { parent.onCancel() }
@@ -654,6 +744,14 @@ struct QuickOpenTextField: UIViewRepresentable {
     final class KeyCommandTextField: UITextField {
         weak var handlers: Coordinator?
         private var didRequestInitialFocus = false
+
+        override func deleteBackward() {
+            if (text ?? "").isEmpty {
+                handlers?.backspaceWhenEmpty()
+                return
+            }
+            super.deleteBackward()
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()

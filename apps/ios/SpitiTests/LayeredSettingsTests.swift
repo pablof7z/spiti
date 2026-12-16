@@ -22,38 +22,36 @@ final class LayeredSettingsTests: XCTestCase {
         XCTAssertEqual(r1.value, .mono)
         XCTAssertEqual(r1.source, .sharedPath("/"))
 
-        // 2. App-level explicit serif + shared "/" mono -> serif beats shared "/"
+        // 2. Shared "/" mono beats app-level personal serif (group-level settings are authoritative over app defaults)
         LayeredSettingsResolver.setAppFont(.serif, in: &local)
         let r2 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/notes/a", local: local, shared: shared)
-        XCTAssertEqual(r2.value, .serif)
-        XCTAssertEqual(r2.source, .appPersonal)
+        XCTAssertEqual(r2.value, .mono)
+        XCTAssertEqual(r2.source, .sharedPath("/"))
+
+        // 2b. When shared "/" is unset, app-level personal serif applies
+        let r2b = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/notes/a", local: local, shared: [:])
+        XCTAssertEqual(r2b.value, .serif)
+        XCTAssertEqual(r2b.source, .appPersonal)
 
         // 3. Shared "/path1" explicit default overrides both shared "/" and app-level serif
         let r3 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/path1/path2/path3", local: local, shared: shared)
         XCTAssertEqual(r3.value, .default)
         XCTAssertEqual(r3.source, .sharedPath("/path1"))
 
-        // 4. Personal "/path1/path2" beats shared "/path1"
+        // 4. Stale personal per-path overrides do NOT shadow group-level shared settings
         LayeredSettingsResolver.setPersonalPathFont(.serif, groupKey: groupKey, path: "/path1/path2", local: &local, shared: shared)
         let r4 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/path1/path2/file", local: local, shared: shared)
-        XCTAssertEqual(r4.value, .serif)
-        XCTAssertEqual(r4.source, .personalPath("/path1/path2"))
+        XCTAssertEqual(r4.value, .default)
+        XCTAssertEqual(r4.source, .sharedPath("/path1"))
 
-        // 5. Deeper shared "/path1/path2" beats shallower personal "/path1"
-        var localShallow = LocalSettingsDocument()
+        // 5. Deeper shared "/path1/path2" overrides shallower shared "/path1"
         let sharedDeep: [String: SettingsNode] = [
-            "/path1/path2": node(font: .mono)
+            "/path1": node(font: .serif),
+            "/path1/path2": node(font: .mono),
         ]
-        LayeredSettingsResolver.setPersonalPathFont(.serif, groupKey: groupKey, path: "/path1", local: &localShallow, shared: sharedDeep)
-        let r5 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/path1/path2/file", local: localShallow, shared: sharedDeep)
+        let r5 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/path1/path2/file", local: local, shared: sharedDeep)
         XCTAssertEqual(r5.value, .mono)
         XCTAssertEqual(r5.source, .sharedPath("/path1/path2"))
-
-        // 6. Personal beats shared at the same depth
-        LayeredSettingsResolver.setPersonalPathFont(.custom("PT Mono"), groupKey: groupKey, path: "/path1/path2", local: &localShallow, shared: sharedDeep)
-        let r6 = LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: "/path1/path2/file", local: localShallow, shared: sharedDeep)
-        XCTAssertEqual(r6.value, .custom("PT Mono"))
-        XCTAssertEqual(r6.source, .personalPath("/path1/path2"))
     }
 
     func testAutoPruningPersonalAndSharedOverrides() {
@@ -185,16 +183,12 @@ final class LayeredSettingsTests: XCTestCase {
         XCTAssertEqual(resolvedCode.headingFont.value, .sameAsBody)
         XCTAssertEqual(resolvedCode.effective.effectiveHeadingFont, .serif)
 
-        // Personal font size override at /code, then back to inherited .large -> pruned cleanly
+        // Stale personal font size override at /code does not shadow shared group-level .large
         LayeredSettingsResolver.setPersonalPathFontSize(.extraLarge, groupKey: groupKey, path: "/code", local: &local, shared: sharedWithCode)
-        XCTAssertEqual(local.groupPaths[groupKey]?["/code"]?.appearanceFontSize, .extraLarge)
         XCTAssertEqual(
             LayeredSettingsResolver.resolveFontSize(groupKey: groupKey, path: "/code/spec", local: local, shared: sharedWithCode).value,
-            .extraLarge
+            .large
         )
-
-        LayeredSettingsResolver.setPersonalPathFontSize(.large, groupKey: groupKey, path: "/code", local: &local, shared: sharedWithCode)
-        XCTAssertNil(local.groupPaths[groupKey])
 
         // App-level heading font and font size persist and prune on default
         LayeredSettingsResolver.setAppHeadingFont(.font(.mono), in: &local)

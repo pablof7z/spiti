@@ -6,7 +6,6 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
-    let defaultScope: SettingsWriteScope
     let additionalRows: () -> AdditionalRows
     @Environment(\.dismiss) private var dismiss
 
@@ -14,13 +13,11 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         target: SettingsPathTarget,
-        defaultScope: SettingsWriteScope,
         @ViewBuilder additionalRows: @escaping () -> AdditionalRows = { EmptyView() }
     ) {
         self.store = store
         self.sync = sync
         self.target = target
-        self.defaultScope = defaultScope
         self.additionalRows = additionalRows
     }
 
@@ -32,8 +29,7 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                         PathAppearanceContentView(
                             store: store,
                             sync: sync,
-                            target: target,
-                            defaultScope: defaultScope
+                            target: target
                         )
                     } label: {
                         HStack(spacing: 12) {
@@ -71,8 +67,7 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                             PathAdvancedContentView(
                                 store: store,
                                 sync: sync,
-                                target: target,
-                                defaultScope: defaultScope
+                                target: target
                             )
                         } label: {
                             HStack(spacing: 12) {
@@ -114,23 +109,17 @@ struct PathAppearanceContentView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
-    let defaultScope: SettingsWriteScope
 
-    @State private var onlyForMe: Bool
     @State private var errorMessage: String?
 
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
-        target: SettingsPathTarget,
-        defaultScope: SettingsWriteScope = .everyoneInGroup
+        target: SettingsPathTarget
     ) {
         self.store = store
         self.sync = sync
         self.target = target
-        self.defaultScope = defaultScope
-        let canEditSharedInitial = sync.isLinked ? sync.canRenameGroup : (store.folder != nil)
-        _onlyForMe = State(initialValue: !canEditSharedInitial || defaultScope == .onlyForMe)
     }
 
     private var canEditShared: Bool {
@@ -140,46 +129,27 @@ struct PathAppearanceContentView: View {
         return store.folder != nil
     }
 
-    private var scope: SettingsWriteScope {
-        (onlyForMe || !canEditShared) ? .onlyForMe : .everyoneInGroup
-    }
-
     private var resolved: ResolvedAppearance {
         store.resolvedAppearance(forScopePath: target.scopePath)
     }
 
-    private var selectedBodyFontForScope: FontSetting {
-        switch scope {
-        case .everyoneInGroup:
-            return resolved.bodyFont.explicitShared ?? resolved.bodyFont.inheritedForShared
-        case .onlyForMe:
-            return resolved.bodyFont.explicitPersonal ?? resolved.bodyFont.inheritedForPersonal
-        }
+    private var selectedBodyFont: FontSetting {
+        resolved.bodyFont.explicitShared ?? resolved.bodyFont.inheritedForShared
     }
 
-    private var selectedHeadingFontForScope: HeadingFontSetting {
-        switch scope {
-        case .everyoneInGroup:
-            return resolved.headingFont.explicitShared ?? resolved.headingFont.inheritedForShared
-        case .onlyForMe:
-            return resolved.headingFont.explicitPersonal ?? resolved.headingFont.inheritedForPersonal
-        }
+    private var selectedHeadingFont: HeadingFontSetting {
+        resolved.headingFont.explicitShared ?? resolved.headingFont.inheritedForShared
     }
 
-    private var selectedFontSizeForScope: FontSizeSetting {
-        switch scope {
-        case .everyoneInGroup:
-            return resolved.fontSize.explicitShared ?? resolved.fontSize.inheritedForShared
-        case .onlyForMe:
-            return resolved.fontSize.explicitPersonal ?? resolved.fontSize.inheritedForPersonal
-        }
+    private var selectedFontSize: FontSizeSetting {
+        resolved.fontSize.explicitShared ?? resolved.fontSize.inheritedForShared
     }
 
-    private var previewAppearanceForScope: AppearanceSettings {
+    private var previewAppearance: AppearanceSettings {
         AppearanceSettings(
-            bodyFont: selectedBodyFontForScope,
-            headingFont: selectedHeadingFontForScope,
-            fontSize: selectedFontSizeForScope
+            bodyFont: selectedBodyFont,
+            headingFont: selectedHeadingFont,
+            fontSize: selectedFontSize
         )
     }
 
@@ -187,41 +157,36 @@ struct PathAppearanceContentView: View {
         List {
             Section {
                 NavigationLink {
-                    FontPickerView(title: "Body Font", selectedFont: selectedBodyFontForScope) { font in
+                    FontPickerView(title: "Body Font", selectedFont: selectedBodyFont) { font in
                         applyFont(font)
                     }
                 } label: {
-                    LabeledContent("Body Font", value: selectedBodyFontForScope.displayName)
+                    LabeledContent("Body Font", value: selectedBodyFont.displayName)
                 }
+                .disabled(!canEditShared)
                 .accessibilityIdentifier("appearance-font-picker")
 
                 NavigationLink {
                     HeadingFontPickerView(
-                        selectedFont: selectedHeadingFontForScope,
-                        bodyFont: selectedBodyFontForScope
+                        selectedFont: selectedHeadingFont,
+                        bodyFont: selectedBodyFont
                     ) { headingFont in
                         applyHeadingFont(headingFont)
                     }
                 } label: {
-                    LabeledContent("Heading Font", value: selectedHeadingFontForScope.displayName)
+                    LabeledContent("Heading Font", value: selectedHeadingFont.displayName)
                 }
+                .disabled(!canEditShared)
                 .accessibilityIdentifier("appearance-heading-font-picker")
 
                 FontSizeMenuRow(selection: Binding(
-                    get: { selectedFontSizeForScope },
+                    get: { selectedFontSize },
                     set: { applyFontSize($0) }
                 ))
+                .disabled(!canEditShared)
             }
 
-            AppearancePreviewSection(appearance: previewAppearanceForScope)
-
-            if canEditShared {
-                Section {
-                    Toggle("Change only for me", isOn: $onlyForMe)
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("path-appearance-scope-toggle")
-                }
-            }
+            AppearancePreviewSection(appearance: previewAppearance)
 
             if let errorMessage {
                 Section {
@@ -237,14 +202,10 @@ struct PathAppearanceContentView: View {
     }
 
     private func applyFont(_ font: FontSetting) {
+        guard canEditShared else { return }
         errorMessage = nil
         do {
-            switch scope {
-            case .onlyForMe:
-                try store.setPersonalPathFont(font, forScopePath: target.scopePath)
-            case .everyoneInGroup:
-                try sync.setSharedPathFont(font, for: target)
-            }
+            try sync.setSharedPathFont(font, for: target)
             UISelectionFeedbackGenerator().selectionChanged()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -253,14 +214,10 @@ struct PathAppearanceContentView: View {
     }
 
     private func applyHeadingFont(_ font: HeadingFontSetting) {
+        guard canEditShared else { return }
         errorMessage = nil
         do {
-            switch scope {
-            case .onlyForMe:
-                try store.setPersonalPathHeadingFont(font, forScopePath: target.scopePath)
-            case .everyoneInGroup:
-                try sync.setSharedPathHeadingFont(font, for: target)
-            }
+            try sync.setSharedPathHeadingFont(font, for: target)
             UISelectionFeedbackGenerator().selectionChanged()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -269,14 +226,10 @@ struct PathAppearanceContentView: View {
     }
 
     private func applyFontSize(_ size: FontSizeSetting) {
+        guard canEditShared else { return }
         errorMessage = nil
         do {
-            switch scope {
-            case .onlyForMe:
-                try store.setPersonalPathFontSize(size, forScopePath: target.scopePath)
-            case .everyoneInGroup:
-                try sync.setSharedPathFontSize(size, for: target)
-            }
+            try sync.setSharedPathFontSize(size, for: target)
             UISelectionFeedbackGenerator().selectionChanged()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -297,23 +250,17 @@ struct PathAdvancedContentView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
-    let defaultScope: SettingsWriteScope
 
-    @State private var onlyForMe: Bool
     @State private var errorMessage: String?
 
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
-        target: SettingsPathTarget,
-        defaultScope: SettingsWriteScope = .everyoneInGroup
+        target: SettingsPathTarget
     ) {
         self.store = store
         self.sync = sync
         self.target = target
-        self.defaultScope = defaultScope
-        let canEditSharedInitial = sync.isLinked ? sync.canRenameGroup : (store.folder != nil)
-        _onlyForMe = State(initialValue: !canEditSharedInitial || defaultScope == .onlyForMe)
     }
 
     private var normalizedScopePath: String {
@@ -331,30 +278,16 @@ struct PathAdvancedContentView: View {
         return store.folder != nil
     }
 
-    private var scope: SettingsWriteScope {
-        (onlyForMe || !canEditShared) ? .onlyForMe : .everyoneInGroup
-    }
-
     private var resolved: ResolvedSetting<Bool> {
         store.resolvedHidden(forScopePath: target.scopePath)
     }
 
-    private var selectedHiddenForScope: Bool {
-        switch scope {
-        case .everyoneInGroup:
-            return resolved.explicitShared ?? resolved.inheritedForShared
-        case .onlyForMe:
-            return resolved.explicitPersonal ?? resolved.inheritedForPersonal
-        }
+    private var selectedHidden: Bool {
+        resolved.explicitShared ?? resolved.inheritedForShared
     }
 
     private var inheritedFromPath: String? {
-        switch scope {
-        case .everyoneInGroup:
-            guard resolved.explicitShared == nil, resolved.inheritedForShared else { return nil }
-        case .onlyForMe:
-            guard resolved.explicitPersonal == nil, resolved.inheritedForPersonal else { return nil }
-        }
+        guard resolved.explicitShared == nil, resolved.inheritedForShared else { return nil }
         switch resolved.source {
         case .sharedPath(let p), .personalPath(let p):
             return p.caseInsensitiveCompare(normalizedScopePath) == .orderedSame ? nil : p
@@ -367,15 +300,15 @@ struct PathAdvancedContentView: View {
         List {
             Section {
                 Toggle(isOn: Binding(
-                    get: { selectedHiddenForScope },
+                    get: { selectedHidden },
                     set: { newValue in
-                        guard newValue != selectedHiddenForScope else { return }
+                        guard newValue != selectedHidden else { return }
                         applyHidden(newValue)
                     }
                 )) {
                     HStack(spacing: 12) {
                         SettingsIconBadge(
-                            systemImage: selectedHiddenForScope ? "eye.slash.fill" : "eye",
+                            systemImage: selectedHidden ? "eye.slash.fill" : "eye",
                             color: .gray,
                             size: 24
                         )
@@ -391,18 +324,10 @@ struct PathAdvancedContentView: View {
                     }
                 }
                 .toggleStyle(.switch)
-                .disabled(isRootPath)
+                .disabled(isRootPath || !canEditShared)
                 .accessibilityIdentifier("path-advanced-hidden-toggle")
             } footer: {
                 Text("Hides this path and its subpaths from the sidebar, Quick Open, and search unless Show Hidden Paths is enabled.")
-            }
-
-            if canEditShared && !isRootPath {
-                Section {
-                    Toggle("Change only for me", isOn: $onlyForMe)
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("path-advanced-scope-toggle")
-                }
             }
 
             if let errorMessage {
@@ -419,15 +344,10 @@ struct PathAdvancedContentView: View {
     }
 
     private func applyHidden(_ hidden: Bool) {
-        guard !isRootPath else { return }
+        guard !isRootPath, canEditShared else { return }
         errorMessage = nil
         do {
-            switch scope {
-            case .onlyForMe:
-                try store.setPersonalPathHidden(hidden, forScopePath: target.scopePath)
-            case .everyoneInGroup:
-                try sync.setSharedPathHidden(hidden, for: target)
-            }
+            try sync.setSharedPathHidden(hidden, for: target)
             UISelectionFeedbackGenerator().selectionChanged()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -758,8 +678,7 @@ struct PageSettingsSheet: View {
         PathAppearanceContentView(
             store: store,
             sync: sync,
-            target: LayeredSettingsResolver.target(forNotePath: path, title: title),
-            defaultScope: .everyoneInGroup
+            target: LayeredSettingsResolver.target(forNotePath: path, title: title)
         )
     }
 
@@ -791,8 +710,7 @@ struct PageSettingsSheet: View {
         PathAdvancedContentView(
             store: store,
             sync: sync,
-            target: pathTarget,
-            defaultScope: .everyoneInGroup
+            target: pathTarget
         )
     }
 }

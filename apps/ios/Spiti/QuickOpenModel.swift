@@ -318,6 +318,25 @@ struct QuickOpenBreadcrumb: Equatable, Hashable {
     let icon: String?
 }
 
+struct QuickOpenScope: Equatable, Hashable {
+    let directoryPath: String
+    let breadcrumbs: [QuickOpenBreadcrumb]
+
+    func popped() -> QuickOpenScope? {
+        guard breadcrumbs.count > 1 else { return nil }
+        let next = Array(breadcrumbs.dropLast())
+        guard let lastDir = next.last?.directoryPath else { return nil }
+        return QuickOpenScope(directoryPath: lastDir, breadcrumbs: next)
+    }
+
+    func truncated(to index: Int) -> QuickOpenScope? {
+        guard breadcrumbs.indices.contains(index) else { return nil }
+        let slice = Array(breadcrumbs.prefix(index + 1))
+        guard let lastDir = slice.last?.directoryPath else { return nil }
+        return QuickOpenScope(directoryPath: lastDir, breadcrumbs: slice)
+    }
+}
+
 struct QuickOpenItem: Identifiable, Equatable {
     enum Kind: Equatable {
         case note(path: String, title: String, icon: String?, isPinned: Bool, openCount: Int)
@@ -477,20 +496,73 @@ enum QuickOpenSelection {
 }
 
 enum QuickOpenRanker {
+    static func scopeForTab(
+        item: QuickOpenItem,
+        entries: [WorkspaceEntrySummary]
+    ) -> QuickOpenScope? {
+        let readmeByDir = makeReadmeDirectoryMap(from: entries)
+        switch item.kind {
+        case .folder(let path):
+            let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !dir.isEmpty else { return nil }
+            return QuickOpenScope(
+                directoryPath: dir,
+                breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
+            )
+        case .note(let path, _, _, _, _):
+            if item.isFolderReadme || WorkspacePath.isReadme(path) {
+                let dir = WorkspacePath.parentDirectory(of: path)
+                guard !dir.isEmpty else { return nil }
+                return QuickOpenScope(
+                    directoryPath: dir,
+                    breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
+                )
+            }
+            if let logical = item.logicalPath, logical != "/" {
+                let dir = String(logical.dropFirst())
+                let prefix = dir.lowercased() + "/"
+                if entries.contains(where: { $0.path.lowercased().hasPrefix(prefix) }) {
+                    return QuickOpenScope(
+                        directoryPath: dir,
+                        breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
+                    )
+                }
+            }
+            return nil
+        case .create:
+            return nil
+        }
+    }
+
     static func rank(
         query rawQuery: String,
         entries: [WorkspaceEntrySummary],
         history: [String: QuickOpenHistoryEntry],
         activeFolder: String? = nil,
+        scopeDirectory: String? = nil,
         limit: Int = 50,
         includeHidden: Bool = false,
         isHiddenFolder: ((String) -> Bool)? = nil
     ) -> [QuickOpenItem] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedScopeDir = scopeDirectory?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        let scopePrefixLower = normalizedScopeDir.isEmpty ? "" : normalizedScopeDir.lowercased() + "/"
         let normalizedActiveFolder = activeFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() ?? ""
-        let visibleEntries = includeHidden ? entries : entries.filter { !$0.isHidden }
+        let allVisibleEntries = includeHidden ? entries : entries.filter { !$0.isHidden }
+        let visibleEntries = normalizedScopeDir.isEmpty
+            ? allVisibleEntries
+            : allVisibleEntries.filter { $0.path.lowercased().hasPrefix(scopePrefixLower) }
 
         if query.isEmpty {
+            if !normalizedScopeDir.isEmpty {
+                return rankScopedEmptyQuery(
+                    scopeDirectory: normalizedScopeDir,
+                    scopedEntries: visibleEntries,
+                    allEntries: entries,
+                    history: history,
+                    limit: limit
+                )
+            }
             return rankEmptyQuery(
                 entries: visibleEntries,
                 allEntries: entries,
@@ -529,7 +601,13 @@ enum QuickOpenRanker {
             let isReadme = pathCatalog.isFolderReadme(forStorage: entry.path)
             let parentDir = WorkspacePath.parentDirectory(of: entry.path)
             let entryLogical = pathCatalog.logicalPath(forStorage: entry.path)
-            let displayPath = entryLogical == "/" ? "/" : String(entryLogical.dropFirst())
+            let fullDisplayPath = entryLogical == "/" ? "/" : String(entryLogical.dropFirst())
+            let displayPath: String = {
+                if !scopePrefixLower.isEmpty, fullDisplayPath.lowercased().hasPrefix(scopePrefixLower) {
+                    return String(fullDisplayPath.dropFirst(scopePrefixLower.count))
+                }
+                return fullDisplayPath
+            }()
             let foldedPath = displayPath.lowercased()
             let split = QuickOpenPathFormatting.split(notePath: entry.path)
             let foldedFilename = isReadme ? "" : split.filename.lowercased()
@@ -690,6 +768,9 @@ enum QuickOpenRanker {
         }
         for folder in folders {
             let folderDir = folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !scopePrefixLower.isEmpty, !folderDir.lowercased().hasPrefix(scopePrefixLower) {
+                continue
+            }
             let folderHidden = isHiddenFolder?(folderDir) ?? false
             if !includeHidden && folderHidden {
                 continue
@@ -701,12 +782,18 @@ enum QuickOpenRanker {
             if foldedQuery.hasSuffix("/") && folder.lowercased() == foldedQuery {
                 continue
             }
-            let matchFolder = QuickOpenPathFormatting.normalizedMatchPath(folder)
+            let relativeFolder: String = {
+                if !scopePrefixLower.isEmpty, folder.lowercased().hasPrefix(scopePrefixLower) {
+                    return String(folder.dropFirst(scopePrefixLower.count))
+                }
+                return folder
+            }()
+            let matchFolder = QuickOpenPathFormatting.normalizedMatchPath(relativeFolder)
             guard let match = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: matchFolder) else { continue }
             let split = QuickOpenPathFormatting.split(folderPath: folder)
             let leafName = split.leafFolder.hasSuffix("/") ? String(split.leafFolder.dropLast()) : split.leafFolder
             let foldedLeaf = leafName.lowercased()
-            let foldedFolder = folder.lowercased()
+            let foldedFolder = relativeFolder.lowercased()
 
             let tier: Int
             let score: Int
@@ -790,7 +877,11 @@ enum QuickOpenRanker {
 
         // Create-on-Enter target: if the typed path is valid and does not already exist,
         // place it first when there are no matching notes, or append it so the user can pick/create it.
-        if let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: query),
+        let trimmedRelativeQuery = query.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let rawCreateInput = normalizedScopeDir.isEmpty
+            ? query
+            : (trimmedRelativeQuery.isEmpty ? "" : "\(normalizedScopeDir)/\(trimmedRelativeQuery)")
+        if let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: rawCreateInput),
            !existingLowerPaths.contains(createPath.lowercased()),
            pathCatalog.resolveStoragePath(forLogical: "/" + QuickOpenPathFormatting.stripMarkdownExtension(createPath)) == nil {
             let createDir = WorkspacePath.parentDirectory(of: createPath)
@@ -812,6 +903,79 @@ enum QuickOpenRanker {
         }
 
         return Array(results.prefix(limit))
+    }
+
+    private static func rankScopedEmptyQuery(
+        scopeDirectory: String,
+        scopedEntries: [WorkspaceEntrySummary],
+        allEntries: [WorkspaceEntrySummary],
+        history: [String: QuickOpenHistoryEntry],
+        limit: Int
+    ) -> [QuickOpenItem] {
+        let readmeByDir = makeReadmeDirectoryMap(from: allEntries)
+        let pathCatalog = LogicalPathCatalog(storagePaths: allEntries.map(\.path))
+        let readmeTargetLower = "\(scopeDirectory.lowercased())/readme.md"
+        let siblingNoteTargetLower = "\(scopeDirectory.lowercased()).md"
+
+        var results: [QuickOpenItem] = []
+        var excludedLowerPath: String?
+
+        if let readmeEntry = allEntries.first(where: { $0.path.lowercased() == readmeTargetLower }) {
+            excludedLowerPath = readmeEntry.path.lowercased()
+            results.append(QuickOpenItem(
+                kind: .note(
+                    path: readmeEntry.path,
+                    title: readmeEntry.title,
+                    icon: readmeEntry.icon,
+                    isPinned: readmeEntry.isPinned,
+                    openCount: history[readmeEntry.path.lowercased()]?.openCount ?? 0
+                ),
+                splitPath: QuickOpenPathFormatting.split(notePath: readmeEntry.path),
+                breadcrumbs: makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir),
+                matchedPathIndices: [],
+                logicalPath: pathCatalog.logicalPath(forStorage: readmeEntry.path),
+                isFolderReadme: true,
+                isHidden: readmeEntry.isHidden
+            ))
+        } else if let siblingEntry = allEntries.first(where: { $0.path.lowercased() == siblingNoteTargetLower }) {
+            excludedLowerPath = siblingEntry.path.lowercased()
+            results.append(QuickOpenItem(
+                kind: .note(
+                    path: siblingEntry.path,
+                    title: siblingEntry.title,
+                    icon: siblingEntry.icon,
+                    isPinned: siblingEntry.isPinned,
+                    openCount: history[siblingEntry.path.lowercased()]?.openCount ?? 0
+                ),
+                splitPath: QuickOpenPathFormatting.split(notePath: siblingEntry.path),
+                breadcrumbs: makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir),
+                matchedPathIndices: [],
+                logicalPath: pathCatalog.logicalPath(forStorage: siblingEntry.path),
+                isFolderReadme: false,
+                isHidden: siblingEntry.isHidden
+            ))
+        } else {
+            let folderPath = scopeDirectory + "/"
+            results.append(QuickOpenItem(
+                kind: .folder(path: folderPath),
+                splitPath: QuickOpenPathFormatting.split(folderPath: folderPath),
+                breadcrumbs: makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir),
+                matchedPathIndices: []
+            ))
+        }
+
+        let childEntries = scopedEntries.filter { $0.path.lowercased() != excludedLowerPath }
+        let remainingLimit = max(0, limit - results.count)
+        if remainingLimit > 0 {
+            results.append(contentsOf: rankEmptyQuery(
+                entries: childEntries,
+                allEntries: allEntries,
+                history: history,
+                activeFolder: scopeDirectory.lowercased(),
+                limit: remainingLimit
+            ))
+        }
+        return results
     }
 
     private static func rankEmptyQuery(

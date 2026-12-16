@@ -126,6 +126,25 @@ struct WorkspaceSplitView: View {
                             ideal: typeSize.isAccessibilitySize ? 320 : 260,
                             max: 400
                         )
+                        #if targetEnvironment(macCatalyst)
+                        .toolbar(removing: .sidebarToggle)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button {
+                                    toggleMacSidebar()
+                                } label: {
+                                    Image(systemName: "sidebar.left")
+                                        .font(.system(size: 16, weight: .regular))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Toggle Sidebar (⌥⌘S)")
+                                .accessibilityLabel("Hide Sidebar")
+                                .accessibilityIdentifier("mac-sidebar-toggle")
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        }
+                        #endif
                 } detail: {
                     splitDetailContent
                 }
@@ -225,8 +244,7 @@ struct WorkspaceSplitView: View {
                 PathAppearanceSheet(
                     store: store,
                     sync: sync,
-                    target: target,
-                    defaultScope: .everyoneInGroup
+                    target: target
                 )
             }
         }
@@ -565,8 +583,11 @@ struct WorkspaceSplitView: View {
         return .file(path: path, autoFocus: false)
     }
 
-    private func macBreadcrumbView(for destination: WorkspaceDestination?) -> EquatableToolbarContent? {
-        guard let destination else { return nil }
+    private func buildMacBreadcrumbs(
+        for destination: WorkspaceDestination,
+        onOpenParent: @escaping (WorkspaceHierarchyTarget) -> Void,
+        onOpenPath: @escaping (String) -> Void
+    ) -> [MacBreadcrumb]? {
         let path: String?
         let draftDirectory: String?
         let draftTitle: String?
@@ -583,23 +604,14 @@ struct WorkspaceSplitView: View {
             return nil
         }
 
-        let index = store.index
-        let assetTick = store.assetRevisionTick
-        let rootPath = WorkspacePath.rootReadme
-        let rootEntry = index.entry(forPath: rootPath)
-        let rootTitle = rootEntry?.title ?? "Home"
-        var crumbs = [MacBreadcrumb(
-            title: rootTitle,
-            icon: rootEntry?.icon,
-            iconImage: store.noteIconImage(forPath: rootPath, frontmatterIcon: rootEntry?.icon)
-        ) { onOpenEntry(rootPath) }]
-        if path?.caseInsensitiveCompare(rootPath) == .orderedSame {
-            let identity = "crumb|\(rootTitle)|\(rootEntry?.icon ?? "")|w=\(Int(macMaxBreadcrumbWidth))|a=\(assetTick)"
-            return EquatableToolbarContent(
-                identity: identity,
-                view: AnyView(macBreadcrumbTitle(crumbs, maxWidth: macMaxBreadcrumbWidth))
-            )
+        // Never show the group name / root README in breadcrumbs.
+        if path?.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            return nil
         }
+
+        let index = store.index
+        let _ = store.assetRevisionTick
+        var crumbs: [MacBreadcrumb] = []
 
         let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: path,
@@ -615,9 +627,7 @@ struct WorkspaceSplitView: View {
                 return nil
             }()
             return MacBreadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
-                // The ancestor may already be selected behind a pushed note.
-                detailNavPath = []
-                handleJumpToHierarchy(parent.target)
+                onOpenParent(parent.target)
             }
         }
         if let draftTitle {
@@ -630,10 +640,34 @@ struct WorkspaceSplitView: View {
             let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
             let icon = hierarchy.siblings.first(where: \.isCurrent)?.icon ?? entry?.icon
             let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
-            crumbs.append(MacBreadcrumb(title: title, icon: icon, iconImage: iconImage) { onOpenEntry(path) })
+            crumbs.append(MacBreadcrumb(title: title, icon: icon, iconImage: iconImage) {
+                onOpenPath(path)
+            })
         }
-        let targetIdentity = path ?? draftDirectory ?? ""
-        let identity = "crumb|\(targetIdentity)|" + crumbs.map { "\($0.title)|\($0.icon ?? "")" }.joined(separator: "/") + "|w=\(Int(macMaxBreadcrumbWidth))|a=\(assetTick)"
+        return crumbs.isEmpty ? nil : crumbs
+    }
+
+    private func macBreadcrumbView(for destination: WorkspaceDestination?) -> EquatableToolbarContent? {
+        guard let destination,
+              let crumbs = buildMacBreadcrumbs(
+                  for: destination,
+                  onOpenParent: { target in
+                      detailNavPath = []
+                      handleJumpToHierarchy(target)
+                  },
+                  onOpenPath: { onOpenEntry($0) }
+              )
+        else {
+            return nil
+        }
+        let targetIdentity: String = {
+            switch destination {
+            case .file(let p, _, _): return p
+            case .newDraft(let d): return d.directory
+            case .search: return ""
+            }
+        }()
+        let identity = "crumb|\(targetIdentity)|" + crumbs.map { "\($0.title)|\($0.icon ?? "")" }.joined(separator: "/") + "|w=\(Int(macMaxBreadcrumbWidth))|a=\(store.assetRevisionTick)"
         return EquatableToolbarContent(
             identity: identity,
             view: AnyView(macBreadcrumbTitle(crumbs, maxWidth: macMaxBreadcrumbWidth))
@@ -736,6 +770,12 @@ struct WorkspaceSplitView: View {
 
     private var detailHistoryToolbarModifier: DetailHistoryToolbarModifier {
         DetailHistoryToolbarModifier(
+            showsCollapsedSidebarToggle: showsSidebar && columnVisibility == .detailOnly,
+            onToggleSidebar: {
+                #if targetEnvironment(macCatalyst)
+                toggleMacSidebar()
+                #endif
+            },
             canGoBack: canGoBack,
             canGoForward: canGoForward,
             onGoBack: onGoBack,
@@ -1396,6 +1436,22 @@ struct WorkspaceSplitView: View {
                         }
                     }
                     .toolbar {
+                        if showsSidebar && columnVisibility == .detailOnly {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button {
+                                    toggleMacSidebar()
+                                } label: {
+                                    Image(systemName: "sidebar.left")
+                                        .font(.system(size: 16, weight: .regular))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Toggle Sidebar (⌥⌘S)")
+                                .accessibilityLabel("Show Sidebar")
+                                .accessibilityIdentifier("mac-sidebar-toggle")
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        }
                         if canGoBack || canGoForward {
                             ToolbarItemGroup(placement: .topBarLeading) {
                                 if canGoBack {
@@ -1588,71 +1644,20 @@ struct WorkspaceSplitView: View {
         inPane paneID: UUID,
         controller: WorkspaceLayoutController
     ) -> [MacBreadcrumb]? {
-        let path: String?
-        let draftDirectory: String?
-        let draftTitle: String?
-        switch destination {
-        case .file(let destinationPath, _, let pending):
-            path = destinationPath
-            draftDirectory = nil
-            draftTitle = store.exists(destinationPath) ? nil : pending?.title
-        case .newDraft(let draft):
-            path = nil
-            draftDirectory = draft.directory
-            draftTitle = draft.displayTitle
-        case .search:
-            return nil
-        }
-
-        let index = store.index
-        let _ = store.assetRevisionTick
-        let rootPath = WorkspacePath.rootReadme
-        let rootEntry = index.entry(forPath: rootPath)
-        let rootTitle = rootEntry?.title ?? "Home"
-        var crumbs = [MacBreadcrumb(
-            title: rootTitle,
-            icon: rootEntry?.icon,
-            iconImage: store.noteIconImage(forPath: rootPath, frontmatterIcon: rootEntry?.icon)
-        ) { controller.navigatePane(id: paneID, to: .home) }]
-        if path?.caseInsensitiveCompare(rootPath) == .orderedSame { return crumbs }
-
-        let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
-            forPath: path,
-            draftDirectory: draftDirectory,
-            in: index,
-            sidebarTree: store.sidebarTree
-        )
-        crumbs += hierarchy.parents.map { parent in
-            let parentImage: UIImage? = {
-                if case .note(let parentPath) = parent.target {
-                    return store.noteIconImage(forPath: parentPath, frontmatterIcon: parent.icon)
-                }
-                return nil
-            }()
-            return MacBreadcrumb(title: parent.title, icon: parent.icon, iconImage: parentImage) {
-                switch parent.target {
+        buildMacBreadcrumbs(
+            for: destination,
+            onOpenParent: { target in
+                switch target {
                 case .note(let parentPath):
                     controller.navigatePane(id: paneID, to: .note(path: parentPath))
                 case .contactsRoot:
                     controller.navigatePane(id: paneID, to: .note(path: SavedView.defaultContactsPath))
                 }
-            }
-        }
-        if let draftTitle {
-            crumbs.append(MacBreadcrumb(title: draftTitle, open: nil))
-        } else if let path {
-            let entry = index.entry(forPath: path)
-            let rawTitle = hierarchy.siblings.first(where: \.isCurrent)?.title
-                ?? entry?.title
-                ?? WorkspacePath.displayName(for: path)
-            let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
-            let icon = hierarchy.siblings.first(where: \.isCurrent)?.icon ?? entry?.icon
-            let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
-            crumbs.append(MacBreadcrumb(title: title, icon: icon, iconImage: iconImage) {
+            },
+            onOpenPath: { path in
                 controller.navigatePane(id: paneID, to: .note(path: path))
-            })
-        }
-        return crumbs
+            }
+        )
     }
 
     @ViewBuilder
@@ -2137,6 +2142,8 @@ extension EnvironmentValues {
 }
 
 private struct DetailHistoryToolbarModifier: ViewModifier {
+    let showsCollapsedSidebarToggle: Bool
+    let onToggleSidebar: () -> Void
     let canGoBack: Bool
     let canGoForward: Bool
     let onGoBack: () -> Void
@@ -2151,6 +2158,20 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
         #if targetEnvironment(macCatalyst)
         content
             .toolbar {
+                if showsCollapsedSidebarToggle {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: onToggleSidebar) {
+                            Image(systemName: "sidebar.left")
+                                .font(.system(size: 16, weight: .regular))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Toggle Sidebar (⌥⌘S)")
+                        .accessibilityLabel("Show Sidebar")
+                        .accessibilityIdentifier("mac-sidebar-toggle")
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
                 if canGoBack || canGoForward {
                     ToolbarItemGroup(placement: .topBarLeading) {
                         if canGoBack {

@@ -734,8 +734,7 @@ struct WorkspaceRootView: View {
                 PathAppearanceSheet(
                     store: store,
                     sync: sync,
-                    target: target,
-                    defaultScope: .everyoneInGroup
+                    target: target
                 )
             }
         }
@@ -3188,15 +3187,16 @@ struct WorkspaceDocumentScreen: View {
                                     }
                                     .accessibilityIdentifier("note-edit-toggle")
                                 }
-                                if !pageQuickActions.isEmpty, let runQuickAction {
-                                    ForEach(pageQuickActions) { resolved in
-                                        Button {
-                                            runQuickAction(resolved)
-                                        } label: {
-                                            Label(resolved.action.name, systemImage: resolved.action.icon)
-                                        }
+                                if usesInspectorSidebar {
+                                    Button {
+                                        setPropertiesPresented(!isPropertiesPresented)
+                                    } label: {
+                                        Label(
+                                            isPropertiesPresented ? "Hide Properties" : "Show Properties",
+                                            systemImage: "sidebar.right"
+                                        )
                                     }
-                                    Divider()
+                                    .accessibilityIdentifier("note-properties-toggle")
                                 }
                                 if !isDraft, let createItem {
                                     let targetDirectory = WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
@@ -3229,31 +3229,11 @@ struct WorkspaceDocumentScreen: View {
                                 } label: {
                                     Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
                                 }
-                                #if targetEnvironment(macCatalyst)
-                                if let openInNewWindow {
-                                    Button {
-                                        let targetSelection: WorkspaceSidebarSelection =
-                                            path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
-                                            ? .home
-                                            : .note(path: path)
-                                        openInNewWindow(targetSelection, effectiveAttachedViewID)
-                                    } label: {
-                                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
-                                    }
-                                    .accessibilityIdentifier("note-open-in-new-window")
-                                }
-                                #endif
                                 archiveMenuItem(for: path, isLocked: isLocked, hasSavedDocument: hasSavedDocument)
                                 Button { showsPageSettings = true } label: {
                                     Label("Settings", systemImage: "gearshape")
                                 }
                                 .accessibilityIdentifier("note-settings-action")
-                                Button {
-                                    NotificationCenter.default.post(name: .spitiOpenCommandPalette, object: nil)
-                                } label: {
-                                    Label("Command Palette…", systemImage: "command")
-                                }
-                                .accessibilityIdentifier("note-command-palette-action")
                                 if hasSavedDocument && !isLocked {
                                     Divider()
                                     Button(role: .destructive) { confirmsDelete = true } label: {
@@ -3265,16 +3245,21 @@ struct WorkspaceDocumentScreen: View {
                             }
                             .accessibilityValue(isLocked ? "Locked" : "")
                             .accessibilityIdentifier("note-actions")
-                        }
-                        if usesInspectorSidebar && (activePath != nil || draft != nil) {
-                            Button {
-                                setPropertiesPresented(!isPropertiesPresented)
+                        } else if usesInspectorSidebar && draft != nil {
+                            Menu {
+                                Button {
+                                    setPropertiesPresented(!isPropertiesPresented)
+                                } label: {
+                                    Label(
+                                        isPropertiesPresented ? "Hide Properties" : "Show Properties",
+                                        systemImage: "sidebar.right"
+                                    )
+                                }
+                                .accessibilityIdentifier("note-properties-toggle")
                             } label: {
-                                Label("Properties", systemImage: "sidebar.right")
+                                Label("Note Actions", systemImage: "ellipsis")
                             }
-                            .help("Toggle Properties (⌥⌘I)")
-                            .accessibilityLabel(isPropertiesPresented ? "Hide Properties" : "Show Properties")
-                            .accessibilityIdentifier("note-properties-toggle")
+                            .accessibilityIdentifier("note-actions")
                         }
                     }
                 }

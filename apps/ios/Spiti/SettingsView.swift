@@ -1159,8 +1159,7 @@ struct GroupSettingsView: View {
                             scopePath: "/",
                             isDirectory: true,
                             displayTitle: groupTitle
-                        ),
-                        defaultScope: .everyoneInGroup
+                        )
                     )
                 } label: {
                     HStack(spacing: 12) {
@@ -1478,18 +1477,11 @@ struct GroupHiddenPathsSettingsView: View {
                             PathAdvancedContentView(
                                 store: store,
                                 sync: sync,
-                                target: target,
-                                defaultScope: (entry.isPersonalHidden && !entry.isSharedHidden) ? .onlyForMe : .everyoneInGroup
+                                target: target
                             )
                         } label: {
-                            HStack(spacing: 12) {
-                                Text(entry.scopePath)
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 8)
-                                Text(scopeLabel(for: entry))
-                                    .font(.subheadline)
-                                    .foregroundStyle(HighContrastTint.secondaryText)
-                            }
+                            Text(entry.scopePath)
+                                .foregroundStyle(.primary)
                         }
                         .accessibilityIdentifier("hidden-path-row-\(entry.scopePath)")
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -1978,11 +1970,6 @@ struct AppearanceSettingsView: View {
 
     private var activePathOverrideScopes: [PathOverrideEntry] {
         var scopes = Set<String>()
-        if let personalMap = store.localSettings.groupPaths[store.settingsGroupKey] {
-            for (path, node) in personalMap where node.hasAppearanceOverrides {
-                scopes.insert(LayeredSettingsResolver.normalizePath(path))
-            }
-        }
         for (dirPath, node) in store.sharedPathSettings {
             let normDir = LayeredSettingsResolver.normalizePath(dirPath)
             if node.hasAppearanceOverrides {
@@ -2048,12 +2035,6 @@ struct AppearanceSettingsView: View {
             if !activePathOverrideScopes.isEmpty {
                 Section("Overrides") {
                     ForEach(activePathOverrideScopes) { entry in
-                        let hasShared = entry.resolved.bodyFont.explicitShared != nil
-                            || entry.resolved.headingFont.explicitShared != nil
-                            || entry.resolved.fontSize.explicitShared != nil
-                        let hasPersonal = entry.resolved.bodyFont.explicitPersonal != nil
-                            || entry.resolved.headingFont.explicitPersonal != nil
-                            || entry.resolved.fontSize.explicitPersonal != nil
                         let isDir = isScopePathDirectory(entry.scopePath)
                         NavigationLink {
                             PathAppearanceContentView(
@@ -2063,8 +2044,7 @@ struct AppearanceSettingsView: View {
                                     scopePath: entry.scopePath,
                                     isDirectory: isDir,
                                     displayTitle: entry.scopePath == "/" ? (store.groupName ?? "Group") : entry.scopePath
-                                ),
-                                defaultScope: (hasPersonal && !hasShared) ? .onlyForMe : .everyoneInGroup
+                                )
                             )
                         } label: {
                             HStack(spacing: 12) {
@@ -2107,13 +2087,13 @@ struct AppearanceSettingsView: View {
 
     private func overrideSummary(for resolved: ResolvedAppearance) -> String {
         var parts: [String] = []
-        if let body = resolved.bodyFont.explicitPersonal ?? resolved.bodyFont.explicitShared {
+        if let body = resolved.bodyFont.explicitShared {
             parts.append(body.displayName)
         }
-        if let heading = resolved.headingFont.explicitPersonal ?? resolved.headingFont.explicitShared {
+        if let heading = resolved.headingFont.explicitShared {
             parts.append("Headings: \(heading.displayName)")
         }
-        if let size = resolved.fontSize.explicitPersonal ?? resolved.fontSize.explicitShared {
+        if let size = resolved.fontSize.explicitShared {
             parts.append(size.displayName)
         }
         return parts.joined(separator: " · ")
