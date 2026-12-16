@@ -1,14 +1,18 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail, ensure};
+use notes_peer::logical_path::PathResolver;
 use notes_peer::workspace_path::{WorkspacePath, slugify_label};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::force::ForceOption;
 use crate::frontmatter::{Frontmatter, render_frontmatter};
 
 /// Reserved structural keys in a `NodePatch`; all other keys map to YAML frontmatter.
-pub const RESERVED_KEYS: &[&str] = &["title", "checked", "content", "add", "replace", "delete"];
+pub const RESERVED_KEYS: &[&str] = &[
+    "title", "checked", "content", "add", "replace", "delete", "force",
+];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ReplaceSpec {
@@ -77,6 +81,8 @@ pub struct NodePatch {
     pub replace: Option<ReplaceSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub force: Vec<ForceOption>,
     #[serde(flatten)]
     pub properties: BTreeMap<String, Value>,
 }
@@ -117,6 +123,12 @@ impl<'de> Deserialize<'de> for NodePatch {
             .map(serde_json::from_value)
             .transpose()
             .map_err(serde::de::Error::custom)?;
+        let force: Vec<ForceOption> = map
+            .remove("force")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(serde::de::Error::custom)?
+            .unwrap_or_default();
         let mut properties = BTreeMap::new();
         for (k, v) in map {
             properties.insert(k, v);
@@ -128,6 +140,7 @@ impl<'de> Deserialize<'de> for NodePatch {
             add,
             replace,
             delete,
+            force,
             properties,
         })
     }
@@ -375,19 +388,15 @@ pub fn extract_h1_title(markdown: &str) -> Option<String> {
     None
 }
 
-/// Strips `.md` from a workspace path (and hides the internal `README.md` convention) to form its
-/// canonical tree path (e.g. `groceries.md` -> `groceries`, `projects/spiti/README.md` -> `projects/spiti`,
-/// `README.md` -> `/`).
+/// Maps a storage `WorkspacePath` to its canonical `/`-prefixed logical tree path using `resolver`.
+pub fn canonical_tree_path_with_resolver(path: &WorkspacePath, resolver: &PathResolver) -> String {
+    resolver.logical_for_storage(path).as_str().to_owned()
+}
+
+/// Fallback logical tree path when no catalog resolver is available (e.g. single-document outline).
 pub fn canonical_tree_path(path: &WorkspacePath) -> String {
-    if path.is_readme() {
-        return path.cli_display_path();
-    }
-    let s = path.as_str();
-    if let Some(stem) = s.strip_suffix(".md").or_else(|| s.strip_suffix(".MD")) {
-        stem.to_owned()
-    } else {
-        s.to_owned()
-    }
+    let resolver = PathResolver::new(std::iter::once(path));
+    resolver.logical_for_storage(path).as_str().to_owned()
 }
 
 fn stem_from_target(target: &str) -> String {

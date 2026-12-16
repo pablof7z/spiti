@@ -773,11 +773,27 @@ enum WorkspaceSidebarTree {
                     companionDirectory: companion.fullDirPath
                 )
                 if let extraReadme = companion.readmeEntry {
+                    let extraCompanionDir = "\(companion.fullDirPath)/README"
+                    var extraChildren: [WorkspaceSidebarNode] = []
+                    if let nestedReadmeFolder = companion.subfolders["readme"] {
+                        let nestedLinks = checklistLinkedTargetPaths(
+                            in: textForPath?(extraReadme.path),
+                            from: extraReadme.path,
+                            companionDirectory: extraCompanionDir
+                        )
+                        extraChildren = buildNodes(
+                            in: nestedReadmeFolder,
+                            textForPath: textForPath,
+                            contactPaths: contactPaths,
+                            insideChecklist: childInsideChecklist,
+                            parentChecklistLinks: nestedLinks
+                        )
+                    }
                     let extraIcon = classifyIcon(
                         forPath: extraReadme.path,
                         markdown: textForPath?(extraReadme.path),
                         isDirectory: false,
-                        hasChildren: false,
+                        hasChildren: !extraChildren.isEmpty,
                         contactPaths: contactPaths
                     )
                     childNodes.append(
@@ -785,14 +801,15 @@ enum WorkspaceSidebarTree {
                             id: extraReadme.path,
                             title: extraReadme.title,
                             notePath: extraReadme.path,
-                            childDirectory: companion.fullDirPath,
+                            childDirectory: extraCompanionDir,
                             isDirectory: false,
                             iconKind: extraIcon,
                             icon: extraReadme.icon,
                             isInsideChecklist: childInsideChecklist,
-                            children: nil
+                            children: extraChildren.isEmpty ? nil : extraChildren
                         )
                     )
+                    companion.subfolders.removeValue(forKey: "readme")
                 }
                 childNodes.append(
                     contentsOf: buildNodes(

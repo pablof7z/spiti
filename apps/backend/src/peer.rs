@@ -3,6 +3,7 @@ pub mod cli_session;
 pub mod config;
 pub mod control_socket;
 pub mod daemon;
+pub mod force;
 mod frontmatter;
 pub mod guarded_edit;
 pub mod hooks;

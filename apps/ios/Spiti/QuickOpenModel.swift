@@ -278,7 +278,6 @@ enum QuickOpenPathFormatting {
         var parts = text.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         if endsWithSlash {
             parts.removeLast()
-            parts.append("README")
         }
 
         let illegal = CharacterSet(charactersIn: "\\:*?\"<>|\0")
@@ -834,10 +833,12 @@ enum QuickOpenRanker {
     private static func makeReadmeDirectoryMap(
         from entries: [WorkspaceEntrySummary]
     ) -> [String: WorkspaceEntrySummary] {
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         var map: [String: WorkspaceEntrySummary] = [:]
-        for entry in entries where WorkspacePath.isReadme(entry.path) {
-            let dir = WorkspacePath.parentDirectory(of: entry.path).lowercased()
-            map[dir] = entry
+        for entry in entries {
+            let logical = catalog.logicalPath(forStorage: entry.path)
+            let dirKey = logical.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            map[dirKey] = entry
         }
         return map
     }

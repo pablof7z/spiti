@@ -130,12 +130,19 @@ impl WorkspacePath {
         label: &str,
         existing_comparison_keys: &HashSet<String>,
     ) -> Result<Self> {
-        let prefix = self.companion_dir();
+        Self::propose_child_path_in_dir(&self.companion_dir(), label, existing_comparison_keys)
+    }
+
+    pub fn propose_child_path_in_dir(
+        companion_dir: &str,
+        label: &str,
+        existing_comparison_keys: &HashSet<String>,
+    ) -> Result<Self> {
         let slug = slugify_label(label);
-        let base_dir = if prefix.is_empty() {
+        let base_dir = if companion_dir.is_empty() {
             String::new()
         } else {
-            format!("{prefix}/")
+            format!("{companion_dir}/")
         };
         let first = Self::parse(&format!("{base_dir}{slug}.md"))?;
         if !existing_comparison_keys.contains(&first.comparison_key()) {

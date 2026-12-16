@@ -54,29 +54,29 @@ def exercise_search(cli, socket, group, root):
     upcoming = today + dt.timedelta(days=11)
     prefix = "projects/move"
     entries = {
-        f"{prefix}/movers.md": (
+        f"/{prefix}/movers": (
             f'---\ncreated_at: {recent}\nAssigned to: "[@Alice](household-member:{alice})"\n---\n'
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
             "- [ ] Excluded task #option1 #option3\n"
         ),
-        f"{prefix}/utilities.md": (
+        f"/{prefix}/utilities": (
             f"---\ndue: {upcoming}\n---\n# Utilities\n\n- [ ] Transfer electricity #option2\n"
         ),
-        f"{prefix}/overdue.md": (
+        f"/{prefix}/overdue": (
             f"---\ndue: {today - dt.timedelta(days=1)}\n---\n# Overdue\n\n- [ ] Past due #option2\n"
         ),
-        f"{prefix}/later.md": (
+        f"/{prefix}/later": (
             f"---\ndue: {today + dt.timedelta(days=12)}\n---\n# Later\n\n- [ ] Outside window #option2\n"
         ),
-        f"{prefix}/bob.md": (
+        f"/{prefix}/bob": (
             f'---\ncreated_at: {recent}\nAssigned to: "[@Bob](household-member:{bob})"\n---\n'
             "# Bob\n\n- [ ] Bob's task #option1\n"
         ),
-        "projects/move-other/outside.md": f"---\ncreated_at: {recent}\n---\n# Outside\n\n- [ ] Wrong path #option1\n",
-        "contacts/plumber.md": "---\ntype: contact\n---\n# Niki Plumber\n",
-        "README.md": "# Workspace Home\n\nRoot folder readme-token overview.\n",
-        f"{prefix}/README.md": "# Move Overview\n\nFolder readme-token overview.\n",
-        "views/move-overview/README.md": (
+        "/projects/move-other/outside": f"---\ncreated_at: {recent}\n---\n# Outside\n\n- [ ] Wrong path #option1\n",
+        "/contacts/plumber": "---\ntype: contact\n---\n# Niki Plumber\n",
+        "/": "# Workspace Home\n\nRoot folder readme-token overview.\n",
+        f"/{prefix}": "# Move Overview\n\nFolder readme-token overview.\n",
+        "/views/move-overview": (
             '---\ntype: view\n---\n# Move Overview View\n\n'
             '```spiti-view\n{"viewAs":"notes","where":["path","under","/projects/move"]}\n```\n'
         ),
@@ -133,14 +133,14 @@ def exercise_search(cli, socket, group, root):
         assert result["group_id"] == group, result
         assert result["matchingCount"] == 2, result
         assert [page["path"] for page in result["todoGroups"]] == [
-            f"{prefix}/utilities.md", f"{prefix}/{own}.md"
+            f"/{prefix}/utilities", f"/{prefix}/{own}"
         ], result
         assert len(result["todoGroups"][1]["items"]) == 1, result
 
     cutoff = {"viewAs": "todos", "where": ["due", "<=", [11, "days", "in the future"]]}
     before_cutoff = search(["--view", "-", "--time-zone", zone], json.dumps(cutoff))
     assert {page["path"] for page in before_cutoff["todoGroups"]} == {
-        f"{prefix}/overdue.md", f"{prefix}/utilities.md"
+        f"/{prefix}/overdue", f"/{prefix}/utilities"
     }, before_cutoff
 
     for invalid, message in [
@@ -158,7 +158,7 @@ def exercise_search(cli, socket, group, root):
     contacts = search(["--view", "-", "--text", "Niki"], json.dumps(
         {"id": "contacts", "title": "Contacts", "viewAs": "contacts"}
     ))
-    assert [entry["path"] for entry in contacts["entries"]] == ["contacts/plumber.md"], contacts
+    assert [entry["path"] for entry in contacts["entries"]] == ["/contacts/plumber"], contacts
 
     matching_calendar = search(["--view", "-", "--text", "Utilities", "--time-zone", zone],
                                json.dumps({"id": "calendar", "title": "Calendar", "viewAs": "calendar"}))
@@ -167,11 +167,11 @@ def exercise_search(cli, socket, group, root):
     ), matching_calendar
     assert search(["--text", "unmatchable fixture string"])["matchingCount"] == 0
     readme_hits = search(["--text", "readme-token"])
-    assert readme_hits["matchingNotePaths"] == ["/", prefix], readme_hits
-    assert sorted(entry["path"] for entry in readme_hits["entries"]) == ["/", prefix], readme_hits
+    assert readme_hits["matchingNotePaths"] == ["/", f"/{prefix}"], readme_hits
+    assert sorted(entry["path"] for entry in readme_hits["entries"]) == ["/", f"/{prefix}"], readme_hits
     assert "readme.md" not in json.dumps(readme_hits).lower(), readme_hits
-    folder_view_hits = search(["--view", "views/move-overview"])
-    assert prefix in folder_view_hits["matchingNotePaths"], folder_view_hits
+    folder_view_hits = search(["--view", "/views/move-overview"])
+    assert f"/{prefix}" in folder_view_hits["matchingNotePaths"], folder_view_hits
     assert "readme.md" not in json.dumps(folder_view_hits).lower(), folder_view_hits
     wrong_group = run([cli, "--socket", socket, "--group", "95f1e05a-c2ec-4d4e-9df5-6d3b8f5a25e5",
                        "search", "--text", "Utilities"], check=False)

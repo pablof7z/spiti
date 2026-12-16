@@ -66,10 +66,11 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
             id: "sess-a".into(),
             title: Some("Kitchen research".into()),
         }),
+        force: vec![],
         edits: vec![
             EditItem {
                 id: "e1".into(),
-                path: "projects/kitchen.md".into(),
+                path: "/projects/kitchen".into(),
                 base: None,
                 after: Some(EditAfter {
                     text: "# Kitchen\n- Measure counter\n- Pick sink\n".into(),
@@ -77,7 +78,7 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
             },
             EditItem {
                 id: "e2".into(),
-                path: "private/locked.md".into(),
+                path: "/private/locked".into(),
                 base: None,
                 after: Some(EditAfter {
                     text: "---\nlock: true\n---\n# Locked\nDo not touch.\n".into(),
@@ -91,7 +92,7 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
             },
             EditItem {
                 id: "e4".into(),
-                path: "../escape.md".into(),
+                path: "../escape".into(),
                 base: None,
                 after: Some(EditAfter {
                     text: "nope".into(),
@@ -118,9 +119,10 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
             id: "sess-b".into(),
             title: Some("Second session".into()),
         }),
+        force: vec![],
         edits: vec![EditItem {
             id: "e1".into(),
-            path: "private/locked.md".into(),
+            path: "/private/locked".into(),
             base: Some(EditBase {
                 sha256: sha256_hex(locked_text),
                 text: locked_text.into(),
@@ -150,9 +152,10 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
             id: "sess-b".into(),
             title: Some("Tile options".into()),
         }),
+        force: vec![],
         edits: vec![EditItem {
             id: "e1".into(),
-            path: "projects/kitchen.md".into(),
+            path: "/projects/kitchen".into(),
             base: Some(EditBase {
                 sha256: sha256_hex(base_text),
                 text: base_text.into(),
@@ -177,9 +180,10 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
             id: "sess-c".into(),
             title: Some("Conflicting session".into()),
         }),
+        force: vec![],
         edits: vec![EditItem {
             id: "e1".into(),
-            path: "projects/kitchen.md".into(),
+            path: "/projects/kitchen".into(),
             base: Some(EditBase {
                 sha256: sha256_hex(base_text),
                 text: base_text.into(),
@@ -265,18 +269,20 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
     assert_eq!(listed["notes"].as_array().map(Vec::len), Some(2));
     let read_locked = rpc(ControlRequest::Read {
         group: None,
-        path: "private/locked.md".into(),
+        path: "/private/locked".into(),
         depth: None,
         session_id: None,
     })
     .await?;
     assert_eq!(read_locked["locked"], true);
 
-    // 5. Verify README pages hide README.md in live_edit, list, and read RPCs.
+    // 5. Verify root & solo README pages resolve as logical paths in live_edit, list, and read RPCs.
+    peer.save_note("projects/spiti/README.md".into(), "# Spiti\n".into())?;
     let readme_req = EditRequest {
         version: 1,
         id: "req-readme".into(),
         session: None,
+        force: vec![],
         edits: vec![
             EditItem {
                 id: "r1".into(),
@@ -288,10 +294,13 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
             },
             EditItem {
                 id: "r2".into(),
-                path: "projects/spiti/README.md".into(),
-                base: None,
-                after: Some(EditAfter {
+                path: "/projects/spiti".into(),
+                base: Some(EditBase {
+                    sha256: sha256_hex("# Spiti\n"),
                     text: "# Spiti\n".into(),
+                }),
+                after: Some(EditAfter {
+                    text: "# Spiti Updated\n".into(),
                 }),
             },
         ],
@@ -300,7 +309,7 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
     assert_eq!(readme_resp.results[0].status, "applied");
     assert_eq!(readme_resp.results[0].path, "/");
     assert_eq!(readme_resp.results[1].status, "applied");
-    assert_eq!(readme_resp.results[1].path, "projects/spiti");
+    assert_eq!(readme_resp.results[1].path, "/projects/spiti");
 
     let listed_with_readme = rpc(ControlRequest::List {
         group: None,
@@ -315,7 +324,7 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
         .collect();
     assert!(listed_paths.contains(&"/"), "got: {listed_paths:?}");
     assert!(
-        listed_paths.contains(&"projects/spiti"),
+        listed_paths.contains(&"/projects/spiti"),
         "got: {listed_paths:?}"
     );
     assert!(
@@ -327,13 +336,13 @@ async fn live_edit_enforces_lock_paths_conflicts_and_session_attribution() -> Re
 
     let read_folder = rpc(ControlRequest::Read {
         group: None,
-        path: "projects/spiti".into(),
+        path: "/projects/spiti".into(),
         depth: None,
         session_id: None,
     })
     .await?;
     assert_eq!(read_folder["exists"], true);
-    assert_eq!(read_folder["path"], "projects/spiti");
+    assert_eq!(read_folder["path"], "/projects/spiti");
 
     task.abort();
     Ok(())

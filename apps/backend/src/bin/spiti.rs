@@ -17,12 +17,14 @@ use notes_peer::{
 };
 use spiti::{
     cli_path::{
-        ResolveOptions, display_cli_input_path, display_cli_path, resolve_cli_note_path_in_store,
+        display_path_without_catalog, load_path_resolver, missing_note_error,
+        resolve_existing_with_hint,
     },
     cli_session::{ResolvedCliSession, resolve_current_cli_session},
     config::{HookEvent, ResolvedConfig, slugify_group_name, sync_group_symlinks},
     control_socket::{ControlRequest, ControlSocketServer},
     daemon::{DaemonLock, GroupManager},
+    force::{ForceFlags, ForceOption, consume_cli_force_arg, format_force_help},
     hooks::{
         HookPayload, MatchDecision, SearchRoster, build_note_context_from_store, evaluate_hook,
         evaluate_search_query, execute_hook, load_view_notes_from_store, read_hook_log,
@@ -48,13 +50,15 @@ const USAGE: &str = "Usage:
   spiti [--config PATH] [--state-dir PATH] group create NAME --display-name CREATOR
   spiti [--config PATH] [--state-dir PATH] group invite GROUP [--name RECIPIENT]
   spiti [--config PATH] [--state-dir PATH] hooks list [--json]
-  spiti [--config PATH] [--state-dir PATH] hooks test HOOK_ID --group GROUP --path PATH [--event note.created|note.updated|note.saved|note.deleted] [--dry-run] [--force] [--json]
+  spiti [--config PATH] [--state-dir PATH] hooks test HOOK_ID --group GROUP --path PATH [--event note.created|note.updated|note.saved|note.deleted] [--dry-run] [--force OPTION] [--json]
   spiti [--config PATH] [--state-dir PATH] hooks log [--limit N] [--json]
   spiti [--socket PATH] [--group GROUP] list [PREFIX] [--json]
   spiti [--socket PATH] [--group GROUP] read PATH [--json] [--depth N]
-  spiti [--socket PATH] [--group GROUP] edit --json [--dry-run] [--force]
-  spiti [--socket PATH] [--group GROUP] edit TREE_PATH [--check | --uncheck | --delete | --add TEXT | --title TEXT | --prop KEY=VALUE | --unset-prop KEY | --replace OLD NEW | --dry-run | --force]
+  spiti [--socket PATH] [--group GROUP] edit --json [--dry-run] [--force OPTION]
+  spiti [--socket PATH] [--group GROUP] edit --manifest FILE [--dry-run] [--force OPTION]
+  spiti [--socket PATH] [--group GROUP] edit TREE_PATH [--check | --uncheck | --delete | --add TEXT | --title TEXT | --prop KEY=VALUE | --unset-prop KEY | --replace OLD NEW | --dry-run | --force OPTION]
   spiti [--socket PATH] --group GROUP search ...
+  spiti --force-help
 
 Global flags (--config, --state-dir, --socket, --group) must appear before the subcommand.
 Config defaults to ~/.spiti/daemon/config.json (state_dir: ~/spiti, socket_path: ~/.spiti/daemon/spiti.sock).
@@ -73,6 +77,11 @@ async fn run() -> Result<()> {
         .skip(1)
         .map(|arg| arg.into_string().ok().context("arguments must be UTF-8"))
         .collect::<Result<Vec<_>>>()?;
+
+    if raw_args.iter().any(|arg| arg == "--force-help") {
+        print!("{}", format_force_help());
+        return Ok(());
+    }
 
     let mut config_override: Option<PathBuf> = None;
     let mut state_dir_override: Option<PathBuf> = None;
@@ -638,7 +647,7 @@ async fn run_hooks_test(
     let mut note_path: Option<String> = None;
     let mut event = HookEvent::NoteUpdated;
     let mut dry_run = false;
-    let mut force = false;
+    let mut force_flags = ForceFlags::default();
     let mut as_json = false;
 
     let mut i = 0;
@@ -669,9 +678,8 @@ async fn run_hooks_test(
                 dry_run = true;
                 i += 1;
             }
-            "--force" => {
-                force = true;
-                i += 1;
+            arg if arg == "--force" || arg.starts_with("--force=") => {
+                force_flags.extend(consume_cli_force_arg(args, &mut i)?);
             }
             "--json" => {
                 as_json = true;
@@ -684,6 +692,7 @@ async fn run_hooks_test(
             _ => bail!("{USAGE}"),
         }
     }
+    let force = force_flags.has(ForceOption::IgnoreHookFilter);
 
     let hook_id = hook_id.context("hooks test requires HOOK_ID")?;
     let group_sel = group_sel.context("hooks test requires --group GROUP")?;
@@ -713,25 +722,29 @@ async fn run_hooks_test(
         None
     };
 
-    let display_path = display_cli_input_path(&raw_path);
-    let canonical_path = resolve_cli_note_path_in_store(&store, &raw_path, ResolveOptions::READ)?
-        .as_str()
-        .to_owned();
-
-    let note_uuid = if store.contains(CATALOG_ROOM)? {
-        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
-        catalog
-            .entries()
-            .find(|e| e.path.as_str().eq_ignore_ascii_case(&canonical_path))
-            .map(|e| e.document)
-    } else {
-        None
-    };
-
-    let note_uuid = match note_uuid {
-        Some(id) => id,
-        None if event == HookEvent::NoteDeleted => Uuid::nil(),
-        None => bail!("note '{display_path}' not found in group '{group_sel}'"),
+    let resolver = load_path_resolver(&store)?;
+    let (logical_path, existing_storage, hint) = resolve_existing_with_hint(&raw_path, &resolver)?;
+    let (canonical_path, note_uuid) = match existing_storage {
+        Some(storage) => {
+            let uuid = if store.contains(CATALOG_ROOM)? {
+                let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+                catalog
+                    .entries()
+                    .find(|e| e.path.comparison_key() == storage.comparison_key())
+                    .map(|e| e.document)
+            } else {
+                None
+            };
+            (storage.as_str().to_owned(), uuid.unwrap_or_else(Uuid::nil))
+        }
+        None if event == HookEvent::NoteDeleted => (
+            logical_path.storage_path_for_create()?.as_str().to_owned(),
+            Uuid::nil(),
+        ),
+        None => bail!(
+            "{} in group '{group_sel}'",
+            missing_note_error(&logical_path, hint.as_ref())
+        ),
     };
 
     let ctx = build_note_context_from_store(
@@ -847,11 +860,15 @@ async fn run_hooks_test(
                 .unwrap_or_default()
         );
     } else if search_error.is_some() {
-        println!("Skipped: search query evaluation failed (pass --force to execute anyway).");
+        println!(
+            "Skipped: search query evaluation failed (pass --force ignore-hook-filter to execute anyway)."
+        );
     } else if dry_run {
         println!("Dry run: command not executed.");
     } else {
-        println!("Skipped: hook did not match (pass --force to execute anyway).");
+        println!(
+            "Skipped: hook did not match (pass --force ignore-hook-filter to execute anyway)."
+        );
     }
     if let Some(err) = search_error {
         bail!("search query evaluation failed: {err}");
@@ -881,7 +898,7 @@ fn run_hooks_log(cfg: &ResolvedConfig, args: &[String]) -> Result<()> {
     }
     let mut entries = read_hook_log(&cfg.hooks_log_path, limit)?;
     for entry in &mut entries {
-        entry.path = display_cli_path(&entry.path);
+        entry.path = display_path_without_catalog(&entry.path);
     }
     if as_json {
         println!(
@@ -1109,7 +1126,11 @@ async fn run_read(socket: &Path, group: Option<String>, args: &[String]) -> Resu
         let text = resp.get("text").and_then(|v| v.as_str()).unwrap_or("");
         stdout().write_all(text.as_bytes())?;
     } else {
-        bail!("note does not exist");
+        let missing_path = resp.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+        if let Some(hint) = resp.get("hint").and_then(|v| v.as_str()) {
+            bail!("note not found: {missing_path} (did you mean {hint}? Spiti paths omit .md)");
+        }
+        bail!("note not found: {missing_path}");
     }
     Ok(())
 }
@@ -1141,12 +1162,18 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
 
     if args.iter().any(|a| a == "--json") {
         let mut dry_run = false;
-        let mut force = false;
-        for arg in args {
-            match arg.as_str() {
-                "--json" => {}
-                "--dry-run" => dry_run = true,
-                "--force" => force = true,
+        let mut force = Vec::new();
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--json" => i += 1,
+                "--dry-run" => {
+                    dry_run = true;
+                    i += 1;
+                }
+                arg if arg == "--force" || arg.starts_with("--force=") => {
+                    force.extend(consume_cli_force_arg(args, &mut i)?);
+                }
                 _ => bail!("{USAGE}"),
             }
         }
@@ -1176,7 +1203,7 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
     let target_path = args[0].clone();
     let mut patch = NodePatch::default();
     let mut dry_run = false;
-    let mut force = false;
+    let mut force = Vec::new();
     let mut create_file: Option<String> = None;
 
     let mut i = 1;
@@ -1198,9 +1225,8 @@ async fn run_edit(socket: &Path, group: Option<String>, args: &[String]) -> Resu
                 dry_run = true;
                 i += 1;
             }
-            "--force" => {
-                force = true;
-                i += 1;
+            arg if arg == "--force" || arg.starts_with("--force=") => {
+                force.extend(consume_cli_force_arg(args, &mut i)?);
             }
             "--add" => {
                 let text = args.get(i + 1).context("--add requires item text")?.clone();

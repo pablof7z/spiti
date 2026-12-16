@@ -60,15 +60,16 @@ struct WorkspaceScope: Equatable, Hashable {
             return nil
         }
 
-        let parts = candidate.split(separator: "/").map(String.init)
-        let ancestorSegments: [String] = WorkspacePath.isReadme(candidate)
-            ? Array(parts.dropLast(2))
-            : Array(parts.dropLast(1))
+        let candidateLogical = index.pathCatalog.logicalPath(forStorage: candidate)
+        guard candidateLogical != "/" else { return nil }
+        let logicalParts = candidateLogical.split(separator: "/").map(String.init)
+        let ancestorSegments = Array(logicalParts.dropLast(1))
         guard !ancestorSegments.isEmpty else { return nil }
 
         let scopeSegments: [String] = isHome
             ? []
-            : companionDirectory.split(separator: "/").map(String.init)
+            : index.pathCatalog.companionDirectory(forStorage: rootPath)
+                .split(separator: "/").map(String.init)
 
         var prefixLength = 0
         if !scopeSegments.isEmpty, ancestorSegments.count >= scopeSegments.count {

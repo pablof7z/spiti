@@ -1,7 +1,11 @@
 import { spawn } from 'node:child_process';
 
 function publicPath(path) {
-  return typeof path === 'string' && path.split('/').every(
+  if (typeof path !== 'string') return false;
+  const trimmed = path.trim();
+  if (trimmed === '/') return true;
+  const normalized = trimmed.replace(/^\/+/, '');
+  return normalized.length > 0 && normalized.split('/').every(
     (part) => part.length > 0 && !part.startsWith('.') && !/[\\\u0000-\u001f]/u.test(part),
   );
 }

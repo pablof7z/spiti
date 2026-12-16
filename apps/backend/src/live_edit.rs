@@ -17,7 +17,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    cli_path::{ResolveOptions, display_cli_input_path},
+    cli_path::{display_path_without_catalog, resolve_for_write_checked},
+    force::{ForceFlags, ForceOption},
     workspace_peer::FolderWorkspace,
 };
 
@@ -57,6 +58,8 @@ pub struct EditRequest {
     pub id: String,
     #[serde(default)]
     pub session: Option<EditSession>,
+    #[serde(default)]
+    pub force: Vec<ForceOption>,
     pub edits: Vec<EditItem>,
 }
 
@@ -481,27 +484,30 @@ pub async fn apply_edit_request(
         .as_ref()
         .map(|s| format_agent_session_message(&s.id, s.title.as_deref()));
 
+    let force_flags = ForceFlags::from_slice(&request.force);
     let mut results = Vec::with_capacity(request.edits.len());
     for edit in request.edits {
-        let parsed_path =
-            match workspace.resolve_cli_note_path(&edit.path, ResolveOptions::CREATE_OR_EDIT) {
-                Ok(parsed) => parsed,
-                Err(_) => {
+        let resolver = workspace.load_path_resolver()?;
+        let (logical_path, resolved) =
+            match resolve_for_write_checked(&edit.path, &resolver, &force_flags) {
+                Ok(pair) => pair,
+                Err(err) => {
                     results.push(EditResult {
                         id: edit.id,
-                        path: display_cli_input_path(&edit.path),
+                        path: display_path_without_catalog(&edit.path),
                         status: "forbidden_path".into(),
                         sha256: None,
                         text: None,
                         change_id: None,
                         current_sha256: None,
                         current_text: None,
-                        conflict_summary: None,
+                        conflict_summary: Some(err.to_string()),
                     });
                     continue;
                 }
             };
-        let display_path = parsed_path.cli_display_path();
+        let parsed_path = resolved.storage_path().clone();
+        let display_path = logical_path.as_str().to_owned();
 
         let lock = path_locks.for_path(&parsed_path.comparison_key());
         let _guard = lock.lock().await;

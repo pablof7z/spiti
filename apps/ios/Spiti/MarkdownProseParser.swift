@@ -14,12 +14,6 @@ struct MarkdownInlineTraits: OptionSet, Equatable, Hashable {
 
 // MARK: - Read-Mode AST Models
 
-enum MarkdownTableAlignment: Equatable {
-    case left
-    case center
-    case right
-}
-
 struct MarkdownReadTableCell: Equatable, Identifiable {
     let id: Int
     let inlines: [MarkdownReadInline]

@@ -614,14 +614,19 @@ enum LayeredSettingsResolver {
     /// - `README.md` -> `/`
     /// - `trips/README.md` -> `/trips`
     /// - `trips/athens.md` -> `/trips/athens`
-    static func scopePath(forNotePath notePath: String) -> String {
-        let companion = WorkspacePath.companionDirectory(for: notePath)
+    static func scopePath(forNotePath notePath: String, in catalog: LogicalPathCatalog? = nil) -> String {
+        let companion = catalog?.companionDirectory(forStorage: notePath)
+            ?? WorkspacePath.companionDirectory(for: notePath)
         return normalizePath(companion)
     }
 
-    static func target(forNotePath notePath: String, title: String? = nil) -> SettingsPathTarget {
-        let scope = scopePath(forNotePath: notePath)
-        let isDir = scope == "/" || WorkspacePath.isReadme(notePath)
+    static func target(
+        forNotePath notePath: String,
+        title: String? = nil,
+        in catalog: LogicalPathCatalog? = nil
+    ) -> SettingsPathTarget {
+        let scope = scopePath(forNotePath: notePath, in: catalog)
+        let isDir = scope == "/" || (catalog?.isFolderReadme(forStorage: notePath) ?? WorkspacePath.isReadme(notePath))
         let label = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle: String
         if scope == "/" {

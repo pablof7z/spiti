@@ -119,9 +119,18 @@ impl FolderWorkspace {
             return Ok((group_id, Vec::new()));
         }
         let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        let entries: Vec<_> = catalog.entries().collect();
+        let all_paths: Vec<WorkspacePath> = entries.iter().map(|e| e.path.clone()).collect();
+        let resolver = notes_peer::logical_path::PathResolver::new(&all_paths);
+        let parsed_prefix = match prefix.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(raw) => Some(notes_peer::logical_path::LogicalPath::parse(raw)?),
+            None => None,
+        };
         let mut items = Vec::new();
-        for entry in catalog.entries() {
-            if !crate::cli_path::matches_list_prefix(&entry.path, prefix) {
+        for entry in entries {
+            if let Some(ref pfx) = parsed_prefix
+                && !resolver.matches_prefix(&entry.path, pfx)
+            {
                 continue;
             }
             let room = format!("note/{}", entry.document);
@@ -135,7 +144,10 @@ impl FolderWorkspace {
                 _ => 0,
             };
             items.push(crate::control_socket::NoteListItem {
-                path: entry.path.cli_display_path(),
+                path: resolver
+                    .logical_for_storage(&entry.path)
+                    .as_str()
+                    .to_owned(),
                 locked: crate::live_edit::has_frontmatter_lock(&text),
                 updated_at_ms,
             });
@@ -144,16 +156,12 @@ impl FolderWorkspace {
         Ok((group_id, items))
     }
 
-    pub fn resolve_cli_note_path(
-        &self,
-        raw: &str,
-        options: crate::cli_path::ResolveOptions,
-    ) -> Result<WorkspacePath> {
+    pub fn load_path_resolver(&self) -> Result<notes_peer::logical_path::PathResolver> {
         let store = self
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
-        crate::cli_path::resolve_cli_note_path_in_store(&store, raw, options)
+        crate::cli_path::load_path_resolver(&store)
     }
 
     pub fn read_live_note(&self, path: &WorkspacePath) -> Result<Option<(i64, String)>> {

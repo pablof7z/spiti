@@ -29,9 +29,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    cli_path::{
-        ResolveOptions, display_cli_input_path, display_cli_path, resolve_cli_note_path_in_store,
-    },
+    cli_path::{display_path_without_catalog, load_path_resolver, resolve_existing_with_hint},
     config::{HookConfig, HookEvent, slugify_group_name},
     frontmatter::{Frontmatter, normalized_key},
     live_edit::sha256_hex,
@@ -475,7 +473,7 @@ pub fn evaluate_hook(hook: &HookConfig, ctx: &NoteEventContext) -> MatchDecision
     if hook.ignore_agent_edits && ctx.agent_session_id.is_some() {
         return MatchDecision::no("agent edit ignored (ignore_agent_edits=true)");
     }
-    let display_path = display_cli_path(&ctx.path);
+    let display_path = display_path_without_catalog(&ctx.path);
     if !hook.paths.is_empty()
         && !hook
             .paths
@@ -573,14 +571,17 @@ fn load_note_from_catalog(
     raw_path: &str,
     label: &str,
 ) -> Result<SearchNoteInput> {
-    let display = display_cli_input_path(raw_path);
+    let display = display_path_without_catalog(raw_path);
     ensure!(
         store.contains(CATALOG_ROOM)?,
         "{label} '{display}' not found (catalog missing)"
     );
-    let resolved = resolve_cli_note_path_in_store(store, raw_path, ResolveOptions::READ)
+    let resolver = load_path_resolver(store)?;
+    let resolved = resolve_existing_with_hint(raw_path, &resolver)
+        .ok()
+        .and_then(|(_, existing, _)| existing)
         .map(|p| p.as_str().to_owned())
-        .unwrap_or_else(|_| normalize_view_path(raw_path));
+        .unwrap_or_else(|| normalize_view_path(raw_path));
     let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
     let entry = catalog
         .entries()
@@ -702,10 +703,13 @@ fn build_search_engine_payload(
         .chain(extra_notes.iter().map(|n| n.path.as_str()))
         .filter_map(|p| WorkspacePath::parse(p).ok())
         .collect();
+    let resolver = notes_peer::logical_path::PathResolver::new(&candidate_paths);
     let normalized_view_path = hook.view_path.as_deref().map(|raw| {
-        crate::cli_path::resolve_cli_note_path(raw, &candidate_paths, ResolveOptions::READ)
+        resolve_existing_with_hint(raw, &resolver)
+            .ok()
+            .and_then(|(_, existing, _)| existing)
             .map(|p| p.as_str().to_owned())
-            .unwrap_or_else(|_| normalize_view_path(raw))
+            .unwrap_or_else(|| normalize_view_path(raw))
     });
 
     serde_json::json!({
@@ -900,7 +904,7 @@ impl HookPayload {
             group_id: ctx.group_id.to_string(),
             group_name: ctx.group_name.clone(),
             group_slug: ctx.group_slug.clone(),
-            path: display_cli_path(&ctx.path),
+            path: display_path_without_catalog(&ctx.path),
             file_path: ctx.file_path.to_string_lossy().into_owned(),
             timestamp_ms: ctx.timestamp_ms,
             content_sha256: ctx.content_sha256.clone(),
@@ -2105,7 +2109,7 @@ mod tests {
 
         let captured: Value = serde_json::from_str(&fs::read_to_string(&out_file)?)?;
         assert_eq!(captured["hook_id"], "mosaico-reply");
-        assert_eq!(captured["path"], "projects/spiti/ideas/hooks.md");
+        assert_eq!(captured["path"], "/projects/spiti/ideas/hooks");
         assert_eq!(captured["frontmatter"]["mosaico"], "@tango-agy");
         assert!(captured.get("body").is_none());
 

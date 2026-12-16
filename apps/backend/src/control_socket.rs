@@ -14,11 +14,12 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    cli_path::ResolveOptions,
+    cli_path::resolve_existing_with_hint,
     daemon::GroupManager,
+    force::{ForceFlags, ForceOption},
     guarded_edit::{self, GuardedRequest},
     live_edit::{self, EditRequest, EditSession, has_frontmatter_lock, sha256_hex},
-    outline::{DocumentOutline, OrderedPatches, canonical_tree_path},
+    outline::{DocumentOutline, OrderedPatches, canonical_tree_path_with_resolver},
     tree_edit,
 };
 
@@ -72,7 +73,7 @@ pub enum ControlRequest {
         #[serde(default)]
         dry_run: bool,
         #[serde(default)]
-        force: bool,
+        force: Vec<ForceOption>,
         #[serde(default)]
         session: Option<EditSession>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -431,11 +432,18 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             // Acquire both the tree-edit lock and per-path lock so reads never observe a partial paced-typing burst.
             let tree_lock = entry.path_locks.for_path("__tree_edit__");
             let _tree_guard = tree_lock.lock().await;
-            let parsed = match entry
-                .workspace
-                .resolve_cli_note_path(&path, ResolveOptions::READ)
-            {
-                Ok(parsed) => parsed,
+            let resolver = match entry.workspace.load_path_resolver() {
+                Ok(r) => r,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "read_failed".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let (logical, existing, hint) = match resolve_existing_with_hint(&path, &resolver) {
+                Ok(v) => v,
                 Err(err) => {
                     return ControlResponse::Error {
                         ok: false,
@@ -443,6 +451,22 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         message: err.to_string(),
                     };
                 }
+            };
+            let Some(parsed) = existing else {
+                let mut body = serde_json::json!({
+                    "path": logical.as_str(),
+                    "exists": false,
+                    "locked": false,
+                });
+                if let Some(suggested) = hint
+                    && let Some(obj) = body.as_object_mut()
+                {
+                    obj.insert(
+                        "hint".into(),
+                        serde_json::Value::String(suggested.as_str().to_owned()),
+                    );
+                }
+                return ControlResponse::Ok { ok: true, body };
             };
             let path_lock = entry.path_locks.for_path(&parsed.comparison_key());
             let _path_guard = path_lock.lock().await;
@@ -465,6 +489,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         });
                     }
                     let locked = has_frontmatter_lock(&text);
+                    let display_path = canonical_tree_path_with_resolver(&parsed, &resolver);
                     let structured = DocumentOutline::parse(&parsed, &text).and_then(|outline| {
                         outline.to_read_json(locked, depth.unwrap_or(0), &|child_path| {
                             Ok(entry.workspace.read_live_note(child_path)?.map(|(_, t)| t))
@@ -474,14 +499,11 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                         Ok(serde_json::Value::Object(map)) => map,
                         _ => {
                             let mut fallback = serde_json::Map::new();
-                            fallback.insert(
-                                "path".into(),
-                                serde_json::Value::String(canonical_tree_path(&parsed)),
-                            );
                             fallback.insert("locked".into(), serde_json::Value::Bool(locked));
                             fallback
                         }
                     };
+                    body.insert("path".into(), serde_json::Value::String(display_path));
                     body.insert("exists".into(), serde_json::Value::Bool(true));
                     body.insert("text".into(), serde_json::Value::String(text));
                     body.insert(
@@ -496,7 +518,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 Ok(None) => ControlResponse::Ok {
                     ok: true,
                     body: serde_json::json!({
-                        "path": canonical_tree_path(&parsed),
+                        "path": logical.as_str(),
                         "exists": false,
                         "locked": false,
                     }),
@@ -526,13 +548,14 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
+            let force_flags = ForceFlags::from_slice(&force);
             match tree_edit::apply_tree_edit(
                 &entry.workspace,
                 &entry.peer,
                 &entry.path_locks,
                 patches,
                 dry_run,
-                force,
+                &force_flags,
                 session.as_ref(),
                 baseline_session_id.as_deref(),
             )

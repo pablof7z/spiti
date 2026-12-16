@@ -393,26 +393,26 @@ enum SavedViewEvaluator {
 
     // MARK: - Path Prefix Matching
 
-    static func matchesPathPrefix(_ candidatePath: String, prefix rawPrefix: String) -> Bool {
-        let cleanedPrefix = rawPrefix
+    static func matchesPathPrefix(
+        _ candidatePath: String,
+        prefix rawPrefix: String,
+        catalog: LogicalPathCatalog? = nil
+    ) -> Bool {
+        let trimmedPrefix = rawPrefix
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
-        guard !cleanedPrefix.isEmpty else { return true }
+        guard !trimmedPrefix.isEmpty else { return true }
+        let logicalPrefix = "/\(trimmedPrefix)".lowercased()
 
-        let normalizedCandidate = (WorkspacePath.normalize(candidatePath) ?? candidatePath)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
+        let candidateLogical: String
+        if let catalog {
+            candidateLogical = catalog.logicalPath(forStorage: candidatePath).lowercased()
+        } else {
+            let single = LogicalPathCatalog(storagePaths: [candidatePath])
+            candidateLogical = single.logicalPath(forStorage: candidatePath).lowercased()
+        }
 
-        // Strip trailing .md from prefix if user typed it
-        let stemPrefix = cleanedPrefix.hasSuffix(".md")
-            ? String(cleanedPrefix.dropLast(3))
-            : cleanedPrefix
-
-        if normalizedCandidate == cleanedPrefix
-            || normalizedCandidate == "\(stemPrefix).md"
-            || normalizedCandidate == "\(stemPrefix)/readme.md"
-            || normalizedCandidate.hasPrefix("\(stemPrefix)/") {
+        if candidateLogical == logicalPrefix || candidateLogical.hasPrefix("\(logicalPrefix)/") {
             return true
         }
         return false
@@ -446,7 +446,7 @@ enum SavedViewEvaluator {
                 var assignedMemberIDs = item.assignedMemberIDs
                 var mentionedMemberIDs = item.effectiveMentionedMemberIDs
                 if let linkTarget = item.linkTarget,
-                   let resolvedChild = WorkspacePath.resolveLink(linkTarget, from: pageGroup.pagePath),
+                   let resolvedChild = WorkspacePath.resolveLink(linkTarget, from: pageGroup.pagePath, in: context.index.pathCatalog),
                    let childEntry = context.index.entry(forPath: resolvedChild) {
                     assignedMemberIDs.formUnion(childEntry.assignedMemberIDs)
                     mentionedMemberIDs.formUnion(childEntry.mentionedMemberIDs)
@@ -791,7 +791,7 @@ enum SavedViewEvaluator {
         case .mentions:
             return evaluateMentionsRule(op: rule.op, value: rule.value, target: target, currentMemberID: context.currentMemberID)
         case .path:
-            return evaluatePathRule(op: rule.op, value: rule.value, path: target.path)
+            return evaluatePathRule(op: rule.op, value: rule.value, path: target.path, catalog: context.index.pathCatalog)
         case .tags:
             return evaluateTagsRule(op: rule.op, value: rule.value, tags: target.tags)
         case .due:
@@ -957,10 +957,15 @@ enum SavedViewEvaluator {
         }
     }
 
-    private static func evaluatePathRule(op: FilterOperator, value: FilterValue, path: String) -> Bool {
+    private static func evaluatePathRule(
+        op: FilterOperator,
+        value: FilterValue,
+        path: String,
+        catalog: LogicalPathCatalog
+    ) -> Bool {
         let prefixes = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !prefixes.isEmpty else { return true }
-        let matched = prefixes.contains { matchesPathPrefix(path, prefix: $0) }
+        let matched = prefixes.contains { matchesPathPrefix(path, prefix: $0, catalog: catalog) }
         switch op {
         case .notEquals, .notInList:
             return !matched
