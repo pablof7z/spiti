@@ -1396,4 +1396,194 @@ final class SavedViewsTests: XCTestCase {
         }
         XCTAssertEqual(attachedResA, attachedResB)
     }
+
+    // MARK: - Arbitrary Property Filter & Archived Filter List Tests
+
+    func testWorkspaceIndexPropertyKeyAndValueSummaries() {
+        let now = Date()
+        let texts: [String: String] = [
+            "a.md": "---\nstatus: planning\npriority: high\n---\n# A\n",
+            "b.md": "---\nstatus: Planning\npriority: low\n---\n# B\n",
+            "c.md": "---\nstatus: in-progress\n---\n# C\n",
+            "views/board.md": "---\ntype: view\nstatus: ignored-on-view\n---\n# Board\n",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(texts.keys).sorted(),
+            textForPath: { texts[$0] ?? "" },
+            modifiedAtForPath: { _ in now }
+        )
+
+        let keys = index.propertyKeySummaries()
+        XCTAssertEqual(keys.first?.key.lowercased(), "status")
+        XCTAssertEqual(keys.first?.count, 3)
+        XCTAssertTrue(keys.contains { $0.key.lowercased() == "priority" && $0.count == 2 })
+
+        let statusValues = index.propertyValueSummaries(forKey: "status")
+        XCTAssertEqual(statusValues.count, 2)
+        XCTAssertEqual(statusValues[0].value.lowercased(), "planning")
+        XCTAssertEqual(statusValues[0].count, 2)
+        XCTAssertEqual(statusValues[1].value, "in-progress")
+        XCTAssertEqual(statusValues[1].count, 1)
+    }
+
+    func testPropertyFilterCriterionStateAndEnglishPhrases() {
+        var state = FilterCriterionEditorState(existingRuleID: nil, field: .property("status"), initialRule: nil)
+        XCTAssertNil(state.builtRule)
+
+        // Single value -> equals / notEquals with .string
+        state.selectedValues = ["planning"]
+        let singleRule = try? XCTUnwrap(state.builtRule)
+        XCTAssertEqual(singleRule?.op, .equals)
+        XCTAssertEqual(singleRule?.value, .string("planning"))
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: singleRule!, roster: nil), "status is planning")
+
+        state.isNegated = true
+        let singleNegated = try? XCTUnwrap(state.builtRule)
+        XCTAssertEqual(singleNegated?.op, .notEquals)
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: singleNegated!, roster: nil), "status is not planning")
+
+        // Multiple values -> inList / notInList with .stringList
+        state.isNegated = false
+        state.selectedValues = ["planning", "in-progress"]
+        let multiRule = try? XCTUnwrap(state.builtRule)
+        XCTAssertEqual(multiRule?.op, .inList)
+        XCTAssertEqual(multiRule?.value, .stringList(["in-progress", "planning"]))
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: multiRule!, roster: nil), "status is in-progress or planning")
+
+        // Round-trip initialization from multi-value rule
+        let reloaded = FilterCriterionEditorState(existingRuleID: multiRule!.id, field: .property("status"), initialRule: multiRule)
+        XCTAssertEqual(reloaded.selectedValues, Set(["in-progress", "planning"]))
+        XCTAssertFalse(reloaded.isNegated)
+
+        state.isNegated = true
+        let multiNegated = try? XCTUnwrap(state.builtRule)
+        XCTAssertEqual(multiNegated?.op, .notInList)
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: multiNegated!, roster: nil), "status is not in-progress or planning")
+
+        // Presence operators
+        state.presenceOp = .exists
+        let existsRule = try? XCTUnwrap(state.builtRule)
+        XCTAssertEqual(existsRule?.op, .exists)
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: existsRule!, roster: nil), "status is set")
+
+        state.presenceOp = .isEmpty
+        let emptyRule = try? XCTUnwrap(state.builtRule)
+        XCTAssertEqual(emptyRule?.op, .isEmpty)
+        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: emptyRule!, roster: nil), "status is empty")
+    }
+
+    func testPropertyInListCanonicalQueryAndEvaluation() throws {
+        let now = Date()
+        let texts: [String: String] = [
+            "plan.md": "---\nstatus: planning\n---\n# Plan\n",
+            "wip.md": "---\nstatus: in-progress\n---\n# WIP\n",
+            "done.md": "---\nstatus: done\n---\n# Done\n",
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(texts.keys).sorted(),
+            textForPath: { texts[$0] ?? "" },
+            modifiedAtForPath: { _ in now }
+        )
+
+        let viewMarkdown = """
+        ---
+        type: view
+        viewAs: notes
+        ---
+
+        # Active Work
+
+        ```spiti-view
+        {
+          "where": {
+            "all": [
+              ["property:status", "in", ["planning", "in-progress"]]
+            ]
+          }
+        }
+        ```
+        """
+        let parsed = try XCTUnwrap(SavedViewDocument.parse(path: "views/active.md", markdown: viewMarkdown))
+        let result = SavedViewEvaluator.evaluate(
+            view: parsed,
+            context: SavedViewEvaluator.Context(
+                index: index,
+                textForPath: { texts[$0] ?? "" },
+                currentMemberID: nil,
+                roster: nil,
+                now: now
+            )
+        )
+        XCTAssertEqual(result.matchingNotePaths, Set(["plan.md", "wip.md"]))
+    }
+
+    func testPropertyKeyAndValueFuzzyFiltering() {
+        let keys = [
+            WorkspacePropertyKeySummary(key: "status", count: 5),
+            WorkspacePropertyKeySummary(key: "short-description", count: 3),
+            WorkspacePropertyKeySummary(key: "priority", count: 2),
+        ]
+        XCTAssertEqual(PropertyKeyPickerView.filterPropertyKeys(keys, matching: "stat").map(\.key), ["status"])
+        XCTAssertEqual(PropertyKeyPickerView.filterPropertyKeys(keys, matching: "sdesc").map(\.key), ["short-description"])
+        XCTAssertTrue(PropertyKeyPickerView.filterPropertyKeys(keys, matching: "brand-new").isEmpty)
+
+        let values = [
+            WorkspacePropertyValueSummary(value: "needs-decision", count: 4),
+            WorkspacePropertyValueSummary(value: "in-progress", count: 2),
+        ]
+        XCTAssertEqual(FilterCriterionEditorView.filterPropertyValues(values, matching: "dec").map(\.value), ["needs-decision"])
+        XCTAssertTrue(FilterCriterionEditorView.filterPropertyValues(values, matching: "blocked").isEmpty)
+    }
+
+    @MainActor
+    func testPropertyKeyAndValuePickersMountNativeUIKitControls() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("alpha.md", text: "---\nstatus: planning\npriority: high\n---\n# Alpha\n")
+        store.edit("beta.md", text: "---\nstatus: in-progress\n---\n# Beta\n")
+        XCTAssertEqual(store.index.propertyValueSummaries(forKey: "status").count, 2)
+
+        func allDescendants(of root: UIView) -> [UIView] {
+            var out: [UIView] = [root]
+            for sub in root.subviews { out.append(contentsOf: allDescendants(of: sub)) }
+            return out
+        }
+
+        // 1. PropertyKeyPickerView
+        let keyHost = UIHostingController(rootView: NavigationStack { PropertyKeyPickerView(store: store) })
+        let keyWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        keyWindow.rootViewController = keyHost
+        keyWindow.makeKeyAndVisible()
+        keyHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let keyViews = allDescendants(of: keyHost.view)
+        XCTAssertTrue(keyViews.contains { $0 is UICollectionView || $0 is UITableView })
+        XCTAssertTrue(keyViews.contains { $0 is UITextField })
+        keyWindow.isHidden = true
+
+        // 2. FilterCriterionEditorView for .property("status")
+        var filter = FilterGroup()
+        let valueHost = UIHostingController(rootView: NavigationStack {
+            FilterCriterionEditorView(
+                store: store,
+                filter: Binding(get: { filter }, set: { filter = $0 }),
+                existingRuleID: nil,
+                field: .property("status"),
+                initialRule: nil,
+                isStandalone: true
+            )
+        })
+        let valueWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        valueWindow.rootViewController = valueHost
+        valueWindow.makeKeyAndVisible()
+        valueHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let valueViews = allDescendants(of: valueHost.view)
+        XCTAssertTrue(valueViews.contains { $0 is UICollectionView || $0 is UITableView })
+        XCTAssertTrue(valueViews.contains { $0 is UITextField })
+        let switches = valueViews.compactMap { $0 as? UISwitch }
+        XCTAssertGreaterThanOrEqual(switches.count, 5, "Expected Exclude, 2 values (planning, in-progress), Any value, and No value switches")
+        valueWindow.isHidden = true
+    }
 }

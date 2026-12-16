@@ -422,9 +422,23 @@ final class ArchiveItemsTests: XCTestCase {
             views.contains(where: { $0 is UICollectionView || $0 is UITableView }),
             "Expected real UICollectionView/UITableView backing FilterBuilderPopover List"
         )
-        XCTAssertTrue(
+        XCTAssertFalse(
             views.contains(where: { $0 is UISegmentedControl }),
-            "Expected real UISegmentedControl backing Archived Picker in FilterBuilderPopover"
+            "Archived should be a regular filter item in FilterBuilderPopover, not a separate top segmented control"
+        )
+
+        let archivedEditor = NavigationStack {
+            ArchivedFilterCriterionView(
+                archived: Binding(get: { archived }, set: { archived = $0 }),
+                isStandalone: true
+            )
+        }
+        let (archivedWindow, archivedHost) = mountInWindow(archivedEditor)
+        defer { archivedWindow.isHidden = true }
+        let archivedViews = allDescendants(of: archivedHost.view)
+        XCTAssertTrue(
+            archivedViews.contains(where: { $0 is UICollectionView || $0 is UITableView }),
+            "Expected real UICollectionView/UITableView backing ArchivedFilterCriterionView List"
         )
     }
 

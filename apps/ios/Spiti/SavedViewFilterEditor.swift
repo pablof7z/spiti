@@ -128,7 +128,7 @@ struct FilterCriterionEditorState: Equatable {
         case .dateRange:
             return FilterRule(field: .dateRange, op: .equals, value: .none)
         case .property(let key):
-            return FilterRule(field: .property(key), op: .equals, value: .string(""))
+            return FilterRule(field: .property(key), op: .inList, value: .stringList([]))
         }
     }
 
@@ -209,13 +209,24 @@ struct FilterCriterionEditorState: Equatable {
             }
             return nil
         case .property:
-            let trimmed = singleText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
+            let trimmedValues = selectedValues
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .sorted()
+            guard !trimmedValues.isEmpty else { return nil }
+            if trimmedValues.count == 1, let only = trimmedValues.first {
+                return FilterRule(
+                    id: ruleID,
+                    field: field,
+                    op: isNegated ? .notEquals : .equals,
+                    value: .string(only)
+                )
+            }
             return FilterRule(
                 id: ruleID,
                 field: field,
-                op: isNegated ? .notEquals : .equals,
-                value: .string(trimmed)
+                op: isNegated ? .notInList : .inList,
+                value: .stringList(trimmedValues)
             )
         }
     }
@@ -224,6 +235,7 @@ struct FilterCriterionEditorState: Equatable {
 /// Filterable fields surfaced in the unified filter builder.
 enum FilterBuilderCategory: String, CaseIterable, Identifiable {
     case tags
+    case properties
     case assigned
     case mentions
     case status
@@ -233,12 +245,14 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
     case createdAt
     case updatedAt
     case text
+    case archived
 
     var id: String { rawValue }
 
-    var field: FilterField {
+    var field: FilterField? {
         switch self {
         case .tags: return .tags
+        case .properties: return nil
         case .assigned: return .assigned
         case .mentions: return .mentions
         case .status: return .status
@@ -248,12 +262,14 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         case .createdAt: return .createdAt
         case .updatedAt: return .updatedAt
         case .text: return .text
+        case .archived: return nil
         }
     }
 
     var title: String {
         switch self {
         case .tags: return "Tags"
+        case .properties: return "Properties"
         case .assigned: return "Assigned to"
         case .mentions: return "Mentions"
         case .status: return "Todo status"
@@ -263,12 +279,14 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         case .createdAt: return "Created date"
         case .updatedAt: return "Updated date"
         case .text: return "Contains text"
+        case .archived: return "Archived"
         }
     }
 
     var systemImage: String {
         switch self {
         case .tags: return "number"
+        case .properties: return "list.bullet.rectangle"
         case .assigned: return "person"
         case .mentions: return "at"
         case .status: return "checkmark.circle"
@@ -278,6 +296,7 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         case .createdAt: return "clock"
         case .updatedAt: return "clock.arrow.circlepath"
         case .text: return "text.magnifyingglass"
+        case .archived: return "archivebox"
         }
     }
 }
@@ -290,6 +309,7 @@ struct ActiveFilterPillsBar: View {
     var archived: Binding<ArchiveFilterMode>? = nil
     let openCompactCriterion: (FilterRule) -> Void
     var openCompactGroup: ((String) -> Void)? = nil
+    var openCompactArchived: (() -> Void)? = nil
     var onFilterChanged: (() -> Void)? = nil
 
     private var visibleNodes: [FilterNode] {
@@ -304,28 +324,13 @@ struct ActiveFilterPillsBar: View {
     var body: some View {
         if !visibleNodes.isEmpty || activeArchivedMode != nil {
             TagFlowLayout(spacing: 6) {
-                if let archivedMode = activeArchivedMode {
-                    Button {
-                        archived?.wrappedValue = .exclude
-                        onFilterChanged?()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "archivebox")
-                                .font(.caption2)
-                            Text(archivedMode.label)
-                                .font(.caption.weight(.medium))
-                            Image(systemName: "xmark")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(.secondarySystemFill), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(archivedMode.label) filter")
-                    .accessibilityIdentifier("filter-archived-pill")
+                if let archivedBinding = archived, let archivedMode = activeArchivedMode {
+                    ArchivedFilterPill(
+                        archived: archivedBinding,
+                        mode: archivedMode,
+                        openCompactArchived: openCompactArchived,
+                        onFilterChanged: onFilterChanged
+                    )
                 }
 
                 ForEach(Array(visibleNodes.enumerated()), id: \.element.id) { position, node in
@@ -365,6 +370,62 @@ struct ActiveFilterPillsBar: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct ArchivedFilterPill: View {
+    @Binding var archived: ArchiveFilterMode
+    let mode: ArchiveFilterMode
+    var openCompactArchived: (() -> Void)? = nil
+    var onFilterChanged: (() -> Void)? = nil
+
+    @State private var isEditingPopover = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                if horizontalSizeClass == .compact, let openCompactArchived {
+                    openCompactArchived()
+                } else {
+                    isEditingPopover = true
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "archivebox")
+                        .font(.caption2)
+                    Text(mode.label)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.primary)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                archived = .exclude
+                onFilterChanged?()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(2)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(mode.label) filter")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 7)
+        .padding(.vertical, 5)
+        .background(Color(.secondarySystemFill), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("filter-archived-pill")
+        .popover(isPresented: $isEditingPopover) {
+            StandaloneArchivedFilterEditor(
+                archived: $archived,
+                onFilterChanged: onFilterChanged
+            )
         }
     }
 }
@@ -746,12 +807,14 @@ enum CompactFilterEditor: Identifiable {
     case builder
     case criterion(FilterRule)
     case group(String)
+    case archived
 
     var id: String {
         switch self {
         case .builder: "builder"
         case .criterion(let rule): "criterion-\(rule.id)"
         case .group(let groupID): "group-\(groupID)"
+        case .archived: "archived"
         }
     }
 }
@@ -785,8 +848,33 @@ extension View {
                     }
                 )
                 FilterBuilderPopover(store: store, filter: groupBinding, onFilterChanged: onFilterChanged)
+            case .archived:
+                if let archived {
+                    StandaloneArchivedFilterEditor(
+                        archived: archived,
+                        onFilterChanged: onFilterChanged
+                    )
+                }
             }
         }
+    }
+}
+
+private struct StandaloneArchivedFilterEditor: View {
+    @Binding var archived: ArchiveFilterMode
+    var onFilterChanged: (() -> Void)? = nil
+
+    var body: some View {
+        NavigationStack {
+            ArchivedFilterCriterionView(
+                archived: $archived,
+                isStandalone: true,
+                onFilterChanged: onFilterChanged
+            )
+        }
+        .frame(minWidth: 320, idealWidth: 360, minHeight: 280, idealHeight: 340)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -823,12 +911,15 @@ struct FilterBuilderPopover: View {
     var archived: Binding<ArchiveFilterMode>? = nil
     var onFilterChanged: (() -> Void)? = nil
 
+    @State private var navigationPath = NavigationPath()
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             FilterGroupBuilderList(
                 store: store,
                 filter: $filter,
                 archived: archived,
+                navigationPath: $navigationPath,
                 title: "Filters",
                 isRoot: true,
                 onFilterChanged: onFilterChanged
@@ -840,56 +931,80 @@ struct FilterBuilderPopover: View {
     }
 }
 
+private enum FilterBuilderCriterion: Hashable {
+    case new(FilterField)
+    case propertyKeyPicker
+    case existing(FilterRule)
+    case group(String)
+    case archived
+}
+
 private struct FilterGroupBuilderList: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup
     var archived: Binding<ArchiveFilterMode>? = nil
+    @Binding var navigationPath: NavigationPath
     let title: String
     let isRoot: Bool
     var onFilterChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
 
-    private enum Criterion: Hashable {
-        case new(FilterField)
-        case existing(FilterRule)
-        case group(String)
-    }
-
     private var visibleNodes: [FilterNode] {
         filter.visibleEditorNodes
     }
 
+    private var activeArchivedMode: ArchiveFilterMode? {
+        guard isRoot, let mode = archived?.wrappedValue, mode != .exclude else { return nil }
+        return mode
+    }
+
+    private var hasActiveFilters: Bool {
+        !visibleNodes.isEmpty || activeArchivedMode != nil
+    }
+
+    private var availableCategories: [FilterBuilderCategory] {
+        FilterBuilderCategory.allCases.filter { category in
+            category != .archived || (isRoot && archived != nil)
+        }
+    }
+
+    private func destination(for category: FilterBuilderCategory) -> FilterBuilderCriterion {
+        switch category {
+        case .properties:
+            return .propertyKeyPicker
+        case .archived:
+            return .archived
+        default:
+            return .new(category.field ?? .text)
+        }
+    }
+
     var body: some View {
         List {
-            if isRoot, let archivedBinding = archived {
-                Section("Archived") {
-                    Picker(
-                        "Archived",
-                        selection: Binding(
-                            get: { archivedBinding.wrappedValue },
-                            set: { newValue in
-                                archivedBinding.wrappedValue = newValue
+            if hasActiveFilters {
+                Section("Active") {
+                    if let archivedMode = activeArchivedMode {
+                        NavigationLink(value: FilterBuilderCriterion.archived) {
+                            Text(archivedMode.label)
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(2)
+                        }
+                        .accessibilityIdentifier("filter-active-archived")
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                archived?.wrappedValue = .exclude
                                 onFilterChanged?()
+                            } label: {
+                                Label("Remove", systemImage: "trash")
                             }
-                        )
-                    ) {
-                        ForEach(ArchiveFilterMode.allCases) { mode in
-                            Text(mode.shortLabel).tag(mode)
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .accessibilityLabel("Archived items")
-                    .accessibilityIdentifier("filter-archived-picker")
-                }
-            }
 
-            if !visibleNodes.isEmpty {
-                Section("Active") {
                     ForEach(visibleNodes) { node in
                         switch node {
                         case .rule(let rule):
-                            NavigationLink(value: Criterion.existing(rule)) {
+                            NavigationLink(value: FilterBuilderCriterion.existing(rule)) {
                                 let isNegated = (rule.op == .notEquals || rule.op == .notInList)
                                 Text(SavedViewRuleFormatter.englishPhrase(for: rule, roster: store.roster))
                                     .foregroundStyle(isNegated ? Color.red : Color.primary)
@@ -903,7 +1018,7 @@ private struct FilterGroupBuilderList: View {
                                 }
                             }
                         case .group(let subGroup):
-                            NavigationLink(value: Criterion.group(subGroup.id)) {
+                            NavigationLink(value: FilterBuilderCriterion.group(subGroup.id)) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(SavedViewRuleFormatter.englishSummary(for: subGroup, roster: store.roster))
                                         .foregroundStyle(.primary)
@@ -940,9 +1055,9 @@ private struct FilterGroupBuilderList: View {
                 }
             }
 
-            Section(visibleNodes.isEmpty ? "Filter By" : "Add Filter") {
-                ForEach(FilterBuilderCategory.allCases) { category in
-                    NavigationLink(value: Criterion.new(category.field)) {
+            Section(hasActiveFilters ? "Add Filter" : "Filter By") {
+                ForEach(availableCategories) { category in
+                    NavigationLink(value: destination(for: category)) {
                         Label(category.title, systemImage: category.systemImage)
                             .foregroundStyle(.primary)
                     }
@@ -952,7 +1067,7 @@ private struct FilterGroupBuilderList: View {
         }
         .listStyle(.insetGrouped)
         .accessibilityIdentifier("filter-builder-list")
-        .navigationDestination(for: Criterion.self) { criterion in
+        .navigationDestination(for: FilterBuilderCriterion.self) { criterion in
             switch criterion {
             case .new(let field):
                 FilterCriterionEditorView(
@@ -962,6 +1077,13 @@ private struct FilterGroupBuilderList: View {
                     field: field,
                     initialRule: nil,
                     onFilterChanged: onFilterChanged
+                )
+            case .propertyKeyPicker:
+                PropertyKeyPickerView(
+                    store: store,
+                    onSubmitKey: { key in
+                        navigationPath.append(FilterBuilderCriterion.new(.property(key)))
+                    }
                 )
             case .existing(let rule):
                 FilterCriterionEditorView(
@@ -983,19 +1105,31 @@ private struct FilterGroupBuilderList: View {
                 FilterGroupBuilderList(
                     store: store,
                     filter: childBinding,
+                    navigationPath: $navigationPath,
                     title: "Filter Group",
                     isRoot: false,
                     onFilterChanged: onFilterChanged
                 )
+            case .archived:
+                if let archivedBinding = archived {
+                    ArchivedFilterCriterionView(
+                        archived: archivedBinding,
+                        isStandalone: false,
+                        onFilterChanged: onFilterChanged
+                    )
+                }
             }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !visibleNodes.isEmpty {
+            if hasActiveFilters {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Clear") {
                         filter.children.removeAll()
+                        if isRoot {
+                            archived?.wrappedValue = .exclude
+                        }
                         onFilterChanged?()
                     }
                     .accessibilityIdentifier("filter-builder-clear")
@@ -1016,6 +1150,184 @@ private struct FilterGroupBuilderList: View {
     private func removeNode(id: String) {
         filter.removeNode(id: id)
         onFilterChanged?()
+    }
+}
+
+/// Criterion picker for the `Archived` filter mode, presented inside `FilterBuilderPopover`
+/// or standalone when editing the archived filter pill.
+struct ArchivedFilterCriterionView: View {
+    @Binding var archived: ArchiveFilterMode
+    var isStandalone: Bool = false
+    var onFilterChanged: (() -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(ArchiveFilterMode.allCases) { mode in
+                    Button {
+                        archived = mode
+                        onFilterChanged?()
+                    } label: {
+                        HStack {
+                            Text(mode.label)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if archived == mode {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.primary)
+                                    .fontWeight(.semibold)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(archived == mode ? .isSelected : [])
+                    .accessibilityIdentifier("criterion-archived-\(mode.rawValue)")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .accessibilityIdentifier("filter-archived-list")
+        .navigationTitle("Archived")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if isStandalone {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .buttonStyle(.glassProminent)
+                        .accessibilityIdentifier("criterion-done-button")
+                }
+            }
+        }
+    }
+}
+
+/// Step 1 of the Properties filter flow: lets the user search existing frontmatter property keys
+/// used in this group or enter any new key, then drills into `FilterCriterionEditorView` for that key.
+struct PropertyKeyPickerView: View {
+    @ObservedObject var store: WorkspaceStore
+    var onSubmitKey: ((String) -> Void)? = nil
+
+    @State private var searchText = ""
+
+    static func filterPropertyKeys(
+        _ keys: [WorkspacePropertyKeySummary],
+        matching rawQuery: String
+    ) -> [WorkspacePropertyKeySummary] {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return keys }
+        let foldedQuery = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let typoQuery = TypoQuery(trimmed)
+        return keys
+            .compactMap { summary -> (summary: WorkspacePropertyKeySummary, score: Int)? in
+                let foldedKey = summary.key.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                if let match = QuickOpenFuzzyMatcher.match(query: foldedQuery, candidate: foldedKey) {
+                    return (summary, match.score)
+                }
+                if typoQuery?.matches(summary.key) == true {
+                    return (summary, Int.min / 2)
+                }
+                return nil
+            }
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                if lhs.summary.count != rhs.summary.count { return lhs.summary.count > rhs.summary.count }
+                return lhs.summary.key.localizedCaseInsensitiveCompare(rhs.summary.key) == .orderedAscending
+            }
+            .map(\.summary)
+    }
+
+    private var allKeys: [WorkspacePropertyKeySummary] {
+        store.index.propertyKeySummaries()
+    }
+
+    private var filteredKeys: [WorkspacePropertyKeySummary] {
+        Self.filterPropertyKeys(allKeys, matching: searchText)
+    }
+
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var exactExistingKey: String? {
+        guard !trimmedQuery.isEmpty else { return nil }
+        return allKeys.first { $0.key.caseInsensitiveCompare(trimmedQuery) == .orderedSame }?.key
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("Search or enter property", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .submitLabel(.next)
+                        .onSubmit {
+                            guard !trimmedQuery.isEmpty else { return }
+                            onSubmitKey?(exactExistingKey ?? trimmedQuery)
+                        }
+                        .accessibilityIdentifier("property-key-search-field")
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                .listRowBackground(Color.clear)
+            }
+
+            if !trimmedQuery.isEmpty && exactExistingKey == nil {
+                Section {
+                    NavigationLink(value: FilterBuilderCriterion.new(.property(trimmedQuery))) {
+                        Label("Use \"\(trimmedQuery)\"", systemImage: "plus.circle")
+                            .foregroundStyle(.primary)
+                    }
+                    .accessibilityIdentifier("property-key-custom-option")
+                }
+            }
+
+            Section {
+                if filteredKeys.isEmpty {
+                    if trimmedQuery.isEmpty {
+                        Text("No properties yet — type a key above")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    ForEach(filteredKeys) { summary in
+                        NavigationLink(value: FilterBuilderCriterion.new(.property(summary.key))) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(summary.key)
+                                    .foregroundStyle(.primary)
+                                Text("^[\(summary.count) item](inflect: true)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityIdentifier("property-key-\(summary.key)")
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .accessibilityIdentifier("property-key-picker-list")
+        .navigationTitle("Properties")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1231,11 +1543,28 @@ struct FilterCriterionEditorView: View {
 
     // MARK: - Standard List-Based Criteria
 
+    private var isPropertyField: Bool {
+        if case .property = field { return true }
+        return false
+    }
+
+    private var inlineSearchPrompt: String {
+        switch field {
+        case .tags: return "Search tags"
+        case .assigned: return "Search people"
+        case .property: return "Search or enter value"
+        default: return "Search"
+        }
+    }
+
     private var standardListBody: some View {
         List {
-            if field == .tags || field == .assigned {
+            if field == .tags || field == .assigned || isPropertyField {
                 Section {
-                    inlineSearchBar(prompt: field == .tags ? "Search tags" : "Search people")
+                    inlineSearchBar(
+                        prompt: inlineSearchPrompt,
+                        onSubmit: isPropertyField ? { submitTypedPropertyValue() } : nil
+                    )
                         .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                         .listRowBackground(Color.clear)
                 }
@@ -1297,7 +1626,7 @@ struct FilterCriterionEditorView: View {
         .accessibilityIdentifier("filter-criteria-list")
     }
 
-    private func inlineSearchBar(prompt: String) -> some View {
+    private func inlineSearchBar(prompt: String, onSubmit: (() -> Void)? = nil) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
@@ -1306,6 +1635,9 @@ struct FilterCriterionEditorView: View {
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
+                .onSubmit {
+                    onSubmit?()
+                }
                 .accessibilityIdentifier("criterion-search-field")
             if !searchText.isEmpty {
                 Button {
@@ -1338,8 +1670,10 @@ struct FilterCriterionEditorView: View {
             statusPickerSection
         case .path:
             EmptyView()
-        case .text, .property:
+        case .text:
             textPickerSection
+        case .property(let key):
+            propertyPickerSection(forKey: key)
         case .due, .date, .dateRange, .createdAt, .updatedAt:
             datePickerSection
         }
@@ -1498,6 +1832,135 @@ struct FilterCriterionEditorView: View {
         Section {
             optionSwitch(title: "Open", token: "open", leadingIcon: "circle")
             optionSwitch(title: "Done", token: "done", leadingIcon: "checkmark.circle.fill")
+        }
+    }
+
+    // MARK: - Property Values
+
+    static func filterPropertyValues(
+        _ values: [WorkspacePropertyValueSummary],
+        matching rawQuery: String
+    ) -> [WorkspacePropertyValueSummary] {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return values }
+        let foldedQuery = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let typoQuery = TypoQuery(trimmed)
+        return values
+            .compactMap { summary -> (summary: WorkspacePropertyValueSummary, score: Int)? in
+                let foldedValue = summary.value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                if let match = QuickOpenFuzzyMatcher.match(query: foldedQuery, candidate: foldedValue) {
+                    return (summary, match.score)
+                }
+                if typoQuery?.matches(summary.value) == true {
+                    return (summary, Int.min / 2)
+                }
+                return nil
+            }
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                if lhs.summary.count != rhs.summary.count { return lhs.summary.count > rhs.summary.count }
+                return lhs.summary.value.localizedCaseInsensitiveCompare(rhs.summary.value) == .orderedAscending
+            }
+            .map(\.summary)
+    }
+
+    private func propertySelection(for value: String) -> Binding<Bool> {
+        Binding(
+            get: {
+                state.selectedValues.contains { $0.caseInsensitiveCompare(value) == .orderedSame }
+            },
+            set: { isSelected in
+                state.presenceOp = nil
+                if isSelected {
+                    if !state.selectedValues.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+                        state.selectedValues.insert(value)
+                    }
+                } else {
+                    state.selectedValues = state.selectedValues.filter {
+                        $0.caseInsensitiveCompare(value) != .orderedSame
+                    }
+                }
+            }
+        )
+    }
+
+    private func submitTypedPropertyValue() {
+        guard case .property(let key) = field else { return }
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let existing = store.index.propertyValueSummaries(forKey: key)
+        let resolved = existing.first { $0.value.caseInsensitiveCompare(trimmed) == .orderedSame }?.value ?? trimmed
+        state.presenceOp = nil
+        if !state.selectedValues.contains(where: { $0.caseInsensitiveCompare(resolved) == .orderedSame }) {
+            state.selectedValues.insert(resolved)
+        }
+        searchText = ""
+    }
+
+    @ViewBuilder
+    private func propertyPickerSection(forKey key: String) -> some View {
+        let allValues = store.index.propertyValueSummaries(forKey: key)
+        let filteredExisting = Self.filterPropertyValues(allValues, matching: searchText)
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingLower = Set(allValues.map { $0.value.lowercased() })
+        let customSelected = state.selectedValues
+            .filter { !existingLower.contains($0.lowercased()) }
+            .filter { value in
+                trimmed.isEmpty || value.localizedCaseInsensitiveContains(trimmed)
+            }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        let hasExactMatch = !trimmed.isEmpty && (
+            allValues.contains { $0.value.caseInsensitiveCompare(trimmed) == .orderedSame }
+            || state.selectedValues.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        )
+
+        Section {
+            if !trimmed.isEmpty && !hasExactMatch {
+                Toggle(isOn: propertySelection(for: trimmed)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(trimmed)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("New value")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("criterion-property-value-custom")
+            }
+
+            ForEach(customSelected, id: \.self) { value in
+                Toggle(isOn: propertySelection(for: value)) {
+                    Text(value)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("criterion-property-value-\(value)")
+            }
+
+            ForEach(filteredExisting) { summary in
+                Toggle(isOn: propertySelection(for: summary.value)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(summary.value)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("^[\(summary.count) item](inflect: true)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("criterion-property-value-\(summary.value)")
+            }
+
+            if filteredExisting.isEmpty && customSelected.isEmpty && trimmed.isEmpty {
+                Text("No values yet — type above to add one")
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        Section {
+            presenceSwitch(title: "Any value", op: .exists, leadingIcon: "checkmark.circle")
+            presenceSwitch(title: "No value", op: .isEmpty, leadingIcon: "minus.circle")
         }
     }
 

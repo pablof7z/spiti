@@ -695,7 +695,8 @@ struct SavedViewDetailView: View {
                         filter: $draftFilter,
                         archived: $draftArchived,
                         openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                        openCompactGroup: { compactFilterEditor = .group($0) }
+                        openCompactGroup: { compactFilterEditor = .group($0) },
+                        openCompactArchived: { compactFilterEditor = .archived }
                     )
                     Spacer(minLength: 4)
                     Button("Done") {
@@ -938,20 +939,21 @@ struct SavedViewDetailView: View {
                     showingFilterPopover = true
                 }
             },
-            showsFilterBar: isShowingFilterPills && !draftFilter.isEmpty
+            showsFilterBar: isShowingFilterPills && (!draftFilter.isEmpty || draftArchived != .exclude)
         ) {
             ActiveFilterPillsBar(
                 store: store,
                 filter: $draftFilter,
                 archived: $draftArchived,
                 openCompactCriterion: { compactFilterEditor = .criterion($0) },
-                openCompactGroup: { compactFilterEditor = .group($0) }
+                openCompactGroup: { compactFilterEditor = .group($0) },
+                openCompactArchived: { compactFilterEditor = .archived }
             )
         }
     }
 
     private func showFilterPillsIfNeeded() {
-        if !draftFilter.isEmpty {
+        if !draftFilter.isEmpty || draftArchived != .exclude {
             isShowingFilterPills = true
         }
     }

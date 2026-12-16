@@ -629,7 +629,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case .due, .date, .dateRange, .createdAt, .updatedAt:
             return [.lessThanOrEqual, .lessThan, .greaterThanOrEqual, .greaterThan, .equals, .exists, .isEmpty]
         case .property:
-            return [.equals, .notEquals, .contains, .exists, .isEmpty]
+            return [.equals, .notEquals, .inList, .notInList, .contains, .exists, .isEmpty]
         }
     }
 
@@ -2233,11 +2233,14 @@ struct SavedViewCreationDefaults: Equatable {
                     }
                 }
             case .property(let key):
-                if rule.op == .equals {
-                    let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmedKey.isEmpty, !val.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(trimmedKey) {
-                        propertyMap[trimmedKey.lowercased()] = (trimmedKey, val)
+                if rule.op == .equals || rule.op == .inList {
+                    let values = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    if values.count == 1 {
+                        let val = values[0]
+                        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmedKey.isEmpty, !val.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(trimmedKey) {
+                            propertyMap[trimmedKey.lowercased()] = (trimmedKey, val)
+                        }
                     }
                 }
             case .type:
@@ -2460,6 +2463,14 @@ enum SavedViewRuleFormatter {
         case .property(let key):
             if rule.op == .exists { return "\(key) is set" }
             if rule.op == .isEmpty { return "\(key) is empty" }
+            let values = rule.value.listValue
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !values.isEmpty {
+                let joined = joinWithOr(values)
+                if isNegated { return "\(key) is not \(joined)" }
+                if rule.op == .equals || rule.op == .inList { return "\(key) is \(joined)" }
+            }
             return "\(key) \(rule.op.label) \(rule.value.stringValue)"
         }
     }

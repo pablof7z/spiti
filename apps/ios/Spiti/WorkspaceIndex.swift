@@ -135,6 +135,18 @@ enum WorkspaceHashtags {
     }
 }
 
+struct WorkspacePropertyKeySummary: Equatable, Hashable, Identifiable {
+    let key: String
+    let count: Int
+    var id: String { key.lowercased() }
+}
+
+struct WorkspacePropertyValueSummary: Equatable, Hashable, Identifiable {
+    let value: String
+    let count: Int
+    var id: String { value.lowercased() }
+}
+
 struct WorkspaceIndex {
     let entries: [WorkspaceEntrySummary]
     let allTags: [WorkspaceTagSummary]
@@ -193,6 +205,69 @@ struct WorkspaceIndex {
 
     func isView(path: String) -> Bool {
         entry(forPath: path)?.isView ?? false
+    }
+
+    /// Distinct frontmatter property keys used across non-view notes in this group,
+    /// ordered by frequency descending then alphabetically.
+    func propertyKeySummaries() -> [WorkspacePropertyKeySummary] {
+        var displayKeyByCanonical: [String: String] = [:]
+        for key in summaryPropertyKeys {
+            let canonical = WorkspaceSearchIndex.canonicalPropertyKey(key)
+            if !canonical.isEmpty, displayKeyByCanonical[canonical] == nil {
+                displayKeyByCanonical[canonical] = key
+            }
+        }
+        var counts: [String: Int] = [:]
+        for entry in entries where !entry.isView {
+            for (rawKey, rawValue) in entry.frontmatterProperties {
+                guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
+                guard !canonical.isEmpty else { continue }
+                counts[canonical, default: 0] += 1
+                if displayKeyByCanonical[canonical] == nil {
+                    displayKeyByCanonical[canonical] = rawKey
+                }
+            }
+        }
+        return counts.compactMap { canonical, count -> WorkspacePropertyKeySummary? in
+            guard let displayKey = displayKeyByCanonical[canonical] else { return nil }
+            return WorkspacePropertyKeySummary(key: displayKey, count: count)
+        }
+        .sorted { lhs, rhs in
+            if lhs.count != rhs.count { return lhs.count > rhs.count }
+            return lhs.key.localizedCaseInsensitiveCompare(rhs.key) == .orderedAscending
+        }
+    }
+
+    /// Distinct non-empty values used for `key` across non-view notes in this group,
+    /// grouped case-insensitively and ordered by frequency descending then alphabetically.
+    func propertyValueSummaries(forKey key: String) -> [WorkspacePropertyValueSummary] {
+        let canonical = WorkspaceSearchIndex.canonicalPropertyKey(key)
+        let lower = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !canonical.isEmpty || !lower.isEmpty else { return [] }
+
+        var counts: [String: Int] = [:]
+        var displayValueByLower: [String: String] = [:]
+        for entry in entries where !entry.isView {
+            guard let raw = entry.frontmatterProperties[canonical] ?? entry.frontmatterProperties[lower] else {
+                continue
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let valueKey = trimmed.lowercased()
+            counts[valueKey, default: 0] += 1
+            if displayValueByLower[valueKey] == nil {
+                displayValueByLower[valueKey] = trimmed
+            }
+        }
+        return counts.compactMap { valueKey, count -> WorkspacePropertyValueSummary? in
+            guard let displayValue = displayValueByLower[valueKey] else { return nil }
+            return WorkspacePropertyValueSummary(value: displayValue, count: count)
+        }
+        .sorted { lhs, rhs in
+            if lhs.count != rhs.count { return lhs.count > rhs.count }
+            return lhs.value.localizedCaseInsensitiveCompare(rhs.value) == .orderedAscending
+        }
     }
 
     static func build(

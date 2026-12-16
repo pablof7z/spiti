@@ -389,13 +389,14 @@ struct WorkspaceSearchView: View {
         resolved: SavedViewStickyRetention.Resolved
     ) -> some View {
         VStack(spacing: 0) {
-            if !filterGroup.isEmpty && viewAs != .notes && viewAs != .kanban {
+            if (!filterGroup.isEmpty || archivedFilter != .exclude) && viewAs != .notes && viewAs != .kanban {
                 ActiveFilterPillsBar(
                     store: store,
                     filter: $filterGroup,
                     archived: $archivedFilter,
                     openCompactCriterion: { compactFilterEditor = .criterion($0) },
                     openCompactGroup: { compactFilterEditor = .group($0) },
+                    openCompactArchived: { compactFilterEditor = .archived },
                     onFilterChanged: { recordCurrentSearchIfMeaningful() }
                 )
                 .padding(.horizontal, 16)
@@ -456,7 +457,7 @@ struct WorkspaceSearchView: View {
                         showingFilterPopover = true
                     }
                 },
-                showsFilterBar: !filterGroup.isEmpty
+                showsFilterBar: !filterGroup.isEmpty || archivedFilter != .exclude
             ) {
                 ActiveFilterPillsBar(
                     store: store,
@@ -464,6 +465,7 @@ struct WorkspaceSearchView: View {
                     archived: $archivedFilter,
                     openCompactCriterion: { compactFilterEditor = .criterion($0) },
                     openCompactGroup: { compactFilterEditor = .group($0) },
+                    openCompactArchived: { compactFilterEditor = .archived },
                     onFilterChanged: { recordCurrentSearchIfMeaningful() }
                 )
             }
