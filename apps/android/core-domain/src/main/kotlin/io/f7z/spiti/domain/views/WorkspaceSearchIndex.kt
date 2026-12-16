@@ -732,9 +732,9 @@ class WorkspaceSearchIndex internal constructor(
             else -> Unit
         }
         val dateValue: FilterDateValue = when (value) {
-            is FilterValue.DateVal -> value.date
+            is FilterValue.DateVal -> value.value
             is FilterValue.Str -> {
-                val preset = DateFilterPreset.fromWire(value.value)
+                val preset = DateFilterPreset.fromRaw(value.value)
                 if (preset != null) FilterDateValue.Preset(preset) else FilterDateValue.Absolute(value.value)
             }
             else -> return CandidatePlan.Unindexed
@@ -742,17 +742,15 @@ class WorkspaceSearchIndex internal constructor(
         val today = context.today.toEpochDay()
         return when (dateValue) {
             is FilterDateValue.Window -> {
-                val bounds = dateValue.window.bounds()
+                val bounds = dateValue.bounds
                 CandidatePlan.Bounded(index.docIds(today + bounds.first - 1, today + bounds.last + 1))
             }
             is FilterDateValue.Preset -> when (dateValue.preset) {
                 DateFilterPreset.HAS_DATE -> CandidatePlan.Bounded(index.presentDocIds)
                 DateFilterPreset.OVERDUE -> CandidatePlan.Bounded(index.docIds(null, today + 1))
                 DateFilterPreset.TODAY -> CandidatePlan.Bounded(index.docIds(today - 1, today + 1))
-                DateFilterPreset.NEXT_7_DAYS, DateFilterPreset.PAST_7_DAYS -> {
-                    val w = dateValue.preset.legacyWindow()?.bounds() ?: return CandidatePlan.Unindexed
-                    CandidatePlan.Bounded(index.docIds(today + w.first - 1, today + w.last + 1))
-                }
+                DateFilterPreset.NEXT_7_DAYS -> CandidatePlan.Bounded(index.docIds(today - 1, today + 8))
+                DateFilterPreset.PAST_7_DAYS -> CandidatePlan.Bounded(index.docIds(today - 8, today + 1))
             }
             is FilterDateValue.RelativeDays -> planDateComparison(op, today + dateValue.days, index)
             is FilterDateValue.Absolute -> {
