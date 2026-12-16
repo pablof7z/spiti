@@ -81,6 +81,7 @@ The `d9d8c8e` run on M1 is recorded under `/private/tmp/spiti-parity-d9d8c8e`, i
 
 - M1 ran `c9e0e20` from a clean checkout. The Pixel 8 Android 15/API 35 run passed all 40 app tests, including wide-screen native drag and nested Kanban settings. The iPhone 17 Pro simulator on iOS 26.5 passed 35 shared fixture and Kanban tests. Both clients exchanged notes, settings and assets, paired companions, and verified revocation. The run is stored on M1 at `/private/tmp/spiti-parity-c9e0e20`.
 - Host Bazel formatting, build and all 17 test binaries passed at `c9e0e20`.
+- At `59199d5`, M1 reran the JVM suite and 13 Android tests covering the final Kanban row layout, archive badges, views, search, and App Link intent declarations.
 - `35b4e4a` removes the inline Quick Action buttons from iPhone sidebar rows and retains context-menu actions. Android already exposes those actions in the row menu.
 
 ## Android release identity
