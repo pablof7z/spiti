@@ -33,3 +33,15 @@ The original request was a completely compatible app with full feature parity an
 - The current shared pin caller submits a cached complete root document. The peer applies replacement semantics, including deletions, to nested settings. Use a member-specific write under the peer store lock and test a different member's pin arriving between reads.
 - The existing iPhone tests require every intentional Save to advance the marker and allow a hook on unchanged content. Retain the dirty-only rule for passive exit. Exercise the app's initial note-link route after registry load, including an inactive group with a same-path note in the active group.
 - Device Calendar mirroring is a distinct, opt-in iPhone action and remains in the verification scope. Test Android against the same outcome, including updating and disabling the mirror.
+
+## Runtime checkpoints
+
+| Candidate | Checks on M1 | Outcome |
+| --- | --- | --- |
+| `abec87f` | Native ARM64 package, JVM tests and Pixel 8 Android 15/API 35 instrumentation | Built. JVM and native peer passed. One of 19 app tests timed out while opening the newly edited checklist. |
+| `41163d1` | Native ARM64 build, JVM and Pixel 8 suites | Build, JVM, native peer and 19 app tests passed. The original host check launcher also attempted to call Bazel on M1. Host Rust verification now runs independently. |
+| `9ffc064` | Native ARM64 build, JVM and Pixel 8 suites | Build, JVM, native peer and 20 app tests passed, including edits and switching groups with the same note path. |
+| `7ba5e8c` | Pixel 8 and iPhone 17 Pro on iOS 26.5, hosted Android and Swift bridge tests | Both peers asserted exact Unicode Markdown, path settings and asset bytes after updates in both directions. The three compact filter serialization failures in the separate JVM run were fixed in `f924591`. |
+| `9a412e4` | Native ARM64 build, JVM and Pixel 8 suites | Build, JVM, native peer and 21 app tests passed, including cold link routing, member visibility and main note editor surfaces. |
+
+The exchange logs and XCTest result are on M1 under `/private/tmp/spiti-parity-7ba5e8c-exchange`. This exchange checks interoperating peers via the mobile bindings. The app UI, bidirectional pairing and upgrade scenarios have their own acceptance rows.

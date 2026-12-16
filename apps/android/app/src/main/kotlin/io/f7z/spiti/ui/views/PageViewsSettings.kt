@@ -116,12 +116,22 @@ fun PageViewsSettingsSheet(
                                 val alreadyAttached = attachedPaths.any { it.equals(view.id, ignoreCase = true) }
                                 ListItem(
                                     headlineContent = { Text(view.title) },
-                                    supportingContent = base?.takeIf { it.id == view.id }
-                                        ?.let { { Text("Base view") } },
+                                    supportingContent = {
+                                        val action = when {
+                                            name.isBlank() && alreadyAttached -> "Already attached"
+                                            name.isBlank() -> "Attach existing view"
+                                            base?.id == view.id -> "Selected base"
+                                            view.extendsPath == null -> "Use as base"
+                                            else -> "Already extends a view"
+                                        }
+                                        Text(action)
+                                    },
                                     modifier = Modifier.clickable {
-                                        if (name.isBlank() && !alreadyAttached) {
-                                            onChange(attachments + AttachedViewSpec.ViewNote(view.id))
-                                            adding = false
+                                        if (name.isBlank()) {
+                                            if (!alreadyAttached) {
+                                                onChange(attachments + AttachedViewSpec.ViewNote(view.id))
+                                                adding = false
+                                            }
                                         } else if (view.extendsPath == null) {
                                             base = if (base?.id == view.id) null else view
                                         }

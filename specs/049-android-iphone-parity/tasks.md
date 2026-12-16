@@ -1,7 +1,7 @@
 # Tasks
 
 - [ ] P001 Reconcile `origin/036-android-app` with master and verify the native toolchain, shared fixture build, JVM and emulator suites on the pushed SHA.
-- [ ] P002 Replace misleading Layer 5 reporting in `scripts/verify-cross-platform-sync.sh` with a reproducible synthetic iPhone ↔ Android exchange, isolated test devices, failure propagation and separate baseline evidence.
+- [x] P002 Replace misleading Layer 5 reporting in `scripts/verify-cross-platform-sync.sh` with a reproducible synthetic iPhone ↔ Android exchange, isolated test devices, failure propagation and separate baseline evidence. Verified at `7ba5e8c` on M1.
 - [ ] P003 Apply current peer group ownership, inactive sync, scoped drafts, profile propagation, device pairing and revocation in `core-peer/` and `WorkspaceStore.kt`. Verify with two independent groups.
 - [ ] P004 Implement hidden roster semantics, settings and group-switch UX across native mappings, display and pickers. Verify hide/unhide separately from removal.
 - [ ] P005 Match canonical paths, titles, breadcrumbs, unread indicators, search operators and native palette/shortcuts in `core-domain/` and `ui/shell/`.

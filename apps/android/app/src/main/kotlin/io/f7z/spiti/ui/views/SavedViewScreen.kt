@@ -326,6 +326,8 @@ fun SavedViewScreen(
     onOpenTagSearch: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onSaveKanbanConfig: (KanbanBoardConfig) -> Unit = { config -> onSaveView(view.copy(kanbanConfig = config)) },
+    resolveForEvaluation: (SavedView) -> SavedView = { it },
+    canPin: Boolean = true,
     onMoveKanbanNote: (path: String, previousMarkdown: String, markdown: String) -> Unit =
         { path, _, markdown -> onSaveNote(path, markdown) },
 ) {
@@ -392,6 +394,7 @@ fun SavedViewScreen(
         )
     }
 
+    val effectiveView = resolveForEvaluation(liveDraftView)
     val isDirty = remember(view, liveDraftView) {
         liveDraftView != view
     }
@@ -424,10 +427,10 @@ fun SavedViewScreen(
         )
     }
     val canPersistKanban = !isReadOnly && (view.scope == SavedViewScope.PERSONAL || canMutateHouseholdViews)
-    val boardConfig = liveDraftView.effectiveKanbanConfig
-    val kanbanIssues = remember(boardConfig, draftFilter, kanbanIdentity) {
+    val boardConfig = effectiveView.effectiveKanbanConfig
+    val kanbanIssues = remember(boardConfig, effectiveView.filter, kanbanIdentity) {
         boardConfig.columns.mapNotNull { column ->
-            KanbanBoard.unreachableReason(column, draftFilter, kanbanIdentity)?.let { column.id to it }
+            KanbanBoard.unreachableReason(column, effectiveView.filter, kanbanIdentity)?.let { column.id to it }
         }.toMap()
     }
     val updateBoardConfig: (KanbanBoardConfig) -> Unit = { config ->
@@ -449,19 +452,19 @@ fun SavedViewScreen(
         )
     }
 
-    val evaluation = remember(liveDraftView, inlineSearchQuery, evalContext) {
+    val evaluation = remember(effectiveView, inlineSearchQuery, evalContext) {
         SavedViewEvaluator.evaluate(
-            view = liveDraftView,
+            view = effectiveView,
             extraSearchText = inlineSearchQuery,
             context = evalContext,
         )
     }
 
-    val retentionKey = remember(view.id, liveDraftView.filter, liveDraftView.viewAs, inlineSearchQuery, boardConfig) {
+    val retentionKey = remember(view.id, effectiveView.filter, effectiveView.viewAs, inlineSearchQuery, boardConfig) {
         SavedViewStickyRetention.ResetKey(
             viewId = view.id,
-            filter = liveDraftView.filter,
-            viewAs = liveDraftView.viewAs,
+            filter = effectiveView.filter,
+            viewAs = effectiveView.viewAs,
             searchQuery = inlineSearchQuery,
             kanbanConfig = boardConfig.takeIf { liveDraftView.viewAs == SavedViewPresentation.KANBAN },
         )
@@ -474,11 +477,11 @@ fun SavedViewScreen(
         onDispose { stickyRetention.clear() }
     }
 
-    val resolved = remember(evaluation, retentionKey, liveDraftView, index) {
+    val resolved = remember(evaluation, retentionKey, effectiveView, index) {
         stickyRetention.resolved(
             evaluation = evaluation,
             key = retentionKey,
-            view = liveDraftView,
+            view = effectiveView,
             index = index,
         )
     }
@@ -736,7 +739,7 @@ fun SavedViewScreen(
                         isReadOnly = isReadOnly,
                         embeddedInSavedView = true,
                         newEventTrigger = calendarNewEventTrigger,
-                        defaultDestinationDirectory = CalendarDestinationPickerModel.defaultDirectory(draftFilter),
+                        defaultDestinationDirectory = CalendarDestinationPickerModel.defaultDirectory(effectiveView.filter),
                         onOpenPage = onOpenPage,
                         onCreateEventNote = onCreateCalendarNote,
                     )
@@ -853,6 +856,7 @@ fun SavedViewScreen(
             initialShowCount = draftShowCount,
             initialShowUnread = draftShowUnread,
             isShared = view.scope == SavedViewScope.HOUSEHOLD,
+            showPin = canPin,
             canSave = canMutateHouseholdViews || view.scope == SavedViewScope.PERSONAL,
             confirmLabel = "Apply",
             onConfirm = { title, icon, pinToSidebar, showCount, showUnread ->
@@ -2164,6 +2168,7 @@ fun SaveSavedViewSheet(
     initialShowCount: Boolean = true,
     initialShowUnread: Boolean = false,
     isShared: Boolean = true,
+    showPin: Boolean = true,
     canSave: Boolean = true,
     confirmLabel: String = "Save View",
     onConfirm: (
@@ -2241,29 +2246,31 @@ fun SaveSavedViewSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Pin to my sidebar", style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                text = if (isShared) {
-                                    "The view is available to this group."
-                                } else {
-                                    "This view stays on this device."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (showPin) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Pin to my sidebar", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = if (isShared) {
+                                        "The view is available to this group."
+                                    } else {
+                                        "This view stays on this device."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = pinToSidebar,
+                                enabled = canSave,
+                                onCheckedChange = { pinToSidebar = it },
+                                modifier = Modifier.testTag("save-view-pin-switch"),
                             )
                         }
-                        Switch(
-                            checked = pinToSidebar,
-                            enabled = canSave,
-                            onCheckedChange = { pinToSidebar = it },
-                            modifier = Modifier.testTag("save-view-pin-switch"),
-                        )
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))

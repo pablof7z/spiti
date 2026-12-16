@@ -1159,6 +1159,7 @@ fun PageSettingsSheet(
     onOpenProperties: () -> Unit,
     onOpenChanges: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenViews: (() -> Unit)? = null,
 ) {
     val canUnlockOrLock = remember(document.propertiesSource, roster, displayName) {
         document.canBeUnlocked(roster?.asRosterLookup(), displayName)
@@ -1202,6 +1203,17 @@ fun PageSettingsSheet(
                     }
                     .testTag("page-settings-properties"),
             )
+
+            if (onOpenViews != null) {
+                ListItem(
+                    headlineContent = { Text("Views") },
+                    trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
+                    modifier = Modifier.clickable {
+                        onDismiss()
+                        onOpenViews()
+                    }.testTag("page-settings-views"),
+                )
+            }
 
             if (canViewChanges) {
                 ListItem(

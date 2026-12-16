@@ -1853,7 +1853,7 @@ class WorkspaceStore(
         selectDestination(dest)
     }
 
-    fun setEditingMode(editing: Boolean) {
+    fun setEditingMode(editing: Boolean, onFinished: () -> Unit = {}) {
         val note = activeEditorNote() ?: return
         scope.launch {
             storeMutex.withLock {
@@ -1861,6 +1861,7 @@ class WorkspaceStore(
                 if (!editing && !flushEditorLocked(leaving = true, explicit = true)) return@withLock
                 setEditorModeLocked(editing)
                 updatePresenceLocked()
+                onFinished()
             }
         }
     }
