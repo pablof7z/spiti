@@ -93,7 +93,7 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(effectiveDisplayName)
                                     .font(.headline)
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(Color(.label))
                                     .lineLimit(1)
                                 Text("Name & Avatar")
                                     .font(.caption)
@@ -111,7 +111,7 @@ struct SettingsView: View {
                             HStack(spacing: 10) {
                                 SettingsIconBadge(systemImage: "house.fill", color: Color(.secondaryLabel), size: 24)
                                 Text("Groups")
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(Color(.label))
                                 Spacer(minLength: 8)
                                 Text(activeGroupName)
                                     .font(.subheadline)
@@ -122,33 +122,30 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings-groups-row")
 
                         NavigationLink(value: SettingsDestination.devices) {
-                            Label {
-                                Text("Devices")
-                                    .foregroundStyle(.primary)
-                            } icon: {
+                            HStack(spacing: 10) {
                                 SettingsIconBadge(systemImage: "laptopcomputer.and.iphone", color: .teal, size: 24)
+                                Text("Devices")
+                                    .foregroundStyle(Color(.label))
                             }
                         }
                         .accessibilityIdentifier("settings-devices-row")
                     }
 
                     NavigationLink(value: SettingsDestination.appearance) {
-                        Label {
-                            Text("Appearance")
-                                .foregroundStyle(.primary)
-                        } icon: {
+                        HStack(spacing: 10) {
                             SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
+                            Text("Appearance")
+                                .foregroundStyle(Color(.label))
                         }
                     }
                     .accessibilityIdentifier("settings-appearance-row")
 
                     if DevicePlatform.supportsHotkeysUI {
                         NavigationLink(value: SettingsDestination.hotkeys) {
-                            Label {
-                                Text("Hotkeys")
-                                    .foregroundStyle(.primary)
-                            } icon: {
+                            HStack(spacing: 10) {
                                 SettingsIconBadge(systemImage: "keyboard", color: .indigo, size: 24)
+                                Text("Hotkeys")
+                                    .foregroundStyle(Color(.label))
                             }
                         }
                         .accessibilityIdentifier("settings-hotkeys-row")
@@ -156,11 +153,10 @@ struct SettingsView: View {
 
                     if DevicePlatform.isMac {
                         NavigationLink(value: SettingsDestination.storage) {
-                            Label {
-                                Text("Storage")
-                                    .foregroundStyle(.primary)
-                            } icon: {
+                            HStack(spacing: 10) {
                                 SettingsIconBadge(systemImage: "folder.fill", color: .orange, size: 24)
+                                Text("Storage")
+                                    .foregroundStyle(Color(.label))
                             }
                         }
                         .accessibilityIdentifier("settings-storage-row")
@@ -168,6 +164,7 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
+            .tint(Color(.secondarySystemFill))
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
             .navigationTitle("Settings")
