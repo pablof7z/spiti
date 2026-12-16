@@ -29,8 +29,8 @@ use spiti::{
         HookPayload, MatchDecision, SearchRoster, build_note_context_from_store, evaluate_hook,
         evaluate_search_query, execute_hook, load_view_notes_from_store, read_hook_log,
     },
-    live_edit::EditSession,
     outline::{ContentInput, ItemInput, NodePatch, OrderedPatches, ReplaceSpec},
+    write_tx::EditSession,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -1062,15 +1062,7 @@ async fn run_list(socket: &Path, group: Option<String>, args: &[String]) -> Resu
     } else if let Some(notes) = resp.get("notes").and_then(|v| v.as_array()) {
         for note in notes {
             let path = note.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let locked = note
-                .get("locked")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if locked {
-                println!("{path} [locked]");
-            } else {
-                println!("{path}");
-            }
+            println!("{path}");
         }
     }
     Ok(())

@@ -14,4 +14,4 @@
 - [x] P012 Implement shared path Quick Actions and Android touch/keyboard entry points. Verify scopes, templates, settings and access checks.
 - [ ] P013 Verify the P001–P012 outcomes through the normal app workflows on M1, review the final diff with Interrogate, maintain verification coverage and deliver a verified master revision. Exercise an installed Daylight app and record App Links association status.
 
-The first verified app source landed at `d9d8c8e`. M1 reverified the updated parity flows at `c9e0e20` and Android verified the release HTTPS association with the dedicated signer. The physical Daylight install and launch remain open.
+The first verified app source landed at `d9d8c8e`. M1 reverified the updated parity flows at `c9e0e20` and Android verified the release HTTPS association with the dedicated signer. Android `bd16bcc` passed 41 emulator tests and was updated in place and exercised on the physical Daylight. At `0e712c2`, the actual apps exchanged note edits in both directions through a synthetic group.

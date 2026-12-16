@@ -1,7 +1,5 @@
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
@@ -10,7 +8,6 @@ use std::{
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use spiti::live_edit::sha256_hex;
 use tempfile::{Builder, TempDir};
 
 struct Peer {
@@ -240,102 +237,6 @@ fn property_crud_preserves_note_content_and_detects_conflicts() -> Result<()> {
     let read_note = peer.cli(&["read", "/note"])?;
     assert_eq!(read_note.status.code(), Some(0));
     assert_eq!(String::from_utf8(read_note.stdout)?, draft);
-
-    fs::write(
-        peer.dir.path().join("locked.md"),
-        "---\n\"lock\": true\n---\n# Locked\n",
-    )?;
-    let locked = peer.manifest(json!([{"path":"/locked","file":"locked.md"}]))?;
-    let applied = output(peer.edit(&peer.id, &locked, false)?, 0)?;
-    let hash = applied["results"][0]["sha256"]
-        .as_str()
-        .context("locked note hash")?;
-    assert_eq!(
-        output(peer.edit(&peer.id, &locked, false)?, 0)?["results"][0]["status"],
-        "already_current"
-    );
-    assert_eq!(
-        output(
-            property(&[
-                "create",
-                "/locked",
-                "Status",
-                "--value",
-                "Draft",
-                "--base-sha256",
-                hash
-            ])?,
-            3
-        )?["status"],
-        "locked"
-    );
-    assert_eq!(
-        output(peer.cli(&["read", "/locked", "--json"])?, 0)?["locked"],
-        true
-    );
-    Ok(())
-}
-
-#[test]
-fn guarded_edit_waits_for_a_paced_edit_of_the_same_note() -> Result<()> {
-    let peer = Peer::start("Synthetic Concurrent Edit")?;
-    let final_text = (0..120)
-        .map(|row| format!("Source line {row}\n"))
-        .collect::<String>();
-    let mut legacy = UnixStream::connect(&peer.socket)?;
-    legacy.set_read_timeout(Some(Duration::from_secs(8)))?;
-    writeln!(
-        legacy,
-        "{}",
-        json!({
-            "op":"edit",
-            "pace_ms":90,
-            "request": {
-                "version":1,"id":"paced-fixture","edits":[
-                    {"id":"draft","path":"/race","base":null,"after":{"text":final_text}}
-                ]
-            }
-        })
-    )?;
-    let start = Instant::now();
-    let partial = loop {
-        if let Ok(text) = fs::read_to_string(
-            peer.dir
-                .path()
-                .join("state/groups")
-                .join(&peer.id)
-                .join("markdown/race.md"),
-        ) {
-            assert_ne!(
-                text, final_text,
-                "fixture did not observe a paced intermediate revision"
-            );
-            break text;
-        }
-        anyhow::ensure!(
-            start.elapsed() < Duration::from_secs(6),
-            "paced file did not appear"
-        );
-        thread::sleep(Duration::from_millis(5));
-    };
-    fs::write(
-        peer.dir.path().join("replacement.md"),
-        "# Safe retry later\n",
-    )?;
-    let manifest = peer.manifest(json!([
-        {"path":"/race","file":"replacement.md","base_sha256":sha256_hex(&partial)}
-    ]))?;
-    let result = output(peer.edit(&peer.id, &manifest, false)?, 3)?;
-    assert_eq!(result["results"][0]["status"], "conflict");
-    let mut legacy_reply = String::new();
-    BufReader::new(legacy).read_line(&mut legacy_reply)?;
-    assert_eq!(
-        serde_json::from_str::<Value>(&legacy_reply)?["results"][0]["status"],
-        "applied"
-    );
-    let read_race = peer.cli(&["read", "/race"])?;
-    assert_eq!(read_race.status.code(), Some(0));
-    assert_eq!(String::from_utf8(read_race.stdout)?, final_text);
     Ok(())
 }
 

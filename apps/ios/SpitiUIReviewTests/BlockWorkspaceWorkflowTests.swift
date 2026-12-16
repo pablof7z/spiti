@@ -2,6 +2,80 @@ import UIKit
 import XCTest
 
 final class BlockWorkspaceWorkflowTests: XCTestCase {
+    #if targetEnvironment(simulator)
+    @MainActor
+    func testLiveAndroidInviteAndNoteExchange() throws {
+        guard let directory = ProcessInfo.processInfo.environment["SPITI_LIVE_APP_EXCHANGE_DIR"] else {
+            throw XCTSkip("Requires the Android exchange runner on the same host")
+        }
+        continueAfterFailure = false
+        let exchange = URL(fileURLWithPath: directory, isDirectory: true)
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "onboarding"
+        app.launch()
+
+        let create = app.buttons["onboarding-create-group"]
+        XCTAssertTrue(create.waitForExistence(timeout: 20))
+        create.tap()
+        let group = app.textFields["create-group-name"]
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
+        group.tap()
+        group.typeText("Mobile Exchange Review")
+        let owner = app.textFields["create-group-display-name"]
+        owner.tap()
+        owner.typeText("iPhone Reviewer")
+        app.buttons["create-group-submit"].tap()
+
+        let canvas = app.otherElements["note-body-canvas"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        canvas.tap()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.typeText("iPhone live exchange marker")
+        if app.buttons["Dismiss keyboard"].exists { app.buttons["Dismiss keyboard"].tap() }
+        openSettings(app)
+
+        for id in ["settings-groups-row", "settings-group-row", "group-members-row", "members-invite-button"] {
+            let button = app.buttons[id].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 10), id)
+            button.tap()
+        }
+        let guest = app.textFields["Recipient’s display name"]
+        XCTAssertTrue(guest.waitForExistence(timeout: 10))
+        guest.tap()
+        guest.typeText("Android Reviewer")
+        app.buttons["Create Invite"].tap()
+        let copy = app.buttons["invite-copy-link"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 15))
+        if !copy.isHittable { app.swipeUp() }
+        copy.tap()
+        XCTAssertTrue(app.buttons["Invite Link Copied"].firstMatch.exists || copy.label == "Invite Link Copied")
+        try Data().write(to: exchange.appendingPathComponent("iphone-invite-copied"))
+
+        for title in ["Invite Member", "Members", "Mobile Exchange Review", "Groups"] {
+            let bar = app.navigationBars[title]
+            XCTAssertTrue(bar.waitForExistence(timeout: 10), title)
+            bar.buttons.element(boundBy: 0).tap()
+        }
+        let done = app.buttons["settings-done-button"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10), app.debugDescription)
+        done.tap()
+        let drawer = app.buttons["scope-title-button"].firstMatch
+        if drawer.isHittable && drawer.label == "Open sidebar" { drawer.tap() }
+        let received = app.descendants(matching: .any)["sidebar-note-android-live-note.md"].firstMatch
+        XCTAssertTrue(received.waitForExistence(timeout: 150), "The Android note did not appear on iPhone")
+        received.tap()
+        let text = "Android live exchange marker"
+        let visibleBody = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        let textView = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
+        if !visibleBody.waitForExistence(timeout: 3) {
+            XCTAssertTrue(textView.waitForExistence(timeout: 12), app.debugDescription)
+        }
+        try Data().write(to: exchange.appendingPathComponent("iphone-received"))
+    }
+    #endif
+
     #if targetEnvironment(macCatalyst)
     @MainActor
     func testMacBackPrecedesBreadcrumbs() {

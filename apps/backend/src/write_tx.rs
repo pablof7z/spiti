@@ -1,0 +1,394 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Result, ensure};
+use loro::LoroValue;
+use notes_peer::{
+    checkpoint::{CheckpointStore, FileProjection, RoomCheckpoint},
+    markdown::MarkdownRoot,
+    workspace::{CATALOG_ROOM, Catalog},
+    workspace_path::WorkspacePath,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+pub const MAX_NOTE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct EditSession {
+    pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+pub fn sha256_hex(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+#[derive(Debug)]
+pub(crate) struct ProjectionChanged;
+
+impl std::fmt::Display for ProjectionChanged {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("the managed Markdown file changed before projection")
+    }
+}
+
+impl std::error::Error for ProjectionChanged {}
+
+pub(crate) struct StagedWrite<'a> {
+    pub path: &'a WorkspacePath,
+    pub original: Option<&'a str>,
+    pub current: Option<&'a str>,
+}
+
+pub(crate) struct WriteViolation {
+    pub path: WorkspacePath,
+    pub is_existing: bool,
+    pub message: String,
+}
+
+pub(crate) struct CommittedWrite {
+    pub path: WorkspacePath,
+    pub status: &'static str,
+    pub change_id: Option<String>,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Validates note size limits and disk projection freshness across a staged batch, loading the
+/// catalog at most once so validation stays O(N) in batch size.
+pub(crate) fn validate_staged_writes(
+    store: &CheckpointStore,
+    files: &MarkdownRoot,
+    writes: &[StagedWrite<'_>],
+) -> Result<Option<WriteViolation>> {
+    for write in writes {
+        if let Some(text) = write.current
+            && text.len() > MAX_NOTE_BYTES
+        {
+            return Ok(Some(WriteViolation {
+                path: write.path.clone(),
+                is_existing: write.original.is_some(),
+                message: "note exceeds 8 MiB size limit".into(),
+            }));
+        }
+    }
+
+    let has_existing = writes.iter().any(|w| w.original.is_some());
+    if !has_existing || !store.contains(CATALOG_ROOM)? {
+        return Ok(None);
+    }
+
+    let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+    let claims = catalog.claims();
+
+    for write in writes {
+        if write.original.is_none() {
+            continue;
+        }
+        let Some(entries) = claims.get(&write.path.comparison_key()) else {
+            continue;
+        };
+        let room = format!("note/{}", entries[0].document);
+        let Some(proj) = store.projection(&room)? else {
+            continue;
+        };
+        let Some(expected_hex) = proj.expected.as_deref() else {
+            continue;
+        };
+        match files.read(write.path)? {
+            Some(disk_text) => {
+                let actual_hex = blake3::hash(disk_text.as_bytes()).to_hex().to_string();
+                if actual_hex != expected_hex {
+                    return Ok(Some(WriteViolation {
+                        path: write.path.clone(),
+                        is_existing: true,
+                        message: "the managed Markdown file changed on disk before reconciliation"
+                            .into(),
+                    }));
+                }
+            }
+            None => {
+                return Ok(Some(WriteViolation {
+                    path: write.path.clone(),
+                    is_existing: true,
+                    message: "the managed Markdown file was removed on disk before reconciliation"
+                        .into(),
+                }));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+/// Commits all staged note creates/updates/deletes atomically in a single SQLite transaction,
+/// projects them to disk, and advances per-session read baselines.
+pub(crate) fn commit_staged_writes(
+    store: &mut CheckpointStore,
+    files: &MarkdownRoot,
+    writes: &[StagedWrite<'_>],
+    commit_message: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<Vec<CommittedWrite>> {
+    if writes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ts = now_ms();
+    let catalog_doc = store.load(CATALOG_ROOM)?;
+    let catalog = Catalog::load(&catalog_doc.document)?;
+    let claims = catalog.claims();
+
+    let mut owned_checkpoints: Vec<(String, RoomCheckpoint)> = Vec::new();
+    let mut projections: Vec<FileProjection> = Vec::new();
+    let mut results: Vec<CommittedWrite> = Vec::new();
+    let mut disk_writes: Vec<(WorkspacePath, Uuid, Option<blake3::Hash>, Option<String>)> =
+        Vec::new();
+
+    for write in writes {
+        let existing_doc_id = claims
+            .get(&write.path.comparison_key())
+            .and_then(|entries| entries.first())
+            .map(|e| e.document);
+
+        match write.current {
+            Some(new_text) => {
+                let (doc_id, is_create) = match existing_doc_id {
+                    Some(id) => (id, false),
+                    None => {
+                        let id = Uuid::new_v4();
+                        catalog.insert(&catalog_doc.document, id, write.path)?;
+                        (id, true)
+                    }
+                };
+                let room = format!("note/{doc_id}");
+                let prev_expected = store
+                    .projection(&room)?
+                    .and_then(|p| p.expected)
+                    .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
+                let note_cp = store.load(&room)?;
+                let text_container = note_cp.document.get_text("content");
+                let existing_text = text_container.to_string();
+                if existing_text != new_text {
+                    text_container.update(new_text, Default::default())?;
+                }
+                let meta = note_cp.document.get_map("note");
+                meta.insert("updated_at_ms", LoroValue::I64(ts))?;
+                if let Some(msg) = commit_message {
+                    note_cp.document.set_next_commit_message(msg);
+                }
+                note_cp.document.commit();
+                let change_id = note_cp
+                    .document
+                    .oplog_frontiers()
+                    .iter()
+                    .next()
+                    .map(|id| format!("{}:{}", id.peer, id.counter));
+
+                let job_id = Uuid::new_v4();
+                let expected_hash = blake3::hash(new_text.as_bytes()).to_hex().to_string();
+                projections.push(FileProjection {
+                    room: room.clone(),
+                    path: write.path.as_str().to_owned(),
+                    job: job_id,
+                    expected: Some(expected_hash),
+                    expected_version: note_cp.document.oplog_vv().encode(),
+                    pending: false,
+                });
+                owned_checkpoints.push((room, note_cp));
+                disk_writes.push((
+                    write.path.clone(),
+                    job_id,
+                    prev_expected,
+                    Some(new_text.to_owned()),
+                ));
+                results.push(CommittedWrite {
+                    path: write.path.clone(),
+                    status: if is_create { "created" } else { "applied" },
+                    change_id,
+                });
+            }
+            None => {
+                if let Some(doc_id) = existing_doc_id {
+                    catalog.delete(&catalog_doc.document, doc_id)?;
+                    let room = format!("note/{doc_id}");
+                    let prev_expected = store
+                        .projection(&room)?
+                        .and_then(|p| p.expected)
+                        .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
+                    let job_id = Uuid::new_v4();
+                    projections.push(FileProjection {
+                        room,
+                        path: write.path.as_str().to_owned(),
+                        job: job_id,
+                        expected: None,
+                        expected_version: Vec::new(),
+                        pending: false,
+                    });
+                    disk_writes.push((write.path.clone(), job_id, prev_expected, None));
+                    results.push(CommittedWrite {
+                        path: write.path.clone(),
+                        status: "deleted",
+                        change_id: None,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(msg) = commit_message {
+        catalog_doc.document.set_next_commit_message(msg);
+    }
+    catalog_doc.document.commit();
+
+    let mut cp_refs: Vec<(&str, &RoomCheckpoint)> = Vec::with_capacity(owned_checkpoints.len() + 1);
+    cp_refs.push((CATALOG_ROOM, &catalog_doc));
+    for (room, cp) in &owned_checkpoints {
+        cp_refs.push((room.as_str(), cp));
+    }
+    store.save_with_projections(&cp_refs, &projections)?;
+
+    for (path, job_id, prev_expected, content) in &disk_writes {
+        match content {
+            Some(text) => {
+                let _ = files.project(*job_id, path, *prev_expected, text);
+            }
+            None => {
+                if let Some(expected) = prev_expected {
+                    let _ = files.remove_if_unmodified(path, *expected);
+                }
+            }
+        }
+    }
+
+    if let Some(sid) = session_id {
+        for write in writes {
+            match write.current {
+                Some(text) => {
+                    let _ = store.record_session_baseline(
+                        sid,
+                        &write.path.comparison_key(),
+                        &sha256_hex(text),
+                        ts,
+                    );
+                }
+                None => {
+                    let _ = store.delete_session_baseline(sid, &write.path.comparison_key());
+                }
+            }
+        }
+    }
+
+    Ok(results)
+}
+
+pub fn write_live_note_to_store(
+    store: &mut CheckpointStore,
+    files: &MarkdownRoot,
+    path: &WorkspacePath,
+    markdown: &str,
+    commit_message: Option<&str>,
+) -> Result<String> {
+    save_live_note(store, files, path, markdown, commit_message, false)
+}
+
+pub(crate) fn save_live_note(
+    store: &mut CheckpointStore,
+    files: &MarkdownRoot,
+    path: &WorkspacePath,
+    markdown: &str,
+    commit_message: Option<&str>,
+    require_projection: bool,
+) -> Result<String> {
+    let catalog_doc = store.load(CATALOG_ROOM)?;
+    let catalog = Catalog::load(&catalog_doc.document)?;
+    let claims = catalog.claims();
+    let matches = claims
+        .get(&path.comparison_key())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    ensure!(matches.len() <= 1, "conflicting note paths");
+    let id = if let Some(entry) = matches.first() {
+        ensure!(
+            entry.path == *path,
+            "note path differs from the active claim"
+        );
+        entry.document
+    } else {
+        let id = Uuid::new_v4();
+        catalog.insert(&catalog_doc.document, id, path)?;
+        id
+    };
+
+    let room = format!("note/{id}");
+    let checkpoint = store.load(&room)?;
+    if checkpoint.document.oplog_vv().is_empty() {
+        checkpoint
+            .document
+            .get_map("note")
+            .insert("created", true)?;
+    }
+    checkpoint
+        .document
+        .get_map("note")
+        .insert("updated_at_ms", now_ms())?;
+    checkpoint
+        .document
+        .get_text("content")
+        .update(markdown, Default::default())?;
+    if let Some(message) = commit_message {
+        checkpoint.document.set_next_commit_message(message);
+    }
+    checkpoint.document.commit();
+
+    let previous = store.projection(&room)?;
+    let expected = previous
+        .as_ref()
+        .and_then(|job| job.expected.as_deref())
+        .map(blake3::Hash::from_hex)
+        .transpose()?;
+    let job_id = Uuid::new_v4();
+    let outcome = files.project(job_id, path, expected, markdown)?;
+    if require_projection && !matches!(outcome, notes_peer::markdown::ProjectionOutcome::Complete) {
+        return Err(ProjectionChanged.into());
+    }
+    let new_expected = match outcome {
+        notes_peer::markdown::ProjectionOutcome::Complete => {
+            Some(blake3::hash(markdown.as_bytes()).to_hex().to_string())
+        }
+        _ => previous.and_then(|job| job.expected),
+    };
+    let projection = FileProjection {
+        room: room.clone(),
+        path: path.as_str().to_owned(),
+        job: job_id,
+        expected: new_expected,
+        expected_version: checkpoint.document.oplog_vv().encode(),
+        pending: false,
+    };
+    store.save_with_projection(
+        &[(CATALOG_ROOM, &catalog_doc), (&room, &checkpoint)],
+        Some(&projection),
+    )?;
+
+    let tip = checkpoint
+        .document
+        .oplog_frontiers()
+        .iter()
+        .next()
+        .map(|id| format!("{}:{}", id.peer, id.counter))
+        .unwrap_or_else(|| "0:0".into());
+    Ok(tip)
+}

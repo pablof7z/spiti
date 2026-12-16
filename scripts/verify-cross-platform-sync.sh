@@ -78,6 +78,15 @@ if [[ -n "$ios_device" ]]; then
         echo "The mobile exchange did not complete. See $artifacts_dir." >&2
         exit 1
     fi
+    if [[ "$exchange_only" == false ]]; then
+        ios_app_args=(-project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview
+            -destination "id=$ios_device" -derivedDataPath "${SPITI_E2E_IOS_BUILD_DIR:-$artifacts_dir/ios-build}"
+            -parallel-testing-enabled NO)
+        xcodebuild "${ios_app_args[@]}" build-for-testing 2>&1 | tee "$artifacts_dir/ios-app-exchange-build.log"
+        rm -f "$artifacts_dir/app-exchange-passed"
+        "$runner" --emulator bash "$root/scripts/run-mobile-app-exchange.sh" \
+            "$artifacts_dir" "$ios_device" "${ios_app_args[@]}"
+    fi
 fi
 
 if [[ -n "$daylight_serial" ]]; then

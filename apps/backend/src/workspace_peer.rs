@@ -143,7 +143,6 @@ impl FolderWorkspace {
                 continue;
             }
             let checkpoint = store.load(&room)?;
-            let text = checkpoint.document.get_text("content").to_string();
             let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
                 Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
                 _ => 0,
@@ -153,7 +152,6 @@ impl FolderWorkspace {
                     .logical_for_storage(&entry.path)
                     .as_str()
                     .to_owned(),
-                locked: crate::live_edit::has_frontmatter_lock(&text),
                 updated_at_ms,
             });
         }
@@ -207,7 +205,7 @@ impl FolderWorkspace {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not open folder checkpoints"))?;
-        crate::live_edit::write_live_note_to_store(
+        crate::write_tx::write_live_note_to_store(
             &mut store,
             &self.files,
             path,

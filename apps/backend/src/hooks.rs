@@ -32,8 +32,8 @@ use crate::{
     cli_path::{display_path_without_catalog, load_path_resolver, resolve_existing_with_hint},
     config::{HookConfig, HookEvent, slugify_group_name},
     frontmatter::{Frontmatter, normalized_key},
-    live_edit::sha256_hex,
     workspace_peer::FolderWorkspace,
+    write_tx::sha256_hex,
 };
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;

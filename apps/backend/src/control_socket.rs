@@ -18,9 +18,9 @@ use crate::{
     daemon::GroupManager,
     force::{ForceFlags, ForceOption},
     guarded_edit::{self, GuardedRequest},
-    live_edit::{self, EditRequest, EditSession, has_frontmatter_lock, sha256_hex},
     outline::{DocumentOutline, OrderedPatches, canonical_tree_path_with_resolver},
     tree_edit,
+    write_tx::{EditSession, sha256_hex},
 };
 
 const MAX_RPC_LINE_BYTES: usize = 5 * 1024 * 1024;
@@ -79,19 +79,11 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         baseline_session_id: Option<String>,
     },
-    Edit {
-        #[serde(default)]
-        group: Option<String>,
-        request: EditRequest,
-        #[serde(default)]
-        pace_ms: Option<u64>,
-    },
 }
 
 #[derive(Debug, Serialize)]
 pub struct NoteListItem {
     pub path: String,
-    pub locked: bool,
     pub updated_at_ms: i64,
 }
 
@@ -297,7 +289,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             match guarded_edit::execute(
                 &entry.workspace,
                 &entry.peer,
-                &entry.path_locks,
+                &entry.edit_lock,
                 &group_id_str,
                 request,
             )
@@ -429,9 +421,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
-            // Acquire both the tree-edit lock and per-path lock so reads never observe a partial paced-typing burst.
-            let tree_lock = entry.path_locks.for_path("__tree_edit__");
-            let _tree_guard = tree_lock.lock().await;
+            let _edit_guard = entry.edit_lock.lock().await;
             let resolver = match entry.workspace.load_path_resolver() {
                 Ok(r) => r,
                 Err(err) => {
@@ -456,7 +446,6 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 let mut body = serde_json::json!({
                     "path": logical.as_str(),
                     "exists": false,
-                    "locked": false,
                 });
                 if let Some(suggested) = hint
                     && let Some(obj) = body.as_object_mut()
@@ -468,8 +457,6 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 }
                 return ControlResponse::Ok { ok: true, body };
             };
-            let path_lock = entry.path_locks.for_path(&parsed.comparison_key());
-            let _path_guard = path_lock.lock().await;
 
             match entry.workspace.read_live_note(&parsed) {
                 Ok(Some((updated_at_ms, text))) => {
@@ -488,22 +475,17 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                             )
                         });
                     }
-                    let locked = has_frontmatter_lock(&text);
                     let display_path = canonical_tree_path_with_resolver(&parsed, &resolver);
                     let structured =
                         DocumentOutline::parse_with_resolver(&parsed, &text, Some(&resolver))
                             .and_then(|outline| {
-                                outline.to_read_json(locked, depth.unwrap_or(0), &|child_path| {
+                                outline.to_read_json(depth.unwrap_or(0), &|child_path| {
                                     Ok(entry.workspace.read_live_note(child_path)?.map(|(_, t)| t))
                                 })
                             });
                     let mut body = match structured {
                         Ok(serde_json::Value::Object(map)) => map,
-                        _ => {
-                            let mut fallback = serde_json::Map::new();
-                            fallback.insert("locked".into(), serde_json::Value::Bool(locked));
-                            fallback
-                        }
+                        _ => serde_json::Map::new(),
                     };
                     body.insert("path".into(), serde_json::Value::String(display_path));
                     body.insert("exists".into(), serde_json::Value::Bool(true));
@@ -522,7 +504,6 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     body: serde_json::json!({
                         "path": logical.as_str(),
                         "exists": false,
-                        "locked": false,
                     }),
                 },
                 Err(err) => ControlResponse::Error {
@@ -554,47 +535,12 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             match tree_edit::apply_tree_edit(
                 &entry.workspace,
                 &entry.peer,
-                &entry.path_locks,
+                &entry.edit_lock,
                 patches,
                 dry_run,
                 &force_flags,
                 session.as_ref(),
                 baseline_session_id.as_deref(),
-            )
-            .await
-            {
-                Ok(response) => ControlResponse::Ok {
-                    ok: true,
-                    body: serde_json::to_value(response).unwrap_or_default(),
-                },
-                Err(err) => ControlResponse::Error {
-                    ok: false,
-                    error: "invalid_request".into(),
-                    message: err.to_string(),
-                },
-            }
-        }
-        ControlRequest::Edit {
-            group,
-            request,
-            pace_ms,
-        } => {
-            let entry = match manager.resolve(group.as_deref()).await {
-                Ok(entry) => entry,
-                Err(err) => {
-                    return ControlResponse::Error {
-                        ok: false,
-                        error: "group_not_found".into(),
-                        message: err.to_string(),
-                    };
-                }
-            };
-            match live_edit::apply_edit_request(
-                &entry.workspace,
-                &entry.peer,
-                &entry.path_locks,
-                request,
-                pace_ms,
             )
             .await
             {
