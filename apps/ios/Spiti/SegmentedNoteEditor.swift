@@ -206,6 +206,10 @@ struct SegmentedNoteEditor: View {
                                     isReadOnly: !interactionMode.allowsMetadataEditing,
                                     allowsArchiving: path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
                                     workspacePropertyKeys: workspacePropertyKeys,
+                                    allowedPropertyValues: store.allowedPropertyValues(
+                                        forNotePath: path,
+                                        noteType: NoteDocument(propertiesSource).noteType
+                                    ),
                                     onChange: onPropertyChange,
                                     onHide: onHideProperties
                                 )
@@ -635,7 +639,7 @@ struct SegmentedNoteEditor: View {
             if autoFocus && allowsDocumentEditing {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     guard allowsDocumentEditing else { return }
-                    if session.parsed.blocks.isEmpty {
+                    if session.parsed.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.parsed.blocks.isEmpty {
                         activeField = .title
                     } else if let firstProse = session.parsed.blocks.first(where: { if case .prose = $0 { return true }; return false }) {
                         session.focusProseBlock(firstProse.id)

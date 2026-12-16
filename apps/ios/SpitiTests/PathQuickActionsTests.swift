@@ -1,0 +1,507 @@
+import XCTest
+@testable import Spiti
+
+final class PathQuickActionsTests: XCTestCase {
+    private let groupKey = "22222222-2222-2222-2222-222222222222"
+
+    private func makeNewBugAction() -> PathQuickAction {
+        PathQuickAction(
+            id: "new-bug",
+            name: "New bug",
+            icon: "ant",
+            scope: .directChildren,
+            targetPath: "work-items",
+            templatePath: "templates/bug.md",
+            bodyTemplate: nil,
+            defaultTitle: nil,
+            openMode: .splitRight,
+            openInEditMode: true,
+            properties: [
+                QuickActionPropertySpec(key: "type", defaultValue: "bug"),
+                QuickActionPropertySpec(
+                    key: "severity",
+                    defaultValue: nil,
+                    allowedValues: ["low", "medium", "high", "critical"]
+                ),
+            ],
+            order: 0
+        )
+    }
+
+    func testChildScopeResolutionMatchesChildProjectRowsPagesAndCommandPalette() {
+        var projectsNode = SettingsNode()
+        projectsNode.quickActions = [makeNewBugAction()]
+        let shared: [String: SettingsNode] = ["/projects": projectsNode]
+        let local = LocalSettingsDocument()
+
+        // Does NOT appear on /projects itself.
+        XCTAssertTrue(
+            PathQuickActionResolver.resolveActions(
+                forScopePath: "/projects",
+                surface: .sidebarRow,
+                groupKey: groupKey,
+                local: local,
+                shared: shared
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            PathQuickActionResolver.resolveActions(
+                forScopePath: "/projects",
+                surface: .pageHeader,
+                groupKey: groupKey,
+                local: local,
+                shared: shared
+            ).isEmpty
+        )
+
+        // Appears on direct child project rows & pages (both folder README and named note).
+        for projectScope in ["/projects/spiti", "/projects/fava", "/projects/pod0"] {
+            let expectedDir = String(projectScope.dropFirst()) + "/work-items"
+            for surface in [QuickActionSurface.sidebarRow, .pageHeader, .commandPalette] {
+                let resolved = PathQuickActionResolver.resolveActions(
+                    forScopePath: projectScope,
+                    surface: surface,
+                    groupKey: groupKey,
+                    local: local,
+                    shared: shared
+                )
+                XCTAssertEqual(resolved.count, 1, "Expected 1 action for \(projectScope) on \(surface)")
+                XCTAssertEqual(resolved.first?.action.name, "New bug")
+                XCTAssertEqual(resolved.first?.definedAtScopePath, "/projects")
+                XCTAssertEqual(resolved.first?.anchorScopePath, projectScope)
+                XCTAssertEqual(resolved.first?.targetDirectory, expectedDir)
+            }
+        }
+
+        // Deeper subpages inside a child project do NOT clutter sidebarRow or pageHeader,
+        // but DO remain reachable via Command Palette anchored to the child project.
+        let deepPath = "/projects/spiti/ideas/quick-actions"
+        XCTAssertTrue(
+            PathQuickActionResolver.resolveActions(
+                forScopePath: deepPath,
+                surface: .sidebarRow,
+                groupKey: groupKey,
+                local: local,
+                shared: shared
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            PathQuickActionResolver.resolveActions(
+                forScopePath: deepPath,
+                surface: .pageHeader,
+                groupKey: groupKey,
+                local: local,
+                shared: shared
+            ).isEmpty
+        )
+        let paletteActions = PathQuickActionResolver.resolveActions(
+            forScopePath: deepPath,
+            surface: .commandPalette,
+            groupKey: groupKey,
+            local: local,
+            shared: shared
+        )
+        XCTAssertEqual(paletteActions.count, 1)
+        XCTAssertEqual(paletteActions.first?.anchorScopePath, "/projects/spiti")
+        XCTAssertEqual(paletteActions.first?.targetDirectory, "projects/spiti/work-items")
+    }
+
+    func testThisPathAndDescendantsScopesAndInheritedActions() {
+        var rootNode = SettingsNode()
+        rootNode.quickActions = [
+            PathQuickAction(
+                id: "quick-note",
+                name: "Quick Inbox Note",
+                scope: .descendants,
+                targetPath: "/inbox"
+            ),
+        ]
+        var spitiNode = SettingsNode()
+        spitiNode.quickActions = [
+            PathQuickAction(
+                id: "release-note",
+                name: "Release Note",
+                scope: .thisPath,
+                targetPath: "releases"
+            ),
+        ]
+        let shared: [String: SettingsNode] = [
+            "/": rootNode,
+            "/projects/spiti": spitiNode,
+        ]
+        let local = LocalSettingsDocument()
+
+        let spitiHeader = PathQuickActionResolver.resolveActions(
+            forScopePath: "/projects/spiti",
+            surface: .pageHeader,
+            groupKey: groupKey,
+            local: local,
+            shared: shared
+        )
+        XCTAssertEqual(spitiHeader.map(\.action.id), ["release-note", "quick-note"])
+        XCTAssertEqual(spitiHeader[0].targetDirectory, "projects/spiti/releases")
+        XCTAssertEqual(spitiHeader[1].targetDirectory, "inbox")
+
+        let inherited = PathQuickActionResolver.resolveInheritedActions(
+            forScopePath: "/projects/spiti",
+            groupKey: groupKey,
+            local: local,
+            shared: shared
+        )
+        XCTAssertEqual(inherited.map(\.action.id), ["quick-note"])
+        XCTAssertEqual(inherited.first?.definedAtScopePath, "/")
+
+        // On a child of /projects/spiti, `release-note` (.thisPath) does NOT appear, while `quick-note` (.descendants) does.
+        let childHeader = PathQuickActionResolver.resolveActions(
+            forScopePath: "/projects/spiti/ideas",
+            surface: .pageHeader,
+            groupKey: groupKey,
+            local: local,
+            shared: shared
+        )
+        XCTAssertEqual(childHeader.map(\.action.id), ["quick-note"])
+    }
+
+    func testCRDTSafeObjectMapRoundTripAndArrayFallback() throws {
+        var node = SettingsNode(raw: ["members": .array([.string("pablo")])])
+        node.appearanceFont = .serif
+        node.quickActions = [makeNewBugAction()]
+
+        guard case .object(let map) = node.raw[SettingsNode.quickActionsKey] else {
+            return XCTFail("Expected quick_actions to serialize as CRDT-mergeable object map")
+        }
+        XCTAssertNotNil(map["new-bug"])
+
+        let json = try XCTUnwrap(node.jsonString())
+        let decoded = try XCTUnwrap(SettingsNode.fromJSON(json))
+        XCTAssertEqual(decoded.appearanceFont, .serif)
+        XCTAssertEqual(decoded.raw["members"], .array([.string("pablo")]))
+        XCTAssertEqual(decoded.quickActions?.count, 1)
+        let action = try XCTUnwrap(decoded.quickActions?.first)
+        XCTAssertEqual(action.id, "new-bug")
+        XCTAssertEqual(action.name, "New bug")
+        XCTAssertEqual(action.icon, "ant")
+        XCTAssertEqual(action.scope, .directChildren)
+        XCTAssertEqual(action.targetPath, "work-items")
+        XCTAssertEqual(action.templatePath, "templates/bug.md")
+        XCTAssertEqual(action.openMode, .splitRight)
+        XCTAssertTrue(action.openInEditMode)
+        XCTAssertEqual(action.properties.count, 2)
+        XCTAssertEqual(action.properties[1].allowedValues, ["low", "medium", "high", "critical"])
+
+        // Array-format compatibility for human-edited `.settings.json`
+        let arrayJSON = """
+        {
+          "quick_actions": [
+            {
+              "name": "New Decision",
+              "scope": "children",
+              "target_path": "decisions",
+              "properties": [{"key": "type", "value": "decision"}]
+            }
+          ]
+        }
+        """
+        let decodedArray = try XCTUnwrap(SettingsNode.fromJSON(arrayJSON))
+        XCTAssertEqual(decodedArray.quickActions?.count, 1)
+        XCTAssertEqual(decodedArray.quickActions?.first?.id, "new-decision")
+        XCTAssertEqual(decodedArray.quickActions?.first?.targetPath, "decisions")
+    }
+
+    func testSharedDirectoryAndNamedPageStorageWithAutoPruning() {
+        let dirTarget = SettingsPathTarget(scopePath: "/projects", isDirectory: true, displayTitle: "Projects")
+        let update1 = LayeredSettingsResolver.updatedSharedDirectoryNodeForQuickActions(
+            [makeNewBugAction()],
+            target: dirTarget,
+            shared: [:]
+        )
+        XCTAssertEqual(update1.directoryPath, "/projects")
+        XCTAssertEqual(update1.node?.quickActions?.count, 1)
+
+        // Clearing quick actions on an otherwise-empty node prunes it to nil.
+        let sharedWithDir: [String: SettingsNode] = ["/projects": update1.node!]
+        let prunedDir = LayeredSettingsResolver.updatedSharedDirectoryNodeForQuickActions(
+            [],
+            target: dirTarget,
+            shared: sharedWithDir
+        )
+        XCTAssertNil(prunedDir.node)
+
+        // Named page writes under parent directory's `children[stem]`.
+        let pageTarget = SettingsPathTarget(scopePath: "/projects/spiti", isDirectory: false, displayTitle: "Spiti")
+        let pageUpdate = LayeredSettingsResolver.updatedSharedDirectoryNodeForQuickActions(
+            [PathQuickAction(id: "log", name: "Log")],
+            target: pageTarget,
+            shared: sharedWithDir
+        )
+        XCTAssertEqual(pageUpdate.directoryPath, "/projects")
+        XCTAssertEqual(pageUpdate.node?.child(named: "spiti")?.quickActions?.first?.name, "Log")
+        XCTAssertEqual(pageUpdate.node?.quickActions?.first?.name, "New bug")
+    }
+
+    func testTargetPathValidationAndResolution() {
+        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath(""))
+        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath("work-items"))
+        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath("work/bugs"))
+        XCTAssertTrue(PathQuickActionResolver.isValidTargetPath("/inbox"))
+        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("../escape"))
+        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("work/../../escape"))
+        XCTAssertFalse(PathQuickActionResolver.isValidTargetPath("bad\\path"))
+
+        XCTAssertEqual(
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: "work-items", anchorScopePath: "/projects/spiti"),
+            "projects/spiti/work-items"
+        )
+        XCTAssertEqual(
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: ".", anchorScopePath: "/projects/spiti"),
+            "projects/spiti"
+        )
+        XCTAssertEqual(
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: "/inbox/triage", anchorScopePath: "/projects/spiti"),
+            "inbox/triage"
+        )
+        // Traversal safely falls back to anchor directory.
+        XCTAssertEqual(
+            PathQuickActionResolver.resolveTargetDirectory(targetPath: "../secret", anchorScopePath: "/projects/spiti"),
+            "projects/spiti"
+        )
+    }
+
+    func testRenderNoteMergesTemplateAndPreconfiguresProperties() {
+        let action = makeNewBugAction()
+        let resolved = ResolvedPathQuickAction(
+            action: action,
+            definedAtScopePath: "/projects",
+            anchorScopePath: "/projects/spiti",
+            targetDirectory: "projects/spiti/work-items",
+            isPersonal: false
+        )
+        let templateMarkdown = """
+        ---
+        type: generic
+        status: triage
+        lock: true
+        locked_by: someone
+        archived: true
+        ---
+        # 
+
+        ## Steps to reproduce ({{parent}})
+        - Reported by {{user}} on {{date}}
+        """
+        let context = PathQuickActionResolver.RenderContext(
+            anchorDisplayName: "Spiti+",
+            anchorSlug: "spiti",
+            currentUserDisplayName: "Pablo",
+            currentMemberReference: "pablo",
+            now: Date(timeIntervalSince1970: 1_797_379_200) // 2026-12-16T00:00:00Z
+        )
+
+        let rendered = PathQuickActionResolver.renderNote(
+            resolved: resolved,
+            templateMarkdown: templateMarkdown,
+            context: context
+        )
+        XCTAssertEqual(rendered.suggestedSlug, "bug")
+        XCTAssertEqual(rendered.title, "")
+
+        let doc = NoteDocument(rendered.markdown)
+        // Quick action `type: bug` overrides template `type: generic`.
+        XCTAssertEqual(doc.noteType, "bug")
+        // Template custom property `status: triage` is preserved.
+        XCTAssertEqual(doc.customProperties.first(where: { $0.id == "status" })?.value, "triage")
+        // `severity` with empty default + allowedValues is written so the picker row is immediately shown.
+        XCTAssertEqual(doc.customProperties.first(where: { $0.id == "severity" })?.value, "")
+        // Template lock/archived flags are NOT copied onto newly created notes.
+        XCTAssertFalse(doc.isLocked)
+        XCTAssertFalse(doc.isArchived)
+        XCTAssertEqual(doc.createdBy, "pablo")
+        XCTAssertTrue(doc.body.contains("## Steps to reproduce (Spiti+)"))
+        XCTAssertTrue(doc.body.contains("Reported by Pablo on"))
+    }
+
+    func testAllowedPropertyValuesResolutionRespectsTargetDirectoryAndType() {
+        var projectsNode = SettingsNode()
+        projectsNode.quickActions = [makeNewBugAction()]
+        let shared: [String: SettingsNode] = ["/projects": projectsNode]
+        let local = LocalSettingsDocument()
+
+        // Matching bug note inside `projects/spiti/work-items/` gets severity choices.
+        let bugChoices = PathQuickActionResolver.resolveAllowedPropertyValues(
+            forNotePath: "projects/spiti/work-items/crash.md",
+            noteType: "bug",
+            groupKey: groupKey,
+            local: local,
+            shared: shared
+        )
+        XCTAssertEqual(bugChoices["severity"], ["low", "medium", "high", "critical"])
+
+        // Note with a different explicit `type: feature` does not receive bug-only choices.
+        let featureChoices = PathQuickActionResolver.resolveAllowedPropertyValues(
+            forNotePath: "projects/spiti/work-items/new-feature.md",
+            noteType: "feature",
+            groupKey: groupKey,
+            local: local,
+            shared: shared
+        )
+        XCTAssertNil(featureChoices["severity"])
+
+        // Note outside `work-items/` does not receive `work-items/` choices.
+        let ideasChoices = PathQuickActionResolver.resolveAllowedPropertyValues(
+            forNotePath: "projects/spiti/ideas/quick-actions.md",
+            noteType: "bug",
+            groupKey: groupKey,
+            local: local,
+            shared: shared
+        )
+        XCTAssertNil(ideasChoices["severity"])
+    }
+
+    @MainActor
+    func testWorkspaceStoreExecuteQuickActionCreatesNoteFromTemplateAndResolvesAllowedValues() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-quick-actions-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+
+        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit(
+            "templates/bug.md",
+            text: "---\nstatus: open\n---\n# \n\n## Repro in {{parent}}\n1. \n"
+        )
+
+        let target = SettingsPathTarget(scopePath: "/projects", isDirectory: true, displayTitle: "Projects")
+        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForQuickActions(
+            [makeNewBugAction()],
+            target: target,
+            shared: store.sharedPathSettings
+        )
+        try store.notes.setPathSettings(path: update.directoryPath, settingsJson: update.node?.jsonString())
+        try store.reload()
+
+        let spitiActions = store.resolvedQuickActions(forNotePath: "projects/spiti/README.md", surface: .sidebarRow)
+        XCTAssertEqual(spitiActions.count, 1)
+
+        let created1 = try store.executeQuickAction(spitiActions[0])
+        XCTAssertEqual(created1, "projects/spiti/work-items/bug.md")
+        XCTAssertTrue(store.exists(created1))
+
+        let createdDoc = NoteDocument(store.text(for: created1))
+        XCTAssertEqual(createdDoc.noteType, "bug")
+        XCTAssertEqual(createdDoc.customProperties.first(where: { $0.id == "status" })?.value, "open")
+        XCTAssertEqual(createdDoc.customProperties.first(where: { $0.id == "severity" })?.value, "")
+        XCTAssertTrue(createdDoc.body.contains("## Repro in Spiti+"))
+
+        let allowed = store.allowedPropertyValues(forNotePath: created1, noteType: createdDoc.noteType)
+        XCTAssertEqual(allowed["severity"], ["low", "medium", "high", "critical"])
+
+        // Running a second time allocates a unique path (`bug-2.md`) without clobbering.
+        let created2 = try store.executeQuickAction(spitiActions[0])
+        XCTAssertEqual(created2, "projects/spiti/work-items/bug-2.md")
+        XCTAssertTrue(store.exists(created2))
+    }
+
+    @MainActor
+    func testLayoutControllerSplitAndNewTabPreserveAutoFocusForQuickAction() {
+        let controller = WorkspaceLayoutController(
+            initialSelection: .note(path: "projects/spiti/README.md")
+        )
+        let didSplit = controller.splitActivePane(
+            axis: .vertical,
+            opening: .note(path: "projects/spiti/work-items/bug.md"),
+            autoFocus: true
+        )
+        XCTAssertTrue(didSplit)
+        XCTAssertEqual(controller.activeTab.paneCount, 2)
+        XCTAssertEqual(controller.activePane.selection, .note(path: "projects/spiti/work-items/bug.md"))
+        XCTAssertEqual(controller.activePane.pendingAutoFocusPath, "projects/spiti/work-items/bug.md")
+
+        controller.createTab(opening: .note(path: "projects/spiti/work-items/bug-2.md"), autoFocus: true)
+        XCTAssertEqual(controller.tabs.count, 2)
+        XCTAssertEqual(controller.activePane.selection, .note(path: "projects/spiti/work-items/bug-2.md"))
+        XCTAssertEqual(controller.activePane.pendingAutoFocusPath, "projects/spiti/work-items/bug-2.md")
+    }
+
+    @MainActor
+    func testSidebarOutlineCellShowsQuickActionButtonOnlyOnMatchingChildProjectRow() {
+        var projectsNode = SettingsNode()
+        projectsNode.quickActions = [makeNewBugAction()]
+        let shared: [String: SettingsNode] = ["/projects": projectsNode]
+        let local = LocalSettingsDocument()
+
+        let spitiChild = WorkspaceSidebarNode(
+            id: "projects/spiti/README.md",
+            title: "Spiti+",
+            notePath: "projects/spiti/README.md",
+            childDirectory: "projects/spiti",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            children: nil
+        )
+        let projectsRoot = WorkspaceSidebarNode(
+            id: "projects/README.md",
+            title: "Projects",
+            notePath: "projects/README.md",
+            childDirectory: "projects",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            children: [spitiChild]
+        )
+
+        let controller = WorkspaceSidebarOutlineController()
+        var triggeredAction: ResolvedPathQuickAction?
+        controller.quickActionsForPath = { notePath in
+            let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath)
+            return PathQuickActionResolver.resolveActions(
+                forScopePath: scope,
+                surface: .sidebarRow,
+                groupKey: self.groupKey,
+                local: local,
+                shared: shared
+            )
+        }
+        controller.onRunQuickAction = { resolved in
+            triggeredAction = resolved
+        }
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 600))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.update(
+            mode: .fullSidebar,
+            tree: [projectsRoot],
+            pinnedItems: [],
+            rootIcon: nil,
+            quickActionsRevisionTick: 1,
+            selection: .home,
+            expandedNodeIDs: ["projects/README.md"]
+        )
+        controller.view.layoutIfNeeded()
+
+        guard let collectionView = controller.view.subviews.first(where: { $0 is UICollectionView }) as? UICollectionView else {
+            return XCTFail("Expected UICollectionView inside WorkspaceSidebarOutlineController")
+        }
+        collectionView.layoutIfNeeded()
+
+        let cells = collectionView.visibleCells.compactMap { $0 as? WorkspaceSidebarTreeCell }
+        let spitiButton = cells.compactMap(\.quickActionButtonForTesting).first {
+            $0.accessibilityIdentifier == "sidebar-quick-action-projects/spiti/README.md"
+        }
+        let projectsButton = cells.compactMap(\.quickActionButtonForTesting).first {
+            $0.accessibilityIdentifier == "sidebar-quick-action-projects/README.md"
+        }
+
+        XCTAssertNil(projectsButton, "Parent /projects row must not show child-scoped New bug button")
+        XCTAssertNotNil(spitiButton, "Child /projects/spiti row must show New bug trailing button")
+        XCTAssertEqual(spitiButton?.accessibilityLabel, "New bug")
+
+        spitiButton?.sendActions(for: .touchUpInside)
+        XCTAssertEqual(triggeredAction?.action.name, "New bug")
+        XCTAssertEqual(triggeredAction?.targetDirectory, "projects/spiti/work-items")
+    }
+}

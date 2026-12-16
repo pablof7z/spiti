@@ -331,9 +331,10 @@ final class WorkspaceLayoutController: ObservableObject {
     // MARK: - Tab Operations
 
     @discardableResult
-    func createTab(opening target: WorkspaceSidebarSelection = .home) -> UUID {
+    func createTab(opening target: WorkspaceSidebarSelection = .home, autoFocus: Bool = false) -> UUID {
         flushPane(id: activePaneID)
-        let newTab = WorkspaceTab(selection: target)
+        let autoFocusPath = autoFocus ? target.activeNotePath : nil
+        let newTab = WorkspaceTab(selection: target, pendingAutoFocusPath: autoFocusPath)
         tabs.append(newTab)
         activeTabID = newTab.id
         persistImmediately()

@@ -25,6 +25,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
     let onSelectDestination: (WorkspaceSidebarSelection) -> Void
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
     let onCreateNote: (String) -> Void
+    var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
     let onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -96,10 +97,14 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     pinnedItems: store.pinnedEntries,
                     rootIcon: rootIcon,
                     assetRevisionTick: store.assetRevisionTick,
+                    quickActionsRevisionTick: store.quickActionsRevisionTick,
                     unseenPaths: store.unseenPaths,
                     showsAgent: showsAgent,
                     folderIconImage: { store.folderIconImage(forDirectory: $0) },
                     noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
+                    quickActionsForPath: { path in
+                        store.resolvedQuickActions(forNotePath: path, surface: .sidebarRow)
+                    },
                     selection: drawerSelection,
                     expandedNodeIDs: $expandedNodeIDs,
                     onSelect: { target in
@@ -124,6 +129,12 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     onMoveNode: { _, _, _ in },
                     onMarkSeen: { paths in
                         store.markNotesSeen(paths: paths)
+                    },
+                    onRunQuickAction: onRunQuickAction.map { handler in
+                        { resolved in
+                            dismissDrawer()
+                            handler(resolved)
+                        }
                     },
                     extraContentInsets: UIEdgeInsets(top: topBarHeight, left: 0, bottom: bottomBarHeight, right: 0)
                 )

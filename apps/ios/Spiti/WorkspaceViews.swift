@@ -261,6 +261,9 @@ struct WorkspaceRootView: View {
                     onShowSearch: openSearch(tag:focusField:),
                     onOpenEntry: openEntry,
                     onCreateNote: createNewNote(inDirectory:),
+                    onRunQuickAction: { resolved, paneID in
+                        executeAndOpenQuickAction(resolved, sourcePaneID: paneID)
+                    },
                     onSelectHistoryTarget: navigateSidebar(to:),
                     selectedAttachedViewID: activeAttachedViewID,
                     onSelectAttachedView: { nextID, recordHistory in
@@ -280,6 +283,9 @@ struct WorkspaceRootView: View {
             } else {
                 ZStack {
                     compactUnifiedView
+                        .environment(\.workspaceRunQuickAction, { resolved in
+                            executeAndOpenQuickAction(resolved)
+                        })
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 20, coordinateSpace: .global)
                                 .onEnded { value in
@@ -314,6 +320,9 @@ struct WorkspaceRootView: View {
                         onSwitchGroup: switchGroup,
                         onCreateNote: { directory in
                             createNewNote(inDirectory: directory)
+                        },
+                        onRunQuickAction: { resolved in
+                            executeAndOpenQuickAction(resolved)
                         },
                         onOpenSettings: {
                             showingTreeSheet = false
@@ -1171,8 +1180,96 @@ struct WorkspaceRootView: View {
         }
     }
 
+    private func executeAndOpenQuickAction(
+        _ resolved: ResolvedPathQuickAction,
+        sourcePaneID: UUID? = nil
+    ) {
+        do {
+            let createdPath = try store.executeQuickAction(resolved)
+            let autoFocus = resolved.action.openInEditMode
+            #if targetEnvironment(macCatalyst)
+            if usesSidebarNavigation {
+                let target: WorkspaceSidebarSelection = createdPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                    ? .home
+                    : .note(path: createdPath)
+                let paneID = sourcePaneID ?? layoutController.activePaneID
+                let size = macSplitContainerSize.width > 0 ? macSplitContainerSize : nil
+                switch resolved.action.openMode {
+                case .splitRight:
+                    if !layoutController.splitPane(
+                        id: paneID,
+                        axis: .vertical,
+                        opening: target,
+                        autoFocus: autoFocus,
+                        availableSize: size
+                    ) {
+                        layoutController.updatePane(id: paneID) {
+                            $0.pendingAutoFocusPath = autoFocus ? createdPath : nil
+                        }
+                        layoutController.navigatePane(id: paneID, to: target)
+                    }
+                case .splitBelow:
+                    if !layoutController.splitPane(
+                        id: paneID,
+                        axis: .horizontal,
+                        opening: target,
+                        autoFocus: autoFocus,
+                        availableSize: size
+                    ) {
+                        layoutController.updatePane(id: paneID) {
+                            $0.pendingAutoFocusPath = autoFocus ? createdPath : nil
+                        }
+                        layoutController.navigatePane(id: paneID, to: target)
+                    }
+                case .newTab:
+                    layoutController.createTab(opening: target, autoFocus: autoFocus)
+                case .currentPane:
+                    layoutController.updatePane(id: paneID) {
+                        $0.pendingAutoFocusPath = autoFocus ? createdPath : nil
+                    }
+                    layoutController.navigatePane(id: paneID, to: target)
+                }
+                return
+            }
+            #endif
+            pendingAutoFocusPath = autoFocus ? createdPath : nil
+            if usesSidebarNavigation {
+                splitDetailNavPath = []
+                navigateSidebar(to: .note(path: createdPath))
+            } else {
+                compactNavPath.append(.file(path: createdPath, autoFocus: autoFocus))
+            }
+        } catch {
+            commandPaletteAlertMessage = error.localizedDescription
+        }
+    }
+
     private func buildCommandPaletteItems() -> [WorkspaceCommandItem] {
         var items: [WorkspaceCommandItem] = []
+
+        // Contextual path-specific Quick Actions
+        let contextualQuickActions = store.resolvedQuickActions(
+            forNotePath: activeNotePathForCommands,
+            surface: .commandPalette
+        )
+        for resolved in contextualQuickActions {
+            let propKeywords = resolved.action.properties.flatMap { spec -> [String] in
+                var tokens = [spec.key]
+                if let val = spec.defaultValue { tokens.append(val) }
+                return tokens
+            }
+            items.append(WorkspaceCommandItem(
+                id: "quick-action.\(resolved.definedAtScopePath.lowercased()).\(resolved.action.id.lowercased())",
+                title: resolved.action.name,
+                subtitle: resolved.displayTargetPath,
+                category: .quickActions,
+                systemImage: resolved.action.icon,
+                keywords: ["quick action", "new", "create", resolved.action.targetPath] + propKeywords,
+                perform: {
+                    executeAndOpenQuickAction(resolved)
+                }
+            ))
+        }
 
         // Contextual active-note commands
         if let activePath = activeNotePathForCommands {
@@ -1850,6 +1947,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var pendingInsertText: String?
     @State private var lightboxItem: PhotoLightboxItem?
 
+    @Environment(\.workspaceRunQuickAction) private var runQuickAction
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
     #endif
@@ -1919,9 +2017,21 @@ struct WorkspaceDocumentScreen: View {
         self.onOpenInSplit = onOpenInSplit
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
-        _activePath = State(initialValue: isUnwrittenSubNote ? nil : path)
+        let resolvedInitialPath = isUnwrittenSubNote ? nil : path
+        let initialAutoExpandProperties: Bool = {
+            guard autoFocus, let resolvedInitialPath, store.exists(resolvedInitialPath) else { return false }
+            let doc = NoteDocument(store.text(for: resolvedInitialPath))
+            guard !doc.isLocked, !doc.isView else { return false }
+            let allowed = store.allowedPropertyValues(forNotePath: resolvedInitialPath, noteType: doc.noteType)
+            guard !allowed.isEmpty else { return false }
+            return doc.customProperties.contains { prop in
+                allowed[prop.id] != nil && prop.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }()
+        _activePath = State(initialValue: resolvedInitialPath)
         _draftBody = State(initialValue: pendingSubNote?.initialBody ?? "")
         _isEditing = State(initialValue: autoFocus || path == nil || isUnwrittenSubNote)
+        _showsProperties = State(initialValue: initialAutoExpandProperties)
     }
 
     private var canCapturePhotoWithCamera: Bool {
@@ -2127,10 +2237,21 @@ struct WorkspaceDocumentScreen: View {
         let nextIsLocked = nextDocument?.isLocked ?? false
         let nextIsView = nextDocument?.isView ?? false
         let nextIsEditing = !nextIsLocked && !nextIsView && (autoFocus || initialPath == nil || isUnwrittenSubNote)
+        let shouldAutoExpandProperties: Bool = {
+            guard autoFocus, !nextIsLocked, !nextIsView, let nextActivePath, let nextDocument else { return false }
+            let allowed = store.allowedPropertyValues(forNotePath: nextActivePath, noteType: nextDocument.noteType)
+            guard !allowed.isEmpty else { return false }
+            return nextDocument.customProperties.contains { prop in
+                allowed[prop.id] != nil && prop.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }()
 
         activePath = nextActivePath
         draftBody = nextDraftBody
         isEditing = nextIsEditing
+        if shouldAutoExpandProperties {
+            showsProperties = true
+        }
         hasEditedSinceLastExplicitSave = false
         if let nextActivePath, isActivePane, !nextIsLocked, !nextIsView {
             sync.showNote(nextActivePath, editing: false)
@@ -2166,6 +2287,10 @@ struct WorkspaceDocumentScreen: View {
     private func regularDocumentBody(document: NoteDocument, assetTick: Int) -> some View {
         let attachedViews = activePath != nil ? document.attachedViews : []
         let activeAttachedSpec = attachedViews.first { $0.id == effectiveAttachedViewID }
+        let pageQuickActions: [ResolvedPathQuickAction] = {
+            guard let activePath, !isDraft, activeAttachedSpec == nil else { return [] }
+            return store.resolvedQuickActions(forNotePath: activePath, surface: .pageHeader)
+        }()
         let isLocked = document.isLocked
         let documentIsContact = activePath != nil && document.isContact
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
@@ -2336,6 +2461,14 @@ struct WorkspaceDocumentScreen: View {
                             paneHeaderLeading
                         }
                         Spacer(minLength: 8)
+                        if !pageQuickActions.isEmpty, let runQuickAction {
+                            QuickActionsToolbarControl(
+                                actions: pageQuickActions,
+                                compactStyle: true,
+                                onRun: runQuickAction
+                            )
+                            .buttonStyle(.plain)
+                        }
                         if let viewSwitcher {
                             HostNoteViewSwitcherMenu(switcher: viewSwitcher)
                                 .menuStyle(.button)
@@ -2367,6 +2500,16 @@ struct WorkspaceDocumentScreen: View {
                                         Label("Edit", systemImage: "pencil")
                                     }
                                     .accessibilityIdentifier("note-edit-toggle")
+                                }
+                                if !pageQuickActions.isEmpty, let runQuickAction {
+                                    ForEach(pageQuickActions) { resolved in
+                                        Button {
+                                            runQuickAction(resolved)
+                                        } label: {
+                                            Label(resolved.action.name, systemImage: resolved.action.icon)
+                                        }
+                                    }
+                                    Divider()
                                 }
                                 let pinned = store.isPinned(path: path)
                                 Button {
@@ -2483,6 +2626,15 @@ struct WorkspaceDocumentScreen: View {
                         .sharedBackgroundVisibility(.hidden)
                 }
                 #endif
+                if activeAttachedSpec == nil, !pageQuickActions.isEmpty, let runQuickAction {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        QuickActionsToolbarControl(
+                            actions: pageQuickActions,
+                            compactStyle: false,
+                            onRun: runQuickAction
+                        )
+                    }
+                }
                 if activeAttachedSpec == nil, let viewSwitcher {
                     ToolbarItem(placement: .topBarTrailing) {
                         HostNoteViewSwitcherMenu(switcher: viewSwitcher)
@@ -2525,6 +2677,16 @@ struct WorkspaceDocumentScreen: View {
                                         Label("Edit", systemImage: "pencil")
                                     }
                                     .accessibilityIdentifier("note-edit-toggle")
+                                }
+                                if !pageQuickActions.isEmpty, let runQuickAction {
+                                    ForEach(pageQuickActions) { resolved in
+                                        Button {
+                                            runQuickAction(resolved)
+                                        } label: {
+                                            Label(resolved.action.name, systemImage: resolved.action.icon)
+                                        }
+                                    }
+                                    Divider()
                                 }
                                 let pinned = store.isPinned(path: path)
                                 Button {

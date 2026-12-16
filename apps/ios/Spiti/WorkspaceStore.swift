@@ -24,6 +24,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
     @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:]
     @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument()
+    @Published private(set) var quickActionsRevisionTick = 0
     @Published private(set) var recentSearches: [RecentSearchEntry] = []
     @Published private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
@@ -336,6 +337,148 @@ final class WorkspaceStore: ObservableObject {
         localSettings = next
     }
 
+    // MARK: - Path Quick Actions
+
+    func resolvedQuickActions(
+        forNotePath notePath: String?,
+        surface: QuickActionSurface
+    ) -> [ResolvedPathQuickAction] {
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0) } ?? "/"
+        return resolvedQuickActions(forScopePath: scope, surface: surface)
+    }
+
+    func resolvedQuickActions(
+        forScopePath scopePath: String,
+        surface: QuickActionSurface
+    ) -> [ResolvedPathQuickAction] {
+        PathQuickActionResolver.resolveActions(
+            forScopePath: scopePath,
+            surface: surface,
+            groupKey: settingsGroupKey,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
+    func definedQuickActions(
+        forScopePath scopePath: String,
+        scope: SettingsWriteScope
+    ) -> [PathQuickAction] {
+        switch scope {
+        case .everyoneInGroup:
+            return LayeredSettingsResolver.explicitSharedQuickActions(
+                at: scopePath,
+                in: sharedPathSettings
+            )
+        case .onlyForMe:
+            return LayeredSettingsResolver.explicitPersonalQuickActions(
+                groupKey: settingsGroupKey,
+                at: scopePath,
+                in: localSettings
+            )
+        }
+    }
+
+    func inheritedQuickActions(forScopePath scopePath: String) -> [ResolvedPathQuickAction] {
+        PathQuickActionResolver.resolveInheritedActions(
+            forScopePath: scopePath,
+            groupKey: settingsGroupKey,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
+    func setPersonalPathQuickActions(
+        _ actions: [PathQuickAction],
+        forScopePath scopePath: String
+    ) throws {
+        var next = localSettings
+        LayeredSettingsResolver.setPersonalPathQuickActions(
+            actions,
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: &next
+        )
+        try localSettingsStore.save(next)
+        localSettings = next
+        quickActionsRevisionTick += 1
+    }
+
+    func allowedPropertyValues(
+        forNotePath notePath: String,
+        noteType: String?
+    ) -> [String: [String]] {
+        PathQuickActionResolver.resolveAllowedPropertyValues(
+            forNotePath: notePath,
+            noteType: noteType,
+            groupKey: settingsGroupKey,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
+    @discardableResult
+    func executeQuickAction(_ resolved: ResolvedPathQuickAction) throws -> String {
+        let templateMarkdown: String? = {
+            guard let rawTemplate = resolved.action.templatePath else { return nil }
+            let candidates = PathQuickActionResolver.candidateTemplatePaths(
+                templatePath: rawTemplate,
+                definedAtScopePath: resolved.definedAtScopePath,
+                anchorScopePath: resolved.anchorScopePath
+            )
+            for candidate in candidates {
+                if let matched = notePath(candidate), exists(matched) {
+                    return text(for: matched)
+                }
+            }
+            return nil
+        }()
+
+        let anchorDir = PathQuickActionResolver.resolveTargetDirectory(
+            targetPath: "",
+            anchorScopePath: resolved.anchorScopePath
+        )
+        let anchorSlug = anchorDir.split(separator: "/").last.map(String.init) ?? ""
+        let anchorDisplayName: String = {
+            if anchorDir.isEmpty {
+                let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return trimmed.isEmpty ? "Home" : trimmed
+            }
+            let readmeCandidate = "\(anchorDir)/README.md"
+            if let matched = notePath(readmeCandidate), exists(matched),
+               let title = NoteSummary.explicitTitle(from: text(for: matched)), !title.isEmpty {
+                return title
+            }
+            let noteCandidate = "\(anchorDir).md"
+            if let matched = notePath(noteCandidate), exists(matched),
+               let title = NoteSummary.explicitTitle(from: text(for: matched)), !title.isEmpty {
+                return title
+            }
+            return anchorSlug.isEmpty ? "Home" : anchorSlug
+        }()
+
+        let context = PathQuickActionResolver.RenderContext(
+            anchorDisplayName: anchorDisplayName,
+            anchorSlug: anchorSlug,
+            currentUserDisplayName: displayName,
+            currentMemberReference: currentMemberReference
+        )
+        let rendered = PathQuickActionResolver.renderNote(
+            resolved: resolved,
+            templateMarkdown: templateMarkdown,
+            context: context
+        )
+        let candidate = availablePath(
+            inDirectory: resolved.targetDirectory,
+            slug: rendered.suggestedSlug
+        )
+        try beforeSave?(rendered.markdown)
+        try notes.saveNote(path: candidate, markdown: rendered.markdown)
+        let savedText = resolvedSavedText(for: candidate, fallback: rendered.markdown)
+        didWrite([candidate: savedText])
+        return candidate
+    }
+
     // MARK: - Per-Group Agent Preferences
 
     func agentIsEnabled(for groupID: UUID) -> Bool {
@@ -421,10 +564,12 @@ final class WorkspaceStore: ObservableObject {
         }
         if sharedPathSettings != decodedPathSettings {
             sharedPathSettings = decodedPathSettings
+            quickActionsRevisionTick += 1
         }
         let latestLocal = localSettingsStore.load()
         if localSettings != latestLocal {
             localSettings = latestLocal
+            quickActionsRevisionTick += 1
         }
         let changed = (previous != files)
         updateFiles(files, modifiedAt: dates)

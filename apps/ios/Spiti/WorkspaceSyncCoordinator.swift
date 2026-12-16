@@ -230,6 +230,15 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         try commitSharedPathSettingsUpdate(update)
     }
 
+    func setSharedPathQuickActions(_ actions: [PathQuickAction], for target: SettingsPathTarget) throws {
+        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForQuickActions(
+            actions,
+            target: target,
+            shared: store.sharedPathSettings
+        )
+        try commitSharedPathSettingsUpdate(update)
+    }
+
     func setPinned(_ pinned: Bool, path: String) throws {
         try store.setPinned(pinned, path: path)
         if isLinked {

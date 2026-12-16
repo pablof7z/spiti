@@ -43,6 +43,32 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                         }
                     }
                     .accessibilityIdentifier("path-settings-appearance-row")
+
+                    NavigationLink {
+                        PathQuickActionsManagerView(
+                            store: store,
+                            sync: sync,
+                            target: target,
+                            defaultScope: defaultScope
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "bolt.fill", color: .orange, size: 26)
+                            Text("Quick Actions")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            let count = store.definedQuickActions(
+                                forScopePath: target.scopePath,
+                                scope: defaultScope
+                            ).count
+                            if count > 0 {
+                                Text("\(count)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("path-settings-quick-actions-row")
                     additionalRows()
                 }
             }
@@ -243,6 +269,7 @@ enum PageSettingsSection: Hashable {
     case general
     case appearance
     case views
+    case quickActions
 }
 
 /// System-Settings-style Page Settings modal matching App Settings (`SettingsView`),
@@ -327,6 +354,22 @@ struct PageSettingsSheet: View {
                         }
                     }
                     .accessibilityIdentifier("page-settings-views-row")
+
+                    NavigationLink(value: PageSettingsSection.quickActions) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "bolt.fill", color: .orange, size: 24)
+                            Text("Quick Actions")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            let count = quickActionsCount
+                            if count > 0 {
+                                Text("\(count)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-quick-actions-row")
                 }
             }
             .listStyle(.sidebar)
@@ -397,6 +440,24 @@ struct PageSettingsSheet: View {
                         }
                     }
                     .accessibilityIdentifier("page-settings-views-row")
+
+                    NavigationLink {
+                        quickActionsDetail
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "bolt.fill", color: .orange, size: 26)
+                            Text("Quick Actions")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            let count = quickActionsCount
+                            if count > 0 {
+                                Text("\(count)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-quick-actions-row")
                 }
             }
             .listStyle(.insetGrouped)
@@ -425,7 +486,18 @@ struct PageSettingsSheet: View {
             appearanceDetail
         case .views:
             viewsDetail
+        case .quickActions:
+            quickActionsDetail
         }
+    }
+
+    private var pathTarget: SettingsPathTarget {
+        LayeredSettingsResolver.target(forNotePath: path, title: title)
+    }
+
+    private var quickActionsCount: Int {
+        store.definedQuickActions(forScopePath: pathTarget.scopePath, scope: .everyoneInGroup).count
+            + store.definedQuickActions(forScopePath: pathTarget.scopePath, scope: .onlyForMe).count
     }
 
     private var generalDetail: some View {
@@ -504,6 +576,15 @@ struct PageSettingsSheet: View {
                     viewsErrorMessage = error.localizedDescription
                 }
             }
+        )
+    }
+
+    private var quickActionsDetail: some View {
+        PathQuickActionsManagerView(
+            store: store,
+            sync: sync,
+            target: pathTarget,
+            defaultScope: .everyoneInGroup
         )
     }
 }

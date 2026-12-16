@@ -284,6 +284,7 @@ struct InlinePropertiesPanel: View {
     var isReadOnly: Bool = false
     var allowsArchiving: Bool = true
     var workspacePropertyKeys: [String] = []
+    var allowedPropertyValues: [String: [String]] = [:]
     let onChange: (NotePropertiesView.Change) throws -> Void
     let onHide: () -> Void
 
@@ -484,6 +485,7 @@ struct InlinePropertiesPanel: View {
                 property: property,
                 keyColumnWidth: effectiveKeyColumnWidth,
                 isReadOnly: isReadOnly,
+                allowedValues: allowedPropertyValues[property.id] ?? [],
                 onSave: { newKey, newValue in
                     let trimmedKey = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
                     let effectiveKey = trimmedKey.isEmpty ? property.key : trimmedKey
@@ -822,6 +824,12 @@ struct InlinePropertiesPanel: View {
 
         var seen = existing
         var combined: [String] = []
+        for key in allowedPropertyValues.keys.sorted() {
+            let norm = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !norm.isEmpty && seen.insert(norm).inserted {
+                combined.append(key)
+            }
+        }
         for key in workspacePropertyKeys {
             let norm = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if !norm.isEmpty && seen.insert(norm).inserted {
@@ -1010,49 +1018,81 @@ struct InlinePropertiesPanel: View {
                     Spacer(minLength: 0)
                 }
             case .phone, .email, .url, .text:
-                HStack(spacing: 4) {
-                    InlinePropertyTextField(
-                        placeholder: placeholder(for: kind),
-                        text: $draftValue,
-                        isFocused: Binding(
-                            get: { focusedDraftField == .value },
-                            set: { focused in
-                                if focused {
-                                    focusedDraftField = .value
-                                } else if focusedDraftField == .value {
-                                    focusedDraftField = nil
+                let draftAllowedChoices = allowedPropertyValues[NoteDocument.normalizedKey(trimmedKey)] ?? []
+                if !trimmedKey.isEmpty && !draftAllowedChoices.isEmpty {
+                    Menu {
+                        ForEach(draftAllowedChoices, id: \.self) { choice in
+                            Button {
+                                do {
+                                    try onChange(.save(key: trimmedKey, value: choice, renaming: nil))
+                                    resetDraft(refocusKey: false)
+                                } catch {
+                                    issue = error.localizedDescription
+                                }
+                            } label: {
+                                Text(choice)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Choose…")
+                                .font(.subheadline)
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Choose value for \(trimmedKey)")
+                    .accessibilityIdentifier("property-draft-choices-picker")
+                } else {
+                    HStack(spacing: 4) {
+                        InlinePropertyTextField(
+                            placeholder: placeholder(for: kind),
+                            text: $draftValue,
+                            isFocused: Binding(
+                                get: { focusedDraftField == .value },
+                                set: { focused in
+                                    if focused {
+                                        focusedDraftField = .value
+                                    } else if focusedDraftField == .value {
+                                        focusedDraftField = nil
+                                    }
+                                }
+                            ),
+                            keyboardType: keyboardType(for: kind),
+                            autocapitalizationType: uiAutocapitalization(for: kind),
+                            autocorrectionType: (kind == .phone || kind == .email || kind == .url) ? .no : .default,
+                            returnKeyType: .done,
+                            accessibilityLabel: "Property value",
+                            accessibilityIdentifier: "property-value",
+                            onSubmit: { commitDraftProperty(refocusKey: true) },
+                            onEndEditing: {
+                                if !draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    && !draftValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    commitDraftProperty(refocusKey: false)
                                 }
                             }
-                        ),
-                        keyboardType: keyboardType(for: kind),
-                        autocapitalizationType: uiAutocapitalization(for: kind),
-                        autocorrectionType: (kind == .phone || kind == .email || kind == .url) ? .no : .default,
-                        returnKeyType: .done,
-                        accessibilityLabel: "Property value",
-                        accessibilityIdentifier: "property-value",
-                        onSubmit: { commitDraftProperty(refocusKey: true) },
-                        onEndEditing: {
-                            if !draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                && !draftValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                commitDraftProperty(refocusKey: false)
-                            }
-                        }
-                    )
-                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+                        )
+                        .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
 
-                    if !trimmedKey.isEmpty {
-                        Button {
-                            commitDraftProperty(refocusKey: false)
-                        } label: {
-                            Image(systemName: "checkmark")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
-                                .contentShape(Rectangle())
+                        if !trimmedKey.isEmpty {
+                            Button {
+                                commitDraftProperty(refocusKey: false)
+                            } label: {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: PropertyPanelMetrics.iconButtonSize, height: PropertyPanelMetrics.iconButtonSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Save property")
+                            .accessibilityIdentifier("property-save-button")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Save property")
-                        .accessibilityIdentifier("property-save-button")
                     }
                 }
             }
@@ -1172,6 +1212,7 @@ private struct InlineCustomPropertyRow: View {
     let property: NoteDocument.Property
     let keyColumnWidth: CGFloat
     let isReadOnly: Bool
+    let allowedValues: [String]
     let onSave: (String, String) -> Void
     let onDelete: () -> Void
 
@@ -1189,12 +1230,14 @@ private struct InlineCustomPropertyRow: View {
         property: NoteDocument.Property,
         keyColumnWidth: CGFloat,
         isReadOnly: Bool,
+        allowedValues: [String] = [],
         onSave: @escaping (String, String) -> Void,
         onDelete: @escaping () -> Void
     ) {
         self.property = property
         self.keyColumnWidth = keyColumnWidth
         self.isReadOnly = isReadOnly
+        self.allowedValues = allowedValues
         self.onSave = onSave
         self.onDelete = onDelete
         _draftKey = State(initialValue: property.key)
@@ -1252,6 +1295,58 @@ private struct InlineCustomPropertyRow: View {
                     .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
                     .accessibilityLabel("\(displayKey), \(trimmed.isEmpty ? "Empty" : trimmed)")
                     .accessibilityIdentifier("property-value-\(property.id)")
+            } else if !allowedValues.isEmpty {
+                let currentTrimmed = draftValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let displayTitle = currentTrimmed.isEmpty ? "Choose…" : currentTrimmed
+                let hasCustomValue = !currentTrimmed.isEmpty
+                    && !allowedValues.contains(where: { $0.caseInsensitiveCompare(currentTrimmed) == .orderedSame })
+                Menu {
+                    if hasCustomValue {
+                        Button {
+                        } label: {
+                            Label(currentTrimmed, systemImage: "checkmark")
+                        }
+                    }
+                    ForEach(allowedValues, id: \.self) { choice in
+                        let isSelected = currentTrimmed.caseInsensitiveCompare(choice) == .orderedSame
+                        Button {
+                            guard !isSelected else { return }
+                            draftValue = choice
+                            onSave(draftKey, choice)
+                        } label: {
+                            if isSelected {
+                                Label(choice, systemImage: "checkmark")
+                            } else {
+                                Text(choice)
+                            }
+                        }
+                    }
+                    if !currentTrimmed.isEmpty {
+                        Divider()
+                        Button {
+                            draftValue = ""
+                            onSave(draftKey, "")
+                        } label: {
+                            Text("Clear")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(displayTitle)
+                            .font(.subheadline)
+                            .foregroundStyle(currentTrimmed.isEmpty ? HighContrastTint.secondaryText : Color(.label))
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(displayKey), \(displayTitle)")
+                .accessibilityValue(displayTitle)
+                .accessibilityIdentifier("property-value-\(property.id)")
             } else {
                 InlinePropertyTextField(
                     placeholder: "Empty",

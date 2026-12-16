@@ -599,8 +599,15 @@ struct WorkspaceTab: Equatable, Identifiable {
         }
     }
 
-    init(id: UUID = UUID(), selection: WorkspaceSidebarSelection = .home) {
-        let pane = WorkspacePaneState(selection: selection)
+    init(
+        id: UUID = UUID(),
+        selection: WorkspaceSidebarSelection = .home,
+        pendingAutoFocusPath: String? = nil
+    ) {
+        let pane = WorkspacePaneState(
+            selection: selection,
+            pendingAutoFocusPath: pendingAutoFocusPath
+        )
         self.id = id
         self.root = .leaf(pane)
         self.activePaneID = pane.id

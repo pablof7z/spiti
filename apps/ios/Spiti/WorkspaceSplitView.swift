@@ -48,6 +48,7 @@ struct WorkspaceSplitView: View {
     let onShowSearch: (String?, Bool) -> Void
     let onOpenEntry: (String) -> Void
     let onCreateNote: (String) -> Void
+    var onRunQuickAction: ((ResolvedPathQuickAction, UUID?) -> Void)? = nil
     let onSelectHistoryTarget: (WorkspaceSidebarSelection) -> Void
     var selectedAttachedViewID: String? = nil
     var onSelectAttachedView: ((String?, Bool) -> Void)? = nil
@@ -273,10 +274,14 @@ struct WorkspaceSplitView: View {
             pinnedItems: store.pinnedEntries,
             rootIcon: rootIcon,
             assetRevisionTick: store.assetRevisionTick,
+            quickActionsRevisionTick: store.quickActionsRevisionTick,
             unseenPaths: store.activeUnseenPaths,
             showsAgent: agentStore.isEnabled,
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
+            quickActionsForPath: { path in
+                store.resolvedQuickActions(forNotePath: path, surface: .sidebarRow)
+            },
             selection: $selection,
             expandedNodeIDs: $expandedNodeIDs,
             onSelect: { target in
@@ -309,6 +314,11 @@ struct WorkspaceSplitView: View {
             },
             onOpenAppearance: { path, title in
                 appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
+            },
+            onRunQuickAction: onRunQuickAction.map { handler in
+                { resolved in
+                    handler(resolved, nil)
+                }
             },
             onOpenInSplit: layoutController.map { controller in
                 { target, axis in
@@ -631,6 +641,9 @@ struct WorkspaceSplitView: View {
                         detailDestinationRouter(for: destination)
                     }
             }
+            .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
+                { resolved in handler(resolved, nil) }
+            })
         }
     }
 
@@ -729,6 +742,9 @@ struct WorkspaceSplitView: View {
                     }
                 }
             )
+            .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
+                { resolved in handler(resolved, nil) }
+            })
 
         case .search:
             WorkspaceSearchView(
@@ -1693,6 +1709,9 @@ struct WorkspaceSplitView: View {
                     }
                 }
             )
+            .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
+                { resolved in handler(resolved, pane.id) }
+            })
 
         case .search:
             WorkspaceSearchView(

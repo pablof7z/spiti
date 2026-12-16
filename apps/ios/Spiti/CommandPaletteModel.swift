@@ -1,6 +1,7 @@
 import Foundation
 
 enum CommandPaletteCategory: String, CaseIterable, Hashable, Sendable {
+    case quickActions
     case note
     case clipboard
     case navigation
@@ -11,6 +12,7 @@ enum CommandPaletteCategory: String, CaseIterable, Hashable, Sendable {
 
     var title: String {
         switch self {
+        case .quickActions: return "Quick Actions"
         case .note: return "Note"
         case .clipboard: return "Clipboard"
         case .navigation: return "Navigation"
