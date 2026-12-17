@@ -128,42 +128,19 @@ struct WorkspaceSplitView: View {
                         )
                 } detail: {
                     splitDetailContent
+                        .inspector(isPresented: inspectorPresentedBinding) {
+                            propertiesInspectorContent
+                        }
                 }
                 .navigationSplitViewStyle(.balanced)
             } else {
                 splitDetailContent
+                    .inspector(isPresented: inspectorPresentedBinding) {
+                        propertiesInspectorContent
+                    }
             }
         }
         .environment(propertiesInspector)
-        .inspector(isPresented: inspectorPresentedBinding) {
-            if let target = propertiesInspector.activeTarget {
-                NotePropertiesInspectorView(
-                    source: target.source,
-                    roster: store.roster,
-                    isContact: target.isContact,
-                    isReadOnly: target.isReadOnly,
-                    allowsArchiving: target.allowsArchiving,
-                    pageIcon: target.pageIcon,
-                    pageIconImage: target.pageIconImage,
-                    workspacePropertyKeys: store.index.allPropertyKeys,
-                    allowedPropertyValues: store.allowedPropertyValues(
-                        forNotePath: target.path,
-                        noteType: target.noteType
-                    ),
-                    isSheetPresentation: false,
-                    onSaveIcon: target.onSaveIcon,
-                    onChange: target.onChange,
-                    onDismiss: {
-                        propertiesInspector.setPresented(false)
-                    }
-                )
-                .inspectorColumnWidth(
-                    min: typeSize.isAccessibilitySize ? 280 : 250,
-                    ideal: typeSize.isAccessibilitySize ? 330 : 300,
-                    max: 420
-                )
-            }
-        }
         .onChange(of: selection) { _, newValue in
             detailNavPath = []
             agentNavPath = []
@@ -244,6 +221,37 @@ struct WorkspaceSplitView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(switchGroupErrorMessage ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var propertiesInspectorContent: some View {
+        if let target = propertiesInspector.activeTarget {
+            NotePropertiesInspectorView(
+                source: target.source,
+                roster: store.roster,
+                isContact: target.isContact,
+                isReadOnly: target.isReadOnly,
+                allowsArchiving: target.allowsArchiving,
+                pageIcon: target.pageIcon,
+                pageIconImage: target.pageIconImage,
+                workspacePropertyKeys: store.index.allPropertyKeys,
+                allowedPropertyValues: store.allowedPropertyValues(
+                    forNotePath: target.path,
+                    noteType: target.noteType
+                ),
+                isSheetPresentation: false,
+                onSaveIcon: target.onSaveIcon,
+                onChange: target.onChange,
+                onDismiss: {
+                    propertiesInspector.setPresented(false)
+                }
+            )
+            .inspectorColumnWidth(
+                min: typeSize.isAccessibilitySize ? 280 : 250,
+                ideal: typeSize.isAccessibilitySize ? 330 : 300,
+                max: 420
+            )
         }
     }
 
