@@ -1181,6 +1181,52 @@ struct WorkspaceRootView: View {
                 UIPasteboard.general.string = spitiLink
                 showCommandPaletteToast("Copied Spiti link")
             })
+
+            let isArchived = store.isDirectlyArchived(path: notePath)
+            let isLocked = NoteDocument(store.text(for: notePath)).isLocked
+            if store.canArchive(path: notePath) {
+                actions.append(QuickOpenScopedAction(
+                    descriptor: QuickOpenActionDescriptor(
+                        id: "scoped-cmd.archive-note",
+                        title: isArchived ? "Unarchive Note" : "Archive Note",
+                        subtitle: nil,
+                        systemImage: isArchived ? "tray.and.arrow.up" : "archivebox",
+                        keywords: isArchived ? ["unarchive", "restore", "archive"] : ["archive", "hide", "done"],
+                        category: .command,
+                        acceptsTypedTitle: false,
+                        footerVerb: isArchived ? "unarchive" : "archive",
+                        footerTarget: relativePath
+                    )
+                ) { _ in
+                    showingQuickOpen = false
+                    do {
+                        try sync.setArchived(!isArchived, path: notePath)
+                        showCommandPaletteToast(isArchived ? "Note unarchived" : "Note archived")
+                    } catch {
+                        commandPaletteAlertMessage = error.localizedDescription
+                    }
+                })
+            }
+
+            if !isLocked && notePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
+                actions.append(QuickOpenScopedAction(
+                    descriptor: QuickOpenActionDescriptor(
+                        id: "scoped-cmd.delete-note",
+                        title: "Delete Note",
+                        subtitle: nil,
+                        systemImage: "trash",
+                        keywords: ["delete", "remove", "trash"],
+                        category: .command,
+                        acceptsTypedTitle: false,
+                        isDestructive: true,
+                        footerVerb: "delete",
+                        footerTarget: relativePath
+                    )
+                ) { _ in
+                    showingQuickOpen = false
+                    commandPaletteDeletePath = notePath
+                })
+            }
         }
 
         return actions
@@ -2060,6 +2106,26 @@ struct WorkspaceRootView: View {
                     commandPalettePageSettingsPath = activePath
                 }
             ))
+
+            if store.canArchive(path: activePath) {
+                let isArchived = store.isDirectlyArchived(path: activePath)
+                items.append(WorkspaceCommandItem(
+                    id: "archive-note",
+                    title: isArchived ? "Unarchive Note" : "Archive Note",
+                    subtitle: relativePath,
+                    category: .note,
+                    systemImage: isArchived ? "tray.and.arrow.up" : "archivebox",
+                    keywords: isArchived ? ["unarchive", "restore", "archive"] : ["archive", "hide", "done"],
+                    perform: {
+                        do {
+                            try sync.setArchived(!isArchived, path: activePath)
+                            showCommandPaletteToast(isArchived ? "Note unarchived" : "Note archived")
+                        } catch {
+                            commandPaletteAlertMessage = error.localizedDescription
+                        }
+                    }
+                ))
+            }
 
             if !isLocked && activePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
                 items.append(WorkspaceCommandItem(

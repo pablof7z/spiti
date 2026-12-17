@@ -359,8 +359,33 @@ struct QuickOpenActionDescriptor: Equatable, Hashable {
     let keywords: [String]
     let category: QuickOpenActionCategory
     let acceptsTypedTitle: Bool
+    let isDestructive: Bool
     let footerVerb: String
     let footerTarget: String
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String?,
+        systemImage: String,
+        keywords: [String],
+        category: QuickOpenActionCategory,
+        acceptsTypedTitle: Bool,
+        isDestructive: Bool = false,
+        footerVerb: String,
+        footerTarget: String
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.keywords = keywords
+        self.category = category
+        self.acceptsTypedTitle = acceptsTypedTitle
+        self.isDestructive = isDestructive
+        self.footerVerb = footerVerb
+        self.footerTarget = footerTarget
+    }
 }
 
 struct QuickOpenItem: Identifiable, Equatable {

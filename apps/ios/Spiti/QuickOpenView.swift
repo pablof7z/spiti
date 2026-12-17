@@ -177,7 +177,7 @@ struct QuickOpenView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-                .font(.body)
+                .font(.system(size: 16, weight: .medium))
                 .accessibilityHidden(true)
 
             if let activeScope = scope ?? (isShiftHeld ? shiftCommandScope : nil) {
@@ -198,7 +198,7 @@ struct QuickOpenView: View {
                 onTogglePin: { togglePinOnSelectedItem() },
                 onCancel: onDismiss
             )
-            .frame(minWidth: 120)
+            .frame(minWidth: 140, maxWidth: .infinity)
             .layoutPriority(1)
             .fixedSize(horizontal: false, vertical: true)
 
@@ -245,23 +245,23 @@ struct QuickOpenView: View {
 
     private func scopeBreadcrumbPrefix(_ activeScope: QuickOpenScope) -> some View {
         let resolved = resolvedBreadcrumbs(from: activeScope.breadcrumbs)
-        return HStack(spacing: 4) {
+        return HStack(spacing: 5) {
             ForEach(resolved.indices, id: \.self) { index in
                 if index > 0 {
                     Image(systemName: "chevron.forward")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                 }
                 Button {
                     scope = activeScope.truncated(to: index)
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         if let icon = resolved[index].icon {
-                            QuickOpenIconView(icon: icon, size: 13)
+                            QuickOpenIconView(icon: icon, size: 15)
                         }
                         Text(resolved[index].title)
-                            .font(.subheadline.weight(.medium))
+                            .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -269,17 +269,16 @@ struct QuickOpenView: View {
                 .buttonStyle(.plain)
             }
             Image(systemName: "chevron.forward")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(Color(uiColor: .secondarySystemFill))
         )
-        .frame(maxWidth: 280, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Scoped to \(activeScope.breadcrumbs.map(\.title).joined(separator: ", "))")
         .accessibilityIdentifier("quick-open-scope-breadcrumbs")
@@ -538,6 +537,7 @@ private struct QuickOpenResolvedBreadcrumb {
 private struct QuickOpenIconView: View {
     let icon: QuickOpenResolvedIcon
     let size: CGFloat
+    var tint: Color? = nil
 
     var body: some View {
         switch icon {
@@ -555,7 +555,7 @@ private struct QuickOpenIconView: View {
         case .system(let symbol):
             Image(systemName: symbol)
                 .font(.system(size: size * 0.78, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(tint ?? .secondary)
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)
         }
@@ -577,7 +577,7 @@ private struct QuickOpenRowView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         if let icon {
-                            QuickOpenIconView(icon: icon, size: 18)
+                            QuickOpenIconView(icon: icon, size: 18, tint: item.actionDescriptor?.isDestructive == true ? .red : nil)
                                 .opacity(item.isHidden ? 0.55 : 1)
                         }
                         titleView
@@ -701,10 +701,14 @@ private struct QuickOpenRowView: View {
     }
 
     private var titleView: some View {
+        let baseColor: Color = {
+            if item.actionDescriptor?.isDestructive == true { return .red }
+            return item.isHidden ? .secondary : .primary
+        }()
         let titleText = attributedSegment(
             item.displayTitle,
             baseOffset: 0,
-            color: item.isHidden ? .secondary : .primary,
+            color: baseColor,
             matches: item.matchedTitleIndices
         )
         return Text(titleText)
@@ -784,7 +788,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         let field = KeyCommandTextField()
         field.delegate = context.coordinator
         field.placeholder = placeholder
-        field.font = UIFont.preferredFont(forTextStyle: .body)
+        field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 16))
         field.adjustsFontForContentSizeCategory = true
         field.autocorrectionType = .no
         field.autocapitalizationType = .none
@@ -815,7 +819,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: KeyCommandTextField, context: Context) -> CGSize? {
         let width = proposal.width ?? uiView.intrinsicContentSize.width
         let intrinsicHeight = uiView.sizeThatFits(CGSize(width: max(width, 1), height: .greatestFiniteMagnitude)).height
-        let height = max(28, ceil(intrinsicHeight))
+        let height = max(30, ceil(intrinsicHeight))
         return CGSize(width: width, height: height)
     }
 
