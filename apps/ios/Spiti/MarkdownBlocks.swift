@@ -59,6 +59,7 @@ enum MarkdownBlocks {
     private static let wikilinkFullRegex = try! NSRegularExpression(pattern: #"^\\?\[\\?\[([^\[\]\r\n]+?)\\?\]\\?\]$"#)
     private static let anyMarkdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
     private static let anyBareFileLinkRegex = try! NSRegularExpression(pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#, options: .caseInsensitive)
+    private static let anyWikilinkRegex = try! NSRegularExpression(pattern: #"(?<!\\)\[\[([^\[\]\r\n]+?)\]\]"#)
 
     static func parse(_ body: String) -> [MarkdownBlock] {
         let ns = body as NSString
@@ -347,6 +348,19 @@ enum MarkdownBlocks {
             let target = ns.substring(with: match.range(at: 1))
             if let resolved = catalog?.resolveMarkdownLink(target, from: sourcePath)
                 ?? WorkspacePath.resolveLink(target, from: sourcePath) {
+                linked.insert(resolved)
+            }
+        }
+        for match in anyWikilinkRegex.matches(in: body, range: all) {
+            let inner = ns.substring(with: match.range(at: 1))
+            let rawTarget = inner
+                .split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).first
+                .flatMap { $0.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first }
+                .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+            guard !rawTarget.isEmpty, !rawTarget.contains(":") else { continue }
+            let fallbackTarget = rawTarget.lowercased().hasSuffix(".md") ? rawTarget : "\(rawTarget).md"
+            if let resolved = catalog?.resolveMarkdownLink(rawTarget, from: sourcePath)
+                ?? WorkspacePath.resolveLink(fallbackTarget, from: sourcePath) {
                 linked.insert(resolved)
             }
         }

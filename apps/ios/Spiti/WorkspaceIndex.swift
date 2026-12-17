@@ -592,11 +592,12 @@ struct WorkspaceIndex {
             .sorted { ($0.count, $1.tag) > ($1.count, $0.tag) }
     }
 
-    /// Direct child files in the companion directory of a note (sorted by most recent activity),
-    /// omitting any file already linked inside `body`.
-    /// - For `README.md` -> sibling files in `/` and `<subdir>/README.md` (excluding contacts).
-    /// - For `trips/README.md` -> sibling files in `trips/` and `trips/<subdir>/README.md`.
-    /// - For `something.md` -> child files in `something/` and `something/<subdir>/README.md`.
+    /// Direct children in the companion directory of a note (sorted by most recent activity),
+    /// including implicit child directories that exist only because deeper notes share their prefix,
+    /// omitting any child already linked inside `body`.
+    /// - For `README.md` -> direct files in `/`, `<subdir>/README.md`, and implicit `<subdir>/README.md` (excluding contacts).
+    /// - For `trips/README.md` -> direct files in `trips/` and direct child folders under `trips/`.
+    /// - For `something.md` -> direct files in `something/` and direct child folders under `something/`.
     func directoryCards(
         forDocumentPath documentPath: String,
         excludingLinkedInBody body: String? = nil,
@@ -604,26 +605,93 @@ struct WorkspaceIndex {
     ) -> [WorkspaceEntrySummary] {
         guard !isContact(path: documentPath) else { return [] }
         let dir = pathCatalog.companionDirectory(forStorage: documentPath)
-        let linkedLowerPaths: Set<String> = body.map {
-            Set(MarkdownBlocks.extractLinkedWorkspacePaths(from: $0, sourcePath: documentPath, catalog: pathCatalog).map { $0.lowercased() })
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let dirParts = dir.isEmpty ? [] : dir.split(separator: "/").map(String.init)
+        let linkedPaths: Set<String> = body.map {
+            MarkdownBlocks.extractLinkedWorkspacePaths(from: $0, sourcePath: documentPath, catalog: pathCatalog)
         } ?? []
-        return entries
-            .filter { entry in
-                guard !entry.isArchived else { return false }
-                guard includeHidden || !entry.isHidden else { return false }
-                guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { return false }
-                guard !entry.isContact else { return false }
-                guard !linkedLowerPaths.contains(entry.path.lowercased()) else { return false }
-                let entryLogical = pathCatalog.logicalPath(forStorage: entry.path)
-                guard entryLogical != "/" else { return false }
-                let logicalParts = entryLogical.split(separator: "/").map(String.init)
-                let parentLogicalDir = logicalParts.dropLast().joined(separator: "/")
-                return parentLogicalDir.caseInsensitiveCompare(dir) == .orderedSame
+        let linkedLowerStoragePaths = Set(linkedPaths.map { $0.lowercased() })
+        let linkedLowerLogicalPaths = Set(linkedPaths.map { pathCatalog.logicalPath(forStorage: $0).lowercased() })
+
+        var results: [WorkspaceEntrySummary] = []
+        var implicitSubdirs: [String: (segment: String, updatedAt: Date, allHidden: Bool)] = [:]
+
+        for entry in entries {
+            guard !entry.isArchived else { continue }
+            guard includeHidden || !entry.isHidden else { continue }
+            guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { continue }
+            guard !entry.isContact else { continue }
+
+            let entryLogical = pathCatalog.logicalPath(forStorage: entry.path)
+            guard entryLogical != "/" else { continue }
+            let logicalParts = entryLogical.split(separator: "/").map(String.init)
+            guard logicalParts.count > dirParts.count else { continue }
+            if !dirParts.isEmpty {
+                let matchesPrefix = zip(logicalParts, dirParts).allSatisfy {
+                    $0.caseInsensitiveCompare($1) == .orderedSame
+                }
+                guard matchesPrefix else { continue }
             }
-            .sorted { lhs, rhs in
-                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+
+            if logicalParts.count == dirParts.count + 1 {
+                guard !linkedLowerStoragePaths.contains(entry.path.lowercased()),
+                      !linkedLowerLogicalPaths.contains(entryLogical.lowercased()) else {
+                    continue
+                }
+                results.append(entry)
+            } else {
+                let segment = logicalParts[dirParts.count]
+                let lowerSegment = segment.lowercased()
+                if let existing = implicitSubdirs[lowerSegment] {
+                    implicitSubdirs[lowerSegment] = (
+                        segment: existing.segment,
+                        updatedAt: max(existing.updatedAt, entry.updatedAt),
+                        allHidden: existing.allHidden && entry.isHidden
+                    )
+                } else {
+                    implicitSubdirs[lowerSegment] = (
+                        segment: segment,
+                        updatedAt: entry.updatedAt,
+                        allHidden: entry.isHidden
+                    )
+                }
             }
+        }
+
+        for (_, info) in implicitSubdirs {
+            let candidateLogical = dir.isEmpty ? "/\(info.segment)" : "/\(dir)/\(info.segment)"
+            // Suppress synthetic directory cards whenever any materialized note already owns this logical path.
+            guard pathCatalog.resolveStoragePath(forLogical: candidateLogical) == nil else { continue }
+            let childReadmePath = dir.isEmpty ? "\(info.segment)/README.md" : "\(dir)/\(info.segment)/README.md"
+            guard !linkedLowerStoragePaths.contains(childReadmePath.lowercased()),
+                  !linkedLowerLogicalPaths.contains(candidateLogical.lowercased()) else {
+                continue
+            }
+            results.append(
+                WorkspaceEntrySummary(
+                    path: childReadmePath,
+                    title: WorkspacePath.displayName(for: childReadmePath),
+                    preview: nil,
+                    updatedAt: info.updatedAt,
+                    dueDateString: nil,
+                    dueDate: nil,
+                    tags: [],
+                    isContact: false,
+                    phone: nil,
+                    email: nil,
+                    role: nil,
+                    directoryLabel: dir.isEmpty ? nil : dir,
+                    icon: nil,
+                    isPinned: false,
+                    isHidden: info.allHidden
+                )
+            )
+        }
+
+        return results.sorted { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
     }
 
     /// Direct files in the directory of a README.md (sorted by most recent activity).

@@ -201,7 +201,12 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertTrue(index.contacts.isEmpty)
         XCTAssertEqual(index.contacts(in: .home, includeHidden: true).map(\.path), ["views/contact.md"])
         XCTAssertFalse(index.allTags.contains(where: { $0.tag == "views-only" }))
-        XCTAssertEqual(index.directoryCards(forDocumentPath: "README.md").map(\.path), [])
+        // Default directory cards include non-hidden implicit directory projects/, while excluding hidden views/
+        XCTAssertEqual(index.directoryCards(forDocumentPath: "README.md").map(\.path), ["projects/README.md"])
+        let revealedRootCards = index.directoryCards(forDocumentPath: "README.md", includeHidden: true)
+        XCTAssertEqual(Set(revealedRootCards.map(\.path)), Set(["projects/README.md", "views/README.md"]))
+        XCTAssertEqual(revealedRootCards.first(where: { $0.path == "views/README.md" })?.isHidden, true)
+        XCTAssertEqual(revealedRootCards.first(where: { $0.path == "projects/README.md" })?.isHidden, false)
 
         // SavedViewEvaluator excludes hidden entries by default, includes them when includeHidden == true,
         // and includes them when a view explicitly targets the hidden path.

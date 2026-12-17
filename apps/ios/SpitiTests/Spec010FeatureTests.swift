@@ -154,9 +154,10 @@ final class Spec010FeatureTests: XCTestCase {
         let homeTagged = index.search(query: "", selectedTag: "home") { store.text(for: $0) }
         XCTAssertEqual(Set(homeTagged.map(\.path)), Set(["README.md", "contacts/maria-garcia.md"]))
 
-        // Directory cards under README.md exclude README.md itself and contacts
+        // Directory cards under README.md exclude README.md itself and contacts (and contact-only dirs like projects/),
+        // while surfacing implicit directories that contain visible regular notes (like crm/).
         let cards = index.directoryCards(forReadmePath: "README.md")
-        XCTAssertEqual(Set(cards.map(\.path)), Set(["taxes.md", "far-future.md"]))
+        XCTAssertEqual(Set(cards.map(\.path)), Set(["taxes.md", "far-future.md", "crm/README.md"]))
 
         // Companion directory cards under a leaf note like something.md list files inside /something/
         store.edit("something.md", text: "Something\nParent note")
@@ -164,7 +165,7 @@ final class Spec010FeatureTests: XCTestCase {
         store.edit("something/nested/README.md", text: "Nested Folder\nInside something/nested")
         let updatedIndex = store.index
         let rootCards = updatedIndex.directoryCards(forDocumentPath: "README.md")
-        XCTAssertEqual(Set(rootCards.map(\.path)), Set(["taxes.md", "far-future.md", "something.md"]))
+        XCTAssertEqual(Set(rootCards.map(\.path)), Set(["taxes.md", "far-future.md", "crm/README.md", "something.md"]))
         let somethingCards = updatedIndex.directoryCards(forDocumentPath: "something.md")
         XCTAssertEqual(Set(somethingCards.map(\.path)), Set(["something/child.md", "something/nested/README.md"]))
         let somethingFiltered = updatedIndex.directoryCards(
@@ -179,6 +180,73 @@ final class Spec010FeatureTests: XCTestCase {
         let sampleBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9])
         try store.saveAsset(path: "assets/test-photo.jpg", data: sampleBytes)
         XCTAssertEqual(store.assetData(for: "assets/test-photo.jpg"), sampleBytes)
+    }
+
+    @MainActor
+    func testImplicitDirectoriesInDirectoryCardsAndSynthesizedBody() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("README.md", text: "# Home\n")
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti/Product/Docs/CLI.md", text: "# CLI\nUser manual and command reference for the spiti CLI")
+        // Sibling prefix with shared string prefix must not bleed into projects/spiti
+        store.edit("projects/spiti-extra/notes.md", text: "# Extra\n")
+        // Mixed-case duplicate folder segment must collapse into a single implicit directory
+        store.edit("projects/spiti/product/Specs/API.md", text: "# API\n")
+        // Contact-only implicit directory must not surface
+        store.edit("projects/spiti/People/alice.md", text: "---\ntype: contact\n---\n# Alice\n")
+        // Coexisting leaf note with companion directory must never emit a phantom README.md
+        store.edit("projects/spiti/Roadmap.md", text: "# Roadmap\n")
+        store.edit("projects/spiti/Roadmap/Q1.md", text: "# Q1\n")
+
+        let index = store.index
+
+        // Spiti+ lists both materialized Roadmap.md and implicit Product/README.md (once), excluding People/ and spiti-extra/
+        let spitiCards = index.directoryCards(forDocumentPath: "projects/spiti/README.md")
+        XCTAssertEqual(Set(spitiCards.map(\.path)), Set(["projects/spiti/Product/README.md", "projects/spiti/Roadmap.md"]))
+        XCTAssertEqual(spitiCards.first(where: { $0.path.lowercased() == "projects/spiti/product/readme.md" })?.title, "Product")
+
+        // Product (no backing file) lists implicit Docs/README.md and Specs/README.md
+        let productCards = index.directoryCards(forDocumentPath: "projects/spiti/Product/README.md")
+        XCTAssertEqual(Set(productCards.map(\.path)), Set([
+            "projects/spiti/Product/Docs/README.md",
+            "projects/spiti/Product/Specs/README.md",
+        ]))
+        let synthesizedProduct = NoteMarkdown.synthesizedDirectoryBody(
+            forDocumentPath: "projects/spiti/Product/README.md",
+            descendants: productCards
+        )
+        XCTAssertTrue(synthesizedProduct.hasPrefix("# Product\n\n"))
+        XCTAssertTrue(synthesizedProduct.contains("[Docs](Docs/README.md)"))
+        XCTAssertTrue(synthesizedProduct.contains("[Specs](Specs/README.md)"))
+
+        // Docs lists CLI.md directly
+        let docsCards = index.directoryCards(forDocumentPath: "projects/spiti/Product/Docs/README.md")
+        XCTAssertEqual(docsCards.map(\.path), ["projects/spiti/Product/Docs/CLI.md"])
+
+        // Deduplication suppresses implicit Product across storage, extensionless, and wikilink forms
+        for body in [
+            "- [Product](Product/README.md)\n",
+            "- [Product](Product.md)\n",
+            "- [Product](Product)\n",
+            "- [[Product]]\n",
+            "- [[Product|Product Hub]]\n",
+        ] {
+            let unlinked = index.directoryCards(forDocumentPath: "projects/spiti/README.md", excludingLinkedInBody: body)
+            XCTAssertFalse(
+                unlinked.contains(where: { $0.path.lowercased() == "projects/spiti/product/readme.md" }),
+                "Expected Product to be deduplicated for body: \(body)"
+            )
+        }
+
+        // Linking Roadmap.md must not cause Roadmap/Q1.md to synthesize a phantom Roadmap/README.md
+        let unlinkedAfterRoadmap = index.directoryCards(
+            forDocumentPath: "projects/spiti/README.md",
+            excludingLinkedInBody: "- [Roadmap](Roadmap.md)\n- [Product](Product/README.md)\n"
+        )
+        XCTAssertTrue(unlinkedAfterRoadmap.isEmpty, "Unexpected phantom cards: \(unlinkedAfterRoadmap.map(\.path))")
     }
 
     @MainActor

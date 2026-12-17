@@ -2924,23 +2924,27 @@ struct WorkspaceDocumentScreen: View {
         }
     }
 
+    private func metadataBaseSource(for path: String) -> String {
+        let existing = store.text(for: path)
+        guard !store.exists(path),
+              !store.didFailSave(path),
+              existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return existing
+        }
+        let descendants = store.index.directoryCards(
+            forDocumentPath: path,
+            excludingLinkedInBody: nil,
+            includeHidden: store.showHiddenPaths
+        )
+        return descendants.isEmpty
+            ? existing
+            : NoteMarkdown.synthesizedDirectoryBody(forDocumentPath: path, descendants: descendants)
+    }
+
     private func handlePropertyChange(_ change: NotePropertiesView.Change) throws {
         if let activePath {
-            let baseSource: String
-            if !store.exists(activePath),
-               !store.didFailSave(activePath),
-               currentSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let descendants = store.index.directoryCards(
-                    forDocumentPath: activePath,
-                    excludingLinkedInBody: nil,
-                    includeHidden: store.showHiddenPaths
-                )
-                baseSource = descendants.isEmpty
-                    ? currentSource
-                    : NoteMarkdown.synthesizedDirectoryBody(forDocumentPath: activePath, descendants: descendants)
-            } else {
-                baseSource = currentSource
-            }
+            editorFlushHandle.flush?()
+            let baseSource = metadataBaseSource(for: activePath)
             try saveMetadata(change.applying(to: baseSource), at: activePath)
         } else if draft != nil {
             draftSource = try change.applying(to: draftSource)
@@ -4043,7 +4047,8 @@ struct WorkspaceDocumentScreen: View {
                 togglePageLock(at: path)
             },
             onSaveAttachedViews: { updatedSpecs in
-                let updated = try NoteDocument(store.text(for: path)).settingAttachedViews(updatedSpecs)
+                editorFlushHandle.flush?()
+                let updated = try NoteDocument(metadataBaseSource(for: path)).settingAttachedViews(updatedSpecs)
                 try saveMetadata(updated, at: path)
                 if let currentSelected = effectiveAttachedViewID,
                    !updatedSpecs.contains(where: { $0.id == currentSelected }) {
@@ -4066,7 +4071,7 @@ struct WorkspaceDocumentScreen: View {
 
     private func togglePageLock(at path: String) {
         editorFlushHandle.flush?()
-        let document = NoteDocument(store.text(for: path))
+        let document = NoteDocument(metadataBaseSource(for: path))
         guard document.canBeUnlocked(by: store.roster, displayName: store.displayName) else { return }
         let nextLocked = !document.isLocked
         let locker = nextLocked ? store.currentMemberReference : nil
