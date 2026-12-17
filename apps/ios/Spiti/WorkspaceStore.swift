@@ -629,6 +629,14 @@ final class WorkspaceStore: ObservableObject {
             return .home
         }
 
+        if !trimmed.hasPrefix("/") {
+            if let existing = paths.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                return existing.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                    ? .home
+                    : .note(path: existing)
+            }
+        }
+
         if let resolved = index.pathCatalog.resolveStoragePath(forLogical: trimmed) {
             return WorkspacePath.isRoot(resolved)
                 ? .home
@@ -658,6 +666,9 @@ final class WorkspaceStore: ObservableObject {
         guard let targetStoragePath = creationStoragePath else { return nil }
         if WorkspacePath.isRoot(targetStoragePath) {
             return .home
+        }
+        if let existing = paths.first(where: { $0.caseInsensitiveCompare(targetStoragePath) == .orderedSame }) {
+            return .note(path: existing)
         }
         let directory = WorkspacePath.parentDirectory(of: targetStoragePath)
         let displayName = WorkspacePath.displayName(for: targetStoragePath)

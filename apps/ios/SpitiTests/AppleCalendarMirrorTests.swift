@@ -290,7 +290,78 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(draft.initialMarkdown, "")
         XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: ""))
         XCTAssertTrue(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: "Hello"))
+
+        // Solo folder README collision: /projects/spiti/README opens existing projects/spiti/README.md instead of forking.
+        XCTAssertEqual(
+            store.resolveSelection(forDeepLinkPath: "/projects/spiti/README"),
+            WorkspaceSidebarSelection.note(path: "projects/spiti/README.md")
+        )
+
+        // Unprefixed legacy storage path resolves to exact storage file even when literal .md sibling exists.
+        store.edit("projects/workout.md", text: "# Workout\n")
+        store.edit("projects/workout.md.md", text: "# Literal\n")
+        XCTAssertEqual(
+            store.resolveSelection(forDeepLinkPath: "projects/workout.md"),
+            WorkspaceSidebarSelection.note(path: "projects/workout.md")
+        )
+        XCTAssertEqual(
+            store.resolveSelection(forDeepLinkPath: "/projects/workout.md"),
+            WorkspaceSidebarSelection.note(path: "projects/workout.md.md")
+        )
     }
+
+    @MainActor
+    func testRevealSelectionIfOpenClearsDetailNavPath() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "projects/spiti.md"))
+        let paneID = controller.activePaneID
+        controller.updatePane(id: paneID) { pane in
+            pane.detailNavPath = [.file(path: "projects/spiti/sub.md", autoFocus: false)]
+        }
+        XCTAssertEqual(controller.activePane.detailNavPath.count, 1)
+        XCTAssertTrue(controller.revealSelectionIfOpen(.note(path: "projects/spiti.md")))
+        XCTAssertTrue(controller.activePane.detailNavPath.isEmpty)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    @MainActor
+    func testWorkspacePoolCommandRoutingRejectsMistypedParamsAndNeverRoutesToDetached() async throws {
+        let dir = try makeTempDir()
+        let pool = WorkspacePool(storageDirectory: dir, sharingEnabled: false)
+        let primaryID = UUID()
+        let detachedID = UUID()
+        pool.registerWindow(primaryID, location: .legacyRoot, isActive: false, isDetached: false)
+        pool.registerWindow(detachedID, location: .legacyRoot, isActive: true, isDetached: true)
+
+        // Mistyped params are rejected instead of silently ignored.
+        let badActivate = await pool.handleCommand(MacAppCommandRequest(
+            command: "navigate",
+            params: ["path": .string("/"), "activate": .string("false")]
+        ))
+        XCTAssertFalse(badActivate.ok)
+
+        let badDisposition = await pool.handleCommand(MacAppCommandRequest(
+            command: "navigate",
+            params: ["path": .string("/"), "disposition": .int(123)]
+        ))
+        XCTAssertFalse(badDisposition.ok)
+
+        // With detached window focused, navigate still routes to the primary window.
+        let nav = await pool.handleCommand(MacAppCommandRequest(
+            command: "navigate",
+            params: ["path": .string("/views/todos"), "activate": .bool(false)]
+        ))
+        XCTAssertTrue(nav.ok)
+        XCTAssertEqual(pool.pendingDeepLinkDelivery?.windowID, primaryID)
+
+        // With detached window focused, --new-window still targets the primary window to open the detached scene.
+        let newWin = await pool.handleCommand(MacAppCommandRequest(
+            command: "navigate",
+            params: ["path": .string("/"), "disposition": .string("new-window"), "activate": .bool(false)]
+        ))
+        XCTAssertTrue(newWin.ok)
+        XCTAssertEqual(pool.pendingDetachedOpen?.windowID, primaryID)
+    }
+    #endif
 
     #if targetEnvironment(macCatalyst)
     func testMacAppCommandServerRoundTripOverUnixSocket() async throws {

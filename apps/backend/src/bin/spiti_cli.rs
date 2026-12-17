@@ -283,7 +283,7 @@ pub(crate) enum Command {
             "spiti open /projects/spiti -g personal",
             "spiti open /views/todos --new-tab -g personal",
             "spiti open /inbox/scratch --new-window -g personal",
-            "spiti open /projects/spiti --split right --background -g personal",
+            "spiti open /projects/spiti --split=right --background -g personal",
         ])
     )]
     Open(OpenArgs),
@@ -417,12 +417,13 @@ pub(crate) struct OpenArgs {
     #[arg(long)]
     pub(crate) background_tab: bool,
 
-    /// Open in a split pane (defaults to `right` when no direction is given)
+    /// Open in a split pane (defaults to `right`; pass `--split=down|up|left|right` for direction)
     #[arg(
         long,
         value_name = "DIR",
         value_enum,
         num_args = 0..=1,
+        require_equals = true,
         default_missing_value = "right"
     )]
     pub(crate) split: Option<OpenSplitDirection>,
@@ -1527,7 +1528,19 @@ mod tests {
             _ => panic!("expected Run"),
         }
 
-        let split_down = parse_cli_from(["spiti", "open", "/a", "--split", "down", "--background"]);
+        let split_before_path = parse_cli_from(["spiti", "open", "--split", "/a"]);
+        match split_before_path {
+            ParseOutcome::Run(cli) => match cli.command {
+                Some(Command::Open(args)) => {
+                    assert_eq!(args.path, "/a");
+                    assert_eq!(args.split, Some(OpenSplitDirection::Right));
+                }
+                other => panic!("unexpected command: {other:?}"),
+            },
+            _ => panic!("expected Run"),
+        }
+
+        let split_down = parse_cli_from(["spiti", "open", "/a", "--split=down", "--background"]);
         match split_down {
             ParseOutcome::Run(cli) => match cli.command {
                 Some(Command::Open(args)) => {

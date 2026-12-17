@@ -581,9 +581,6 @@ private struct WorkspaceWindowHost: View {
         .frame(minWidth: 640, minHeight: 480)
         .onAppear {
             MacRestartCoordinator.shared.startIfNeeded()
-            MacAppCommandServer.shared.start { [pool] request in
-                await pool.handleCommand(request)
-            }
             if let hostedScene {
                 configureMacWindow(hostedScene)
             }
@@ -625,9 +622,7 @@ private struct WorkspaceWindowHost: View {
         }
         #if targetEnvironment(macCatalyst)
         .onChange(of: pool.pendingDetachedOpen) { _, pending in
-            guard let pending else { return }
-            let primaryID = pool.focusedWindowID ?? windowID
-            guard primaryID == windowID || pool.focusedWindowID == nil else { return }
+            guard let pending, pending.windowID == windowID else { return }
             pool.consumePendingDetachedOpen(pending.token)
             openWindow(id: "detached", value: pending.target)
         }
@@ -760,6 +755,9 @@ private struct WorkspaceWindowHost: View {
         loadState = .ready(session)
         pool.registerWindow(windowID, location: session.location, isActive: phase == .active)
         #if targetEnvironment(macCatalyst)
+        MacAppCommandServer.shared.start { [pool] request in
+            await pool.handleCommand(request)
+        }
         if let hostedScene {
             configureMacWindow(hostedScene)
         }

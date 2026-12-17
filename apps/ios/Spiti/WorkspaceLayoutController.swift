@@ -459,6 +459,11 @@ final class WorkspaceLayoutController: ObservableObject {
                     flushPane(id: tabs[tabIdx].activePaneID)
                     tabs[tabIdx].activePaneID = match.id
                 }
+                if !match.detailNavPath.isEmpty {
+                    tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: match.id) { pane in
+                        pane.detailNavPath = []
+                    }
+                }
                 persistImmediately()
                 return true
             }
