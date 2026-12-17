@@ -207,7 +207,7 @@ final class SavedQueryTests: XCTestCase {
             "recent.md": NotePresenceInfo(activeCount: 0, lastSeenAt: now.addingTimeInterval(-180)),
             "stale.md": NotePresenceInfo(activeCount: 0, lastSeenAt: now.addingTimeInterval(-900)),
         ]
-        let context = SavedViewEvaluator.Context(
+        let context = ViewEvaluator.Context(
             index: index,
             textForPath: read,
             currentMemberID: nil,
@@ -218,18 +218,18 @@ final class SavedQueryTests: XCTestCase {
         let cli = JSONDecoder()
         cli.userInfo[.requireCanonicalSavedQuery] = true
 
-        let activeNow = try cli.decode(SavedView.self, from: Data(#"{"viewAs":"notes","where":["presence","exists"]}"#.utf8))
+        let activeNow = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","where":["presence","exists"]}"#.utf8))
         XCTAssertEqual(
-            SavedViewEvaluator.evaluate(view: activeNow, context: context).matchingNotePaths,
+            ViewEvaluator.evaluate(view: activeNow, context: context).matchingNotePaths,
             Set(["active.md"])
         )
 
         let pastFiveMinutes = try cli.decode(
-            SavedView.self,
+            WorkspaceView.self,
             from: Data(#"{"viewAs":"notes","where":["last_presence",">=",[5,"minutes","ago"]]}"#.utf8)
         )
         XCTAssertEqual(
-            SavedViewEvaluator.evaluate(view: pastFiveMinutes, context: context).matchingNotePaths,
+            ViewEvaluator.evaluate(view: pastFiveMinutes, context: context).matchingNotePaths,
             Set(["active.md", "recent.md"])
         )
     }
