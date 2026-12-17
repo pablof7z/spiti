@@ -34,7 +34,7 @@
 | --- | --- |
 | Target iOS 26.0+ directly (no `#available(iOS ...)` fallbacks) | `check-ios-guardrails.py` (`no-ios-availability-guard`) + CI `ios-guardrails` |
 | Use native `UIToolbar`, `.toolbar`, and `Menu` (no `.ultraThinMaterial`/`.thinMaterial` fake chrome) | `check-ios-guardrails.py` (`no-custom-material-chrome`) + CI `ios-guardrails` |
-| Do not re-introduce `BlockNoteEditor`, Outline Mode, or the `...` Properties menu item | Architecture (deleted in `92aa59c`) + `check-ios-guardrails.py` (`no-legacy-editor-or-outline`) + CI |
+| Do not re-introduce `BlockNoteEditor`, Outline Mode, `MarkdownReadView`/`EditorInteractionMode`, attached views (`SavedViewDest`, `personal-views.json`), or the `...` Properties menu item | Architecture (deleted in `92aa59c`, `7f539ed`, `9c979ff`, `e98cb43`) + `check-ios-guardrails.py` (`no-legacy-editor-or-outline`) & `check-android-guardrails.py` (`no-deleted-attached-views`) + CI |
 | Keep Segmented editor state in `SegmentedEditorSession` and Markdown parsing behind `SegmentedDocumentCodec` | Architecture (`3529013`) + `check-ios-guardrails.py` (`single-codec-boundary`) + CI |
 | Parse/style hashtags only via `WorkspaceHashtags.spans(in:)` | `check-ios-guardrails.py` (`single-hashtag-parser`) + `SegmentedEditorTests` + CI |
 | Never call synchronous `reconcileFolder()`/`refreshFolder()` from live UI/coordinator code (use `scheduleReconcileFolder()` / `reconcileFolderAsync()`) | `check-ios-guardrails.py` (`no-sync-reconcile-on-main`) + CI `ios-guardrails` |

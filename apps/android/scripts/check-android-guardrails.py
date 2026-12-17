@@ -149,6 +149,19 @@ def check_no_new_legacy_compat(errors: list[str]) -> None:
             )
 
 
+def check_no_deleted_attached_views(errors: list[str]) -> None:
+    deleted_re = re.compile(r"\bSavedViewDest\b|personal-views\.json")
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        if "test" in kt.parts or "androidTest" in kt.parts:
+            continue
+        for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
+            if deleted_re.search(line):
+                errors.append(
+                    f"[no-deleted-attached-views] {kt.relative_to(REPO_ROOT)}:{idx} references removed attached-view storage/routing "
+                    "(deleted in e98cb43); use file-backed spiti-view notes instead"
+                )
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -160,6 +173,7 @@ def main() -> int:
     check_no_unicode_character_class_flag(errors)
     check_no_note_lock_mode(errors)
     check_no_new_legacy_compat(errors)
+    check_no_deleted_attached_views(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)

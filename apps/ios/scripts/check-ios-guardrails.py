@@ -4,7 +4,7 @@
 Enforces architectural and UX invariants learned from repeated corrections:
   1. no-ios-availability-guard: deployment target is iOS 26.0 (apps/ios/project.yml).
   2. no-custom-material-chrome: use native UIToolbar, .toolbar, or Menu instead of custom ultraThin/thin material chrome.
-  3. no-legacy-editor-or-outline: BlockNoteEditor, Outline Mode, and note-properties menu were removed.
+  3. no-legacy-editor-or-outline: BlockNoteEditor, Outline Mode, Edit Raw Markdown (`MarkdownReadView`, `EditorInteractionMode`), attached views (`SavedViewDest`, `personal-views.json`), and note-properties menu were removed.
   4. single-codec-boundary: Segmented* views/sessions must go through SegmentedDocumentCodec, not MarkdownBlocks.parse.
   5. single-hashtag-parser: use WorkspaceHashtags.spans(in:) in WorkspaceIndex.swift instead of custom tag regexes.
   6. no-sync-reconcile-on-main: use WorkspaceStore.scheduleReconcileFolder() / reconcileFolderAsync() instead of synchronous reconcileFolder()/refreshFolder() from live UI/coordinator paths.
@@ -84,8 +84,8 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
         ),
         (
             "no-legacy-editor-or-outline",
-            re.compile(r"\b(?:BlockNoteEditor|PageOutlineEngine)\b|\"note-outline-mode\"|\"note-properties\""),
-            "BlockNoteEditor, Outline Mode, and the '...' Properties menu item were removed; use SegmentedNoteEditor + SegmentedEditorSession and the toolbar Properties inspector sidebar (Mac/iPad) or sheet (iPhone).",
+            re.compile(r"\b(?:BlockNoteEditor|PageOutlineEngine|MarkdownReadView|EditorInteractionMode|SavedViewDest)\b|\"note-outline-mode\"|\"note-properties\"|personal-views\.json"),
+            "BlockNoteEditor, Outline Mode, MarkdownReadView/EditorInteractionMode (7f539ed), attached views/SavedViewDest/personal-views.json (9c979ff), and the '...' Properties menu item were removed; use SegmentedNoteEditor, file-backed spiti-view notes, and the native Properties inspector.",
             lambda p: True,
         ),
         (
