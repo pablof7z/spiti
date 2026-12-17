@@ -1,6 +1,6 @@
 # Mosaico Reply Hook Recipe for Spiti+
 
-## Start a new agent with `mosaico: "true"`
+## Start a new agent with `#mosaico` or `mosaico: "true"`
 
 Install [dispatch-mosaico.py](../../apps/backend/deploy/hooks/dispatch-mosaico.py)
 and [notify-mosaico.sh](../../apps/backend/deploy/hooks/notify-mosaico.sh)
@@ -8,6 +8,8 @@ in the daemon configuration directory (`~/.spiti/daemon/`). Put the standalone d
 `mosaico-dispatch.nsec` beside the script with mode `0600`. Set the command to the
 script's absolute path. It reads the note through Spiti, dispatches the configured
 Mosaico agent, and records the agent handle in the note's `mosaico-agent` property.
+A note queued with the hashtag also gets `mosaico: "true"` when the handle is recorded
+so the same board and follow-up hook recognize it.
 Keeping `mosaico: "true"` (spec) separate from `mosaico-agent: <handle>` (runtime binding)
 lets Kanban boards filter and group subpages by `mosaico = "true"` while `mosaico-reply`
 routes follow-up human edits to `mosaico-agent`.
@@ -19,10 +21,15 @@ routes follow-up human edits to `mosaico-agent`.
     "enabled": true,
     "group": "personal",
     "events": ["note.created", "note.saved", "note.updated"],
-    "frontmatter": { "mosaico": "true" },
     "where": {
       "all": [
-        ["property:mosaico-agent", "empty"]
+        ["property:mosaico-agent", "empty"],
+        {
+          "any": [
+            ["property:mosaico", "=", "true"],
+            ["tags", "in", ["#mosaico"]]
+          ]
+        }
       ]
     },
     "ignore_local": false,

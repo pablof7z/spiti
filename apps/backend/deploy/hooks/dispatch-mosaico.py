@@ -33,10 +33,12 @@ def resolve_workspace(path: str) -> str:
     return "household"
 
 
-def run_spiti(group: str, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+def run_spiti(
+    group: str, *args: str, env: dict | None = None, data: str | None = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["spiti", *args, "--group", group],
-        capture_output=True, text=True, timeout=15, check=True, env=env,
+        input=data, capture_output=True, text=True, timeout=15, check=True, env=env,
     )
 
 
@@ -70,12 +72,18 @@ def is_archived(note_or_fm: dict) -> bool:
     return is_truthy_flag(lookup_prop(note_or_fm, "archived"))
 
 
+def has_dispatch_tag(group: str, path: str) -> bool:
+    query = {"viewAs": "notes", "where": ["tags", "in", ["#mosaico"]]}
+    report = json.loads(run_spiti(group, "search", "--view", "-", data=json.dumps(query)).stdout)
+    return path in report["matchingNotePaths"]
+
+
 def dispatch(group: str, path: str) -> str:
     workspace = resolve_workspace(path)
     state_dir = Path(__file__).resolve().parent
     target = os.environ.get("SPITI_DISPATCH_TARGET", "agy")
     prompt = (
-        "Pablo queued work in a Personal Spiti+ note with `mosaico: \"true\"`. "
+        "Pablo queued work for you in a Personal Spiti+ note. "
         f"Read it with `spiti read {shlex.quote(path)} --group {shlex.quote(group)}`. "
         "Carry out the request and record your result in that note using `spiti edit` or `spiti apply`."
     )
@@ -102,7 +110,7 @@ def main() -> None:
     group = payload["group_id"]
     path = payload["path"]
     fm = payload.get("frontmatter") or {}
-    if not is_truthy_flag(extract_mosaico_flag(fm)) or is_archived(fm) or extract_mosaico_agent(fm):
+    if is_archived(fm) or extract_mosaico_agent(fm):
         return
     state = Path(__file__).resolve().parent / "dispatch-claims"
     state.mkdir(mode=0o700, exist_ok=True)
@@ -111,7 +119,8 @@ def main() -> None:
     with (state / f"{identity}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         note = json.loads(run_spiti(group, "read", path, "--json").stdout)
-        if not is_truthy_flag(extract_mosaico_flag(note)) or is_archived(note) or extract_mosaico_agent(note):
+        flagged = is_truthy_flag(extract_mosaico_flag(note))
+        if is_archived(note) or extract_mosaico_agent(note) or (not flagged and not has_dispatch_tag(group, note["path"])):
             receipt.unlink(missing_ok=True)
             return
         if receipt.exists():
@@ -121,8 +130,11 @@ def main() -> None:
             tmp_receipt = receipt.with_suffix(".tmp")
             tmp_receipt.write_text(handle)
             tmp_receipt.replace(receipt)
+        properties = ["--prop", f"mosaico-agent={handle}"]
+        if not flagged:
+            properties.extend(["--prop", "mosaico=true"])
         run_spiti(
-            group, "edit", path, "--prop", f"mosaico-agent={handle}",
+            group, "edit", path, *properties,
             env={**os.environ, "SPITI_SESSION_ID": "mosaico-hook"},
         )
         receipt.unlink()
