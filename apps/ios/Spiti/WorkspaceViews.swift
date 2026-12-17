@@ -1549,8 +1549,7 @@ struct WorkspaceRootView: View {
             return
         }
         pendingDeepLink = nil
-        guard let existing = store.paths.first(where: { $0.caseInsensitiveCompare(deepLink.path) == .orderedSame })
-        else {
+        guard let target = store.resolveSelection(forDeepLinkPath: deepLink.path) else {
             onDeepLinkNoteMissing?()
             return
         }
@@ -1558,7 +1557,48 @@ struct WorkspaceRootView: View {
         showingAgentSheet = false
         showingQuickOpen = false
         showingCommandPalette = false
-        openEntry(existing)
+        openDeepLinkSelection(target, disposition: deepLink.disposition)
+    }
+
+    private func openDeepLinkSelection(
+        _ target: WorkspaceSidebarSelection,
+        disposition: OpenDisposition?
+    ) {
+        let isDraft: Bool
+        if case .newDraft = target {
+            isDraft = true
+        } else {
+            isDraft = false
+        }
+        #if targetEnvironment(macCatalyst)
+        if usesSidebarNavigation {
+            if let disposition {
+                WorkspaceNavigator.execute(
+                    target: .selection(target, autoFocus: isDraft),
+                    disposition: disposition,
+                    sourcePaneID: nil,
+                    controller: layoutController,
+                    availableSize: macSplitContainerSize,
+                    openExternalURL: { openURL($0) },
+                    openInNewWindow: { openTargetInDetachedWindow($0) }
+                )
+                sidebarSelection = layoutController.activeSelection
+                return
+            }
+            if layoutController.revealSelectionIfOpen(target) {
+                sidebarSelection = layoutController.activeSelection
+                return
+            }
+        }
+        #endif
+        pendingAutoFocusPath = isDraft ? target.activeNotePath : nil
+        splitDetailNavPath = []
+        compactNavPath = []
+        if case .newDraft(let draft) = target, !usesSidebarNavigation {
+            compactNavPath.append(.newDraft(draft))
+        } else {
+            navigateSidebar(to: target)
+        }
     }
 
     private func openEntry(_ selectedPath: String) {

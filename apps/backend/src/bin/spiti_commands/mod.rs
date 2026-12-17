@@ -1,4 +1,6 @@
+mod open;
 mod search;
+pub(crate) use open::open;
 pub(crate) use search::search;
 
 use std::{

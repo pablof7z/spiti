@@ -594,6 +594,61 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
+    /// Resolves any opaque logical (or legacy storage) path into an openable selection.
+    /// If nothing exists at that path yet, returns an unpersisted empty `NewNoteDraft`
+    /// bound to the canonical creation path, materialized only when the user writes to it.
+    func resolveSelection(forDeepLinkPath rawPath: String) -> WorkspaceSidebarSelection? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if trimmed.allSatisfy({ $0 == "/" })
+            || trimmed.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            return .home
+        }
+
+        if let resolved = index.pathCatalog.resolveStoragePath(forLogical: trimmed) {
+            return resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                ? .home
+                : .note(path: resolved)
+        }
+
+        if let existing = paths.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return existing.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                ? .home
+                : .note(path: existing)
+        }
+
+        let creationStoragePath: String? = {
+            if trimmed.hasPrefix("/") {
+                let inner = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                guard !inner.isEmpty else { return nil }
+                return WorkspacePath.normalize("\(inner).md")
+            }
+            if let normalized = WorkspacePath.normalize(trimmed) {
+                return normalized
+            }
+            let inner = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !inner.isEmpty else { return nil }
+            return WorkspacePath.normalize("\(inner).md")
+        }()
+
+        guard let targetStoragePath = creationStoragePath else { return nil }
+        if targetStoragePath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            return .home
+        }
+        let directory = WorkspacePath.parentDirectory(of: targetStoragePath)
+        let displayName = WorkspacePath.displayName(for: targetStoragePath)
+        let slug = WorkspacePath.slugify(displayName)
+        let draft = NewNoteDraft(
+            directory: directory,
+            explicitPath: targetStoragePath,
+            fallbackSlug: slug.isEmpty ? "note" : slug,
+            initialMarkdown: "",
+            displayTitle: displayName.isEmpty ? "New Note" : displayName
+        )
+        return .newDraft(draft)
+    }
+
     @discardableResult
     func commitNewNoteDraft(_ draft: NewNoteDraft, markdown rawMarkdown: String) throws -> String {
         var working = rawMarkdown

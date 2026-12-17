@@ -222,6 +222,74 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "https://example.com/note?path=README.md")!))
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=not-a-uuid&path=README.md")!))
         XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=../secret.md")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=/../secret")!))
+        XCTAssertNil(SpitiNoteDeepLink(url: URL(string: "spiti://note?group=local&path=/a&disposition=bogus")!))
+    }
+
+    func testNoteDeepLinkSupportsOpaqueLogicalPathsAndDispositions() throws {
+        let groupID = UUID()
+        let rootURL = try XCTUnwrap(URL(string: "spiti://note?group=\(groupID.uuidString.lowercased())&path=/&disposition=new-window"))
+        let rootLink = try XCTUnwrap(SpitiNoteDeepLink(url: rootURL))
+        XCTAssertEqual(rootLink.groupID, groupID)
+        XCTAssertEqual(rootLink.path, "/")
+        XCTAssertEqual(rootLink.disposition, .newWindow)
+        XCTAssertEqual(SpitiNoteDeepLink(url: rootLink.url), rootLink)
+
+        let viewURL = try XCTUnwrap(URL(string: "spiti://note?group=\(groupID.uuidString.lowercased())&path=/views/todos&disposition=split-right"))
+        let viewLink = try XCTUnwrap(SpitiNoteDeepLink(url: viewURL))
+        XCTAssertEqual(viewLink.path, "/views/todos")
+        XCTAssertEqual(viewLink.disposition, .split(.right))
+        XCTAssertEqual(SpitiNoteDeepLink(url: viewLink.url), viewLink)
+
+        let draftURL = try XCTUnwrap(URL(string: "spiti://note?group=\(groupID.uuidString.lowercased())&path=/path1/non-existent&disposition=background-tab"))
+        let draftLink = try XCTUnwrap(SpitiNoteDeepLink(url: draftURL))
+        XCTAssertEqual(draftLink.path, "/path1/non-existent")
+        XCTAssertEqual(draftLink.disposition, .backgroundTab)
+    }
+
+    @MainActor
+    func testLayoutControllerRevealSelectionIfOpenFocusesExistingTabAndPane() {
+        let controller = WorkspaceLayoutController(initialSelection: .home)
+        let secondTabID = controller.createTab(opening: .note(path: "views/todos.md"))
+        _ = controller.splitActivePane(axis: .vertical, opening: .note(path: "projects/spiti.md"))
+        let targetPaneID = controller.activePaneID
+        _ = controller.createTab(opening: .note(path: "inbox/other.md"))
+
+        XCTAssertNotEqual(controller.activeTabID, secondTabID)
+        XCTAssertTrue(controller.revealSelectionIfOpen(.note(path: "PROJECTS/SPITI.MD")))
+        XCTAssertEqual(controller.activeTabID, secondTabID)
+        XCTAssertEqual(controller.activePaneID, targetPaneID)
+        XCTAssertFalse(controller.revealSelectionIfOpen(.note(path: "does/not/exist.md")))
+    }
+
+    @MainActor
+    func testResolveSelectionForDeepLinkResolvesLogicalAndCreatesEmptyLazyDraft() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("views/todos.md", text: "---\ntitle: Todos\n---\n")
+        store.edit("projects/spiti/README.md", text: "# Spiti\n")
+
+        XCTAssertEqual(store.resolveSelection(forDeepLinkPath: "/"), WorkspaceSidebarSelection.home)
+        XCTAssertEqual(
+            store.resolveSelection(forDeepLinkPath: "/views/todos"),
+            WorkspaceSidebarSelection.note(path: "views/todos.md")
+        )
+        XCTAssertEqual(
+            store.resolveSelection(forDeepLinkPath: "/projects/spiti"),
+            WorkspaceSidebarSelection.note(path: "projects/spiti/README.md")
+        )
+
+        // Non-existent path opens an empty unpersisted draft buffer without creating a file.
+        let countBefore = store.paths.count
+        let selection = store.resolveSelection(forDeepLinkPath: "/path1/non-existent")
+        XCTAssertEqual(store.paths.count, countBefore)
+        guard case .newDraft(let draft) = selection else {
+            return XCTFail("expected .newDraft for non-existent path, got \(String(describing: selection))")
+        }
+        XCTAssertEqual(draft.explicitPath, "path1/non-existent.md")
+        XCTAssertEqual(draft.initialMarkdown, "")
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: ""))
+        XCTAssertTrue(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: "Hello"))
     }
 
     // MARK: - Reconciliation

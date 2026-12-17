@@ -75,6 +75,14 @@ final class WorkspacePool: ObservableObject {
     }
     @Published private(set) var pendingWindowSwitch: PendingWindowSwitch?
 
+    /// Pending deep-link handoff routed to a specific open workspace window.
+    struct PendingDeepLinkDelivery: Equatable {
+        let token = UUID()
+        let windowID: UUID
+        let deepLink: SpitiNoteDeepLink
+    }
+    @Published private(set) var pendingDeepLinkDelivery: PendingDeepLinkDelivery?
+
     let storageDirectory: URL
     let pairingCoordinator: DevicePairingCoordinator
     let sharingEnabled: Bool
@@ -353,6 +361,30 @@ final class WorkspacePool: ObservableObject {
     func consumePendingSwitch(_ token: UUID) {
         if pendingWindowSwitch?.token == token {
             pendingWindowSwitch = nil
+        }
+    }
+
+    func preferredWindowID(for location: WorkspaceLocation, fallback: UUID) -> UUID {
+        let matchingPrimary = windowLocations.compactMap { id, loc -> UUID? in
+            guard loc == location, !detachedWindowIDs.contains(id) else { return nil }
+            return id
+        }
+        if let focusedWindowID, matchingPrimary.contains(focusedWindowID) {
+            return focusedWindowID
+        }
+        if let activeMatch = matchingPrimary.first(where: { windowActiveStates[$0] == true }) {
+            return activeMatch
+        }
+        return matchingPrimary.first ?? fallback
+    }
+
+    func routeDeepLink(_ deepLink: SpitiNoteDeepLink, toWindowID windowID: UUID) {
+        pendingDeepLinkDelivery = PendingDeepLinkDelivery(windowID: windowID, deepLink: deepLink)
+    }
+
+    func consumePendingDeepLinkDelivery(_ token: UUID) {
+        if pendingDeepLinkDelivery?.token == token {
+            pendingDeepLinkDelivery = nil
         }
     }
 

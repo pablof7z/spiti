@@ -275,6 +275,19 @@ pub(crate) enum Command {
         action: PropCommand,
     },
 
+    /// Open a path in the Spiti+ Mac app
+    #[command(
+        display_order = 108,
+        long_about = "Open any logical Spiti+ path (note, Saved View, root `/`, or a not-yet-created path) in the Spiti+ Mac app.\n\nDefaults to revealing an already-open tab or pane for that path in the matching group's window. Opening a path that does not exist yet opens an empty draft buffer that is created only when you write to it.",
+        after_long_help = styled_examples(&[
+            "spiti open /projects/spiti -g personal",
+            "spiti open /views/todos --new-tab -g personal",
+            "spiti open /inbox/scratch --new-window -g personal",
+            "spiti open /projects/spiti --split right --background -g personal",
+        ])
+    )]
+    Open(OpenArgs),
+
     /// Manage groups (list, create, invite, join, leave)
     #[command(
         display_order = 201,
@@ -344,6 +357,74 @@ pub(crate) enum Command {
         ])
     )]
     Completions(CompletionsArgs),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+#[value(rename_all = "kebab-case")]
+pub(crate) enum OpenSplitDirection {
+    Right,
+    Left,
+    Down,
+    Up,
+}
+
+impl OpenSplitDirection {
+    pub(crate) fn query_value(self) -> &'static str {
+        match self {
+            Self::Right => "split-right",
+            Self::Left => "split-left",
+            Self::Down => "split-down",
+            Self::Up => "split-up",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("disposition")
+        .args(["new_window", "new_tab", "background_tab", "split"])
+        .multiple(false)
+))]
+pub(crate) struct OpenArgs {
+    /// Logical Spiti+ path (e.g. `/`, `/projects/spiti`, `/views/todos`)
+    #[arg(value_name = "PATH")]
+    pub(crate) path: String,
+
+    /// Open in a new Spiti+ window
+    #[arg(long)]
+    pub(crate) new_window: bool,
+
+    /// Open in a new foreground tab
+    #[arg(long)]
+    pub(crate) new_tab: bool,
+
+    /// Open in a new background tab
+    #[arg(long)]
+    pub(crate) background_tab: bool,
+
+    /// Open in a split pane (defaults to `right` when no direction is given)
+    #[arg(
+        long,
+        value_name = "DIR",
+        value_enum,
+        num_args = 0..=1,
+        default_missing_value = "right"
+    )]
+    pub(crate) split: Option<OpenSplitDirection>,
+
+    /// Open without bringing Spiti+ to the foreground
+    #[arg(long)]
+    pub(crate) background: bool,
+
+    /// Print the canonical `spiti://` URL instead of launching the app
+    #[arg(long)]
+    pub(crate) print_url: bool,
+
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
+
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
 }
 
 #[derive(Debug, Args)]
@@ -1317,5 +1398,37 @@ mod tests {
 
         let ok = parse_cli_from(["spiti", "edit", "/n", "--prop-json", "lock=true"]);
         assert!(matches!(ok, ParseOutcome::Run(_)));
+    }
+
+    #[test]
+    fn open_disposition_flags_are_mutually_exclusive() {
+        let conflict = parse_cli_from(["spiti", "open", "/a", "--new-window", "--new-tab"]);
+        assert!(matches!(conflict, ParseOutcome::UsageError(_)));
+
+        let split_conflict = parse_cli_from(["spiti", "open", "/a", "--split", "--background-tab"]);
+        assert!(matches!(split_conflict, ParseOutcome::UsageError(_)));
+
+        let split_default = parse_cli_from(["spiti", "open", "/a", "--split"]);
+        match split_default {
+            ParseOutcome::Run(cli) => match cli.command {
+                Some(Command::Open(args)) => {
+                    assert_eq!(args.split, Some(OpenSplitDirection::Right));
+                }
+                other => panic!("unexpected command: {other:?}"),
+            },
+            _ => panic!("expected Run"),
+        }
+
+        let split_down = parse_cli_from(["spiti", "open", "/a", "--split", "down", "--background"]);
+        match split_down {
+            ParseOutcome::Run(cli) => match cli.command {
+                Some(Command::Open(args)) => {
+                    assert_eq!(args.split, Some(OpenSplitDirection::Down));
+                    assert!(args.background);
+                }
+                other => panic!("unexpected command: {other:?}"),
+            },
+            _ => panic!("expected Run"),
+        }
     }
 }

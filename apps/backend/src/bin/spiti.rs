@@ -131,6 +131,11 @@ async fn run(cli: Cli) -> Result<()> {
             };
             spiti_commands::guarded_properties(&socket_path, group.as_deref(), action).await
         }
+        Command::Open(args) => {
+            let socket_path = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            spiti_commands::open(&socket_path, group.as_deref(), args).await
+        }
         Command::Group { action } => run_group(action).await,
         Command::Device { action } => match action {
             DeviceCommand::Pair(args) => {

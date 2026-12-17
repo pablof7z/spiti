@@ -11,9 +11,15 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
     let groupID: UUID?
     let path: String
     let itemID: String?
+    let disposition: OpenDisposition?
 
-    init?(groupID: UUID?, path: String, itemID: String? = nil) {
-        guard let normalized = WorkspacePath.normalize(path) else { return nil }
+    init?(
+        groupID: UUID?,
+        path: String,
+        itemID: String? = nil,
+        disposition: OpenDisposition? = nil
+    ) {
+        guard let normalized = Self.normalizePath(path) else { return nil }
         self.groupID = groupID
         self.path = normalized
         if let itemID, !itemID.isEmpty {
@@ -21,6 +27,7 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         } else {
             self.itemID = nil
         }
+        self.disposition = disposition
     }
 
     init?(url: URL) {
@@ -33,7 +40,7 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         }
 
         let rawPath = items.first(where: { $0.name == "path" })?.value ?? ""
-        guard let normalized = WorkspacePath.normalize(rawPath) else { return nil }
+        guard let normalized = Self.normalizePath(rawPath) else { return nil }
 
         let rawGroup = items.first(where: { $0.name == "group" })?.value?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -46,9 +53,21 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         }
 
         let rawItem = items.first(where: { $0.name == "item" })?.value
+        let rawDisposition = items.first(where: { $0.name == "disposition" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let parsedDisposition: OpenDisposition?
+        if let rawDisposition, !rawDisposition.isEmpty {
+            guard let mapped = Self.parseDisposition(rawDisposition) else { return nil }
+            parsedDisposition = mapped
+        } else {
+            parsedDisposition = nil
+        }
+
         self.groupID = parsedGroup
         self.path = normalized
         self.itemID = (rawItem?.isEmpty == false) ? rawItem : nil
+        self.disposition = parsedDisposition
     }
 
     var url: URL {
@@ -62,6 +81,9 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         if let itemID {
             queryItems.append(URLQueryItem(name: "item", value: itemID))
         }
+        if let disposition, let value = Self.dispositionQueryValue(disposition) {
+            queryItems.append(URLQueryItem(name: "disposition", value: value))
+        }
         components.queryItems = queryItems
         return components.url!
     }
@@ -69,6 +91,73 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
     static func isSpitiNoteURL(_ url: URL?) -> Bool {
         guard let url else { return false }
         return url.scheme?.lowercased() == "spiti" && url.host?.lowercased() == "note"
+    }
+
+    /// Accepts either canonical opaque logical paths (`"/"`, `"/views/todos"`, `"/projects/spiti"`)
+    /// or legacy storage paths (`"README.md"`, `"views/todos.md"`), rejecting traversal and control chars.
+    static func normalizePath(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.allSatisfy({ $0 == "/" }) {
+            return "/"
+        }
+        if trimmed.hasPrefix("/") {
+            let inner = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !inner.isEmpty, WorkspacePath.normalize("\(inner).md") != nil else { return nil }
+            return "/\(inner)"
+        }
+        if let normalizedStorage = WorkspacePath.normalize(trimmed) {
+            return normalizedStorage
+        }
+        let inner = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !inner.isEmpty, WorkspacePath.normalize("\(inner).md") != nil else { return nil }
+        return "/\(inner)"
+    }
+
+    private static func parseDisposition(_ raw: String) -> OpenDisposition? {
+        switch raw {
+        case "current", "current-pane":
+            return .currentPane
+        case "new-tab":
+            return .newTab
+        case "background-tab":
+            return .backgroundTab
+        case "new-window":
+            return .newWindow
+        case "split", "split-right":
+            return .split(.right)
+        case "split-left":
+            return .split(.left)
+        case "split-down":
+            return .split(.down)
+        case "split-up":
+            return .split(.up)
+        default:
+            return nil
+        }
+    }
+
+    private static func dispositionQueryValue(_ disposition: OpenDisposition) -> String? {
+        switch disposition {
+        case .currentPane:
+            return "current"
+        case .newTab:
+            return "new-tab"
+        case .backgroundTab:
+            return "background-tab"
+        case .newWindow:
+            return "new-window"
+        case .split(.right):
+            return "split-right"
+        case .split(.left):
+            return "split-left"
+        case .split(.down):
+            return "split-down"
+        case .split(.up):
+            return "split-up"
+        case .externalApp:
+            return nil
+        }
     }
 }
 

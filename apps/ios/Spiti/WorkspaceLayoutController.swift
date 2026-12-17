@@ -447,6 +447,52 @@ final class WorkspaceLayoutController: ObservableObject {
         navigatePane(id: activePaneID, to: selection, attachedViewID: attachedViewID, recordHistory: recordHistory)
     }
 
+    /// Reveals and focuses an existing tab and pane already displaying `target`, returning `true` if found.
+    @discardableResult
+    func revealSelectionIfOpen(_ target: WorkspaceSidebarSelection) -> Bool {
+        let orderedIndices = [activeTabIndex] + tabs.indices.filter { $0 != activeTabIndex }
+        for tabIdx in orderedIndices {
+            let tab = tabs[tabIdx]
+            let leaves = tab.root.allLeaves
+            let orderedLeaves: [WorkspacePaneState] = {
+                if let activeLeaf = leaves.first(where: { $0.id == tab.activePaneID }) {
+                    return [activeLeaf] + leaves.filter { $0.id != tab.activePaneID }
+                }
+                return leaves
+            }()
+            if let match = orderedLeaves.first(where: { Self.selectionsMatch($0.selection, target) }) {
+                if activeTabID != tab.id {
+                    flushPane(id: activePaneID)
+                    activeTabID = tab.id
+                }
+                if tabs[tabIdx].activePaneID != match.id {
+                    flushPane(id: tabs[tabIdx].activePaneID)
+                    tabs[tabIdx].activePaneID = match.id
+                }
+                persistImmediately()
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func selectionsMatch(
+        _ lhs: WorkspaceSidebarSelection,
+        _ rhs: WorkspaceSidebarSelection
+    ) -> Bool {
+        switch (lhs, rhs) {
+        case (.home, .home):
+            return true
+        case (.note(let a), .note(let b)):
+            return a.caseInsensitiveCompare(b) == .orderedSame
+        case (.newDraft(let a), .newDraft(let b)):
+            guard let pathA = a.explicitPath, let pathB = b.explicitPath else { return false }
+            return pathA.caseInsensitiveCompare(pathB) == .orderedSame
+        default:
+            return lhs == rhs
+        }
+    }
+
     func navigatePane(
         id paneID: UUID,
         to selection: WorkspaceSidebarSelection,

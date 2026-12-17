@@ -577,7 +577,23 @@ private struct WorkspaceWindowHost: View {
         .onDisappear {
             pool.unregisterWindow(windowID)
         }
-        .onOpenURL { incomingURL = $0 }
+        .onOpenURL { handleIncomingURL($0) }
+        .onChange(of: pool.pendingDeepLinkDelivery) { _, delivery in
+            guard let delivery, delivery.windowID == windowID else { return }
+            pool.consumePendingDeepLinkDelivery(delivery.token)
+            closeSettings()
+            pendingDeepLink = delivery.deepLink
+            #if targetEnvironment(macCatalyst)
+            if let hostedScene {
+                UIApplication.shared.requestSceneSessionActivation(
+                    hostedScene.session,
+                    userActivity: nil,
+                    options: nil,
+                    errorHandler: nil
+                )
+            }
+            #endif
+        }
         .onChange(of: phase) { _, newPhase in
             #if targetEnvironment(macCatalyst)
             if newPhase == .active {
@@ -619,6 +635,61 @@ private struct WorkspaceWindowHost: View {
     }
 
     #if targetEnvironment(macCatalyst)
+    private func handleIncomingURL(_ url: URL) {
+        guard let deepLink = SpitiNoteDeepLink(url: url) else {
+            incomingURL = url
+            return
+        }
+        let targetLocation: WorkspaceLocation? = {
+            if let groupID = deepLink.groupID {
+                return pool.groupRegistry.sortedGroups.first(where: { $0.groupID == groupID })?.location
+            }
+            return activeLocation
+        }()
+        guard let targetLocation else {
+            incomingURL = url
+            return
+        }
+        if deepLink.disposition == .newWindow {
+            openDeepLinkInNewWindow(deepLink, location: targetLocation)
+            return
+        }
+        let targetWindowID = pool.preferredWindowID(for: targetLocation, fallback: windowID)
+        if targetWindowID != windowID {
+            pool.routeDeepLink(deepLink, toWindowID: targetWindowID)
+            return
+        }
+        incomingURL = url
+    }
+
+    private func openDeepLinkInNewWindow(_ deepLink: SpitiNoteDeepLink, location: WorkspaceLocation) {
+        Task {
+            let session: WorkspaceSession?
+            if let warm = pool.cachedSession(for: location) {
+                session = warm
+            } else {
+                session = try? await pool.openSession(for: location, priority: .userInitiated)
+            }
+            guard let session,
+                  let selection = session.store.resolveSelection(forDeepLinkPath: deepLink.path)
+            else {
+                return
+            }
+            let isDraft: Bool
+            if case .newDraft = selection {
+                isDraft = true
+            } else {
+                isDraft = false
+            }
+            let request = DetachedWindowTarget(
+                location: location,
+                sidebarSelection: selection,
+                autoFocus: isDraft
+            )
+            openWindow(id: "detached", value: request)
+        }
+    }
+
     private func configureMacWindow(_ windowScene: UIWindowScene) {
         let sceneID = windowScene.session.userInfo?["com.apple.SwiftUI.sceneID"] as? String
         if sceneID == "settings" || sceneID == "detached" {
@@ -639,6 +710,10 @@ private struct WorkspaceWindowHost: View {
         for window in windowScene.windows {
             MacKeyModifiers.installTrackerIfNeeded(on: window)
         }
+    }
+    #else
+    private func handleIncomingURL(_ url: URL) {
+        incomingURL = url
     }
     #endif
 
@@ -1699,6 +1774,7 @@ private struct DetachedWorkspaceWindowHost: View {
     let openSettingsWindow: () -> Void
 
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openWindow) private var openWindow
     @State private var windowID = UUID()
     @State private var windowSceneID: String?
     @State private var hostedScene: UIWindowScene?
@@ -1817,6 +1893,48 @@ private struct DetachedWorkspaceWindowHost: View {
         }
         .onDisappear {
             pool.unregisterWindow(windowID)
+        }
+        .onOpenURL { url in
+            guard let deepLink = SpitiNoteDeepLink(url: url) else { return }
+            let targetLocation: WorkspaceLocation = {
+                if let groupID = deepLink.groupID,
+                   let matched = pool.groupRegistry.sortedGroups.first(where: { $0.groupID == groupID })?.location {
+                    return matched
+                }
+                return target.location
+            }()
+            if deepLink.disposition == .newWindow {
+                Task {
+                    let session: WorkspaceSession?
+                    if let warm = pool.cachedSession(for: targetLocation) {
+                        session = warm
+                    } else {
+                        session = try? await pool.openSession(for: targetLocation, priority: .userInitiated)
+                    }
+                    guard let session,
+                          let selection = session.store.resolveSelection(forDeepLinkPath: deepLink.path)
+                    else {
+                        return
+                    }
+                    let isDraft: Bool
+                    if case .newDraft = selection { isDraft = true } else { isDraft = false }
+                    openWindow(
+                        id: "detached",
+                        value: DetachedWindowTarget(
+                            location: targetLocation,
+                            sidebarSelection: selection,
+                            autoFocus: isDraft
+                        )
+                    )
+                }
+                return
+            }
+            let primaryWindowID = pool.preferredWindowID(for: targetLocation, fallback: windowID)
+            if primaryWindowID != windowID {
+                pool.routeDeepLink(deepLink, toWindowID: primaryWindowID)
+            } else {
+                pendingDeepLink = deepLink
+            }
         }
         .onChange(of: phase) { _, newPhase in
             if newPhase == .active {
