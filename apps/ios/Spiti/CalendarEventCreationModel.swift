@@ -544,13 +544,7 @@ enum CalendarDestinationPickerModel {
             .replacingOccurrences(of: "\\", with: "/")
         let rawSegments = replaced
             .split(separator: "/", omittingEmptySubsequences: true)
-            .map { segment -> String in
-                var trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.lowercased().hasSuffix(".md") {
-                    trimmed = String(trimmed.dropLast(3))
-                }
-                return trimmed
-            }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
         guard !rawSegments.isEmpty else { return nil }

@@ -86,7 +86,8 @@ struct LogicalPathCatalog {
             if let resolved = resolver.logicalPathForStorage(storagePath: storagePath) {
                 return resolved
             }
-        } else if let resolved = logicalPathForStorage(storagePath: storagePath, existingStoragePaths: storagePaths) {
+        }
+        if let resolved = logicalPathForStorage(storagePath: storagePath, existingStoragePaths: [storagePath]) {
             return resolved
         }
         return "/" + storagePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -96,7 +97,8 @@ struct LogicalPathCatalog {
         if let entry = byLowerStorage[storagePath.lowercased()] {
             return entry.companionDir
         }
-        return WorkspacePath.companionDirectory(for: storagePath)
+        let logical = logicalPath(forStorage: storagePath)
+        return logical == "/" ? "" : String(logical.dropFirst())
     }
 
     func isFolderReadme(forStorage storagePath: String) -> Bool {
@@ -202,21 +204,6 @@ enum WorkspacePath {
     static func parentDirectory(of path: String) -> String {
         guard let slash = path.lastIndex(of: "/") else { return "" }
         return String(path[..<slash])
-    }
-
-    /// Option A companion directory for child/unlinked files:
-    /// - `README.md` -> `""` (workspace root)
-    /// - `trips/README.md` -> `"trips"`
-    /// - `project1.md` -> `"project1"` (no move/symlink required)
-    /// - `trips/athens.md` -> `"trips/athens"`
-    static func companionDirectory(for path: String) -> String {
-        if isReadme(path) {
-            return parentDirectory(of: path)
-        }
-        if path.lowercased().hasSuffix(".md") {
-            return String(path.dropLast(3))
-        }
-        return path
     }
 
     static func isExternalURL(_ target: String) -> Bool {
@@ -329,56 +316,6 @@ enum WorkspacePath {
         return host
     }
 
-    static func resolveLink(_ rawTarget: String, from sourcePath: String) -> String? {
-        var target = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, !isExternalURL(target) else { return nil }
-        if target.hasPrefix("<"), target.hasSuffix(">"), target.count >= 2 {
-            target = String(target.dropFirst().dropLast())
-        }
-        if let hash = target.firstIndex(of: "#") {
-            target = String(target[..<hash])
-        }
-        if let query = target.firstIndex(of: "?") {
-            target = String(target[..<query])
-        }
-        target = target.removingPercentEncoding ?? target
-        guard !target.isEmpty, !target.contains("\\"), !target.contains("\0") else { return nil }
-
-        let isRootRelative = target.hasPrefix("/")
-        var stack: [String] = isRootRelative
-            ? []
-            : parentDirectory(of: sourcePath).split(separator: "/").map(String.init)
-
-        let trailingSlash = target.hasSuffix("/")
-        let parts = target.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        for part in parts {
-            if part == "." { continue }
-            if part == ".." {
-                guard !stack.isEmpty else { return nil }
-                stack.removeLast()
-            } else {
-                if part.hasPrefix(".") || part.contains(":") { return nil }
-                stack.append(part)
-            }
-        }
-
-        if stack.isEmpty {
-            return rootReadme
-        }
-
-        var last = stack.removeLast()
-        if trailingSlash {
-            last += ".md"
-            stack.append(last)
-        } else if !last.lowercased().hasSuffix(".md") {
-            last += ".md"
-            stack.append(last)
-        } else {
-            stack.append(last)
-        }
-        return normalize(stack.joined(separator: "/"))
-    }
-
     static func relativeLink(from sourcePath: String, to targetPath: String) -> String {
         let baseParts = parentDirectory(of: sourcePath).split(separator: "/").map(String.init)
         let targetParts = targetPath.split(separator: "/").map(String.init)
@@ -409,24 +346,6 @@ enum WorkspacePath {
         while result.hasSuffix("-") { result.removeLast() }
         let trimmed = String(result.prefix(64))
         return trimmed.isEmpty ? "note" : trimmed
-    }
-
-    static func proposeChildPath(for label: String, from parentPath: String, existingPaths: Set<String>) -> String {
-        let slug = slugify(label)
-        let dir = companionDirectory(for: parentPath)
-        let lowerExisting = Set(existingPaths.map { $0.lowercased() })
-
-        func candidate(_ name: String) -> String {
-            dir.isEmpty ? "\(name).md" : "\(dir)/\(name).md"
-        }
-
-        var path = candidate(slug)
-        var suffix = 2
-        while lowerExisting.contains(path.lowercased()) {
-            path = candidate("\(slug)-\(suffix)")
-            suffix += 1
-        }
-        return path
     }
 
     private static let leadingISODatePattern = try! NSRegularExpression(
@@ -461,16 +380,6 @@ enum WorkspacePath {
         let spaced = stem.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
         guard let first = spaced.first else { return "Untitled" }
         return first.uppercased() + spaced.dropFirst()
-    }
-
-    /// Raw file stem without `.md` (or directory name for nested `README.md`) for navigation chrome.
-    static func fileStem(for path: String) -> String {
-        let parts = path.split(separator: "/").map(String.init)
-        if isReadme(path) {
-            return parts.count >= 2 ? parts[parts.count - 2] : "README"
-        }
-        let last = parts.last ?? path
-        return last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
     }
 
     /// Basename including extension (e.g. `projects/untitled.md` -> `untitled.md`).
@@ -523,7 +432,7 @@ enum WorkspacePath {
         if logical == "/" {
             return "README"
         }
-        return logical.split(separator: "/").last.map(String.init) ?? fileStem(for: path)
+        return logical.split(separator: "/").last.map(String.init) ?? String(logical.dropFirst())
     }
 
     static func proposeChildPath(
@@ -547,39 +456,6 @@ enum WorkspacePath {
             suffix += 1
         }
         return path
-    }
-
-    static func navigationTrail(to targetPath: String, existingPaths: Set<String>) -> [String] {
-        guard let normalized = normalize(targetPath) else { return [] }
-        if normalized.caseInsensitiveCompare(rootReadme) == .orderedSame {
-            return []
-        }
-
-        let catalog = LogicalPathCatalog(storagePaths: Array(existingPaths))
-        var canonicalByLower: [String: String] = [:]
-        for existing in existingPaths {
-            canonicalByLower[existing.lowercased()] = existing
-        }
-
-        let canonicalTarget = canonicalByLower[normalized.lowercased()] ?? normalized
-        let logicalTarget = catalog.logicalPath(forStorage: canonicalTarget)
-        if logicalTarget == "/" {
-            return []
-        }
-        let logicalParts = logicalTarget.split(separator: "/").map(String.init)
-        let ancestorSegments = logicalParts.dropLast(1)
-
-        var trail: [String] = []
-        var prefix = ""
-        for segment in ancestorSegments {
-            prefix = "\(prefix)/\(segment)"
-            if let resolved = catalog.resolveStoragePath(forLogical: prefix),
-               resolved.caseInsensitiveCompare(canonicalTarget) != .orderedSame {
-                trail.append(resolved)
-            }
-        }
-        trail.append(canonicalTarget)
-        return trail
     }
 
     private static let markdownLinkTargetRegex = try! NSRegularExpression(
@@ -637,8 +513,8 @@ enum WorkspacePath {
                 guard let resolvedAsset = resolveAssetLink(pathPart, from: oldSourcePath) else { continue }
                 updatedRelative = relativeLink(from: newSourcePath, to: resolvedAsset)
             } else {
-                guard let resolvedNote = catalog?.resolveMarkdownLink(pathPart, from: oldSourcePath)
-                    ?? resolveLink(pathPart, from: oldSourcePath) else { continue }
+                let effectiveCatalog = catalog ?? .empty
+                guard let resolvedNote = effectiveCatalog.resolveMarkdownLink(pathPart, from: oldSourcePath) else { continue }
                 let finalTarget = movedByLower[resolvedNote.lowercased()] ?? resolvedNote
                 updatedRelative = relativeLink(from: newSourcePath, to: finalTarget)
             }

@@ -1085,7 +1085,7 @@ struct WorkspaceRootView: View {
                 for: notePath,
                 mirrorFolderURL: store.markdownFolderURL
             )
-            let wikilink = CommandPalettePathFormatter.wikilink(for: notePath)
+            let wikilink = CommandPalettePathFormatter.wikilink(for: notePath, in: store.index.pathCatalog)
             let spitiLink = CommandPalettePathFormatter.spitiLink(for: notePath, groupID: store.groupID)
             let pinned = store.isPinned(path: notePath)
 
@@ -2049,7 +2049,7 @@ struct WorkspaceRootView: View {
                 for: activePath,
                 mirrorFolderURL: store.markdownFolderURL
             )
-            let wikilink = CommandPalettePathFormatter.wikilink(for: activePath)
+            let wikilink = CommandPalettePathFormatter.wikilink(for: activePath, in: store.index.pathCatalog)
             let spitiLink = CommandPalettePathFormatter.spitiLink(for: activePath, groupID: store.groupID)
             let pinned = store.isPinned(path: activePath)
 
@@ -2987,7 +2987,7 @@ struct WorkspaceDocumentScreen: View {
 
     private var currentDirectory: String {
         if let path = activePath ?? initialPath {
-            return WorkspacePath.companionDirectory(for: path)
+            return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
         }
         return draftDirectory ?? ""
     }
@@ -3062,7 +3062,7 @@ struct WorkspaceDocumentScreen: View {
             }
             return WorkspacePath.displayName(for: path)
         }
-        let stem = WorkspacePath.fileStem(for: path)
+        let stem = WorkspacePath.fileStem(for: path, in: store.index.pathCatalog)
         return stem.count > 24 ? String(stem.prefix(23)) + "…" : stem
     }
 

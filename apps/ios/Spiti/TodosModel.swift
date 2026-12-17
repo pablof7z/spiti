@@ -350,7 +350,7 @@ extension WorkspaceIndex {
             .filter { linkedNotes[$0.id] != nil && scope.contains(path: $0.pagePath) }
             .sorted { lhs, rhs in
                 func companionDepth(_ item: WorkspaceTodoItem) -> Int {
-                    let directory = WorkspacePath.companionDirectory(for: item.pagePath)
+                    let directory = pathCatalog.companionDirectory(forStorage: item.pagePath)
                     let target = linkedNotes[item.id]?.path.lowercased() ?? ""
                     if directory.isEmpty { return 0 }
                     return target.hasPrefix(directory.lowercased() + "/") ? directory.count : -1

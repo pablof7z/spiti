@@ -337,17 +337,16 @@ enum MarkdownBlocks {
         let all = NSRange(location: 0, length: ns.length)
         var linked = Set<String>()
 
+        let effectiveCatalog = catalog ?? .empty
         for match in anyMarkdownLinkRegex.matches(in: body, range: all) {
             let target = ns.substring(with: match.range(at: 2))
-            if let resolved = catalog?.resolveMarkdownLink(target, from: sourcePath)
-                ?? WorkspacePath.resolveLink(target, from: sourcePath) {
+            if let resolved = effectiveCatalog.resolveMarkdownLink(target, from: sourcePath) {
                 linked.insert(resolved)
             }
         }
         for match in anyBareFileLinkRegex.matches(in: body, range: all) {
             let target = ns.substring(with: match.range(at: 1))
-            if let resolved = catalog?.resolveMarkdownLink(target, from: sourcePath)
-                ?? WorkspacePath.resolveLink(target, from: sourcePath) {
+            if let resolved = effectiveCatalog.resolveMarkdownLink(target, from: sourcePath) {
                 linked.insert(resolved)
             }
         }
@@ -358,9 +357,7 @@ enum MarkdownBlocks {
                 .flatMap { $0.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first }
                 .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
             guard !rawTarget.isEmpty, !rawTarget.contains(":") else { continue }
-            let fallbackTarget = rawTarget.lowercased().hasSuffix(".md") ? rawTarget : "\(rawTarget).md"
-            if let resolved = catalog?.resolveMarkdownLink(rawTarget, from: sourcePath)
-                ?? WorkspacePath.resolveLink(fallbackTarget, from: sourcePath) {
+            if let resolved = effectiveCatalog.resolveMarkdownLink(rawTarget, from: sourcePath) {
                 linked.insert(resolved)
             }
         }

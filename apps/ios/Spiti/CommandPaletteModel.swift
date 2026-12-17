@@ -298,15 +298,11 @@ enum CommandPalettePathFormatter {
         return mirrorFolderURL.appendingPathComponent(relative, isDirectory: false).path
     }
 
-    static func wikilink(for rawPath: String) -> String {
+    static func wikilink(for rawPath: String, in catalog: LogicalPathCatalog = .empty) -> String {
         let relative = relativePath(for: rawPath)
-        let stripped: String
-        if relative.lowercased().hasSuffix(".md") {
-            stripped = String(relative.dropLast(3))
-        } else {
-            stripped = relative
-        }
-        return "[[\(stripped)]]"
+        let logical = catalog.logicalPath(forStorage: relative)
+        let inner = logical == "/" ? "README" : String(logical.dropFirst())
+        return "[[\(inner)]]"
     }
 
     static func spitiLink(for rawPath: String, groupID: UUID?) -> String {

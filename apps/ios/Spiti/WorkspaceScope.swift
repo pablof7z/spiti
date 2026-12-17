@@ -23,7 +23,7 @@ struct WorkspaceScope: Equatable, Hashable {
     }
 
     var companionDirectory: String {
-        WorkspacePath.companionDirectory(for: rootPath)
+        LogicalPathCatalog.empty.companionDirectory(forStorage: rootPath)
     }
 
     func companionDirectory(in catalog: LogicalPathCatalog) -> String {
@@ -92,9 +92,9 @@ struct WorkspaceScope: Equatable, Hashable {
         for (idx, segment) in ancestorSegments.enumerated() {
             runningPath = runningPath.isEmpty ? segment : "\(runningPath)/\(segment)"
             guard idx >= prefixLength else { continue }
-            let title = index.entry(forPath: "\(runningPath).md")?.title
-                ?? index.entry(forPath: "\(runningPath)/README.md")?.title
-                ?? WorkspacePath.displayName(for: "\(runningPath).md")
+            let resolvedStorage = index.pathCatalog.resolveStoragePath(forLogical: "/\(runningPath)")
+            let title = resolvedStorage.flatMap { index.entry(forPath: $0)?.title }
+                ?? WorkspacePath.displayName(for: "\(runningPath)/README.md")
             titles.append(title)
         }
         return titles.isEmpty ? nil : titles.joined(separator: " › ")

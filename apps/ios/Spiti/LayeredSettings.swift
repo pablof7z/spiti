@@ -631,8 +631,7 @@ enum LayeredSettingsResolver {
     /// - `trips/README.md` -> `/trips`
     /// - `trips/athens.md` -> `/trips/athens`
     static func scopePath(forNotePath notePath: String, in catalog: LogicalPathCatalog? = nil) -> String {
-        let companion = catalog?.companionDirectory(forStorage: notePath)
-            ?? WorkspacePath.companionDirectory(for: notePath)
+        let companion = (catalog ?? .empty).companionDirectory(forStorage: notePath)
         return normalizePath(companion)
     }
 

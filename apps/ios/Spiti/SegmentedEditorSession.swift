@@ -393,10 +393,8 @@ final class SegmentedEditorSession {
 
     func resolvedChildPath(for item: SegmentedChecklistItem) -> String? {
         guard let target = item.linkTarget, !target.isEmpty else { return nil }
-        if let store {
-            return WorkspacePath.resolveLink(target, from: path, in: store.index.pathCatalog)
-        }
-        return WorkspacePath.resolveLink(target, from: path)
+        let catalog = store?.index.pathCatalog ?? .empty
+        return WorkspacePath.resolveLink(target, from: path, in: catalog)
     }
 
     func displayTitle(for item: SegmentedChecklistItem) -> String {

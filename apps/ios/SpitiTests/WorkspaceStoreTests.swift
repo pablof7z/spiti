@@ -824,12 +824,6 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(catalog.isFolderReadme(forStorage: "both/README.md"))
         XCTAssertEqual(catalog.companionDirectory(forStorage: "both/README.md"), "both/README")
 
-        // Navigation trail places `both/README.md` beneath `both.md`.
-        XCTAssertEqual(
-            WorkspacePath.navigationTrail(to: "both/README.md", existingPaths: Set(storagePaths)),
-            ["both.md", "both/README.md"]
-        )
-
         // LayeredSettings keeps coexisting `both/README.md` as a child target (not a directory).
         let target = LayeredSettingsResolver.target(forNotePath: "both/README.md", title: "Readme", in: catalog)
         XCTAssertEqual(target.scopePath, "/both/README")
@@ -845,22 +839,68 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(WorkspacePath.resolveLink("both/README.md", from: "README.md", in: catalog), "both/README.md")
         XCTAssertEqual(WorkspacePath.resolveLink("/projects/workout.md", from: "README.md", in: catalog), "projects/workout.md.md")
 
-        // Sidebar tree nests `both/README/nested.md` under `both/README.md` beneath `both.md`.
+        // Sidebar tree nests `both/README/nested.md` under `both/README.md` beneath `both.md`,
+        // and preserves literal `.md` logical paths on nodes (`projects/workout.md.md` -> `/projects/workout.md`).
         let files: [String: String] = [
             "both.md": "# Both",
             "both/README.md": "# Readme Child",
             "both/README/nested.md": "# Nested Under Readme",
+            "projects/workout.md.md": "# Workout.md",
+            "projects/workout.md/log.md": "# Workout Log",
         ]
         let index = WorkspaceIndex.build(
             paths: Array(files.keys),
             textForPath: { files[$0, default: ""] },
             modifiedAtForPath: { _ in Date() }
         )
-        let tree = WorkspaceSidebarTree.build(from: index.entries) { files[$0, default: ""] }
+        let tree = WorkspaceSidebarTree.build(from: index.entries, pathCatalog: index.pathCatalog) { files[$0, default: ""] }
         let bothNode = try XCTUnwrap(tree.first(where: { $0.notePath == "both.md" }))
         let readmeChild = try XCTUnwrap(bothNode.children?.first(where: { $0.notePath == "both/README.md" }))
+        XCTAssertEqual(readmeChild.logicalPath, "/both/README")
         XCTAssertEqual(readmeChild.childDirectory, "both/README")
         XCTAssertEqual(readmeChild.children?.map(\.notePath), ["both/README/nested.md"])
+
+        let projectsNode = try XCTUnwrap(tree.first(where: { $0.childDirectory == "projects" }))
+        let workoutNode = try XCTUnwrap(projectsNode.children?.first(where: { $0.notePath == "projects/workout.md.md" }))
+        XCTAssertEqual(workoutNode.logicalPath, "/projects/workout.md")
+        XCTAssertEqual(workoutNode.canonicalFilterPath, "/projects/workout.md")
+        XCTAssertEqual(workoutNode.childDirectory, "projects/workout.md")
+        XCTAssertEqual(workoutNode.children?.map(\.notePath), ["projects/workout.md/log.md"])
+        XCTAssertEqual(
+            WorkspaceScope.home.relativeBreadcrumb(for: "projects/workout.md/log.md", in: index),
+            "Projects › Workout.md"
+        )
+        // Unbacked literal `.md` directory segment still preserves `.md` in breadcrumbs.
+        let unbackedIndex = WorkspaceIndex.build(
+            paths: ["projects/workout.md/log.md"],
+            textForPath: { _ in "# Workout Log" },
+            modifiedAtForPath: { _ in Date() }
+        )
+        XCTAssertEqual(
+            WorkspaceScope.home.relativeBreadcrumb(for: "projects/workout.md/log.md", in: unbackedIndex),
+            "Projects › Workout.md"
+        )
+        // Bare `.md` checklist link in companion directory still hides leaf child in sidebar.
+        let checklistFiles: [String: String] = [
+            "project1.md": "# Project 1\n- [ ] [Budget](budget.md)\n",
+            "project1/budget.md": "# Budget\nNotes only\n",
+        ]
+        let checklistIndex = WorkspaceIndex.build(
+            paths: Array(checklistFiles.keys),
+            textForPath: { checklistFiles[$0, default: ""] },
+            modifiedAtForPath: { _ in Date() }
+        )
+        let checklistTree = WorkspaceSidebarTree.build(
+            from: checklistIndex.entries,
+            pathCatalog: checklistIndex.pathCatalog,
+            textForPath: { checklistFiles[$0, default: ""] }
+        )
+        let project1Node = try XCTUnwrap(checklistTree.first(where: { $0.notePath == "project1.md" }))
+        XCTAssertNil(project1Node.children)
+        XCTAssertEqual(
+            CommandPalettePathFormatter.wikilink(for: "projects/workout.md.md", in: index.pathCatalog),
+            "[[projects/workout.md]]"
+        )
     }
 
     func testLogicalPathCatalogResolvesLinksInO1AcrossLargeWorkspace() {

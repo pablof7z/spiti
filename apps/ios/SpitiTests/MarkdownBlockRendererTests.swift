@@ -304,7 +304,7 @@ final class MarkdownBlockRendererTests: XCTestCase {
         let spec = try XCTUnwrap(CardsBlockParser.parse(code))
         XCTAssertEqual(spec.items.count, 2)
         XCTAssertEqual(spec.items[0].target, "ideas/README.md")
-        XCTAssertEqual(WorkspacePath.resolveLink(spec.items[0].target, from: "README.md"), "ideas/README.md")
+        XCTAssertEqual(WorkspacePath.resolveLink(spec.items[0].target, from: "README.md", in: .empty), "ideas/README.md")
         XCTAssertEqual(spec.items[1].target, "notes/a)b.md")
     }
 

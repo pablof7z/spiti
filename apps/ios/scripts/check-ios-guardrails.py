@@ -16,6 +16,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   12. no-raw-revisiontick-in-read-or-todos: key TodosView on store.todosRevisionTick instead of store.revisionTick.
   13. neutral-global-accent-color: keep AccentColor.colorset neutral monochrome so native chrome (dropdowns, labels, icons, carets) never inherits saturated blue; reserve Color.spitiAccent for primary actions only.
   14. no-hosting-layoutifneeded-in-sizethatfits: do not call .layoutIfNeeded() inside UIViewRepresentable.sizeThatFits in files hosting UIHostingConfiguration cells; synchronous layout re-enters _UIHostingView.layoutSubviews() inside AG::Graph::with_update and aborts in AG::Graph::value_set.
+  15. no-manual-md-stripping: do not manually strip `.md` via `.hasSuffix(".md")` + `.dropLast(...)` in Swift; use `LogicalPathCatalog` (backed by Rust `LogicalPathResolver`) so literal `.md` logical paths like `/projects/workout.md` stay intact.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -114,6 +115,24 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
                         errors.append(f"{rel}:{lineno}: [{rule}] {allow_err}")
                     elif not allowed:
                         errors.append(f"{rel}:{lineno}: [{rule}] {guidance}")
+
+        # Rule 15: no-manual-md-stripping — catches `.hasSuffix(".md")` paired with `.dropLast(...)`
+        # on the same or adjacent line without false-positiving on unrelated `.dropLast(3)` calls.
+        if swift_file.name != "WorkspacePath.swift":
+            for idx, line in enumerate(lines):
+                if ".dropLast(" not in line:
+                    continue
+                window = "\n".join(lines[max(0, idx - 2) : min(len(lines), idx + 2)])
+                if '.hasSuffix(".md")' in window or '.dropLast(".md".count)' in line:
+                    allowed, allow_err = is_allowed(line, "no-manual-md-stripping", today)
+                    if allow_err:
+                        errors.append(f"{rel}:{idx + 1}: [no-manual-md-stripping] {allow_err}")
+                    elif not allowed:
+                        errors.append(
+                            f"{rel}:{idx + 1}: [no-manual-md-stripping] "
+                            "Do not manually strip '.md' via .hasSuffix(\".md\") + .dropLast(...); "
+                            "use LogicalPathCatalog (backed by Rust LogicalPathResolver) so literal '.md' logical paths like /projects/workout.md stay intact."
+                        )
 
     return errors
 

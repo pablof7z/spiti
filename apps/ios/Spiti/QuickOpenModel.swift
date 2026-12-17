@@ -207,35 +207,40 @@ enum QuickOpenPathFormatting {
         let filename: String
     }
 
-    static func stripMarkdownExtension(_ path: String) -> String {
-        if path.lowercased().hasSuffix(".md") {
-            return String(path.dropLast(3))
-        }
-        return path
-    }
-
-    /// Normalizes a path for canonical filter comparison: trimmed, lowercase,
-    /// no `.md` suffix, no trailing slash, guaranteed leading `/` (root is `"/"`).
+    /// Normalizes a logical path for canonical filter comparison: trimmed, lowercase,
+    /// no trailing slash, guaranteed leading `/` (root is `"/"`).
+    /// Never strips `.md` — literal `.md` logical paths like `/projects/workout.md` stay intact.
     static func normalizedFilterPath(_ raw: String) -> String {
         let trimmed = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .lowercased()
-        let stem = stripMarkdownExtension(trimmed)
-        return stem.isEmpty ? "/" : "/\(stem)"
+        return trimmed.isEmpty ? "/" : "/\(trimmed)"
     }
 
-    /// Normalizes a path or query for case-preserving fuzzy matching:
-    /// trims whitespace and leading/trailing slashes, and strips `.md`.
+    /// Normalizes a logical path or query for case-preserving fuzzy matching:
+    /// trims whitespace and leading/trailing slashes without stripping literal `.md`.
     static func normalizedMatchPath(_ raw: String) -> String {
-        let trimmed = raw
+        raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return stripMarkdownExtension(trimmed)
     }
 
-    static func split(notePath: String) -> SplitPath {
-        let stripped = stripMarkdownExtension(notePath)
+    static func split(notePath: String, in catalog: LogicalPathCatalog = .empty) -> SplitPath {
+        if catalog.isFolderReadme(forStorage: notePath) {
+            let dir = WorkspacePath.parentDirectory(of: notePath)
+            guard !dir.isEmpty else {
+                return SplitPath(parentPrefix: "/", leafFolder: "", filename: "README")
+            }
+            if let prevSlash = dir.lastIndex(of: "/") {
+                let parentPrefix = String(dir[...prevSlash])
+                let leafFolder = String(dir[dir.index(after: prevSlash)...]) + "/"
+                return SplitPath(parentPrefix: parentPrefix, leafFolder: leafFolder, filename: "README")
+            }
+            return SplitPath(parentPrefix: "", leafFolder: "\(dir)/", filename: "README")
+        }
+        let logical = catalog.logicalPath(forStorage: notePath)
+        let stripped = logical == "/" ? "README" : String(logical.dropFirst())
         guard let lastSlash = stripped.lastIndex(of: "/") else {
             return SplitPath(parentPrefix: "/", leafFolder: "", filename: stripped)
         }
@@ -505,7 +510,7 @@ struct QuickOpenItem: Identifiable, Equatable {
                 let dir = WorkspacePath.parentDirectory(of: path)
                 return dir.isEmpty ? "" : "\(dir)/"
             }
-            return QuickOpenPathFormatting.stripMarkdownExtension(path)
+            return LogicalPathCatalog.empty.companionDirectory(forStorage: path)
         case .folder(let path):
             return path.hasSuffix("/") ? path : path + "/"
         case .create(let path):
@@ -513,7 +518,7 @@ struct QuickOpenItem: Identifiable, Equatable {
                 let dir = WorkspacePath.parentDirectory(of: path)
                 return dir.isEmpty ? "" : "\(dir)/"
             }
-            return QuickOpenPathFormatting.stripMarkdownExtension(path)
+            return LogicalPathCatalog.empty.companionDirectory(forStorage: path)
         case .action(let descriptor, _):
             return descriptor.title
         }
@@ -531,7 +536,7 @@ struct QuickOpenItem: Identifiable, Equatable {
                 let dir = WorkspacePath.parentDirectory(of: path)
                 return dir.isEmpty ? "/" : dir
             }
-            return QuickOpenPathFormatting.stripMarkdownExtension(path)
+            return LogicalPathCatalog.empty.companionDirectory(forStorage: path)
         case .folder(let path):
             let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             return dir.isEmpty ? "/" : dir
@@ -540,7 +545,7 @@ struct QuickOpenItem: Identifiable, Equatable {
                 let dir = WorkspacePath.parentDirectory(of: path)
                 return dir.isEmpty ? "/" : dir
             }
-            return QuickOpenPathFormatting.stripMarkdownExtension(path)
+            return LogicalPathCatalog.empty.companionDirectory(forStorage: path)
         case .action(let descriptor, let typedTitle):
             if let typedTitle, !typedTitle.isEmpty {
                 return "\(descriptor.title) “\(typedTitle)”"
@@ -614,7 +619,7 @@ enum QuickOpenRanker {
             } else if let logical = item.logicalPath, logical != "/" {
                 dir = String(logical.dropFirst())
             } else {
-                dir = QuickOpenPathFormatting.stripMarkdownExtension(path)
+                dir = LogicalPathCatalog.empty.companionDirectory(forStorage: path)
             }
             guard !dir.isEmpty else { return nil }
             return QuickOpenScope(
@@ -636,9 +641,11 @@ enum QuickOpenRanker {
         commandsOnly: Bool = false,
         limit: Int = 50,
         includeHidden: Bool = false,
-        isHiddenFolder: ((String) -> Bool)? = nil
+        isHiddenFolder: ((String) -> Bool)? = nil,
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) -> [QuickOpenItem] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
         let normalizedScopeDir = scopeDirectory?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
         let scopePrefixLower = normalizedScopeDir.isEmpty ? "" : normalizedScopeDir.lowercased() + "/"
         let normalizedActiveFolder = activeFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() ?? ""
@@ -652,6 +659,7 @@ enum QuickOpenRanker {
                 query: query,
                 scopeDirectory: normalizedScopeDir,
                 allEntries: entries,
+                pathCatalog: pathCatalog,
                 scopedActions: scopedActions,
                 limit: limit
             )
@@ -663,6 +671,7 @@ enum QuickOpenRanker {
                     scopeDirectory: normalizedScopeDir,
                     scopedEntries: visibleEntries,
                     allEntries: entries,
+                    pathCatalog: pathCatalog,
                     history: history,
                     scopedActions: scopedActions,
                     limit: limit
@@ -671,6 +680,7 @@ enum QuickOpenRanker {
             return rankEmptyQuery(
                 entries: visibleEntries,
                 allEntries: entries,
+                pathCatalog: pathCatalog,
                 history: history,
                 activeFolder: normalizedActiveFolder,
                 limit: limit
@@ -679,12 +689,10 @@ enum QuickOpenRanker {
 
         let foldedQuery = query.lowercased()
         let normalizedQuery = QuickOpenPathFormatting.normalizedMatchPath(query)
-        let strippedQuery = normalizedQuery.isEmpty
-            ? QuickOpenPathFormatting.stripMarkdownExtension(query)
-            : normalizedQuery
+        let strippedQuery = normalizedQuery.isEmpty ? query : normalizedQuery
         let foldedStrippedQuery = strippedQuery.lowercased()
         let existingLowerPaths = Set(entries.map { $0.path.lowercased() })
-        let readmeByDir = makeReadmeDirectoryMap(from: entries)
+        let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: pathCatalog)
 
         struct ScoredCandidate {
             let item: QuickOpenItem
@@ -698,7 +706,6 @@ enum QuickOpenRanker {
             let sortPath: String
         }
 
-        let pathCatalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         var scored: [ScoredCandidate] = []
         scored.reserveCapacity(visibleEntries.count + 8)
 
@@ -714,28 +721,30 @@ enum QuickOpenRanker {
                 return fullDisplayPath
             }()
             let foldedPath = displayPath.lowercased()
-            let split = QuickOpenPathFormatting.split(notePath: entry.path)
+            let split = QuickOpenPathFormatting.split(notePath: entry.path, in: pathCatalog)
             let foldedFilename = isReadme ? "" : split.filename.lowercased()
             let foldedTitle = entry.title.lowercased()
             let leafFolderName = split.leafFolder.hasSuffix("/") ? String(split.leafFolder.dropLast()) : split.leafFolder
             let foldedLeafFolder = leafFolderName.lowercased()
             let segments = foldedPath.split(separator: "/").map(String.init)
 
+            let exactStoragePathMatch = entry.path.lowercased() == foldedQuery
+                || entry.path.lowercased() == foldedStrippedQuery
             let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
             let filenameMatch = isReadme ? nil : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: split.filename)
             let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
 
-            guard pathMatch != nil || filenameMatch != nil || titleMatch != nil else { continue }
+            guard exactStoragePathMatch || pathMatch != nil || filenameMatch != nil || titleMatch != nil else { continue }
 
             let tier: Int
             let fuzzyScore: Int
             let matchedIndices: Set<Int>
 
-            if entry.path == query || displayPath == strippedQuery {
+            if entry.path == query || entry.path == strippedQuery || displayPath == strippedQuery {
                 tier = 0
                 fuzzyScore = 10_000
                 matchedIndices = Set(0..<displayPath.count)
-            } else if entry.path.lowercased() == foldedQuery || foldedPath == foldedStrippedQuery {
+            } else if exactStoragePathMatch || foldedPath == foldedStrippedQuery {
                 tier = 1
                 fuzzyScore = 9_500
                 matchedIndices = Set(0..<displayPath.count)
@@ -1049,7 +1058,7 @@ enum QuickOpenRanker {
             : (trimmedRelativeQuery.isEmpty ? "" : "\(normalizedScopeDir)/\(trimmedRelativeQuery)")
         if let createPath = QuickOpenPathFormatting.normalizedCreatePath(from: rawCreateInput),
            !existingLowerPaths.contains(createPath.lowercased()),
-           pathCatalog.resolveStoragePath(forLogical: "/" + QuickOpenPathFormatting.stripMarkdownExtension(createPath)) == nil {
+           pathCatalog.resolveStoragePath(forLogical: LogicalPathCatalog.empty.logicalPath(forStorage: createPath)) == nil {
             let createDir = WorkspacePath.parentDirectory(of: createPath)
             let createBreadcrumbs = makeBreadcrumbs(forDirectory: createDir, readmeByDir: readmeByDir)
             let createItem = QuickOpenItem(
@@ -1094,12 +1103,12 @@ enum QuickOpenRanker {
         scopeDirectory: String,
         scopedEntries: [WorkspaceEntrySummary],
         allEntries: [WorkspaceEntrySummary],
+        pathCatalog: LogicalPathCatalog,
         history: [String: QuickOpenHistoryEntry],
         scopedActions: [QuickOpenActionDescriptor],
         limit: Int
     ) -> [QuickOpenItem] {
-        let readmeByDir = makeReadmeDirectoryMap(from: allEntries)
-        let pathCatalog = LogicalPathCatalog(storagePaths: allEntries.map(\.path))
+        let readmeByDir = makeReadmeDirectoryMap(from: allEntries, catalog: pathCatalog)
         let readmeTargetLower = "\(scopeDirectory.lowercased())/readme.md"
         let siblingNoteTargetLower = "\(scopeDirectory.lowercased()).md"
         let scopeBreadcrumbs = makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir)
@@ -1117,7 +1126,7 @@ enum QuickOpenRanker {
                     isPinned: readmeEntry.isPinned,
                     openCount: history[readmeEntry.path.lowercased()]?.openCount ?? 0
                 ),
-                splitPath: QuickOpenPathFormatting.split(notePath: readmeEntry.path),
+                splitPath: QuickOpenPathFormatting.split(notePath: readmeEntry.path, in: pathCatalog),
                 breadcrumbs: scopeBreadcrumbs,
                 matchedPathIndices: [],
                 logicalPath: pathCatalog.logicalPath(forStorage: readmeEntry.path),
@@ -1134,7 +1143,7 @@ enum QuickOpenRanker {
                     isPinned: siblingEntry.isPinned,
                     openCount: history[siblingEntry.path.lowercased()]?.openCount ?? 0
                 ),
-                splitPath: QuickOpenPathFormatting.split(notePath: siblingEntry.path),
+                splitPath: QuickOpenPathFormatting.split(notePath: siblingEntry.path, in: pathCatalog),
                 breadcrumbs: scopeBreadcrumbs,
                 matchedPathIndices: [],
                 logicalPath: pathCatalog.logicalPath(forStorage: siblingEntry.path),
@@ -1157,6 +1166,7 @@ enum QuickOpenRanker {
             results.append(contentsOf: rankEmptyQuery(
                 entries: childEntries,
                 allEntries: allEntries,
+                pathCatalog: pathCatalog,
                 history: history,
                 activeFolder: scopeDirectory.lowercased(),
                 limit: remainingLimit
@@ -1181,11 +1191,12 @@ enum QuickOpenRanker {
         query: String,
         scopeDirectory: String,
         allEntries: [WorkspaceEntrySummary],
+        pathCatalog: LogicalPathCatalog,
         scopedActions: [QuickOpenActionDescriptor],
         limit: Int
     ) -> [QuickOpenItem] {
         guard !scopedActions.isEmpty else { return [] }
-        let readmeByDir = makeReadmeDirectoryMap(from: allEntries)
+        let readmeByDir = makeReadmeDirectoryMap(from: allEntries, catalog: pathCatalog)
         let scopeBreadcrumbs = scopeDirectory.isEmpty
             ? []
             : makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir)
@@ -1281,11 +1292,12 @@ enum QuickOpenRanker {
     private static func rankEmptyQuery(
         entries: [WorkspaceEntrySummary],
         allEntries: [WorkspaceEntrySummary],
+        pathCatalog: LogicalPathCatalog,
         history: [String: QuickOpenHistoryEntry],
         activeFolder: String,
         limit: Int
     ) -> [QuickOpenItem] {
-        let readmeByDir = makeReadmeDirectoryMap(from: allEntries)
+        let readmeByDir = makeReadmeDirectoryMap(from: allEntries, catalog: pathCatalog)
         let sorted = entries.sorted { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
             let lh = history[lhs.path.lowercased()]
@@ -1315,18 +1327,21 @@ enum QuickOpenRanker {
                     isPinned: entry.isPinned,
                     openCount: history[entry.path.lowercased()]?.openCount ?? 0
                 ),
-                splitPath: QuickOpenPathFormatting.split(notePath: entry.path),
+                splitPath: QuickOpenPathFormatting.split(notePath: entry.path, in: pathCatalog),
                 breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
                 matchedPathIndices: [],
+                logicalPath: pathCatalog.logicalPath(forStorage: entry.path),
+                isFolderReadme: pathCatalog.isFolderReadme(forStorage: entry.path),
                 isHidden: entry.isHidden
             )
         }
     }
 
     private static func makeReadmeDirectoryMap(
-        from entries: [WorkspaceEntrySummary]
+        from entries: [WorkspaceEntrySummary],
+        catalog existingCatalog: LogicalPathCatalog? = nil
     ) -> [String: WorkspaceEntrySummary] {
-        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let catalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
         var map: [String: WorkspaceEntrySummary] = [:]
         for entry in entries {
             let logical = catalog.logicalPath(forStorage: entry.path)

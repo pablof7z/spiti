@@ -48,6 +48,7 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
     let id: String
     let title: String
     let notePath: String
+    let logicalPath: String
     let childDirectory: String
     let isDirectory: Bool
     let iconKind: WorkspaceSidebarIconKind
@@ -60,6 +61,7 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         id: String,
         title: String,
         notePath: String,
+        logicalPath: String? = nil,
         childDirectory: String,
         isDirectory: Bool,
         iconKind: WorkspaceSidebarIconKind,
@@ -71,6 +73,14 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         self.id = id
         self.title = title
         self.notePath = notePath
+        if let logicalPath {
+            self.logicalPath = logicalPath
+        } else {
+            let dir = childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            self.logicalPath = dir.isEmpty
+                ? LogicalPathCatalog.empty.logicalPath(forStorage: notePath)
+                : "/\(dir)"
+        }
         self.childDirectory = childDirectory
         self.isDirectory = isDirectory
         self.iconKind = iconKind
@@ -92,13 +102,7 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
 
     /// Canonical leading-slash path prefix used by saved-view `.path` filters.
     var canonicalFilterPath: String {
-        let dir = childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if !dir.isEmpty {
-            return "/\(dir)"
-        }
-        let stem = notePath.hasSuffix(".md") ? String(notePath.dropLast(3)) : notePath
-        let cleaned = stem.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return cleaned.isEmpty ? "/" : "/\(cleaned)"
+        logicalPath
     }
 }
 
@@ -211,7 +215,11 @@ enum WorkspaceSidebarTree {
     /// Captures every property of a single note that can change `WorkspaceSidebarTree.build`.
     /// When `oldText` and `newText` produce an equal signature and the file set did not change,
     /// the cached sidebar tree remains valid without re-indexing or re-walking the vault.
-    static func sidebarSignature(forPath path: String, markdown: String?) -> SidebarSignature {
+    static func sidebarSignature(
+        forPath path: String,
+        markdown: String?,
+        pathCatalog: LogicalPathCatalog = .empty
+    ) -> SidebarSignature {
         guard let markdown else {
             return SidebarSignature(
                 title: WorkspacePath.displayName(for: path),
@@ -226,13 +234,16 @@ enum WorkspaceSidebarTree {
         }
         let doc = NoteDocument(markdown)
         let title = NoteSummary.explicitTitle(from: doc.body) ?? WorkspacePath.displayName(for: path)
-        let companionDir = WorkspacePath.isReadme(path)
-            ? WorkspacePath.parentDirectory(of: path)
-            : WorkspacePath.companionDirectory(for: path)
+        let companionDir = pathCatalog.companionDirectory(forStorage: path)
         let blocks = MarkdownBlocks.parse(doc.body)
-        let links = checklistLinkedTargetPaths(from: blocks, sourcePath: path, companionDirectory: companionDir)
+        let links = checklistLinkedTargetPaths(
+            from: blocks,
+            sourcePath: path,
+            companionDirectory: companionDir,
+            pathCatalog: pathCatalog
+        )
         let hasChecklist = blocks.contains(where: \.isChecklist)
-        let metrics = iconMetrics(forPath: path, blocks: blocks, contactPaths: [])
+        let metrics = iconMetrics(forPath: path, blocks: blocks, contactPaths: [], pathCatalog: pathCatalog)
         return SidebarSignature(
             title: title,
             icon: doc.icon,
@@ -247,10 +258,12 @@ enum WorkspaceSidebarTree {
 
     static func build(
         from entries: [WorkspaceEntrySummary],
+        pathCatalog: LogicalPathCatalog? = nil,
         textForPath: ((String) -> String)? = nil,
         includeHidden: Bool = false,
         isHiddenDirectory: ((String) -> Bool)? = nil
     ) -> [WorkspaceSidebarNode] {
+        let catalog = pathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
         let root = FolderBucket(segment: "", fullDirPath: "")
         var contactPaths: Set<String> = []
 
@@ -291,10 +304,12 @@ enum WorkspaceSidebarTree {
         let rootChecklistLinks = checklistLinkedTargetPaths(
             in: textForPath?(WorkspacePath.rootReadme),
             from: WorkspacePath.rootReadme,
-            companionDirectory: ""
+            companionDirectory: "",
+            pathCatalog: catalog
         )
         return buildNodes(
             in: root,
+            pathCatalog: catalog,
             textForPath: textForPath,
             contactPaths: contactPaths,
             parentChecklistLinks: rootChecklistLinks,
@@ -349,21 +364,23 @@ enum WorkspaceSidebarTree {
         markdown: String?,
         isDirectory: Bool,
         hasChildren: Bool,
-        contactPaths: Set<String> = []
+        contactPaths: Set<String> = [],
+        pathCatalog: LogicalPathCatalog = .empty
     ) -> WorkspaceSidebarIconKind {
         guard let markdown else {
             return isDirectory ? .folder : .document
         }
         let body = NoteDocument(markdown).body
         let blocks = MarkdownBlocks.parse(body)
-        let metrics = iconMetrics(forPath: path, blocks: blocks, contactPaths: contactPaths)
+        let metrics = iconMetrics(forPath: path, blocks: blocks, contactPaths: contactPaths, pathCatalog: pathCatalog)
         return resolveIconKind(metrics: metrics, isDirectory: isDirectory, hasChildren: hasChildren)
     }
 
     private static func iconMetrics(
         forPath path: String,
         blocks: [MarkdownBlock],
-        contactPaths: Set<String>
+        contactPaths: Set<String>,
+        pathCatalog: LogicalPathCatalog
     ) -> IconMetrics {
         var meaningfulCount = 0
         var checklistCount = 0
@@ -379,7 +396,7 @@ enum WorkspaceSidebarTree {
             meaningfulCount += 1
             if block.isChecklist {
                 checklistCount += 1
-            } else if isInternalNoteLinkBlock(block, sourcePath: path, contactPaths: contactPaths) {
+            } else if isInternalNoteLinkBlock(block, sourcePath: path, contactPaths: contactPaths, pathCatalog: pathCatalog) {
                 internalLinkCount += 1
             } else if isImageOnlyLine(trimmed) {
                 imageCount += 1
@@ -437,10 +454,11 @@ enum WorkspaceSidebarTree {
     private static func isInternalNoteLinkBlock(
         _ block: MarkdownBlock,
         sourcePath: String,
-        contactPaths: Set<String>
+        contactPaths: Set<String>,
+        pathCatalog: LogicalPathCatalog
     ) -> Bool {
         if let target = block.linkTarget, !block.isExternalLink,
-           let resolved = WorkspacePath.resolveLink(target, from: sourcePath),
+           let resolved = WorkspacePath.resolveLink(target, from: sourcePath, in: pathCatalog),
            !contactPaths.contains(resolved.lowercased()) {
             return true
         }
@@ -453,14 +471,14 @@ enum WorkspaceSidebarTree {
         for match in inlineMarkdownLinkRegex.matches(in: trimmed, range: full) {
             let target = ns.substring(with: match.range(at: 2))
             if !WorkspacePath.isExternalURL(target),
-               let resolved = WorkspacePath.resolveLink(target, from: sourcePath),
+               let resolved = WorkspacePath.resolveLink(target, from: sourcePath, in: pathCatalog),
                !contactPaths.contains(resolved.lowercased()) {
                 linkRanges.append(match.range)
             }
         }
         for match in inlineBareFileLinkRegex.matches(in: trimmed, range: full) {
             let target = ns.substring(with: match.range(at: 1))
-            if let resolved = WorkspacePath.resolveLink(target, from: sourcePath),
+            if let resolved = WorkspacePath.resolveLink(target, from: sourcePath, in: pathCatalog),
                !contactPaths.contains(resolved.lowercased()) {
                 linkRanges.append(match.range)
             }
@@ -558,6 +576,7 @@ enum WorkspaceSidebarTree {
                             id: node.id,
                             title: node.title,
                             notePath: node.notePath,
+                            logicalPath: node.logicalPath,
                             childDirectory: node.childDirectory,
                             isDirectory: node.isDirectory,
                             iconKind: node.iconKind,
@@ -574,6 +593,7 @@ enum WorkspaceSidebarTree {
                             id: node.id,
                             title: node.title,
                             notePath: node.notePath,
+                            logicalPath: node.logicalPath,
                             childDirectory: node.childDirectory,
                             isDirectory: node.isDirectory,
                             iconKind: node.iconKind,
@@ -750,6 +770,7 @@ enum WorkspaceSidebarTree {
 
     private static func buildNodes(
         in bucket: FolderBucket,
+        pathCatalog: LogicalPathCatalog,
         textForPath: ((String) -> String)?,
         contactPaths: Set<String>,
         insideChecklist: Bool = false,
@@ -760,7 +781,7 @@ enum WorkspaceSidebarTree {
         var absorbedSubfolders: Set<String> = []
 
         for leaf in bucket.leafFiles {
-            let stemKey = WorkspacePath.fileStem(for: leaf.path).lowercased()
+            let stemKey = WorkspacePath.fileStem(for: leaf.path, in: pathCatalog).lowercased()
             let companion = bucket.subfolders[stemKey]
             let hasChildren = companion.map {
                 $0.readmeEntry != nil || !$0.leafFiles.isEmpty || !$0.subfolders.isEmpty
@@ -770,7 +791,8 @@ enum WorkspaceSidebarTree {
                 markdown: textForPath?(leaf.path),
                 isDirectory: false,
                 hasChildren: hasChildren,
-                contactPaths: contactPaths
+                contactPaths: contactPaths,
+                pathCatalog: pathCatalog
             )
             let childInsideChecklist = insideChecklist || (icon == .checklist)
             var childNodes: [WorkspaceSidebarNode] = []
@@ -780,7 +802,8 @@ enum WorkspaceSidebarTree {
                 let parentChecklistLinks = checklistLinkedTargetPaths(
                     in: textForPath?(leaf.path),
                     from: leaf.path,
-                    companionDirectory: companion.fullDirPath
+                    companionDirectory: companion.fullDirPath,
+                    pathCatalog: pathCatalog
                 )
                 if let extraReadme = companion.readmeEntry {
                     let extraCompanionDir = "\(companion.fullDirPath)/README"
@@ -789,7 +812,8 @@ enum WorkspaceSidebarTree {
                         let nestedLinks = checklistLinkedTargetPaths(
                             in: textForPath?(extraReadme.path),
                             from: extraReadme.path,
-                            companionDirectory: extraCompanionDir
+                            companionDirectory: extraCompanionDir,
+                            pathCatalog: pathCatalog
                         )
                         if let nestedReadme = nestedReadmeFolder.readmeEntry {
                             let nestedIcon = classifyIcon(
@@ -797,13 +821,15 @@ enum WorkspaceSidebarTree {
                                 markdown: textForPath?(nestedReadme.path),
                                 isDirectory: false,
                                 hasChildren: false,
-                                contactPaths: contactPaths
+                                contactPaths: contactPaths,
+                                pathCatalog: pathCatalog
                             )
                             extraChildren.append(
                                 WorkspaceSidebarNode(
                                     id: nestedReadme.path,
                                     title: nestedReadme.title,
                                     notePath: nestedReadme.path,
+                                    logicalPath: pathCatalog.logicalPath(forStorage: nestedReadme.path),
                                     childDirectory: "\(extraCompanionDir)/README",
                                     isDirectory: false,
                                     iconKind: nestedIcon,
@@ -817,6 +843,7 @@ enum WorkspaceSidebarTree {
                         extraChildren.append(
                             contentsOf: buildNodes(
                                 in: nestedReadmeFolder,
+                                pathCatalog: pathCatalog,
                                 textForPath: textForPath,
                                 contactPaths: contactPaths,
                                 insideChecklist: childInsideChecklist,
@@ -831,13 +858,15 @@ enum WorkspaceSidebarTree {
                         markdown: textForPath?(extraReadme.path),
                         isDirectory: false,
                         hasChildren: !extraChildren.isEmpty,
-                        contactPaths: contactPaths
+                        contactPaths: contactPaths,
+                        pathCatalog: pathCatalog
                     )
                     childNodes.append(
                         WorkspaceSidebarNode(
                             id: extraReadme.path,
                             title: extraReadme.title,
                             notePath: extraReadme.path,
+                            logicalPath: pathCatalog.logicalPath(forStorage: extraReadme.path),
                             childDirectory: extraCompanionDir,
                             isDirectory: false,
                             iconKind: extraIcon,
@@ -852,6 +881,7 @@ enum WorkspaceSidebarTree {
                 childNodes.append(
                     contentsOf: buildNodes(
                         in: companion,
+                        pathCatalog: pathCatalog,
                         textForPath: textForPath,
                         contactPaths: contactPaths,
                         insideChecklist: childInsideChecklist,
@@ -874,7 +904,8 @@ enum WorkspaceSidebarTree {
                     id: leaf.path,
                     title: leaf.title,
                     notePath: leaf.path,
-                    childDirectory: WorkspacePath.companionDirectory(for: leaf.path),
+                    logicalPath: pathCatalog.logicalPath(forStorage: leaf.path),
+                    childDirectory: pathCatalog.companionDirectory(forStorage: leaf.path),
                     isDirectory: false,
                     iconKind: icon,
                     icon: leaf.icon,
@@ -897,16 +928,19 @@ enum WorkspaceSidebarTree {
                 markdown: readmeMarkdown,
                 isDirectory: true,
                 hasChildren: hasChildren,
-                contactPaths: contactPaths
+                contactPaths: contactPaths,
+                pathCatalog: pathCatalog
             )
             let childInsideChecklist = insideChecklist || (icon == .checklist)
             let subParentChecklistLinks = checklistLinkedTargetPaths(
                 in: readmeMarkdown,
                 from: notePath,
-                companionDirectory: subfolder.fullDirPath
+                companionDirectory: subfolder.fullDirPath,
+                pathCatalog: pathCatalog
             )
             let subChildren = buildNodes(
                 in: subfolder,
+                pathCatalog: pathCatalog,
                 textForPath: textForPath,
                 contactPaths: contactPaths,
                 insideChecklist: childInsideChecklist,
@@ -921,6 +955,7 @@ enum WorkspaceSidebarTree {
                     id: nodeID,
                     title: title,
                     notePath: notePath,
+                    logicalPath: "/\(subfolder.fullDirPath)",
                     childDirectory: subfolder.fullDirPath,
                     isDirectory: true,
                     iconKind: icon,
@@ -938,19 +973,25 @@ enum WorkspaceSidebarTree {
     private static func checklistLinkedTargetPaths(
         from blocks: [MarkdownBlock],
         sourcePath parentPath: String,
-        companionDirectory: String
+        companionDirectory: String,
+        pathCatalog: LogicalPathCatalog
     ) -> Set<String> {
         var targets: Set<String> = []
         for block in blocks where block.isChecklist {
             guard let rawTarget = block.linkTarget, !rawTarget.isEmpty,
                   !block.isExternalLink,
                   !WorkspacePath.isExternalURL(rawTarget) else { continue }
-            if let resolved = WorkspacePath.resolveLink(rawTarget, from: parentPath) {
+            if let resolved = WorkspacePath.resolveLink(rawTarget, from: parentPath, in: pathCatalog) {
                 targets.insert(resolved.lowercased())
             }
             if !rawTarget.contains("/") && !companionDirectory.isEmpty {
-                let normalized = rawTarget.hasSuffix(".md") ? rawTarget : "\(rawTarget).md"
-                targets.insert("\(companionDirectory)/\(normalized)".lowercased())
+                if let resolved = WorkspacePath.resolveLink(
+                    rawTarget,
+                    from: "\(companionDirectory)/README.md",
+                    in: pathCatalog
+                ) {
+                    targets.insert(resolved.lowercased())
+                }
             }
         }
         return targets
@@ -959,11 +1000,17 @@ enum WorkspaceSidebarTree {
     private static func checklistLinkedTargetPaths(
         in markdown: String?,
         from parentPath: String,
-        companionDirectory: String
+        companionDirectory: String,
+        pathCatalog: LogicalPathCatalog
     ) -> Set<String> {
         guard let markdown, !markdown.isEmpty else { return [] }
         let blocks = MarkdownBlocks.parse(NoteDocument(markdown).body)
-        return checklistLinkedTargetPaths(from: blocks, sourcePath: parentPath, companionDirectory: companionDirectory)
+        return checklistLinkedTargetPaths(
+            from: blocks,
+            sourcePath: parentPath,
+            companionDirectory: companionDirectory,
+            pathCatalog: pathCatalog
+        )
     }
 
     private static func shouldHideChecklistLeaf(

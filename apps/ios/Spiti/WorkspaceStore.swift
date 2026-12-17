@@ -1099,8 +1099,16 @@ final class WorkspaceStore: ObservableObject {
                 if oldText != newText {
                     if !sidebarChanged {
                         let oldSig = sidebarSignatureByPath[path]
-                            ?? WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: oldText)
-                        let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: newText)
+                            ?? WorkspaceSidebarTree.sidebarSignature(
+                                forPath: path,
+                                markdown: oldText,
+                                pathCatalog: index.pathCatalog
+                            )
+                        let newSig = WorkspaceSidebarTree.sidebarSignature(
+                            forPath: path,
+                            markdown: newText,
+                            pathCatalog: index.pathCatalog
+                        )
                         sidebarSignatureByPath[path] = newSig
                         if oldSig != newSig {
                             sidebarChanged = true
@@ -1190,6 +1198,7 @@ final class WorkspaceStore: ObservableObject {
             let hasAnyHidden = hasAnyHiddenPaths
             cachedSidebarTree = WorkspaceSidebarTree.build(
                 from: index.entries,
+                pathCatalog: index.pathCatalog,
                 textForPath: { self.text(for: $0) },
                 includeHidden: includeHidden,
                 isHiddenDirectory: hasAnyHidden ? { dir in
@@ -1704,11 +1713,19 @@ final class WorkspaceStore: ObservableObject {
         var viewsDefinitionChanged = false
         for (path, text) in updates {
             let previousText = failedDrafts[path] ?? markdown[path]
-            let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: text)
+            let newSig = WorkspaceSidebarTree.sidebarSignature(
+                forPath: path,
+                markdown: text,
+                pathCatalog: index.pathCatalog
+            )
             let oldSig: WorkspaceSidebarTree.SidebarSignature?
             if let previousText {
                 oldSig = sidebarSignatureByPath[path]
-                    ?? WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: previousText)
+                    ?? WorkspaceSidebarTree.sidebarSignature(
+                        forPath: path,
+                        markdown: previousText,
+                        pathCatalog: index.pathCatalog
+                    )
             } else {
                 oldSig = nil
             }
@@ -2037,12 +2054,11 @@ final class WorkspaceStore: ObservableObject {
             )
             pathMapping[sourcePath] = newNotePath
             if !childPaths.isEmpty {
-                let newCompanion = newNotePath.lowercased().hasSuffix(".md")
-                    ? String(newNotePath.dropLast(3))
-                    : newNotePath
+                let destCatalog = LogicalPathCatalog(storagePaths: Array(Set(paths).union([newNotePath])))
+                let newCompanion = destCatalog.companionDirectory(forStorage: newNotePath)
                 for child in childPaths {
                     let suffix = String(child.dropFirst(oldCompanion.count + 1))
-                    pathMapping[child] = "\(newCompanion)/\(suffix)"
+                    pathMapping[child] = newCompanion.isEmpty ? suffix : "\(newCompanion)/\(suffix)"
                 }
             }
             primaryNewPath = newNotePath

@@ -417,7 +417,7 @@ enum SavedViewEvaluator {
     private static func normalizedKanbanCompanionDir(_ rawPath: String) -> String {
         let normalized = (WorkspacePath.normalize(rawPath) ?? rawPath)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return WorkspacePath.companionDirectory(for: normalized)
+        return LogicalPathCatalog.empty.companionDirectory(forStorage: normalized)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .lowercased()
     }
@@ -425,7 +425,7 @@ enum SavedViewEvaluator {
     /// Folds on-board entries into a forest by nearest matching ancestor.
     /// - Root `README.md` (`ownerDir == ""`) never acts as a container.
     /// - When both `foo.md` and `foo/README.md` exist, `foo.md` owns `"foo"` and `foo/README.md` nests under it
-    ///   (matching `WorkspaceSidebarTree`, `WorkspacePath.navigationTrail`, and `WorkspaceIndex.directoryCards`).
+    ///   (matching `WorkspaceSidebarTree` and `WorkspaceIndex.directoryCards`).
     /// - Only depth-1 direct children are attached when `includeDirectChildren == true`; depth 2+ are omitted.
     private static func foldKanbanHierarchy(
         _ entries: [WorkspaceEntrySummary],

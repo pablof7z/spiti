@@ -59,7 +59,8 @@ struct QuickOpenView: View {
             includeHidden: initialShowHidden,
             isHiddenFolder: { dir in
                 store.isHidden(scopePath: "/\(dir)")
-            }
+            },
+            pathCatalog: store.index.pathCatalog
         )
         _showHiddenPaths = State(initialValue: initialShowHidden)
         _historySnapshot = State(initialValue: initialHistory)
@@ -144,7 +145,8 @@ struct QuickOpenView: View {
             includeHidden: showHiddenPaths,
             isHiddenFolder: { dir in
                 store.isHidden(scopePath: "/\(dir)")
-            }
+            },
+            pathCatalog: store.index.pathCatalog
         )
         rankedItems = updated
         if resetSelection {
