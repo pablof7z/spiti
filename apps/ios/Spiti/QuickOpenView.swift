@@ -20,6 +20,9 @@ struct QuickOpenView: View {
     @ObservedObject private var hotkeys = HotkeysStore.shared
     @State private var query = ""
     @State private var scope: QuickOpenScope?
+    @State private var isShiftHeld = false
+    @State private var shiftCommandScope: QuickOpenScope?
+    @State private var preShiftSelectedID: String?
     @State private var scopedActions: [QuickOpenScopedAction] = []
     @State private var rankedItems: [QuickOpenItem]
     @State private var selectedItemID: String?
@@ -95,6 +98,13 @@ struct QuickOpenView: View {
         .onChange(of: scope) { _, _ in
             refreshRankedItems(resetSelection: true)
         }
+        .onChange(of: isShiftHeld) { _, held in
+            refreshRankedItems(resetSelection: held)
+            if !held, let restored = preShiftSelectedID {
+                selectedItemID = QuickOpenSelection.resolve(currentID: restored, in: rankedItems)
+                preShiftSelectedID = nil
+            }
+        }
         .onChange(of: showHiddenPaths) { _, _ in
             refreshRankedItems(resetSelection: false)
         }
@@ -112,8 +122,9 @@ struct QuickOpenView: View {
 
     private func refreshRankedItems(resetSelection: Bool) {
         let activeEntries = store.index.entries.filter { !$0.isArchived }
+        let effectiveScope = scope ?? (isShiftHeld ? shiftCommandScope : nil)
         let resolvedActions: [QuickOpenScopedAction]
-        if let scopeDir = scope?.directoryPath {
+        if let scopeDir = effectiveScope?.directoryPath {
             let notePath = store.index.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDir)")
             resolvedActions = scopedActionsProvider(scopeDir, notePath)
         } else {
@@ -126,8 +137,9 @@ struct QuickOpenView: View {
             entries: activeEntries,
             history: historySnapshot,
             activeFolder: activeFolder,
-            scopeDirectory: scope?.directoryPath,
+            scopeDirectory: effectiveScope?.directoryPath,
             scopedActions: resolvedActions.map(\.descriptor),
+            commandsOnly: isShiftHeld && effectiveScope != nil,
             limit: 50,
             includeHidden: showHiddenPaths,
             isHiddenFolder: { dir in
@@ -142,6 +154,25 @@ struct QuickOpenView: View {
         }
     }
 
+    private func handleShiftHoldChanged(_ held: Bool) {
+        guard held != isShiftHeld else { return }
+        if held {
+            preShiftSelectedID = selectedItemID
+            if scope == nil, let current = selectedItem {
+                shiftCommandScope = QuickOpenRanker.scopeForTab(
+                    item: current,
+                    entries: store.index.entries.filter { !$0.isArchived }
+                )
+            } else {
+                shiftCommandScope = nil
+            }
+            isShiftHeld = true
+        } else {
+            shiftCommandScope = nil
+            isShiftHeld = false
+        }
+    }
+
     private var searchHeader: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
@@ -149,8 +180,8 @@ struct QuickOpenView: View {
                 .font(.body)
                 .accessibilityHidden(true)
 
-            if let scope {
-                scopeBreadcrumbPrefix(scope)
+            if let activeScope = scope ?? (isShiftHeld ? shiftCommandScope : nil) {
+                scopeBreadcrumbPrefix(activeScope)
                     .layoutPriority(0)
             }
 
@@ -163,6 +194,7 @@ struct QuickOpenView: View {
                 onBackspaceWhenEmpty: { popScopeLevel() },
                 onSubmit: { submitSelectedItem() },
                 onShiftSubmit: { submitTypedCreateIfPossible() },
+                onShiftHoldChange: { handleShiftHoldChanged($0) },
                 onTogglePin: { togglePinOnSelectedItem() },
                 onCancel: onDismiss
             )
@@ -329,6 +361,8 @@ struct QuickOpenView: View {
                 HStack(spacing: 10) {
                     keyHint("↑↓", label: "navigate")
                     keyHint("Tab", label: "complete")
+                    keyHint("⇧", label: "commands")
+                        .foregroundStyle(isShiftHeld ? Color.accentColor : Color.secondary.opacity(0.6))
                     if let pinHint = hotkeys.displayString(for: .quickOpenTogglePin) {
                         keyHint(pinHint, label: "pin")
                     }
@@ -384,6 +418,10 @@ struct QuickOpenView: View {
     }
 
     private func submitTypedCreateIfPossible() {
+        if isShiftHeld {
+            submitSelectedItem()
+            return
+        }
         let rawInput: String = {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return "" }
@@ -410,7 +448,7 @@ struct QuickOpenView: View {
     }
 
     private func resolvedBreadcrumbs(for item: QuickOpenItem) -> [QuickOpenResolvedBreadcrumb] {
-        let relative = QuickOpenRanker.relativeBreadcrumbs(for: item, in: scope)
+        let relative = QuickOpenRanker.relativeBreadcrumbs(for: item, in: scope ?? (isShiftHeld ? shiftCommandScope : nil))
         return resolvedBreadcrumbs(from: relative)
     }
 
@@ -734,6 +772,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     var onBackspaceWhenEmpty: (() -> Void)? = nil
     let onSubmit: () -> Void
     var onShiftSubmit: (() -> Void)? = nil
+    var onShiftHoldChange: ((Bool) -> Void)? = nil
     var onTogglePin: (() -> Void)? = nil
     let onCancel: () -> Void
 
@@ -804,6 +843,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         func tabComplete() { parent.onTab?() }
         func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty?() }
         func shiftSubmit() { parent.onShiftSubmit?() }
+        func shiftHoldChanged(_ held: Bool) { parent.onShiftHoldChange?(held) }
         func togglePin() { parent.onTogglePin?() }
         func cancel() { parent.onCancel() }
     }
@@ -811,6 +851,60 @@ struct QuickOpenTextField: UIViewRepresentable {
     final class KeyCommandTextField: UITextField {
         weak var handlers: Coordinator?
         private var didRequestInitialFocus = false
+        private var heldShiftKeyCodes: Set<UIKeyboardHIDUsage> = []
+
+        private func clearShiftHoldIfNeeded() {
+            guard !heldShiftKeyCodes.isEmpty else { return }
+            heldShiftKeyCodes.removeAll()
+            handlers?.shiftHoldChanged(false)
+        }
+
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            let wasEmpty = heldShiftKeyCodes.isEmpty
+            for press in presses {
+                guard let code = press.key?.keyCode else { continue }
+                if code == .keyboardLeftShift || code == .keyboardRightShift {
+                    heldShiftKeyCodes.insert(code)
+                }
+            }
+            if wasEmpty && !heldShiftKeyCodes.isEmpty {
+                handlers?.shiftHoldChanged(true)
+            }
+            super.pressesBegan(presses, with: event)
+        }
+
+        override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            let hadShift = !heldShiftKeyCodes.isEmpty
+            for press in presses {
+                guard let code = press.key?.keyCode else { continue }
+                if code == .keyboardLeftShift || code == .keyboardRightShift {
+                    heldShiftKeyCodes.remove(code)
+                }
+            }
+            if hadShift && heldShiftKeyCodes.isEmpty {
+                handlers?.shiftHoldChanged(false)
+            }
+            super.pressesEnded(presses, with: event)
+        }
+
+        override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            let hadShift = !heldShiftKeyCodes.isEmpty
+            for press in presses {
+                guard let code = press.key?.keyCode else { continue }
+                if code == .keyboardLeftShift || code == .keyboardRightShift {
+                    heldShiftKeyCodes.remove(code)
+                }
+            }
+            if hadShift && heldShiftKeyCodes.isEmpty {
+                handlers?.shiftHoldChanged(false)
+            }
+            super.pressesCancelled(presses, with: event)
+        }
+
+        override func resignFirstResponder() -> Bool {
+            clearShiftHoldIfNeeded()
+            return super.resignFirstResponder()
+        }
 
         override func deleteBackward() {
             if (text ?? "").isEmpty {
@@ -822,7 +916,11 @@ struct QuickOpenTextField: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window != nil && !didRequestInitialFocus {
+            if window == nil {
+                clearShiftHoldIfNeeded()
+                return
+            }
+            if !didRequestInitialFocus {
                 didRequestInitialFocus = true
                 if !becomeFirstResponder() {
                     DispatchQueue.main.async { [weak self] in
@@ -836,13 +934,16 @@ struct QuickOpenTextField: UIViewRepresentable {
         override var keyCommands: [UIKeyCommand]? {
             let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleMoveUp))
             let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleMoveDown))
+            let shiftUp = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: .shift, action: #selector(handleMoveUp))
+            let shiftDown = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: .shift, action: #selector(handleMoveDown))
             let ctrlP = UIKeyCommand(input: "p", modifierFlags: .control, action: #selector(handleMoveUp))
             let ctrlN = UIKeyCommand(input: "n", modifierFlags: .control, action: #selector(handleMoveDown))
             let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTab))
             let shiftReturn = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(handleShiftReturn))
             let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel))
+            let shiftEsc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: .shift, action: #selector(handleCancel))
 
-            var commands = [up, down, ctrlP, ctrlN, esc]
+            var commands = [up, down, shiftUp, shiftDown, ctrlP, ctrlN, esc, shiftEsc]
             if handlers?.parent.onTab != nil {
                 commands.append(tab)
             }

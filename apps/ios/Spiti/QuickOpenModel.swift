@@ -608,6 +608,7 @@ enum QuickOpenRanker {
         activeFolder: String? = nil,
         scopeDirectory: String? = nil,
         scopedActions: [QuickOpenActionDescriptor] = [],
+        commandsOnly: Bool = false,
         limit: Int = 50,
         includeHidden: Bool = false,
         isHiddenFolder: ((String) -> Bool)? = nil
@@ -620,6 +621,16 @@ enum QuickOpenRanker {
         let visibleEntries = normalizedScopeDir.isEmpty
             ? allVisibleEntries
             : allVisibleEntries.filter { $0.path.lowercased().hasPrefix(scopePrefixLower) }
+
+        if commandsOnly {
+            return rankCommandsOnly(
+                query: query,
+                scopeDirectory: normalizedScopeDir,
+                allEntries: entries,
+                scopedActions: scopedActions,
+                limit: limit
+            )
+        }
 
         if query.isEmpty {
             if !normalizedScopeDir.isEmpty {
@@ -1138,6 +1149,107 @@ enum QuickOpenRanker {
             ))
         }
 
+        return results
+    }
+
+    private static func rankCommandsOnly(
+        query: String,
+        scopeDirectory: String,
+        allEntries: [WorkspaceEntrySummary],
+        scopedActions: [QuickOpenActionDescriptor],
+        limit: Int
+    ) -> [QuickOpenItem] {
+        guard !scopedActions.isEmpty else { return [] }
+        let readmeByDir = makeReadmeDirectoryMap(from: allEntries)
+        let scopeBreadcrumbs = scopeDirectory.isEmpty
+            ? []
+            : makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir)
+        let emptySplit = QuickOpenPathFormatting.SplitPath(parentPrefix: "", leafFolder: "", filename: "")
+
+        if query.isEmpty {
+            return scopedActions.prefix(limit).map { action in
+                QuickOpenItem(
+                    kind: .action(descriptor: action, typedTitle: nil),
+                    splitPath: emptySplit,
+                    breadcrumbs: scopeBreadcrumbs,
+                    matchedPathIndices: []
+                )
+            }
+        }
+
+        let foldedQuery = query.lowercased()
+        var scored: [(item: QuickOpenItem, tier: Int, score: Int, index: Int)] = []
+        var matchedIDs = Set<String>()
+
+        for (index, action) in scopedActions.enumerated() {
+            let foldedActionTitle = action.title.lowercased()
+            let titleMatch = QuickOpenFuzzyMatcher.match(query: query, candidate: action.title)
+            let keywordMatch = action.keywords
+                .compactMap { QuickOpenFuzzyMatcher.match(query: query, candidate: $0) }
+                .max(by: { $0.score < $1.score })
+            guard titleMatch != nil || keywordMatch != nil else { continue }
+
+            let tier: Int
+            let score: Int
+            let titleIndices: Set<Int>
+            if foldedActionTitle == foldedQuery {
+                tier = 2
+                score = 9_100
+                titleIndices = Set(0..<action.title.count)
+            } else if foldedActionTitle.hasPrefix(foldedQuery) {
+                tier = 3
+                score = 8_000
+                titleIndices = Set(0..<min(query.count, action.title.count))
+            } else if let range = action.title.range(of: query, options: .caseInsensitive) {
+                tier = 5
+                score = 6_200
+                let start = action.title.distance(from: action.title.startIndex, to: range.lowerBound)
+                let length = action.title.distance(from: range.lowerBound, to: range.upperBound)
+                titleIndices = Set(start..<(start + length))
+            } else if let titleMatch {
+                tier = 6
+                score = titleMatch.score
+                titleIndices = Set(titleMatch.matchedIndices)
+            } else {
+                tier = 6
+                score = (keywordMatch?.score ?? 0) - 40
+                titleIndices = []
+            }
+
+            matchedIDs.insert(action.id)
+            scored.append((
+                item: QuickOpenItem(
+                    kind: .action(descriptor: action, typedTitle: nil),
+                    splitPath: emptySplit,
+                    breadcrumbs: scopeBreadcrumbs,
+                    matchedPathIndices: [],
+                    matchedTitleIndices: titleIndices
+                ),
+                tier: tier,
+                score: score,
+                index: index
+            ))
+        }
+
+        scored.sort { lhs, rhs in
+            if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.index < rhs.index
+        }
+
+        var results = Array(scored.prefix(limit).map(\.item))
+        if results.isEmpty {
+            let typedTitle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            for action in scopedActions where action.acceptsTypedTitle && !matchedIDs.contains(action.id) {
+                guard results.count < limit else { break }
+                results.append(QuickOpenItem(
+                    kind: .action(descriptor: action, typedTitle: typedTitle.isEmpty ? nil : typedTitle),
+                    splitPath: emptySplit,
+                    breadcrumbs: scopeBreadcrumbs,
+                    matchedPathIndices: []
+                ))
+            }
+        }
         return results
     }
 
