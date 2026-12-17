@@ -521,7 +521,7 @@ struct WorkspaceSearchIndex {
                 pageAssigned.formUnion(item.assignedMemberIDs)
                 pageMentioned.formUnion(item.effectiveMentionedMemberIDs)
                 if let linkTarget = item.linkTarget,
-                   let resolved = WorkspacePath.resolveLink(linkTarget, from: group.pagePath, in: pathCatalog),
+                   let resolved = pathCatalog.resolveMarkdownLink(linkTarget, from: group.pagePath),
                    let child = entriesByLowerPath[resolved.lowercased()] {
                     pageAssigned.formUnion(child.assignedMemberIDs)
                     pageMentioned.formUnion(child.mentionedMemberIDs)

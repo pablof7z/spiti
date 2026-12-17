@@ -764,10 +764,11 @@ enum PathQuickActionResolver {
         noteType: String?,
         groupKey: String,
         local: LocalSettingsDocument,
-        shared: [String: SettingsNode]
+        shared: [String: SettingsNode],
+        pathCatalog: LogicalPathCatalog
     ) -> [String: [String]] {
         let noteDir = WorkspacePath.parentDirectory(of: notePath)
-        let noteScope = LayeredSettingsResolver.scopePath(forNotePath: notePath)
+        let noteScope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
         let chain = LayeredSettingsResolver.ancestors(of: noteScope)
         let normalizedNoteType = noteType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 

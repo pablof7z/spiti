@@ -425,44 +425,6 @@ enum WorkspacePath {
         return parts.dropLast().joined(separator: "/")
     }
 
-    /// Immediate parent directory name for the back button (e.g. `path1/a/b/c/file.md` -> `"c"`,
-    /// `item1/item-1-a.md` -> `"item1"`, `item1.md` -> `nil` meaning root).
-    static func parentDirectoryName(for path: String) -> String? {
-        let parts = path.split(separator: "/").map(String.init)
-        if isReadme(path) {
-            // `path1/a/README.md` -> parent directory above `a` is `path1`.
-            guard parts.count >= 3 else { return nil }
-            return parts[parts.count - 3]
-        }
-        guard parts.count >= 2 else { return nil }
-        return parts[parts.count - 2]
-    }
-
-    /// First path segment under the file title (e.g. `path1/a/b/c/file.md` -> `"path1"`,
-    /// `item1/item-1-a.md` -> `"item1"`, `item1.md` -> `nil`).
-    static func firstPathSegment(for path: String) -> String? {
-        let parts = path.split(separator: "/").map(String.init)
-        if isReadme(path) {
-            guard parts.count >= 3 else { return nil }
-            return parts.first
-        }
-        guard parts.count >= 2 else { return nil }
-        return parts.first
-    }
-
-    /// Navigation stack trail inside the Notes tab from root `README.md` down to `targetPath`.
-    /// - `README.md` -> `[]` (stay at Notes root with no back button)
-    /// - `something.md` -> `["something.md"]`
-    /// - `something/child.md` (when `something.md` exists) -> `["something.md", "something/child.md"]`
-    /// - `trips/athens/hotels.md` (when `trips/README.md` and `trips/athens.md` exist) -> `["trips/README.md", "trips/athens.md", "trips/athens/hotels.md"]`
-    static func companionDirectory(for path: String, in catalog: LogicalPathCatalog) -> String {
-        catalog.companionDirectory(forStorage: path)
-    }
-
-    static func resolveLink(_ rawTarget: String, from sourcePath: String, in catalog: LogicalPathCatalog) -> String? {
-        catalog.resolveMarkdownLink(rawTarget, from: sourcePath)
-    }
-
     static func fileStem(for path: String, in catalog: LogicalPathCatalog) -> String {
         let logical = catalog.logicalPath(forStorage: path)
         if logical == "/" {
@@ -504,7 +466,7 @@ enum WorkspacePath {
         from oldSourcePath: String,
         to newSourcePath: String,
         movedPaths: [String: String],
-        catalog: LogicalPathCatalog? = nil
+        catalog: LogicalPathCatalog
     ) -> String {
         let doc = NoteDocument(source)
         let body = doc.body
@@ -549,8 +511,7 @@ enum WorkspacePath {
                 guard let resolvedAsset = resolveAssetLink(pathPart, from: oldSourcePath) else { continue }
                 updatedRelative = relativeLink(from: newSourcePath, to: resolvedAsset)
             } else {
-                let effectiveCatalog = catalog ?? .empty
-                guard let resolvedNote = effectiveCatalog.resolveMarkdownLink(pathPart, from: oldSourcePath) else { continue }
+                guard let resolvedNote = catalog.resolveMarkdownLink(pathPart, from: oldSourcePath) else { continue }
                 let finalTarget = movedByLower[resolvedNote.lowercased()] ?? resolvedNote
                 updatedRelative = relativeLink(from: newSourcePath, to: finalTarget)
             }

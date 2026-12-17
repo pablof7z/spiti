@@ -320,7 +320,7 @@ struct WorkspaceRootView: View {
             controller = WorkspaceLayoutController(
                 layoutStore: nil,
                 initialSelection: detached.resolvedSidebarSelection,
-                initialWebTitle: detached.selection.persistedWebTitle,
+                initialWebTitle: detached.webTitle,
                 initialAutoFocus: detached.autoFocus
             )
         } else {
@@ -420,7 +420,7 @@ struct WorkspaceRootView: View {
         if !usesSidebarNavigation, let last = compactNavPath.last {
             switch last {
             case .file(let path, _, _):
-                return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
+                return store.index.pathCatalog.companionDirectory(forStorage: path)
             case .newDraft(let draft):
                 return draft.directory
             case .search:
@@ -429,7 +429,7 @@ struct WorkspaceRootView: View {
         }
         switch sidebarSelection ?? .home {
         case .note(let path):
-            return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
+            return store.index.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
         case .home, .agent, .search, .web, .whatsNew, .pendingUpdates:
@@ -627,7 +627,11 @@ struct WorkspaceRootView: View {
                             executeAndOpenQuickAction(resolved)
                         },
                         onOpenAppearance: { path, title in
-                            drawerPathSettingsTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
+                            drawerPathSettingsTarget = LayeredSettingsResolver.target(
+                                forNotePath: path,
+                                title: title,
+                                in: store.index.pathCatalog
+                            )
                         },
                         onOpenSearch: {
                             openSearch(tag: nil, focusField: false)
@@ -1104,7 +1108,7 @@ struct WorkspaceRootView: View {
                 )
             ) { _ in
                 showingQuickOpen = false
-                openTargetInDetachedWindow(.selection(.note(path: notePath), autoFocus: false))
+                openTargetInDetachedWindow(.note(path: notePath), autoFocus: false)
             })
 
             actions.append(QuickOpenScopedAction(
@@ -1122,13 +1126,14 @@ struct WorkspaceRootView: View {
             ) { _ in
                 showingQuickOpen = false
                 WorkspaceNavigator.execute(
-                    target: .selection(.note(path: notePath), autoFocus: false),
+                    selection: .note(path: notePath),
+                    autoFocus: false,
                     disposition: .split(.right),
                     sourcePaneID: nil,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
-                    openInNewWindow: { openTargetInDetachedWindow($0) }
+                    openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
             })
 
@@ -1147,13 +1152,14 @@ struct WorkspaceRootView: View {
             ) { _ in
                 showingQuickOpen = false
                 WorkspaceNavigator.execute(
-                    target: .selection(.note(path: notePath), autoFocus: false),
+                    selection: .note(path: notePath),
+                    autoFocus: false,
                     disposition: .newTab,
                     sourcePaneID: nil,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
-                    openInNewWindow: { openTargetInDetachedWindow($0) }
+                    openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
             })
             #endif
@@ -1465,26 +1471,27 @@ struct WorkspaceRootView: View {
     }
 
     private func openTargetInDetachedWindow(
-        _ target: NavigationTarget,
+        _ selection: WorkspaceSidebarSelection,
+        autoFocus: Bool = false,
         webTitle: String? = nil
     ) {
         layoutController.flushPane(id: layoutController.activePaneID)
         let request = DetachedWindowTarget(
             location: activeGroupLocation,
-            sidebarSelection: target.sidebarSelection,
+            sidebarSelection: selection,
             webTitle: webTitle,
-            autoFocus: target.autoFocus
+            autoFocus: autoFocus
         )
         openWindow(id: "detached", value: request)
     }
 
-    private var macOpenInNewWindowHandler: ((NavigationTarget, String?) -> Void)? {
-        { target, webTitle in
-            openTargetInDetachedWindow(target, webTitle: webTitle)
+    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
+        { selection, autoFocus, webTitle in
+            openTargetInDetachedWindow(selection, autoFocus: autoFocus, webTitle: webTitle)
         }
     }
     #else
-    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, String?) -> Void)? {
+    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? {
         nil
     }
     #endif
@@ -1545,13 +1552,14 @@ struct WorkspaceRootView: View {
         if usesSidebarNavigation {
             if let disposition {
                 WorkspaceNavigator.execute(
-                    target: .selection(target, autoFocus: isDraft),
+                    selection: target,
+                    autoFocus: isDraft,
                     disposition: disposition,
                     sourcePaneID: nil,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
-                    openInNewWindow: { openTargetInDetachedWindow($0) }
+                    openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
                 sidebarSelection = layoutController.activeSelection
                 return
@@ -1580,19 +1588,19 @@ struct WorkspaceRootView: View {
         if usesSidebarNavigation {
             let modifiers = MacKeyModifiers.consumeCurrent()
             let disposition = WorkspaceNavigationPolicy.resolve(
-                target: .selection(target),
+                selection: target,
                 surface: .quickOpen,
                 modifiers: modifiers
             )
             if disposition != .currentPane {
                 WorkspaceNavigator.execute(
-                    target: .selection(target),
+                    selection: target,
                     disposition: disposition,
                     sourcePaneID: nil,
                     controller: layoutController,
                     availableSize: macSplitContainerSize,
                     openExternalURL: { openURL($0) },
-                    openInNewWindow: { openTargetInDetachedWindow($0) }
+                    openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
                 )
                 return
             }
@@ -1996,13 +2004,14 @@ struct WorkspaceRootView: View {
         #if targetEnvironment(macCatalyst)
         if usesSidebarNavigation {
             WorkspaceNavigator.execute(
-                target: .selection(target, autoFocus: true),
+                selection: target,
+                autoFocus: true,
                 disposition: resolved.action.openMode.openDisposition,
                 sourcePaneID: sourcePaneID,
                 controller: layoutController,
                 availableSize: macSplitContainerSize,
                 openExternalURL: { openURL($0) },
-                openInNewWindow: { openTargetInDetachedWindow($0) }
+                openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
             )
             return
         }
@@ -2525,7 +2534,7 @@ struct WorkspaceRootView: View {
             perform: {
                 let pane = layoutController.activePane
                 openTargetInDetachedWindow(
-                    .selection(pane.selection),
+                    pane.selection,
                     webTitle: pane.webTitle
                 )
             }
@@ -2987,7 +2996,7 @@ struct WorkspaceDocumentScreen: View {
 
     private var currentDirectory: String {
         if let path = activePath ?? initialPath {
-            return WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
+            return store.index.pathCatalog.companionDirectory(forStorage: path)
         }
         return draftDirectory ?? ""
     }
@@ -3869,7 +3878,7 @@ struct WorkspaceDocumentScreen: View {
                 onNavigate(.file(path: targetPath, autoFocus: false))
             },
             onOpenCreatedPage: { target in
-                guard let resolved = WorkspacePath.resolveLink(target, from: effectivePath, in: store.index.pathCatalog) else { return }
+                guard let resolved = store.index.pathCatalog.resolveMarkdownLink(target, from: effectivePath) else { return }
                 onNavigate(.file(path: resolved, autoFocus: true))
             },
             onOpenPendingSubNote: handleCreateOrOpenSubNote,
@@ -4097,7 +4106,7 @@ struct WorkspaceDocumentScreen: View {
             openURL(url)
             return
         }
-        guard let resolved = WorkspacePath.resolveLink(target, from: effectivePath, in: store.index.pathCatalog) else { return }
+        guard let resolved = store.index.pathCatalog.resolveMarkdownLink(target, from: effectivePath) else { return }
         let exists = store.exists(resolved)
         let isSynthesizedDirectory = !exists && !store.index.directoryCards(
             forDocumentPath: resolved,

@@ -535,7 +535,8 @@ final class WorkspaceStore: ObservableObject {
             noteType: noteType,
             groupKey: settingsGroupKey,
             local: localSettings,
-            shared: sharedPathSettings
+            shared: sharedPathSettings,
+            pathCatalog: index.pathCatalog
         )
     }
 

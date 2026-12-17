@@ -1112,7 +1112,7 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
             hostPath: hostPath,
             lookupView: { store.savedView(at: $0) },
             resolveRelativePath: { rawTarget, fromPath in
-                WorkspacePath.resolveLink(rawTarget, from: fromPath, in: store.index.pathCatalog)
+                store.index.pathCatalog.resolveMarkdownLink(rawTarget, from: fromPath)
             }
         )
     }

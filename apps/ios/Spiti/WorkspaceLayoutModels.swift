@@ -15,53 +15,21 @@ enum SplitDirection: Equatable, Hashable, Sendable {
     case down
 }
 
-enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
-    case home
-    case agent
-    case search
-    case note(path: String)
-    case web(url: String, title: String?)
-
+extension WorkspaceSidebarSelection: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case kind
-        case id
         case path
         case url
-        case title
     }
 
-    private enum Kind: String, Codable {
-        case home
-        case agent
-        case savedView
-        case search
-        case note
-        case web
+    var externalWebURL: URL? {
+        guard case .web(let url) = self else { return nil }
+        return WorkspacePath.webURL(from: url)
     }
 
-    init(from selection: WorkspaceSidebarSelection, webTitle: String? = nil) {
-        switch selection {
-        case .home, .newDraft, .whatsNew, .pendingUpdates:
-            self = .home
-        case .agent:
-            self = .agent
-        case .search:
-            self = .search
-        case .note(let path):
-            self = .note(path: path)
-        case .web(let url):
-            if let valid = WorkspacePath.webURL(from: url) {
-                let cleanedTitle = webTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-                self = .web(url: valid.absoluteString, title: (cleanedTitle?.isEmpty == false) ? cleanedTitle : nil)
-            } else {
-                self = .home
-            }
-        }
-    }
-
-    var sidebarSelection: WorkspaceSidebarSelection {
+    var persistedSelection: WorkspaceSidebarSelection {
         switch self {
-        case .home:
+        case .home, .newDraft, .whatsNew, .pendingUpdates:
             return .home
         case .agent:
             return .agent
@@ -69,7 +37,7 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
             return .search
         case .note(let path):
             return .note(path: path)
-        case .web(let url, _):
+        case .web(let url):
             if let valid = WorkspacePath.webURL(from: url) {
                 return .web(url: valid.absoluteString)
             }
@@ -77,56 +45,48 @@ enum PersistedPaneSelection: Codable, Equatable, Hashable, Sendable {
         }
     }
 
-    var persistedWebTitle: String? {
-        if case .web(_, let title) = self {
-            return title
-        }
-        return nil
-    }
-
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let kind = try container.decode(Kind.self, forKey: .kind)
+        let kind = try container.decode(String.self, forKey: .kind)
         switch kind {
-        case .home:
+        case "home":
             self = .home
-        case .agent:
+        case "agent":
             self = .agent
-        case .savedView:
-            self = .home
-        case .search:
+        case "search":
             self = .search
-        case .note:
+        case "note":
             let path = try container.decode(String.self, forKey: .path)
             self = .note(path: path)
-        case .web:
+        case "web":
             let url = try container.decode(String.self, forKey: .url)
-            let title = try container.decodeIfPresent(String.self, forKey: .title)
             if let valid = WorkspacePath.webURL(from: url) {
-                let cleanedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-                self = .web(url: valid.absoluteString, title: (cleanedTitle?.isEmpty == false) ? cleanedTitle : nil)
+                self = .web(url: valid.absoluteString)
             } else {
                 self = .home
             }
+        default:
+            // Unknown or removed pane kinds (such as legacy "savedView") degrade cleanly to .home
+            // instead of throwing and discarding the user's entire saved window layout.
+            self = .home
         }
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .home:
-            try container.encode(Kind.home, forKey: .kind)
+        switch persistedSelection {
+        case .home, .newDraft, .whatsNew, .pendingUpdates:
+            try container.encode("home", forKey: .kind)
         case .agent:
-            try container.encode(Kind.agent, forKey: .kind)
+            try container.encode("agent", forKey: .kind)
         case .search:
-            try container.encode(Kind.search, forKey: .kind)
+            try container.encode("search", forKey: .kind)
         case .note(let path):
-            try container.encode(Kind.note, forKey: .kind)
+            try container.encode("note", forKey: .kind)
             try container.encode(path, forKey: .path)
-        case .web(let url, let title):
-            try container.encode(Kind.web, forKey: .kind)
+        case .web(let url):
+            try container.encode("web", forKey: .kind)
             try container.encode(url, forKey: .url)
-            try container.encodeIfPresent(title, forKey: .title)
         }
     }
 }
@@ -609,17 +569,22 @@ struct WorkspaceTab: Equatable, Identifiable {
 // MARK: - Persistence Models
 
 indirect enum PersistedSplitNode: Codable, Equatable {
-    case leaf(id: UUID, selection: PersistedPaneSelection)
+    case leaf(id: UUID, selection: WorkspaceSidebarSelection, webTitle: String? = nil)
     case split(id: UUID, axis: SplitAxis, ratio: Double, first: PersistedSplitNode, second: PersistedSplitNode)
 
     private enum CodingKeys: String, CodingKey {
         case kind
         case id
         case selection
+        case webTitle
         case axis
         case ratio
         case first
         case second
+    }
+
+    private struct LegacyWebTitleEnvelope: Decodable {
+        let title: String?
     }
 
     private enum Kind: String, Codable {
@@ -627,12 +592,20 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         case split
     }
 
+    private static func cleanedWebTitle(_ raw: String?, for selection: WorkspaceSidebarSelection) -> String? {
+        guard selection.isWeb else { return nil }
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+
     init(from node: SplitNode) {
         switch node {
         case .leaf(let pane):
+            let persisted = pane.selection.persistedSelection
             self = .leaf(
                 id: pane.id,
-                selection: PersistedPaneSelection(from: pane.selection, webTitle: pane.webTitle)
+                selection: persisted,
+                webTitle: Self.cleanedWebTitle(pane.webTitle, for: persisted)
             )
         case .split(let id, let axis, let ratio, let first, let second):
             self = .split(
@@ -647,11 +620,12 @@ indirect enum PersistedSplitNode: Codable, Equatable {
 
     func toSplitNode() -> SplitNode {
         switch self {
-        case .leaf(let id, let selection):
+        case .leaf(let id, let selection, let webTitle):
+            let persisted = selection.persistedSelection
             return .leaf(WorkspacePaneState(
                 id: id,
-                selection: selection.sidebarSelection,
-                webTitle: selection.persistedWebTitle
+                selection: persisted,
+                webTitle: Self.cleanedWebTitle(webTitle, for: persisted)
             ))
         case .split(let id, let axis, let ratio, let first, let second):
             return .split(
@@ -670,8 +644,16 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         let id = try container.decode(UUID.self, forKey: .id)
         switch kind {
         case .leaf:
-            let selection = try container.decode(PersistedPaneSelection.self, forKey: .selection)
-            self = .leaf(id: id, selection: selection)
+            let selection = try container.decode(WorkspaceSidebarSelection.self, forKey: .selection)
+            let directTitle = try container.decodeIfPresent(String.self, forKey: .webTitle)
+            let legacyTitle = directTitle == nil
+                ? (try? container.decode(LegacyWebTitleEnvelope.self, forKey: .selection).title)
+                : nil
+            self = .leaf(
+                id: id,
+                selection: selection,
+                webTitle: Self.cleanedWebTitle(directTitle ?? legacyTitle, for: selection)
+            )
         case .split:
             let axis = try container.decode(SplitAxis.self, forKey: .axis)
             let ratio = try container.decode(Double.self, forKey: .ratio)
@@ -690,10 +672,12 @@ indirect enum PersistedSplitNode: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .leaf(let id, let selection):
+        case .leaf(let id, let selection, let webTitle):
+            let persisted = selection.persistedSelection
             try container.encode(Kind.leaf, forKey: .kind)
             try container.encode(id, forKey: .id)
-            try container.encode(selection, forKey: .selection)
+            try container.encode(persisted, forKey: .selection)
+            try container.encodeIfPresent(Self.cleanedWebTitle(webTitle, for: persisted), forKey: .webTitle)
         case .split(let id, let axis, let ratio, let first, let second):
             try container.encode(Kind.split, forKey: .kind)
             try container.encode(id, forKey: .id)
@@ -738,23 +722,10 @@ struct WorkspaceLayoutSnapshot: Codable, Equatable {
 struct DetachedWindowTarget: Codable, Equatable, Hashable, Sendable {
     let id: UUID
     let location: WorkspaceLocation
-    let selection: PersistedPaneSelection
+    let selection: WorkspaceSidebarSelection
+    let webTitle: String?
     let autoFocus: Bool
     let draft: NewNoteDraft?
-
-    init(
-        id: UUID = UUID(),
-        location: WorkspaceLocation,
-        selection: PersistedPaneSelection,
-        autoFocus: Bool = false,
-        draft: NewNoteDraft? = nil
-    ) {
-        self.id = id
-        self.location = location
-        self.selection = selection
-        self.autoFocus = autoFocus
-        self.draft = draft
-    }
 
     init(
         id: UUID = UUID(),
@@ -767,10 +738,14 @@ struct DetachedWindowTarget: Codable, Equatable, Hashable, Sendable {
         self.location = location
         if case .newDraft(let draft) = sidebarSelection {
             self.selection = .home
+            self.webTitle = nil
             self.autoFocus = true
             self.draft = draft
         } else {
-            self.selection = PersistedPaneSelection(from: sidebarSelection, webTitle: webTitle)
+            let persisted = sidebarSelection.persistedSelection
+            self.selection = persisted
+            let cleanedTitle = webTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.webTitle = persisted.isWeb && cleanedTitle?.isEmpty == false ? cleanedTitle : nil
             self.autoFocus = autoFocus
             self.draft = nil
         }
@@ -780,6 +755,6 @@ struct DetachedWindowTarget: Codable, Equatable, Hashable, Sendable {
         if let draft {
             return .newDraft(draft)
         }
-        return selection.sidebarSelection
+        return selection.persistedSelection
     }
 }

@@ -163,7 +163,8 @@ struct QuickOpenView: View {
             if scope == nil, let current = selectedItem {
                 shiftCommandScope = QuickOpenRanker.scopeForTab(
                     item: current,
-                    entries: store.index.entries.filter { !$0.isArchived }
+                    entries: store.index.entries.filter { !$0.isArchived },
+                    pathCatalog: store.index.pathCatalog
                 )
             } else {
                 shiftCommandScope = nil
@@ -396,7 +397,8 @@ struct QuickOpenView: View {
         if item.isAction { return }
         if let nextScope = QuickOpenRanker.scopeForTab(
             item: item,
-            entries: store.index.entries.filter { !$0.isArchived }
+            entries: store.index.entries.filter { !$0.isArchived },
+            pathCatalog: store.index.pathCatalog
         ) {
             scope = nextScope
             query = ""

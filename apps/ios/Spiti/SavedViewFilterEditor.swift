@@ -1713,9 +1713,9 @@ struct FilterCriterionEditorView: View {
 
     private func togglePathSelection(_ canonicalPath: String) {
         state.presenceOp = nil
-        let normalizedTarget = WorkspaceSidebarTree.normalizeFilterPath(canonicalPath)
+        let normalizedTarget = QuickOpenPathFormatting.normalizedFilterPath(canonicalPath)
         if let existing = state.selectedValues.first(where: {
-            WorkspaceSidebarTree.normalizeFilterPath($0) == normalizedTarget
+            QuickOpenPathFormatting.normalizedFilterPath($0) == normalizedTarget
         }) {
             state.selectedValues.remove(existing)
         } else {

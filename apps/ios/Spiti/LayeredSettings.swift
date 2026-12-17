@@ -630,18 +630,18 @@ enum LayeredSettingsResolver {
     /// - root note -> `/`
     /// - folder index note under `trips/` -> `/trips`
     /// - `trips/athens.md` -> `/trips/athens`
-    static func scopePath(forNotePath notePath: String, in catalog: LogicalPathCatalog? = nil) -> String {
-        let companion = (catalog ?? .empty).companionDirectory(forStorage: notePath)
+    static func scopePath(forNotePath notePath: String, in catalog: LogicalPathCatalog) -> String {
+        let companion = catalog.companionDirectory(forStorage: notePath)
         return normalizePath(companion)
     }
 
     static func target(
         forNotePath notePath: String,
         title: String? = nil,
-        in catalog: LogicalPathCatalog? = nil
+        in catalog: LogicalPathCatalog
     ) -> SettingsPathTarget {
         let scope = scopePath(forNotePath: notePath, in: catalog)
-        let isDir = scope == "/" || (catalog ?? .empty).isFolderReadme(forStorage: notePath)
+        let isDir = scope == "/" || catalog.isFolderReadme(forStorage: notePath)
         let label = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle: String
         if scope == "/" {

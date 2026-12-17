@@ -24,27 +24,38 @@ final class WorkspaceScopeTests: XCTestCase {
     }
 
     func testScopeNormalizationAndContainsBoundary() {
+        let catalog = LogicalPathCatalog(storagePaths: [
+            "README.md",
+            "projects/README.md",
+            "projects/house.md",
+            "projects/house/electrical.md",
+            "projects/house-construction.md",
+            "projects/house-construction/electrical.md",
+            "projects/house-construction-2.md",
+            "projects/kitchen.md",
+            "projects-other/file.md",
+        ])
         XCTAssertTrue(WorkspaceScope.home.isHome)
         XCTAssertTrue(WorkspaceScope(rootPath: "").isHome)
         XCTAssertTrue(WorkspaceScope(rootPath: "/").isHome)
         XCTAssertTrue(WorkspaceScope(rootPath: "readme.md").isHome)
-        XCTAssertTrue(WorkspaceScope.home.contains(path: "projects/house/electrical.md"))
+        XCTAssertTrue(WorkspaceScope.home.contains(path: "projects/house/electrical.md", in: catalog))
 
         let projectsReadme = WorkspaceScope(rootPath: "projects/README.md")
         XCTAssertFalse(projectsReadme.isHome)
-        XCTAssertEqual(projectsReadme.companionDirectory, "projects")
-        XCTAssertTrue(projectsReadme.contains(path: "projects/README.md"))
-        XCTAssertTrue(projectsReadme.contains(path: "PROJECTS/house.md"))
-        XCTAssertTrue(projectsReadme.contains(path: "projects/house/electrical.md"))
-        XCTAssertFalse(projectsReadme.contains(path: "projects-other/file.md"))
-        XCTAssertFalse(projectsReadme.contains(path: "README.md"))
+        XCTAssertEqual(catalog.companionDirectory(forStorage: projectsReadme.rootPath), "projects")
+        XCTAssertTrue(projectsReadme.contains(path: "projects/README.md", in: catalog))
+        XCTAssertTrue(projectsReadme.contains(path: "PROJECTS/house.md", in: catalog))
+        XCTAssertTrue(projectsReadme.contains(path: "projects/house/electrical.md", in: catalog))
+        XCTAssertFalse(projectsReadme.contains(path: "projects-other/file.md", in: catalog))
+        XCTAssertFalse(projectsReadme.contains(path: "README.md", in: catalog))
 
         let houseNote = WorkspaceScope(rootPath: "projects/house-construction.md")
-        XCTAssertEqual(houseNote.companionDirectory, "projects/house-construction")
-        XCTAssertTrue(houseNote.contains(path: "projects/house-construction.md"))
-        XCTAssertTrue(houseNote.contains(path: "projects/house-construction/electrical.md"))
-        XCTAssertFalse(houseNote.contains(path: "projects/house-construction-2.md"))
-        XCTAssertFalse(houseNote.contains(path: "projects/kitchen.md"))
+        XCTAssertEqual(catalog.companionDirectory(forStorage: houseNote.rootPath), "projects/house-construction")
+        XCTAssertTrue(houseNote.contains(path: "projects/house-construction.md", in: catalog))
+        XCTAssertTrue(houseNote.contains(path: "projects/house-construction/electrical.md", in: catalog))
+        XCTAssertFalse(houseNote.contains(path: "projects/house-construction-2.md", in: catalog))
+        XCTAssertFalse(houseNote.contains(path: "projects/kitchen.md", in: catalog))
     }
 
     func testHeaderTitleUsesHeadingOrFilenameFallback() {

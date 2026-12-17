@@ -784,6 +784,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
             id: extendedCalendar.id,
             title: extendedCalendar.title,
             notePath: extendedCalendar.id,
+            logicalPath: "/views/trips-calendar",
             childDirectory: "views/trips-calendar",
             isDirectory: false,
             iconKind: .document,

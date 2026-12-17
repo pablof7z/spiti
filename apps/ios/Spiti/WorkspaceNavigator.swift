@@ -94,34 +94,11 @@ enum NavigationSurface: Equatable, Hashable, Sendable {
     case quickAction
 }
 
-enum NavigationTarget: Equatable, Hashable {
-    case selection(WorkspaceSidebarSelection, autoFocus: Bool = false)
-    case webURL(URL)
-
-    var sidebarSelection: WorkspaceSidebarSelection {
-        switch self {
-        case .selection(let selection, _):
-            return selection
-        case .webURL(let url):
-            return .web(url: url.absoluteString)
-        }
-    }
-
-    var autoFocus: Bool {
-        switch self {
-        case .selection(_, let autoFocus):
-            return autoFocus
-        case .webURL:
-            return false
-        }
-    }
-}
-
 /// Pure, deterministic navigation policy for Mac Catalyst.
 /// Precedence: explicit disposition > global modifier grammar > plain-click surface/target default.
 enum WorkspaceNavigationPolicy {
     static func resolve(
-        target: NavigationTarget,
+        selection: WorkspaceSidebarSelection,
         surface: NavigationSurface,
         modifiers: NavigationModifiers = [],
         explicitDisposition: OpenDisposition? = nil
@@ -141,10 +118,11 @@ enum WorkspaceNavigationPolicy {
         if modifiers.contains(.shift) {
             return .split(.right)
         }
-        if modifiers.contains(.option), case .webURL = target {
+        let isExternalWebLink = selection.externalWebURL != nil
+        if modifiers.contains(.option), isExternalWebLink {
             return surface == .webPane ? .externalApp : .currentPane
         }
-        if case .webURL = target {
+        if isExternalWebLink {
             return surface == .webPane ? .currentPane : .externalApp
         }
         return .currentPane
@@ -157,16 +135,15 @@ enum WorkspaceNavigationPolicy {
 enum WorkspaceNavigator {
     @discardableResult
     static func execute(
-        target: NavigationTarget,
+        selection: WorkspaceSidebarSelection,
+        autoFocus: Bool = false,
         disposition: OpenDisposition,
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController,
         availableSize: CGSize?,
         openExternalURL: (URL) -> Void,
-        openInNewWindow: ((NavigationTarget) -> Void)? = nil
+        openInNewWindow: ((WorkspaceSidebarSelection, Bool) -> Void)? = nil
     ) -> Bool {
-        let selection = target.sidebarSelection
-        let autoFocus = target.autoFocus
         let paneID = sourcePaneID ?? controller.activePaneID
         let normalizedSize: CGSize? = {
             guard let availableSize, availableSize.width > 0 else { return nil }
@@ -199,13 +176,13 @@ enum WorkspaceNavigator {
             return true
         case .newWindow:
             if let openInNewWindow {
-                openInNewWindow(target)
+                openInNewWindow(selection, autoFocus)
             } else {
                 controller.createTab(opening: selection, autoFocus: autoFocus)
             }
             return true
         case .externalApp:
-            if case .webURL(let url) = target {
+            if let url = selection.externalWebURL {
                 openExternalURL(url)
                 return true
             }
@@ -224,7 +201,7 @@ enum WorkspaceNavigator {
         guard let openWebLink else { return false }
         let modifiers = MacKeyModifiers.consumeCurrent()
         let disposition = WorkspaceNavigationPolicy.resolve(
-            target: .webURL(url),
+            selection: .web(url: url.absoluteString),
             surface: surface,
             modifiers: modifiers
         )

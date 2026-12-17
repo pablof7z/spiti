@@ -311,7 +311,7 @@ struct WorkspaceTodoOutline {
 
 extension WorkspaceIndex {
     func checklistLinkedNote(_ target: String?, from path: String) -> WorkspaceEntrySummary? {
-        guard let target, let resolved = WorkspacePath.resolveLink(target, from: path, in: pathCatalog),
+        guard let target, let resolved = pathCatalog.resolveMarkdownLink(target, from: path),
               let note = entry(forPath: resolved), note.path != path else { return nil }
         return note
     }
@@ -347,7 +347,7 @@ extension WorkspaceIndex {
 
         // A linked file has one display parent inside the active scope. Prefer the link in its owning companion tree.
         let candidates = items
-            .filter { linkedNotes[$0.id] != nil && scope.contains(path: $0.pagePath) }
+            .filter { linkedNotes[$0.id] != nil && scope.contains(path: $0.pagePath, in: pathCatalog) }
             .sorted { lhs, rhs in
                 func companionDepth(_ item: WorkspaceTodoItem) -> Int {
                     let directory = pathCatalog.companionDirectory(forStorage: item.pagePath)
@@ -384,7 +384,7 @@ extension WorkspaceIndex {
 
         let matches = items.filter { item in
             if let allowedItemIDs, !allowedItemIDs.contains(item.id) { return false }
-            return scope.contains(path: item.pagePath) || scope.contains(path: rootItem(for: item).pagePath)
+            return scope.contains(path: item.pagePath, in: pathCatalog) || scope.contains(path: rootItem(for: item).pagePath, in: pathCatalog)
         }
         let open = matches.filter { !$0.isChecked && !nonMatchingItemIDs.contains($0.id) }
         var visible = Set<String>()

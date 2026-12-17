@@ -61,7 +61,7 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         id: String,
         title: String,
         notePath: String,
-        logicalPath: String? = nil,
+        logicalPath: String,
         childDirectory: String,
         isDirectory: Bool,
         iconKind: WorkspaceSidebarIconKind,
@@ -73,14 +73,7 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         self.id = id
         self.title = title
         self.notePath = notePath
-        if let logicalPath {
-            self.logicalPath = logicalPath
-        } else {
-            let dir = childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            self.logicalPath = dir.isEmpty
-                ? LogicalPathCatalog.empty.logicalPath(forStorage: notePath)
-                : "/\(dir)"
-        }
+        self.logicalPath = logicalPath
         self.childDirectory = childDirectory
         self.isDirectory = isDirectory
         self.iconKind = iconKind
@@ -98,11 +91,6 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
     /// Items inside a checklist omit default icons so checklist children stay uncluttered.
     var sidebarSystemImage: String? {
         isInsideChecklist ? nil : iconKind.systemImage
-    }
-
-    /// Canonical leading-slash path prefix used by saved-view `.path` filters.
-    var canonicalFilterPath: String {
-        logicalPath
     }
 }
 
@@ -458,7 +446,7 @@ enum WorkspaceSidebarTree {
         pathCatalog: LogicalPathCatalog
     ) -> Bool {
         if let target = block.linkTarget, !block.isExternalLink,
-           let resolved = WorkspacePath.resolveLink(target, from: sourcePath, in: pathCatalog),
+           let resolved = pathCatalog.resolveMarkdownLink(target, from: sourcePath),
            !contactPaths.contains(resolved.lowercased()) {
             return true
         }
@@ -471,14 +459,14 @@ enum WorkspaceSidebarTree {
         for match in inlineMarkdownLinkRegex.matches(in: trimmed, range: full) {
             let target = ns.substring(with: match.range(at: 2))
             if !WorkspacePath.isExternalURL(target),
-               let resolved = WorkspacePath.resolveLink(target, from: sourcePath, in: pathCatalog),
+               let resolved = pathCatalog.resolveMarkdownLink(target, from: sourcePath),
                !contactPaths.contains(resolved.lowercased()) {
                 linkRanges.append(match.range)
             }
         }
         for match in inlineBareFileLinkRegex.matches(in: trimmed, range: full) {
             let target = ns.substring(with: match.range(at: 1))
-            if let resolved = WorkspacePath.resolveLink(target, from: sourcePath, in: pathCatalog),
+            if let resolved = pathCatalog.resolveMarkdownLink(target, from: sourcePath),
                !contactPaths.contains(resolved.lowercased()) {
                 linkRanges.append(match.range)
             }
@@ -513,10 +501,10 @@ enum WorkspaceSidebarTree {
         return result
     }
 
-    /// Returns all ancestor node IDs needed to reveal every node whose `canonicalFilterPath`
+    /// Returns all ancestor node IDs needed to reveal every node whose `logicalPath`
     /// is in `selectedPaths` (case-insensitive, leading-slash tolerant).
     static func ancestorIDs(forFilterPaths selectedPaths: Set<String>, in nodes: [WorkspaceSidebarNode]) -> Set<String> {
-        let normalizedSelected = Set(selectedPaths.map { normalizeFilterPath($0) })
+        let normalizedSelected = Set(selectedPaths.map { QuickOpenPathFormatting.normalizedFilterPath($0) })
         guard !normalizedSelected.isEmpty else { return [] }
         var result: Set<String> = []
 
@@ -524,7 +512,7 @@ enum WorkspaceSidebarTree {
         func visit(_ list: [WorkspaceSidebarNode]) -> Bool {
             var foundAny = false
             for node in list {
-                let selfMatches = normalizedSelected.contains(normalizeFilterPath(node.canonicalFilterPath))
+                let selfMatches = normalizedSelected.contains(QuickOpenPathFormatting.normalizedFilterPath(node.logicalPath))
                 let childMatches = node.children.map { visit($0) } ?? false
                 if childMatches {
                     result.insert(node.id)
@@ -557,7 +545,7 @@ enum WorkspaceSidebarTree {
         func prune(_ list: [WorkspaceSidebarNode]) -> [WorkspaceSidebarNode] {
             var out: [WorkspaceSidebarNode] = []
             for node in list {
-                let normalizedPath = QuickOpenPathFormatting.normalizedMatchPath(node.canonicalFilterPath)
+                let normalizedPath = QuickOpenPathFormatting.normalizedMatchPath(node.logicalPath)
                 let foldedTitle = node.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
                 let foldedPath = normalizedPath.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
                 let directMatch = QuickOpenFuzzyMatcher.match(query: foldedQuery, candidate: foldedTitle) != nil
@@ -609,10 +597,6 @@ enum WorkspaceSidebarTree {
         }
 
         return (prune(nodes), expanded)
-    }
-
-    static func normalizeFilterPath(_ raw: String) -> String {
-        QuickOpenPathFormatting.normalizedFilterPath(raw)
     }
 
     static func node(forNotePath targetPath: String, in nodes: [WorkspaceSidebarNode]) -> WorkspaceSidebarNode? {
@@ -903,14 +887,13 @@ enum WorkspaceSidebarTree {
             guard let rawTarget = block.linkTarget, !rawTarget.isEmpty,
                   !block.isExternalLink,
                   !WorkspacePath.isExternalURL(rawTarget) else { continue }
-            if let resolved = WorkspacePath.resolveLink(rawTarget, from: parentPath, in: pathCatalog) {
+            if let resolved = pathCatalog.resolveMarkdownLink(rawTarget, from: parentPath) {
                 targets.insert(resolved.lowercased())
             }
             if !rawTarget.contains("/") && !companionDirectory.isEmpty {
-                if let resolved = WorkspacePath.resolveLink(
+                if let resolved = pathCatalog.resolveMarkdownLink(
                     "\(companionDirectory)/\(rawTarget)",
-                    from: WorkspacePath.rootStoragePath,
-                    in: pathCatalog
+                    from: WorkspacePath.rootStoragePath
                 ) {
                     targets.insert(resolved.lowercased())
                 }

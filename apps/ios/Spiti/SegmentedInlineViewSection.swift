@@ -1184,7 +1184,7 @@ struct InlineViewBlockEditorSheet: View {
                 missingOrChainedBase = (direct.extendsPath != nil || (direct.viewAs != .todos && parsed.viewAs != .todos))
                     ? direct.id
                     : nil
-            } else if let rel = WorkspacePath.resolveLink(rawExtends, from: parentPath, in: store.index.pathCatalog),
+            } else if let rel = store.index.pathCatalog.resolveMarkdownLink(rawExtends, from: parentPath),
                       let relView = store.savedView(at: rel) {
                 resolvedBaseView = relView
                 initialBaseTag = relView.id

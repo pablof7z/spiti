@@ -328,7 +328,8 @@ final class PathQuickActionsTests: XCTestCase {
             noteType: "bug",
             groupKey: groupKey,
             local: local,
-            shared: shared
+            shared: shared,
+            pathCatalog: .empty
         )
         XCTAssertEqual(bugChoices["severity"], ["low", "medium", "high", "critical"])
 
@@ -338,7 +339,8 @@ final class PathQuickActionsTests: XCTestCase {
             noteType: "feature",
             groupKey: groupKey,
             local: local,
-            shared: shared
+            shared: shared,
+            pathCatalog: .empty
         )
         XCTAssertNil(featureChoices["severity"])
 
@@ -348,7 +350,8 @@ final class PathQuickActionsTests: XCTestCase {
             noteType: "bug",
             groupKey: groupKey,
             local: local,
-            shared: shared
+            shared: shared,
+            pathCatalog: .empty
         )
         XCTAssertNil(ideasChoices["severity"])
     }
@@ -432,6 +435,7 @@ final class PathQuickActionsTests: XCTestCase {
             id: "projects/spiti/README.md",
             title: "Spiti+",
             notePath: "projects/spiti/README.md",
+            logicalPath: "/projects/spiti",
             childDirectory: "projects/spiti",
             isDirectory: true,
             iconKind: .folder,
@@ -442,6 +446,7 @@ final class PathQuickActionsTests: XCTestCase {
             id: "projects/README.md",
             title: "Projects",
             notePath: "projects/README.md",
+            logicalPath: "/projects",
             childDirectory: "projects",
             isDirectory: true,
             iconKind: .folder,
@@ -452,7 +457,7 @@ final class PathQuickActionsTests: XCTestCase {
         let controller = WorkspaceSidebarOutlineController()
         var triggeredAction: ResolvedPathQuickAction?
         controller.quickActionsForPath = { notePath in
-            let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath)
+            let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: .empty)
             return PathQuickActionResolver.resolveActions(
                 forScopePath: scope,
                 surface: .sidebarRow,
@@ -597,7 +602,8 @@ final class PathQuickActionsTests: XCTestCase {
             noteType: "bug",
             groupKey: groupKey,
             local: LocalSettingsDocument(),
-            shared: shared
+            shared: shared,
+            pathCatalog: .empty
         )
         XCTAssertEqual(choices["severity"], ["low", "high", "critical"])
     }

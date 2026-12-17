@@ -46,7 +46,7 @@ enum WebPaneNavigationPolicy {
                 if fallbackCommandPressed { effectiveModifiers.insert(.command) }
                 if fallbackShiftPressed { effectiveModifiers.insert(.shift) }
                 let disposition = WorkspaceNavigationPolicy.resolve(
-                    target: .webURL(url),
+                    selection: .web(url: url.absoluteString),
                     surface: .webPane,
                     modifiers: effectiveModifiers
                 )
@@ -392,7 +392,7 @@ final class WebPaneSession: NSObject, ObservableObject, WKNavigationDelegate, WK
         let disposition: OpenDisposition = effectiveModifiers.isEmpty
             ? .newTab
             : WorkspaceNavigationPolicy.resolve(
-                target: .webURL(valid),
+                selection: .web(url: valid.absoluteString),
                 surface: .webPane,
                 modifiers: effectiveModifiers
             )

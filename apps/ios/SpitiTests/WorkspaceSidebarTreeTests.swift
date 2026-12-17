@@ -793,6 +793,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             id: "note:projects/kitchen.md",
             title: "Kitchen",
             notePath: "projects/kitchen.md",
+            logicalPath: "/projects/kitchen",
             childDirectory: "projects/kitchen",
             isDirectory: false,
             iconKind: .document,
@@ -803,6 +804,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             id: "dir:projects",
             title: "Projects",
             notePath: "projects/README.md",
+            logicalPath: "/projects",
             childDirectory: "projects",
             isDirectory: true,
             iconKind: .folder,
@@ -876,8 +878,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(leadingSlash.nodes.first?.children?.map(\.title), ["Kitchen"])
 
         XCTAssertEqual(
-            WorkspaceSidebarTree.normalizeFilterPath("/Projects/Kitchen.md"),
-            QuickOpenPathFormatting.normalizedFilterPath("/Projects/Kitchen.md")
+            QuickOpenPathFormatting.normalizedFilterPath("/Projects/Kitchen/"),
+            "/projects/kitchen"
         )
     }
 

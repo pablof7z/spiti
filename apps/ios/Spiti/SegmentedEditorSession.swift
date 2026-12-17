@@ -690,7 +690,7 @@ final class SegmentedEditorSession {
     func resolvedChildPath(for item: SegmentedChecklistItem) -> String? {
         guard let target = item.linkTarget, !target.isEmpty else { return nil }
         let catalog = store?.index.pathCatalog ?? .empty
-        return WorkspacePath.resolveLink(target, from: path, in: catalog)
+        return catalog.resolveMarkdownLink(target, from: path)
     }
 
     func displayTitle(for item: SegmentedChecklistItem) -> String {
@@ -722,7 +722,7 @@ final class SegmentedEditorSession {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else { return nil }
 
-        let companionDir = WorkspacePath.companionDirectory(for: path, in: store.index.pathCatalog)
+        let companionDir = store.index.pathCatalog.companionDirectory(forStorage: path)
         let slug = WorkspacePath.slugify(cleanTitle)
         let childPath = store.availablePath(inDirectory: companionDir, slug: slug)
 

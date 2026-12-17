@@ -19,10 +19,10 @@ final class WorkspacePathTests: XCTestCase {
             "project1.md",
             "projects/workout.md.md",
         ])
-        XCTAssertEqual(WorkspacePath.companionDirectory(for: "README.md", in: catalog), "")
-        XCTAssertEqual(WorkspacePath.companionDirectory(for: "trips/README.md", in: catalog), "trips")
-        XCTAssertEqual(WorkspacePath.companionDirectory(for: "project1.md", in: catalog), "project1")
-        XCTAssertEqual(WorkspacePath.companionDirectory(for: "projects/workout.md.md", in: catalog), "projects/workout.md")
+        XCTAssertEqual(catalog.companionDirectory(forStorage: "README.md"), "")
+        XCTAssertEqual(catalog.companionDirectory(forStorage: "trips/README.md"), "trips")
+        XCTAssertEqual(catalog.companionDirectory(forStorage: "project1.md"), "project1")
+        XCTAssertEqual(catalog.companionDirectory(forStorage: "projects/workout.md.md"), "projects/workout.md")
         // Cache-miss fallback uses Rust LogicalPathResolver rather than naive `.md` stripping.
         XCTAssertEqual(LogicalPathCatalog.empty.companionDirectory(forStorage: "projects/workout.md.md"), "projects/workout.md")
 
@@ -53,17 +53,8 @@ final class WorkspacePathTests: XCTestCase {
             "projects/workout.md.md",
         ])
         XCTAssertEqual(WorkspacePath.fileStem(for: "path1/a/b/c/file.md", in: catalog), "file")
-        XCTAssertEqual(WorkspacePath.parentDirectoryName(for: "path1/a/b/c/file.md"), "c")
-        XCTAssertEqual(WorkspacePath.firstPathSegment(for: "path1/a/b/c/file.md"), "path1")
-
         XCTAssertEqual(WorkspacePath.fileStem(for: "item1/item-1-a.md", in: catalog), "item-1-a")
-        XCTAssertEqual(WorkspacePath.parentDirectoryName(for: "item1/item-1-a.md"), "item1")
-        XCTAssertEqual(WorkspacePath.firstPathSegment(for: "item1/item-1-a.md"), "item1")
-
         XCTAssertEqual(WorkspacePath.fileStem(for: "item1.md", in: catalog), "item1")
-        XCTAssertNil(WorkspacePath.parentDirectoryName(for: "item1.md"))
-        XCTAssertNil(WorkspacePath.firstPathSegment(for: "item1.md"))
-
         XCTAssertEqual(WorkspacePath.fileStem(for: "projects/workout.md.md", in: catalog), "workout.md")
     }
 
@@ -74,12 +65,12 @@ final class WorkspacePathTests: XCTestCase {
             "project1/budget.md",
             "projects/workout.md.md",
         ])
-        XCTAssertEqual(WorkspacePath.resolveLink("project1.md", from: "README.md", in: catalog), "project1.md")
-        XCTAssertEqual(WorkspacePath.resolveLink("project1/budget.md", from: "project1.md", in: catalog), "project1/budget.md")
-        XCTAssertEqual(WorkspacePath.resolveLink("../README.md", from: "project1/budget.md", in: catalog), "README.md")
-        XCTAssertEqual(WorkspacePath.resolveLink("/projects/workout.md", from: "README.md", in: catalog), "projects/workout.md.md")
-        XCTAssertNil(WorkspacePath.resolveLink("../../etc/passwd.md", from: "project1/budget.md", in: catalog))
-        XCTAssertNil(WorkspacePath.resolveLink("https://example.com", from: "README.md", in: catalog))
+        XCTAssertEqual(catalog.resolveMarkdownLink("project1.md", from: "README.md"), "project1.md")
+        XCTAssertEqual(catalog.resolveMarkdownLink("project1/budget.md", from: "project1.md"), "project1/budget.md")
+        XCTAssertEqual(catalog.resolveMarkdownLink("../README.md", from: "project1/budget.md"), "README.md")
+        XCTAssertEqual(catalog.resolveMarkdownLink("/projects/workout.md", from: "README.md"), "projects/workout.md.md")
+        XCTAssertNil(catalog.resolveMarkdownLink("../../etc/passwd.md", from: "project1/budget.md"))
+        XCTAssertNil(catalog.resolveMarkdownLink("https://example.com", from: "README.md"))
 
         XCTAssertEqual(WorkspacePath.relativeLink(from: "README.md", to: "project1.md"), "project1.md")
         XCTAssertEqual(WorkspacePath.relativeLink(from: "project1.md", to: "project1/budget.md"), "project1/budget.md")

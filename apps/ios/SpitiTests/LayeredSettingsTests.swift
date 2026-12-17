@@ -88,7 +88,7 @@ final class LayeredSettingsTests: XCTestCase {
 
     func testNamedPageTargetsContainingDirectoryChildrenAndAffectsDescendants() {
         var shared: [String: SettingsNode] = [:]
-        let athensTarget = LayeredSettingsResolver.target(forNotePath: "trips/athens.md", title: "Athens")
+        let athensTarget = LayeredSettingsResolver.target(forNotePath: "trips/athens.md", title: "Athens", in: .empty)
         XCTAssertFalse(athensTarget.isDirectory)
         XCTAssertEqual(athensTarget.scopePath, "/trips/athens")
 
@@ -100,15 +100,15 @@ final class LayeredSettingsTests: XCTestCase {
         let local = LocalSettingsDocument()
         // Affects athens.md AND athens/partenon.md, NOT sibling rome.md
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: LayeredSettingsResolver.scopePath(forNotePath: "trips/athens.md"), local: local, shared: shared).value,
+            LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: LayeredSettingsResolver.scopePath(forNotePath: "trips/athens.md", in: .empty), local: local, shared: shared).value,
             .serif
         )
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: LayeredSettingsResolver.scopePath(forNotePath: "trips/athens/partenon.md"), local: local, shared: shared).value,
+            LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: LayeredSettingsResolver.scopePath(forNotePath: "trips/athens/partenon.md", in: .empty), local: local, shared: shared).value,
             .serif
         )
         XCTAssertEqual(
-            LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: LayeredSettingsResolver.scopePath(forNotePath: "trips/rome.md"), local: local, shared: shared).value,
+            LayeredSettingsResolver.resolveFont(groupKey: groupKey, path: LayeredSettingsResolver.scopePath(forNotePath: "trips/rome.md", in: .empty), local: local, shared: shared).value,
             .default
         )
     }

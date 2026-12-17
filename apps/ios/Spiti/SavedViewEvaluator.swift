@@ -300,7 +300,8 @@ enum SavedViewEvaluator {
             config: config,
             currentMemberID: context.currentMemberID,
             currentMemberNames: context.currentMemberNames,
-            roster: context.roster
+            roster: context.roster,
+            pathCatalog: context.index.pathCatalog
         )
         let visibleEntries = board.buckets.flatMap(\.entries)
         var visiblePaths = Set(visibleEntries.map { $0.path.lowercased() })
@@ -328,7 +329,8 @@ enum SavedViewEvaluator {
         config: KanbanBoardConfig,
         currentMemberID: UUID?,
         currentMemberNames: Set<String> = [],
-        roster: HouseholdRoster? = nil
+        roster: HouseholdRoster? = nil,
+        pathCatalog: LogicalPathCatalog? = nil
     ) -> KanbanBoardResult {
         let fallbackColumn = config.columns.first(where: \.isFallback)
 
@@ -360,9 +362,11 @@ enum SavedViewEvaluator {
         case .separate:
             foldedRoots = onBoardEntries.map { ($0, []) }
         case .hidden, .grouped:
+            let kanbanCatalog = pathCatalog ?? LogicalPathCatalog(storagePaths: onBoardEntries.map(\.path))
             foldedRoots = foldKanbanHierarchy(
                 onBoardEntries,
-                includeDirectChildren: config.childNotes == .grouped
+                includeDirectChildren: config.childNotes == .grouped,
+                pathCatalog: kanbanCatalog
             )
         }
 
@@ -422,14 +426,6 @@ enum SavedViewEvaluator {
             .lowercased()
     }
 
-    private static func normalizedKanbanCompanionDir(_ rawPath: String) -> String {
-        let normalized = (WorkspacePath.normalize(rawPath) ?? rawPath)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return LogicalPathCatalog.empty.companionDirectory(forStorage: normalized)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
-    }
-
     /// Folds on-board entries into a forest by nearest matching ancestor.
     /// - Root note (`ownerDir == ""`) never acts as a container.
     /// - Coexisting `<dir>.md` and legacy folder index notes are resolved via `LogicalPathCatalog`
@@ -437,29 +433,20 @@ enum SavedViewEvaluator {
     /// - Only depth-1 direct children are attached when `includeDirectChildren == true`; depth 2+ are omitted.
     private static func foldKanbanHierarchy(
         _ entries: [WorkspaceEntrySummary],
-        includeDirectChildren: Bool
+        includeDirectChildren: Bool,
+        pathCatalog: LogicalPathCatalog
     ) -> [(entry: WorkspaceEntrySummary, children: [WorkspaceEntrySummary])] {
-        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         var ownerPathByDir: [String: String] = [:]
         for entry in entries {
-            let normalized = WorkspacePath.normalize(entry.path) ?? entry.path
-            let dir = catalog.companionDirectory(forStorage: normalized)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                .lowercased()
+            let dir = pathCatalog.companionDirectory(forStorage: entry.path).lowercased()
             guard !dir.isEmpty else { continue }
-            let pathKey = normalizedKanbanPathKey(entry.path)
-            if ownerPathByDir[dir] == nil {
-                ownerPathByDir[dir] = pathKey
-            }
+            ownerPathByDir[dir] = normalizedKanbanPathKey(entry.path)
         }
 
         var nearestParentByPath: [String: String] = [:]
         for entry in entries {
             let pathKey = normalizedKanbanPathKey(entry.path)
-            let normalized = WorkspacePath.normalize(entry.path) ?? entry.path
-            let ownerDir = catalog.companionDirectory(forStorage: normalized)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                .lowercased()
+            let ownerDir = pathCatalog.companionDirectory(forStorage: entry.path).lowercased()
             if !ownerDir.isEmpty,
                let dirOwner = ownerPathByDir[ownerDir],
                dirOwner != pathKey {
@@ -734,7 +721,7 @@ enum SavedViewEvaluator {
                 var assignedMemberIDs = item.assignedMemberIDs
                 var mentionedMemberIDs = item.effectiveMentionedMemberIDs
                 if let linkTarget = item.linkTarget,
-                   let resolvedChild = WorkspacePath.resolveLink(linkTarget, from: pageGroup.pagePath, in: context.index.pathCatalog),
+                   let resolvedChild = context.index.pathCatalog.resolveMarkdownLink(linkTarget, from: pageGroup.pagePath),
                    let childEntry = context.index.entry(forPath: resolvedChild) {
                     assignedMemberIDs.formUnion(childEntry.assignedMemberIDs)
                     mentionedMemberIDs.formUnion(childEntry.mentionedMemberIDs)

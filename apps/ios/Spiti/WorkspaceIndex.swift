@@ -557,7 +557,7 @@ struct WorkspaceIndex {
             .filter { entry in
                 if entry.isArchived { return false }
                 if !includeHidden && entry.isHidden { return false }
-                if !scope.contains(path: entry.path) { return false }
+                if !scope.contains(path: entry.path, in: pathCatalog) { return false }
                 if excludingPinned && entry.isPinned { return false }
                 if excludingContacts && entry.isContact { return false }
                 return true
@@ -576,14 +576,14 @@ struct WorkspaceIndex {
 
     func contacts(in scope: WorkspaceScope, includeHidden: Bool = false) -> [WorkspaceEntrySummary] {
         entries
-            .filter { $0.isContact && !$0.isArchived && (includeHidden || !$0.isHidden) && scope.contains(path: $0.path) }
+            .filter { $0.isContact && !$0.isArchived && (includeHidden || !$0.isHidden) && scope.contains(path: $0.path, in: pathCatalog) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     func tags(in scope: WorkspaceScope, includeHidden: Bool = false) -> [WorkspaceTagSummary] {
         if scope.isHome && !includeHidden { return allTags }
         var counts: [String: Int] = [:]
-        for entry in entries where !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path) {
+        for entry in entries where !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path, in: pathCatalog) {
             for tag in entry.tags {
                 counts[tag, default: 0] += 1
             }
@@ -596,7 +596,7 @@ struct WorkspaceIndex {
     func contactTags(in scope: WorkspaceScope, includeHidden: Bool = false) -> [WorkspaceTagSummary] {
         if scope.isHome && !includeHidden { return contactTags }
         var counts: [String: Int] = [:]
-        for entry in entries where entry.isContact && !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path) {
+        for entry in entries where entry.isContact && !entry.isArchived && (includeHidden || !entry.isHidden) && scope.contains(path: entry.path, in: pathCatalog) {
             for tag in entry.tags {
                 counts[tag, default: 0] += 1
             }
@@ -748,7 +748,7 @@ struct WorkspaceIndex {
             .compactMap { entry -> (entry: WorkspaceEntrySummary, literal: Bool)? in
                 if entry.isArchived { return nil }
                 if !includeHidden && entry.isHidden { return nil }
-                if !scope.contains(path: entry.path) { return nil }
+                if !scope.contains(path: entry.path, in: pathCatalog) { return nil }
                 if contactsOnly && !entry.isContact { return nil }
                 if !normalizedTags.isEmpty && normalizedTags.isDisjoint(with: entry.tags) {
                     return nil

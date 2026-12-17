@@ -76,7 +76,7 @@ final class HiddenPathsTests: XCTestCase {
 
     func testNamedNoteHiddenTargetsContainingDirectoryChildrenAndCascadesToCompanionSubtree() {
         var shared: [String: SettingsNode] = [:]
-        let secretTarget = LayeredSettingsResolver.target(forNotePath: "projects/secret.md", title: "Secret")
+        let secretTarget = LayeredSettingsResolver.target(forNotePath: "projects/secret.md", title: "Secret", in: .empty)
         XCTAssertFalse(secretTarget.isDirectory)
         XCTAssertEqual(secretTarget.scopePath, "/projects/secret")
 
@@ -272,7 +272,7 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertFalse(store.hasAnyHiddenPaths)
 
         // Hide /views (shared .settings.json)
-        let target = LayeredSettingsResolver.target(forNotePath: "views/README.md", title: "Views")
+        let target = LayeredSettingsResolver.target(forNotePath: "views/README.md", title: "Views", in: .empty)
         XCTAssertEqual(target.scopePath, "/views")
         XCTAssertTrue(target.isDirectory)
         try sync.setSharedPathHidden(true, for: target)
@@ -319,7 +319,7 @@ final class HiddenPathsTests: XCTestCase {
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
         store.edit("views/todos.md", text: "---\ntype: view\nview_as: todos\n---\n# Todos\n")
 
-        let target = LayeredSettingsResolver.target(forNotePath: "views/README.md", title: "Views")
+        let target = LayeredSettingsResolver.target(forNotePath: "views/README.md", title: "Views", in: .empty)
         let advancedVC = UIHostingController(
             rootView: NavigationStack {
                 PathAdvancedContentView(store: store, sync: sync, target: target)

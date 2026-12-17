@@ -22,21 +22,13 @@ struct WorkspaceScope: Equatable, Hashable {
         WorkspacePath.isRoot(rootPath)
     }
 
-    var companionDirectory: String {
-        LogicalPathCatalog.empty.companionDirectory(forStorage: rootPath)
-    }
-
-    func companionDirectory(in catalog: LogicalPathCatalog) -> String {
-        catalog.companionDirectory(forStorage: rootPath)
-    }
-
-    func contains(path: String, in catalog: LogicalPathCatalog? = nil) -> Bool {
+    func contains(path: String, in catalog: LogicalPathCatalog) -> Bool {
         if isHome { return true }
         let candidate = WorkspacePath.normalize(path) ?? path
         if candidate.caseInsensitiveCompare(rootPath) == .orderedSame {
             return true
         }
-        let dir = catalog?.companionDirectory(forStorage: rootPath) ?? companionDirectory
+        let dir = catalog.companionDirectory(forStorage: rootPath)
         guard !dir.isEmpty else { return true }
         return candidate.lowercased().hasPrefix(dir.lowercased() + "/")
     }

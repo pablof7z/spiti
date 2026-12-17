@@ -82,36 +82,39 @@ final class WorkspaceNavigatorTests: XCTestCase {
     // MARK: - Mac Catalyst Policy & Execution
 
     func testNavigationPolicyPrecedenceAndModifierGrammar() {
-        let note = NavigationTarget.selection(.note(path: "notes/plan.md"))
+        let note = WorkspaceSidebarSelection.note(path: "notes/plan.md")
         let url = URL(string: "https://example.com/docs")!
-        let web = NavigationTarget.webURL(url)
+        let web = WorkspaceSidebarSelection.web(url: url.absoluteString)
+        let blankWeb = WorkspaceSidebarSelection.web(url: WorkspacePath.blankBrowserURLString)
 
         // Plain-click defaults
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note), .currentPane)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note), .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .agent), .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .agent), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane), .currentPane)
+        // about:blank is an in-app browser tab, not an external web link
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: blankWeb, surface: .note), .currentPane)
 
         // Global modifier grammar (identical across note and web targets)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: .command), .backgroundTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note, modifiers: .command), .backgroundTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: .shift), .split(.right))
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note, modifiers: .shift), .split(.right))
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: [.command, .shift]), .newTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane, modifiers: [.command, .shift]), .newTab)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: [.command, .option]), .newWindow)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note, modifiers: [.command, .option]), .newWindow)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .command), .backgroundTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .command), .backgroundTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .shift), .split(.right))
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .shift), .split(.right))
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .shift]), .newTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .shift]), .newTab)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: [.command, .option]), .newWindow)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: [.command, .option]), .newWindow)
 
         // Option flips external <-> in-app for web URLs only
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .webPane, modifiers: .option), .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: web, surface: .note, modifiers: .option), .currentPane)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(target: note, surface: .note, modifiers: .option), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane, modifiers: .option), .externalApp)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note, modifiers: .option), .currentPane)
+        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note, modifiers: .option), .currentPane)
 
         // Explicit disposition wins over modifiers and defaults
         XCTAssertEqual(
             WorkspaceNavigationPolicy.resolve(
-                target: note,
+                selection: note,
                 surface: .note,
                 modifiers: .command,
                 explicitDisposition: .split(.left)
@@ -131,7 +134,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
         // Narrow window (< 561pt): split cannot fit -> canonical fallback opens a new tab and preserves current pane.
         let handled = WorkspaceNavigator.execute(
-            target: .selection(.note(path: "notes/overflow.md")),
+            selection: .note(path: "notes/overflow.md"),
             disposition: .split(.right),
             sourcePaneID: controller.activePaneID,
             controller: controller,
@@ -154,7 +157,7 @@ final class WorkspaceNavigatorTests: XCTestCase {
         let originalPaneID = controller.activePaneID
 
         WorkspaceNavigator.execute(
-            target: .selection(.note(path: "notes/left.md")),
+            selection: .note(path: "notes/left.md"),
             disposition: .split(.left),
             sourcePaneID: originalPaneID,
             controller: controller,
@@ -174,27 +177,30 @@ final class WorkspaceNavigatorTests: XCTestCase {
 
     func testNavigatorNewWindowInvokesHandlerWithoutMutatingOriginController() {
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "notes/origin.md"))
-        var openedTargets: [NavigationTarget] = []
+        var openedTargets: [(WorkspaceSidebarSelection, Bool)] = []
 
         let handled = WorkspaceNavigator.execute(
-            target: .selection(.note(path: "notes/detached.md"), autoFocus: true),
+            selection: .note(path: "notes/detached.md"),
+            autoFocus: true,
             disposition: .newWindow,
             sourcePaneID: controller.activePaneID,
             controller: controller,
             availableSize: CGSize(width: 1000, height: 700),
             openExternalURL: { _ in XCTFail("Should not open external URL") },
-            openInNewWindow: { openedTargets.append($0) }
+            openInNewWindow: { openedTargets.append(($0, $1)) }
         )
 
         XCTAssertTrue(handled)
-        XCTAssertEqual(openedTargets, [.selection(.note(path: "notes/detached.md"), autoFocus: true)])
+        XCTAssertEqual(openedTargets.count, 1)
+        XCTAssertEqual(openedTargets.first?.0, .note(path: "notes/detached.md"))
+        XCTAssertEqual(openedTargets.first?.1, true)
         XCTAssertEqual(controller.tabs.count, 1)
         XCTAssertEqual(controller.activeTab.paneCount, 1)
         XCTAssertEqual(controller.activeSelection, .note(path: "notes/origin.md"))
 
         // Without a new-window handler, falls back cleanly to opening a new tab.
         let fallbackHandled = WorkspaceNavigator.execute(
-            target: .selection(.note(path: "notes/fallback.md")),
+            selection: .note(path: "notes/fallback.md"),
             disposition: .newWindow,
             sourcePaneID: controller.activePaneID,
             controller: controller,

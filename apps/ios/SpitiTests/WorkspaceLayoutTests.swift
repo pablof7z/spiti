@@ -333,7 +333,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         )
         XCTAssertEqual(decodedWeb, webTarget)
         XCTAssertEqual(decodedWeb.resolvedSidebarSelection, .web(url: "https://example.com/docs"))
-        XCTAssertEqual(decodedWeb.selection.persistedWebTitle, "Docs")
+        XCTAssertEqual(decodedWeb.webTitle, "Docs")
 
         // New draft target preserves draft and sets autoFocus
         let draft = NewNoteDraft(directory: "projects/spiti", displayTitle: "Quick Idea")
@@ -352,7 +352,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         let detachedController = WorkspaceLayoutController(
             layoutStore: nil,
             initialSelection: decodedNote.resolvedSidebarSelection,
-            initialWebTitle: decodedNote.selection.persistedWebTitle,
+            initialWebTitle: decodedNote.webTitle,
             initialAutoFocus: decodedNote.autoFocus
         )
         XCTAssertEqual(detachedController.activeSelection, .note(path: "projects/spiti/README.md"))
@@ -529,8 +529,37 @@ final class WorkspaceLayoutTests: XCTestCase {
           "title": "Secret"
         }
         """.data(using: .utf8)!
-        let decoded = try JSONDecoder().decode(PersistedPaneSelection.self, from: invalidJSON)
+        let decoded = try JSONDecoder().decode(WorkspaceSidebarSelection.self, from: invalidJSON)
         XCTAssertEqual(decoded, .home)
+
+        // Verify legacy/unknown kind strings ("savedView", "futurePlugin") degrade to .home without throwing
+        let legacySavedViewJSON = """
+        { "kind": "savedView", "id": "legacy-id" }
+        """.data(using: .utf8)!
+        XCTAssertEqual(try JSONDecoder().decode(WorkspaceSidebarSelection.self, from: legacySavedViewJSON), .home)
+
+        let unknownKindJSON = """
+        { "kind": "futurePlugin", "path": "/virtual/foo" }
+        """.data(using: .utf8)!
+        XCTAssertEqual(try JSONDecoder().decode(WorkspaceSidebarSelection.self, from: unknownKindJSON), .home)
+
+        // Verify legacy PersistedSplitNode JSON with title nested inside selection still restores webTitle
+        let legacyLeafID = UUID()
+        let legacyWebLeafJSON = """
+        {
+          "kind": "leaf",
+          "id": "\(legacyLeafID.uuidString)",
+          "selection": {
+            "kind": "web",
+            "url": "https://example.com/legacy",
+            "title": "Legacy Title"
+          }
+        }
+        """.data(using: .utf8)!
+        let decodedLegacyLeaf = try JSONDecoder().decode(PersistedSplitNode.self, from: legacyWebLeafJSON)
+        let liveLegacyNode = decodedLegacyLeaf.toSplitNode()
+        XCTAssertEqual(liveLegacyNode.pane(id: legacyLeafID)?.selection, .web(url: "https://example.com/legacy"))
+        XCTAssertEqual(liveLegacyNode.pane(id: legacyLeafID)?.webTitle, "Legacy Title")
     }
 
     func testLegacyAttachedViewIDIgnoredOnDecodeAndSplitAutoFocus() throws {

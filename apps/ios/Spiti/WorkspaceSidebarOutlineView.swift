@@ -1156,7 +1156,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         currentQuickActionsRevisionTick = quickActionsRevisionTick
         let nextUnseenLower = Set(unseenPaths.map { $0.lowercased() })
         let unseenChanged = (nextUnseenLower != self.unseenPathsLower)
-        let nextSelectedFilterPathsLower = Set(selectedFilterPaths.map { WorkspaceSidebarTree.normalizeFilterPath($0) })
+        let nextSelectedFilterPathsLower = Set(selectedFilterPaths.map { QuickOpenPathFormatting.normalizedFilterPath($0) })
         let selectedFilterPathsChanged = (nextSelectedFilterPathsLower != self.selectedFilterPathsLower)
         let treeChanged = (tree != currentTree || rootIcon != self.rootIcon || assetsChanged || quickActionsChanged)
         let viewSummariesChanged = (pinnedViewSummariesByPath != self.pinnedViewSummariesByPath)
@@ -1300,7 +1300,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         var snapshot = dataSource.snapshot()
         var toReconfigure: [RowID] = []
         for (nodeID, node) in nodeByID {
-            let normalized = WorkspaceSidebarTree.normalizeFilterPath(node.canonicalFilterPath)
+            let normalized = QuickOpenPathFormatting.normalizedFilterPath(node.logicalPath)
             if changedPaths.contains(normalized) {
                 let row = RowID.note(nodeID)
                 if snapshot.indexOfItem(row) != nil {
@@ -2026,7 +2026,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                       case .note(let nodeID) = itemID,
                       let node = self.nodeByID[nodeID] else { return false }
                 return self.selectedFilterPathsLower.contains(
-                    WorkspaceSidebarTree.normalizeFilterPath(node.canonicalFilterPath)
+                    QuickOpenPathFormatting.normalizedFilterPath(node.logicalPath)
                 )
             }()
 
@@ -2724,7 +2724,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             collectionView.deselectItem(at: indexPath, animated: false)
             if case .note(let id) = itemID, let node = nodeByID[id] {
                 UISelectionFeedbackGenerator().selectionChanged()
-                onToggleFilterPath?(node.canonicalFilterPath)
+                onToggleFilterPath?(node.logicalPath)
             }
             return
         }

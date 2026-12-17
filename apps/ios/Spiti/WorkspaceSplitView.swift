@@ -79,11 +79,7 @@ struct WorkspaceSplitView: View {
     var onSplitContainerSizeChange: ((CGSize) -> Void)? = nil
     var showsSidebar: Bool = true
     var windowSceneID: String? = nil
-    #if targetEnvironment(macCatalyst)
-    var onOpenInNewWindow: ((NavigationTarget, String?) -> Void)? = nil
-    #else
-    var onOpenInNewWindow: ((WorkspaceSidebarSelection, String?) -> Void)? = nil
-    #endif
+    var onOpenInNewWindow: ((WorkspaceSidebarSelection, Bool, String?) -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
@@ -435,7 +431,11 @@ struct WorkspaceSplitView: View {
                 store.markNotesSeen(paths: paths)
             },
             onOpenAppearance: { path, title in
-                appearanceTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
+                appearanceTarget = LayeredSettingsResolver.target(
+                    forNotePath: path,
+                    title: title,
+                    in: store.index.pathCatalog
+                )
             },
             onRunQuickAction: onRunQuickAction.map { handler in
                 { resolved in
@@ -446,13 +446,13 @@ struct WorkspaceSplitView: View {
                 { target, axis in
                     #if targetEnvironment(macCatalyst)
                     WorkspaceNavigator.execute(
-                        target: .selection(target),
+                        selection: target,
                         disposition: .split(axis == .vertical ? .right : .down),
                         sourcePaneID: nil,
                         controller: controller,
                         availableSize: macSplitContainerSize,
                         openExternalURL: { openURL($0) },
-                        openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
+                        openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
                     )
                     #else
                     controller.splitActivePane(axis: axis, opening: target, availableSize: nil)
@@ -468,7 +468,7 @@ struct WorkspaceSplitView: View {
                 #if targetEnvironment(macCatalyst)
                 return onOpenInNewWindow.map { handler in
                     { target in
-                        handler(.selection(target), nil)
+                        handler(target, false, nil)
                     }
                 }
                 #else
@@ -958,13 +958,14 @@ struct WorkspaceSplitView: View {
                             : .note(path: targetPath)
                         #if targetEnvironment(macCatalyst)
                         WorkspaceNavigator.execute(
-                            target: .selection(target, autoFocus: autoFocus),
+                            selection: target,
+                            autoFocus: autoFocus,
                             disposition: .split(.right),
                             sourcePaneID: controller.activePaneID,
                             controller: controller,
                             availableSize: macSplitContainerSize,
                             openExternalURL: { openURL($0) },
-                            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
+                            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
                         )
                         #else
                         let paneID = controller.activePaneID
@@ -1180,13 +1181,13 @@ struct WorkspaceSplitView: View {
             return
         }
         WorkspaceNavigator.execute(
-            target: .webURL(validURL),
+            selection: .web(url: validURL.absoluteString),
             disposition: disposition,
             sourcePaneID: sourcePaneID,
             controller: layoutController,
             availableSize: macSplitContainerSize,
             openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
+            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
         )
     }
 
@@ -1201,18 +1202,18 @@ struct WorkspaceSplitView: View {
             handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: sourcePaneID)
             return
         }
-        guard let resolved = WorkspacePath.resolveLink(target, from: fromPath, in: store.index.pathCatalog) else { return }
+        guard let resolved = store.index.pathCatalog.resolveMarkdownLink(target, from: fromPath) else { return }
         let targetSelection: WorkspaceSidebarSelection = WorkspacePath.isRoot(resolved)
             ? .home
             : .note(path: resolved)
         WorkspaceNavigator.execute(
-            target: .selection(targetSelection),
+            selection: targetSelection,
             disposition: disposition,
             sourcePaneID: sourcePaneID,
             controller: controller,
             availableSize: macSplitContainerSize,
             openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
+            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
         )
     }
 
@@ -1223,19 +1224,19 @@ struct WorkspaceSplitView: View {
         guard let layoutController else { return false }
         let modifiers = MacKeyModifiers.consumeCurrent()
         let disposition = WorkspaceNavigationPolicy.resolve(
-            target: .selection(target),
+            selection: target,
             surface: .note,
             modifiers: modifiers
         )
         guard disposition != .currentPane else { return false }
         return WorkspaceNavigator.execute(
-            target: .selection(target),
+            selection: target,
             disposition: disposition,
             sourcePaneID: sourcePaneID,
             controller: layoutController,
             availableSize: macSplitContainerSize,
             openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
+            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
         )
     }
 
@@ -1358,7 +1359,7 @@ struct WorkspaceSplitView: View {
                     }
                     .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
                         { targetSelection in
-                            handler(.selection(targetSelection), nil)
+                            handler(targetSelection, false, nil)
                         }
                     })
             } else {
@@ -1415,7 +1416,7 @@ struct WorkspaceSplitView: View {
                                             { tabID in
                                                 guard let tab = controller.tabs.first(where: { $0.id == tabID }) else { return }
                                                 let pane = tab.activePane
-                                                handler(.selection(pane.selection), pane.webTitle)
+                                                handler(pane.selection, false, pane.webTitle)
                                             }
                                         }
                                     )
@@ -1541,7 +1542,7 @@ struct WorkspaceSplitView: View {
         .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
         .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
             { targetSelection in
-                handler(.selection(targetSelection), nil)
+                handler(targetSelection, false, nil)
             }
         })
         .navigationDestination(for: WorkspaceDestination.self) { destination in
@@ -1771,7 +1772,7 @@ struct WorkspaceSplitView: View {
             .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
                 { targetSelection in
-                    handler(.selection(targetSelection), nil)
+                    handler(targetSelection, false, nil)
                 }
             })
             .id(pane.id)
@@ -1828,7 +1829,7 @@ struct WorkspaceSplitView: View {
             .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
                 { targetSelection in
-                    handler(.selection(targetSelection), nil)
+                    handler(targetSelection, false, nil)
                 }
             })
             .id(pane.id)
@@ -1938,13 +1939,14 @@ struct WorkspaceSplitView: View {
                         ? .home
                         : .note(path: targetPath)
                     WorkspaceNavigator.execute(
-                        target: .selection(target, autoFocus: autoFocus),
+                        selection: target,
+                        autoFocus: autoFocus,
                         disposition: .split(.right),
                         sourcePaneID: pane.id,
                         controller: controller,
                         availableSize: macSplitContainerSize,
                         openExternalURL: { openURL($0) },
-                        openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
+                        openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
                     )
                 }
             )

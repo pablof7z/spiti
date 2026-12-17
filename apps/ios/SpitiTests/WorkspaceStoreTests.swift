@@ -835,9 +835,9 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(SavedViewEvaluator.matchesPathPrefix("solo/README.md", prefix: "/solo", catalog: catalog))
 
         // Link resolution handles both storage `.md` links and logical `/path` links.
-        XCTAssertEqual(WorkspacePath.resolveLink("/solo", from: "README.md", in: catalog), "solo/README.md")
-        XCTAssertEqual(WorkspacePath.resolveLink("both/README.md", from: "README.md", in: catalog), "both/README.md")
-        XCTAssertEqual(WorkspacePath.resolveLink("/projects/workout.md", from: "README.md", in: catalog), "projects/workout.md.md")
+        XCTAssertEqual(catalog.resolveMarkdownLink("/solo", from: "README.md"), "solo/README.md")
+        XCTAssertEqual(catalog.resolveMarkdownLink("both/README.md", from: "README.md"), "both/README.md")
+        XCTAssertEqual(catalog.resolveMarkdownLink("/projects/workout.md", from: "README.md"), "projects/workout.md.md")
 
         // Sidebar tree nests `both/README/nested.md` under `both/README.md` beneath `both.md`,
         // and preserves literal `.md` logical paths on nodes (`projects/workout.md.md` -> `/projects/workout.md`).
@@ -863,7 +863,6 @@ final class WorkspaceStoreTests: XCTestCase {
         let projectsNode = try XCTUnwrap(tree.first(where: { $0.childDirectory == "projects" }))
         let workoutNode = try XCTUnwrap(projectsNode.children?.first(where: { $0.notePath == "projects/workout.md.md" }))
         XCTAssertEqual(workoutNode.logicalPath, "/projects/workout.md")
-        XCTAssertEqual(workoutNode.canonicalFilterPath, "/projects/workout.md")
         XCTAssertEqual(workoutNode.childDirectory, "projects/workout.md")
         XCTAssertEqual(workoutNode.children?.map(\.notePath), ["projects/workout.md/log.md"])
         XCTAssertEqual(

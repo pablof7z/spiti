@@ -595,9 +595,11 @@ enum QuickOpenRanker {
 
     static func scopeForTab(
         item: QuickOpenItem,
-        entries: [WorkspaceEntrySummary]
+        entries: [WorkspaceEntrySummary],
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) -> QuickOpenScope? {
-        let readmeByDir = makeReadmeDirectoryMap(from: entries)
+        let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: catalog)
         switch item.kind {
         case .folder(let path):
             let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -607,12 +609,7 @@ enum QuickOpenRanker {
                 breadcrumbs: makeBreadcrumbs(forDirectory: dir, readmeByDir: readmeByDir)
             )
         case .note(let path, _, _, _, _):
-            let dir: String
-            if let logical = item.logicalPath {
-                dir = logical == "/" ? "" : String(logical.dropFirst())
-            } else {
-                dir = LogicalPathCatalog.empty.companionDirectory(forStorage: path)
-            }
+            let dir = catalog.companionDirectory(forStorage: path)
             guard !dir.isEmpty else { return nil }
             return QuickOpenScope(
                 directoryPath: dir,
@@ -881,8 +878,9 @@ enum QuickOpenRanker {
             if !includeHidden && folderHidden {
                 continue
             }
-            // Skip folder rows when that folder already has a README note, because opening either opens the same page.
-            if existingLowerPaths.contains("\(folderDir.lowercased())/readme.md") {
+            // Skip folder rows when that folder already has an owning note,
+            // because opening either opens the same logical page.
+            if pathCatalog.resolveStoragePath(forLogical: "/\(folderDir)") != nil {
                 continue
             }
             if foldedQuery.hasSuffix("/") && folder.lowercased() == foldedQuery {
@@ -1101,46 +1099,28 @@ enum QuickOpenRanker {
         limit: Int
     ) -> [QuickOpenItem] {
         let readmeByDir = makeReadmeDirectoryMap(from: allEntries, catalog: pathCatalog)
-        let readmeTargetLower = "\(scopeDirectory.lowercased())/readme.md"
-        let siblingNoteTargetLower = "\(scopeDirectory.lowercased()).md"
         let scopeBreadcrumbs = makeBreadcrumbs(forDirectory: scopeDirectory, readmeByDir: readmeByDir)
 
         var results: [QuickOpenItem] = []
         var excludedLowerPath: String?
 
-        if let readmeEntry = allEntries.first(where: { $0.path.lowercased() == readmeTargetLower }) {
-            excludedLowerPath = readmeEntry.path.lowercased()
+        if let ownerStoragePath = pathCatalog.resolveStoragePath(forLogical: "/\(scopeDirectory)"),
+           let ownerEntry = allEntries.first(where: { $0.path.caseInsensitiveCompare(ownerStoragePath) == .orderedSame }) {
+            excludedLowerPath = ownerEntry.path.lowercased()
             results.append(QuickOpenItem(
                 kind: .note(
-                    path: readmeEntry.path,
-                    title: readmeEntry.title,
-                    icon: readmeEntry.icon,
-                    isPinned: readmeEntry.isPinned,
-                    openCount: history[readmeEntry.path.lowercased()]?.openCount ?? 0
+                    path: ownerEntry.path,
+                    title: ownerEntry.title,
+                    icon: ownerEntry.icon,
+                    isPinned: ownerEntry.isPinned,
+                    openCount: history[ownerEntry.path.lowercased()]?.openCount ?? 0
                 ),
-                splitPath: QuickOpenPathFormatting.split(notePath: readmeEntry.path, in: pathCatalog),
+                splitPath: QuickOpenPathFormatting.split(notePath: ownerEntry.path, in: pathCatalog),
                 breadcrumbs: scopeBreadcrumbs,
                 matchedPathIndices: [],
-                logicalPath: pathCatalog.logicalPath(forStorage: readmeEntry.path),
-                isFolderReadme: true,
-                isHidden: readmeEntry.isHidden
-            ))
-        } else if let siblingEntry = allEntries.first(where: { $0.path.lowercased() == siblingNoteTargetLower }) {
-            excludedLowerPath = siblingEntry.path.lowercased()
-            results.append(QuickOpenItem(
-                kind: .note(
-                    path: siblingEntry.path,
-                    title: siblingEntry.title,
-                    icon: siblingEntry.icon,
-                    isPinned: siblingEntry.isPinned,
-                    openCount: history[siblingEntry.path.lowercased()]?.openCount ?? 0
-                ),
-                splitPath: QuickOpenPathFormatting.split(notePath: siblingEntry.path, in: pathCatalog),
-                breadcrumbs: scopeBreadcrumbs,
-                matchedPathIndices: [],
-                logicalPath: pathCatalog.logicalPath(forStorage: siblingEntry.path),
-                isFolderReadme: false,
-                isHidden: siblingEntry.isHidden
+                logicalPath: pathCatalog.logicalPath(forStorage: ownerEntry.path),
+                isFolderReadme: pathCatalog.isFolderReadme(forStorage: ownerEntry.path),
+                isHidden: ownerEntry.isHidden
             ))
         } else {
             let folderPath = scopeDirectory + "/"
