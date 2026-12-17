@@ -271,7 +271,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
         let mut closed_at = None;
         let mut raw_rows: Vec<(String, String)> = Vec::new();
         let mut valid_header = true;
-        let mut in_views_block = false;
+        let mut in_multiline_block = false;
         for line in rest.split_inclusive('\n') {
             let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
             if trimmed == "---" {
@@ -282,7 +282,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                 cursor += line.len();
                 continue;
             }
-            if in_views_block
+            if in_multiline_block
                 && (trimmed.starts_with(' ')
                     || trimmed.starts_with('\t')
                     || trimmed.starts_with('-'))
@@ -290,20 +290,20 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                 cursor += line.len();
                 continue;
             }
-            in_views_block = false;
+            in_multiline_block = false;
             if trimmed.starts_with(' ') || trimmed.starts_with('\t') || trimmed.starts_with('-') {
-                // Multiline/nested YAML: treat as opaque header just like NoteDocument.swift
+                // Unexpected leading indentation / sequence without a preceding key: treat as opaque header.
                 valid_header = false;
                 break;
             }
             if let Some((raw_k, raw_v)) = trimmed.split_once(':') {
                 let k = raw_k.trim().trim_matches('"').trim();
-                if canonical_property_key(k) == "views" {
+                if !k.is_empty() {
                     if raw_v.trim().is_empty() {
-                        in_views_block = true;
+                        in_multiline_block = true;
+                    } else {
+                        raw_rows.push((k.to_owned(), raw_v.to_owned()));
                     }
-                } else if !k.is_empty() {
-                    raw_rows.push((k.to_owned(), raw_v.to_owned()));
                 }
             }
             cursor += line.len();
@@ -311,9 +311,6 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
         if valid_header && let Some(body_start) = closed_at {
             for (k, raw_v) in raw_rows {
                 let canon = canonical_property_key(&k);
-                if canon == "views" {
-                    continue;
-                }
                 if let Some(val) = unquote_scalar(&raw_v) {
                     if canon == "assigned to" {
                         extract_member_uuids(&val, &mut meta.assigned_member_ids);
@@ -1157,5 +1154,17 @@ short-description: Host note with attached views
         );
         assert!(!meta.properties.contains_key("views"));
         assert!(meta.tags.contains("spiti"));
+
+        // Scalar properties of any key name are indexed without hardcoded skips.
+        let scalar_md = "---\nviews: 42\ncustom-key: hello\n---\n# Page\n";
+        let scalar_meta = super::extract_metadata("page.md", scalar_md);
+        assert_eq!(
+            scalar_meta.properties.get("views").map(String::as_str),
+            Some("42")
+        );
+        assert_eq!(
+            scalar_meta.properties.get("custom-key").map(String::as_str),
+            Some("hello")
+        );
     }
 }
