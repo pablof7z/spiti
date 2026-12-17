@@ -4,8 +4,7 @@ import UIKit
 #endif
 
 struct WorkspaceCommandActions {
-    let openQuickSwitcher: () -> Void
-    let openCommandPalette: () -> Void
+    let openLauncher: () -> Void
     let showHome: () -> Void
     let showAgent: (() -> Void)?
     let newNote: () -> Void
@@ -395,16 +394,10 @@ struct SpitiCommands: Commands {
         }
 
         CommandMenu("Go") {
-            Button("Command Palette…") {
-                actions?.openCommandPalette()
+            Button("Launcher…") {
+                actions?.openLauncher()
             }
-            .hotkeyShortcut(hotkeys.activeShortcut(for: .commandPalette))
-            .disabled(actions == nil)
-
-            Button("Quick Open…") {
-                actions?.openQuickSwitcher()
-            }
-            .hotkeyShortcut(hotkeys.activeShortcut(for: .quickOpen))
+            .hotkeyShortcut(hotkeys.activeShortcut(for: .launcher))
             .disabled(actions == nil)
 
             Divider()

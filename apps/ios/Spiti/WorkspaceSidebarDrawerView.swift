@@ -30,8 +30,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
     var onOpenSearch: (() -> Void)? = nil
-    var onOpenQuickOpen: (() -> Void)? = nil
-    var onOpenCommandPalette: (() -> Void)? = nil
+    var onOpenLauncher: (() -> Void)? = nil
     let onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -307,26 +306,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
                 .accessibilityIdentifier("sidebar-drawer-search-button")
             }
 
-            if let onOpenQuickOpen {
+            if let onOpenLauncher {
                 Button {
                     dismissDrawer()
-                    onOpenQuickOpen()
-                } label: {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.body)
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Quick Open")
-                .accessibilityIdentifier("sidebar-drawer-quick-open-button")
-            }
-
-            if let onOpenCommandPalette {
-                Button {
-                    dismissDrawer()
-                    onOpenCommandPalette()
+                    onOpenLauncher()
                 } label: {
                     Image(systemName: "command")
                         .font(.body)
@@ -335,8 +318,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Command Palette")
-                .accessibilityIdentifier("sidebar-drawer-command-palette-button")
+                .accessibilityLabel("Launcher")
+                .accessibilityIdentifier("sidebar-drawer-launcher-button")
             }
 
             Button(action: onOpenSettings) {

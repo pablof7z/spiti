@@ -360,9 +360,8 @@ struct WorkspaceRootView: View {
     @State private var sidebarHistoryIndex = 0
     @State private var isNavigatingSidebarHistory = false
     @State private var pendingAutoFocusPath: String?
-    @State private var showingQuickOpen = false
-    @State private var showingCommandPalette = false
-    @State private var pendingCommandPaletteAction: (@MainActor () -> Void)? = nil
+    @State private var showingLauncher = false
+    @State private var pendingLauncherAction: (@MainActor () -> Void)? = nil
     @State private var commandPaletteToast: String? = nil
     @State private var commandPaletteToastTask: Task<Void, Never>? = nil
     @State private var commandPalettePageSettingsPath: String? = nil
@@ -439,21 +438,8 @@ struct WorkspaceRootView: View {
 
     var body: some View {
         let commandActions = WorkspaceCommandActions(
-            openQuickSwitcher: {
-                if showingQuickOpen {
-                    showingQuickOpen = false
-                } else {
-                    showingCommandPalette = false
-                    showingQuickOpen = true
-                }
-            },
-            openCommandPalette: {
-                if showingCommandPalette {
-                    showingCommandPalette = false
-                } else {
-                    showingQuickOpen = false
-                    showingCommandPalette = true
-                }
+            openLauncher: {
+                showingLauncher.toggle()
             },
             showHome: {
                 splitDetailNavPath = []
@@ -537,13 +523,8 @@ struct WorkspaceRootView: View {
                     pendingSearchFocus: $pendingSearchFocus,
                     onShowSettings: openSettings,
                     onShowSearch: openSearch(tag:focusField:),
-                    onOpenQuickOpen: {
-                        showingCommandPalette = false
-                        showingQuickOpen = true
-                    },
-                    onOpenCommandPalette: {
-                        showingQuickOpen = false
-                        showingCommandPalette = true
+                    onOpenLauncher: {
+                        showingLauncher = true
                     },
                     onOpenEntry: openEntry,
                     onCreateNote: createNewNote(inDirectory:),
@@ -576,11 +557,10 @@ struct WorkspaceRootView: View {
                         })
                         .environment(\.workspacePullDownQuickOpen, {
                             guard !showingTreeSheet,
-                                  !showingQuickOpen,
-                                  !showingCommandPalette,
+                                  !showingLauncher,
                                   sidebarSelection != .search,
                                   compactNavPath.last != .search else { return }
-                            showingQuickOpen = true
+                            showingLauncher = true
                         })
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 20, coordinateSpace: .global)
@@ -636,13 +616,8 @@ struct WorkspaceRootView: View {
                         onOpenSearch: {
                             openSearch(tag: nil, focusField: false)
                         },
-                        onOpenQuickOpen: {
-                            showingCommandPalette = false
-                            showingQuickOpen = true
-                        },
-                        onOpenCommandPalette: {
-                            showingQuickOpen = false
-                            showingCommandPalette = true
+                        onOpenLauncher: {
+                            showingLauncher = true
                         },
                         onOpenSettings: {
                             showingTreeSheet = false
@@ -655,7 +630,7 @@ struct WorkspaceRootView: View {
         .onChange(of: sidebarSelection) { _, newValue in
             guard let newValue else { return }
             if let notePath = newValue.activeNotePath {
-                store.quickOpenHistory.recordOpen(path: notePath)
+                store.launcherHistory.recordOpen(path: notePath)
             }
             recordSidebarHistoryIfNeeded(newValue)
         }
@@ -778,15 +753,12 @@ struct WorkspaceRootView: View {
         .onChange(of: pendingDeepLink) { _, _ in
             consumePendingDeepLink()
         }
-        .sheet(isPresented: compactQuickOpenSheetBinding) {
-            quickOpenContent()
-        }
-        .sheet(isPresented: compactCommandPaletteSheetBinding, onDismiss: {
-            let action = pendingCommandPaletteAction
-            pendingCommandPaletteAction = nil
+        .sheet(isPresented: compactLauncherSheetBinding, onDismiss: {
+            let action = pendingLauncherAction
+            pendingLauncherAction = nil
             action?()
         }) {
-            commandPaletteContent()
+            launcherContent()
         }
         .modifier(
             WorkspaceCreationSheetsModifier(
@@ -889,12 +861,7 @@ struct WorkspaceRootView: View {
                 }
             }
             #endif
-            if showingCommandPalette {
-                showingCommandPalette = false
-            } else {
-                showingQuickOpen = false
-                showingCommandPalette = true
-            }
+            showingLauncher.toggle()
         }
         .overlay {
             floatingPaletteOverlay
@@ -929,55 +896,39 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private var compactQuickOpenSheetBinding: Binding<Bool> {
+    private var compactLauncherSheetBinding: Binding<Bool> {
         Binding(
-            get: { !usesSidebarNavigation && showingQuickOpen },
-            set: { showingQuickOpen = $0 }
-        )
-    }
-
-    private var compactCommandPaletteSheetBinding: Binding<Bool> {
-        Binding(
-            get: { !usesSidebarNavigation && showingCommandPalette },
-            set: { showingCommandPalette = $0 }
+            get: { !usesSidebarNavigation && showingLauncher },
+            set: { showingLauncher = $0 }
         )
     }
 
     @ViewBuilder
     private var floatingPaletteOverlay: some View {
-        if usesSidebarNavigation {
-            if showingQuickOpen {
-                FloatingPaletteOverlay(
-                    idealWidth: 600,
-                    idealHeight: 480,
-                    onDismiss: { showingQuickOpen = false }
-                ) {
-                    quickOpenContent()
-                }
-            } else if showingCommandPalette {
-                FloatingPaletteOverlay(
-                    idealWidth: 580,
-                    idealHeight: 460,
-                    onDismiss: { showingCommandPalette = false }
-                ) {
-                    commandPaletteContent()
-                }
+        if usesSidebarNavigation && showingLauncher {
+            FloatingPaletteOverlay(
+                idealWidth: 600,
+                idealHeight: 480,
+                onDismiss: { showingLauncher = false }
+            ) {
+                launcherContent()
             }
         }
     }
 
     @ViewBuilder
-    private func quickOpenContent() -> some View {
-        QuickOpenView(
+    private func launcherContent() -> some View {
+        LauncherView(
             store: store,
-            historyStore: store.quickOpenHistory,
+            pinStore: store.launcherPins,
+            historyStore: store.launcherHistory,
             activeFolder: activeQuickOpenFolder,
             onOpenNote: { path in
-                showingQuickOpen = false
+                showingLauncher = false
                 openEntry(path)
             },
             onCreateNote: { path in
-                showingQuickOpen = false
+                showingLauncher = false
                 if let normalized = WorkspacePath.normalize(path),
                    let existing = store.paths.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
                     openEntry(existing)
@@ -985,361 +936,32 @@ struct WorkspaceRootView: View {
                     openNewDraft(draft)
                 }
             },
-            onTogglePin: { path, isPinned in
-                try? sync.setPinned(isPinned, path: path)
+            globalCommandsProvider: { includeViewOpenCommands in
+                buildGlobalLauncherCommands(includeViewOpenCommands: includeViewOpenCommands)
             },
-            scopedActionsProvider: { scopeDirectory, scopeNotePath in
-                buildQuickOpenScopedActions(scopeDirectory: scopeDirectory, scopeNotePath: scopeNotePath)
+            scopedCommandsProvider: { scopeDirectory, scopeNotePath in
+                buildPathTargetCommands(
+                    scopeDirectory: scopeDirectory,
+                    scopeNotePath: scopeNotePath,
+                    isActiveNote: false,
+                    includeScopedCreation: true
+                )
             },
-            onDismiss: { showingQuickOpen = false }
-        )
-    }
-
-    private func buildQuickOpenScopedActions(
-        scopeDirectory: String,
-        scopeNotePath: String?
-    ) -> [QuickOpenScopedAction] {
-        var actions: [QuickOpenScopedAction] = []
-        let scopePath = "/\(scopeDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
-
-        // 1. Path Quick Actions resolved for this scope (including inherited actions)
-        let quickActions = store.resolvedQuickActions(
-            forScopePath: scopePath,
-            surface: .commandPalette
-        )
-        for resolved in quickActions {
-            let propKeywords = resolved.action.properties.flatMap { spec -> [String] in
-                var tokens = [spec.key]
-                if let val = spec.defaultValue { tokens.append(val) }
-                return tokens
-            }
-            let descriptor = QuickOpenActionDescriptor(
-                id: "quick-action.\(resolved.definedAtScopePath.lowercased()).\(resolved.action.id.lowercased())",
-                title: resolved.action.name,
-                subtitle: resolved.displayTargetPath,
-                systemImage: resolved.action.icon,
-                keywords: ["quick action", "new", "create", resolved.action.targetPath] + propKeywords,
-                category: .quickAction,
-                acceptsTypedTitle: true,
-                footerVerb: "run",
-                footerTarget: resolved.action.name
-            )
-            actions.append(QuickOpenScopedAction(descriptor: descriptor) { typedTitle in
-                showingQuickOpen = false
-                executeAndOpenQuickAction(resolved, initialTitle: typedTitle)
-            })
-        }
-
-        // 2. Path-scoped creation actions
-        actions.append(QuickOpenScopedAction(
-            descriptor: QuickOpenActionDescriptor(
-                id: "scoped-create.note",
-                title: "New Note",
-                subtitle: nil,
-                systemImage: "square.and.pencil",
-                keywords: ["new", "create", "note", "page"],
-                category: .create,
-                acceptsTypedTitle: false,
-                footerVerb: "create",
-                footerTarget: "New Note"
-            )
-        ) { _ in
-            showingQuickOpen = false
-            createNewNote(inDirectory: scopeDirectory)
-        })
-
-        actions.append(QuickOpenScopedAction(
-            descriptor: QuickOpenActionDescriptor(
-                id: "scoped-create.view",
-                title: "New View",
-                subtitle: nil,
-                systemImage: "rectangle.grid.1x2",
-                keywords: ["new", "create", "view", "saved view", "kanban", "table", "list", "calendar"],
-                category: .create,
-                acceptsTypedTitle: true,
-                footerVerb: "create",
-                footerTarget: "New View"
-            )
-        ) { typedTitle in
-            showingQuickOpen = false
-            newViewTarget = CreationDirectoryTarget(directory: scopeDirectory, initialTitle: typedTitle ?? "")
-        })
-
-        actions.append(QuickOpenScopedAction(
-            descriptor: QuickOpenActionDescriptor(
-                id: "scoped-create.contact",
-                title: "New Contact",
-                subtitle: nil,
-                systemImage: "person.crop.circle.badge.plus",
-                keywords: ["new", "create", "contact", "person", "people"],
-                category: .create,
-                acceptsTypedTitle: true,
-                footerVerb: "create",
-                footerTarget: "New Contact"
-            )
-        ) { typedTitle in
-            showingQuickOpen = false
-            newContactTarget = CreationDirectoryTarget(directory: scopeDirectory, initialTitle: typedTitle ?? "")
-        })
-
-        // 3. Path-aware commands for the scoped note
-        if let notePath = scopeNotePath {
-            let relativePath = CommandPalettePathFormatter.relativePath(for: notePath)
-            let fullPath = CommandPalettePathFormatter.fullFilePath(
-                for: notePath,
-                mirrorFolderURL: store.markdownFolderURL
-            )
-            let wikilink = CommandPalettePathFormatter.wikilink(for: notePath, in: store.index.pathCatalog)
-            let spitiLink = CommandPalettePathFormatter.spitiLink(for: notePath, groupID: store.groupID)
-            let pinned = store.isPinned(path: notePath)
-
-            #if targetEnvironment(macCatalyst)
-            actions.append(QuickOpenScopedAction(
-                descriptor: QuickOpenActionDescriptor(
-                    id: "scoped-cmd.open-new-window",
-                    title: "Open in New Window",
-                    subtitle: nil,
-                    systemImage: "macwindow.badge.plus",
-                    keywords: ["window", "detached", "new window", "open"],
-                    category: .command,
-                    acceptsTypedTitle: false,
-                    footerVerb: "open",
-                    footerTarget: "in New Window"
-                )
-            ) { _ in
-                showingQuickOpen = false
-                openTargetInDetachedWindow(.note(path: notePath), autoFocus: false)
-            })
-
-            actions.append(QuickOpenScopedAction(
-                descriptor: QuickOpenActionDescriptor(
-                    id: "scoped-cmd.open-split-right",
-                    title: "Open in Vertical Split",
-                    subtitle: nil,
-                    systemImage: "rectangle.split.2x1",
-                    keywords: ["split", "vertical", "pane", "side by side"],
-                    category: .command,
-                    acceptsTypedTitle: false,
-                    footerVerb: "open",
-                    footerTarget: "in Vertical Split"
-                )
-            ) { _ in
-                showingQuickOpen = false
-                WorkspaceNavigator.execute(
-                    selection: .note(path: notePath),
-                    autoFocus: false,
-                    disposition: .split(.right),
-                    sourcePaneID: nil,
-                    controller: layoutController,
-                    availableSize: macSplitContainerSize,
-                    openExternalURL: { openURL($0) },
-                    openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
-                )
-            })
-
-            actions.append(QuickOpenScopedAction(
-                descriptor: QuickOpenActionDescriptor(
-                    id: "scoped-cmd.open-new-tab",
-                    title: "Open in New Tab",
-                    subtitle: nil,
-                    systemImage: "plus.square.on.square",
-                    keywords: ["tab", "new tab", "open"],
-                    category: .command,
-                    acceptsTypedTitle: false,
-                    footerVerb: "open",
-                    footerTarget: "in New Tab"
-                )
-            ) { _ in
-                showingQuickOpen = false
-                WorkspaceNavigator.execute(
-                    selection: .note(path: notePath),
-                    autoFocus: false,
-                    disposition: .newTab,
-                    sourcePaneID: nil,
-                    controller: layoutController,
-                    availableSize: macSplitContainerSize,
-                    openExternalURL: { openURL($0) },
-                    openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
-                )
-            })
-            #endif
-
-            actions.append(QuickOpenScopedAction(
-                descriptor: QuickOpenActionDescriptor(
-                    id: "scoped-cmd.toggle-pin",
-                    title: pinned ? "Unpin Note" : "Pin Note",
-                    subtitle: nil,
-                    systemImage: pinned ? "pin.slash" : "pin",
-                    keywords: ["pin", "unpin", "favorite", "sidebar"],
-                    category: .command,
-                    acceptsTypedTitle: false,
-                    footerVerb: pinned ? "unpin" : "pin",
-                    footerTarget: relativePath
-                )
-            ) { _ in
-                showingQuickOpen = false
-                do {
-                    try sync.setPinned(!pinned, path: notePath)
-                    showCommandPaletteToast(pinned ? "Note unpinned" : "Note pinned")
-                } catch {
-                    commandPaletteAlertMessage = error.localizedDescription
-                }
-            })
-
-            actions.append(QuickOpenScopedAction(
-                descriptor: QuickOpenActionDescriptor(
-                    id: "scoped-cmd.page-settings",
-                    title: "Page Settings",
-                    subtitle: nil,
-                    systemImage: "slider.horizontal.3",
-                    keywords: ["settings", "page", "quick actions", "icon", "appearance"],
-                    category: .command,
-                    acceptsTypedTitle: false,
-                    footerVerb: "open",
-                    footerTarget: "Page Settings"
-                )
-            ) { _ in
-                showingQuickOpen = false
-                commandPalettePageSettingsPath = notePath
-            })
-
-            actions.append(QuickOpenScopedAction(
-                descriptor: QuickOpenActionDescriptor(
-                    id: "scoped-cmd.copy-relative-path",
-                    title: "Copy Relative File Path",
-                    subtitle: relativePath,
-                    systemImage: "doc.on.doc",
-                    keywords: ["copy", "path", "relative", "file"],
-                    category: .command,
-                    acceptsTypedTitle: false,
-                    footerVerb: "copy",
-                    footerTarget: relativePath
-                )
-            ) { _ in
-                showingQuickOpen = false
-                UIPasteboard.general.string = relativePath
-                showCommandPaletteToast("Copied relative path")
-            })
-
-            actions.append(QuickOpenScopedAction(
-                descriptor: QuickOpenActionDescriptor(
-                    id: "scoped-cmd.copy-full-path",
-                    title: "Copy Full File Path",
-                    subtitle: fullPath,
-                    systemImage: "doc.on.clipboard",
-                    keywords: ["copy", "full", "absolute", "path", "mirror"],
-                    category: .command,
-                    acceptsTypedTitle: false,
-                    footerVerb: "copy",
-                    footerTarget: "Full File Path"
-                )
-            ) { _ in
-                showingQuickOpen = false
-                UIPasteboard.general.string = fullPath
-                showCommandPaletteToast("Copied full file path")
-            })
-
-            actions.append(QuickOpenScopedAction(
-                descriptor: QuickOpenActionDescriptor(
-                    id: "scoped-cmd.copy-wikilink",
-                    title: "Copy Wikilink",
-                    subtitle: wikilink,
-                    systemImage: "link",
-                    keywords: ["copy", "wikilink", "link"],
-                    category: .command,
-                    acceptsTypedTitle: false,
-                    footerVerb: "copy",
-                    footerTarget: wikilink
-                )
-            ) { _ in
-                showingQuickOpen = false
-                UIPasteboard.general.string = wikilink
-                showCommandPaletteToast("Copied wikilink")
-            })
-
-            actions.append(QuickOpenScopedAction(
-                descriptor: QuickOpenActionDescriptor(
-                    id: "scoped-cmd.copy-spiti-link",
-                    title: "Copy Spiti Link",
-                    subtitle: spitiLink,
-                    systemImage: "link.badge.plus",
-                    keywords: ["copy", "spiti", "url", "deep link"],
-                    category: .command,
-                    acceptsTypedTitle: false,
-                    footerVerb: "copy",
-                    footerTarget: "Spiti Link"
-                )
-            ) { _ in
-                showingQuickOpen = false
-                UIPasteboard.general.string = spitiLink
-                showCommandPaletteToast("Copied Spiti link")
-            })
-
-            let isArchived = store.isDirectlyArchived(path: notePath)
-            if store.canArchive(path: notePath) {
-                actions.append(QuickOpenScopedAction(
-                    descriptor: QuickOpenActionDescriptor(
-                        id: "scoped-cmd.archive-note",
-                        title: isArchived ? "Unarchive Note" : "Archive Note",
-                        subtitle: nil,
-                        systemImage: isArchived ? "tray.and.arrow.up" : "archivebox",
-                        keywords: isArchived ? ["unarchive", "restore", "archive"] : ["archive", "hide", "done"],
-                        category: .command,
-                        acceptsTypedTitle: false,
-                        footerVerb: isArchived ? "unarchive" : "archive",
-                        footerTarget: relativePath
-                    )
-                ) { _ in
-                    showingQuickOpen = false
-                    do {
-                        try sync.setArchived(!isArchived, path: notePath)
-                        showCommandPaletteToast(isArchived ? "Note unarchived" : "Note archived")
-                    } catch {
-                        commandPaletteAlertMessage = error.localizedDescription
-                    }
-                })
-            }
-
-            if !WorkspacePath.isRoot(notePath) {
-                actions.append(QuickOpenScopedAction(
-                    descriptor: QuickOpenActionDescriptor(
-                        id: "scoped-cmd.delete-note",
-                        title: "Delete Note",
-                        subtitle: nil,
-                        systemImage: "trash",
-                        keywords: ["delete", "remove", "trash"],
-                        category: .command,
-                        acceptsTypedTitle: false,
-                        isDestructive: true,
-                        footerVerb: "delete",
-                        footerTarget: relativePath
-                    )
-                ) { _ in
-                    showingQuickOpen = false
-                    commandPaletteDeletePath = notePath
-                })
-            }
-        }
-
-        return actions
-    }
-
-    @ViewBuilder
-    private func commandPaletteContent() -> some View {
-        CommandPaletteView(
-            items: buildCommandPaletteItems(),
-            historyStore: .shared,
-            onExecute: { item in
-                CommandPaletteHistoryStore.shared.recordExecution(id: item.id)
+            resolveCommandForKey: { key in
+                resolveLauncherCommand(for: key)
+            },
+            onRunCommand: { command, typedTitle in
                 if usesSidebarNavigation {
-                    showingCommandPalette = false
-                    item.perform()
+                    showingLauncher = false
+                    command.perform(typedTitle)
                 } else {
-                    pendingCommandPaletteAction = item.perform
-                    showingCommandPalette = false
+                    pendingLauncherAction = {
+                        command.perform(typedTitle)
+                    }
+                    showingLauncher = false
                 }
             },
-            onDismiss: { showingCommandPalette = false }
+            onDismiss: { showingLauncher = false }
         )
     }
 
@@ -1533,8 +1155,7 @@ struct WorkspaceRootView: View {
         }
         showingTreeSheet = false
         showingAgentSheet = false
-        showingQuickOpen = false
-        showingCommandPalette = false
+        showingLauncher = false
         openDeepLinkSelection(target, disposition: deepLink.disposition)
     }
 
@@ -1589,7 +1210,7 @@ struct WorkspaceRootView: View {
             let modifiers = MacKeyModifiers.consumeCurrent()
             let disposition = WorkspaceNavigationPolicy.resolve(
                 selection: target,
-                surface: .quickOpen,
+                surface: .launcher,
                 modifiers: modifiers
             )
             if disposition != .currentPane {
@@ -2024,535 +1645,827 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func buildCommandPaletteItems() -> [WorkspaceCommandItem] {
-        var items: [WorkspaceCommandItem] = []
-
-        // Contextual path-specific Quick Actions
-        let contextualQuickActions = store.resolvedQuickActions(
-            forNotePath: activeNotePathForCommands,
-            surface: .commandPalette
+    private func makeQuickActionCommand(_ resolved: ResolvedPathQuickAction) -> LauncherCommand {
+        let propKeywords = resolved.action.properties.flatMap { spec -> [String] in
+            var tokens = [spec.key]
+            if let val = spec.defaultValue { tokens.append(val) }
+            return tokens
+        }
+        let anchorDir = resolved.anchorScopePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let target = LauncherRanker.resolveTarget(
+            forDirectory: anchorDir,
+            entries: store.index.entries,
+            pathCatalog: store.index.pathCatalog
         )
-        for resolved in contextualQuickActions {
-            let propKeywords = resolved.action.properties.flatMap { spec -> [String] in
-                var tokens = [spec.key]
-                if let val = spec.defaultValue { tokens.append(val) }
-                return tokens
-            }
-            items.append(WorkspaceCommandItem(
+        let pinKey = LauncherItemKey.quickAction(resolved: resolved)
+        return LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
                 id: "quick-action.\(resolved.definedAtScopePath.lowercased()).\(resolved.action.id.lowercased())",
+                pinKey: pinKey,
                 title: resolved.action.name,
-                subtitle: resolved.displayTargetPath,
+                subtitle: nil,
                 category: .quickActions,
                 systemImage: resolved.action.icon,
-                keywords: ["quick action", "new", "create", resolved.action.targetPath] + propKeywords,
-                perform: {
-                    executeAndOpenQuickAction(resolved)
-                }
-            ))
+                keywords: ["quick action", "new", "create", target.title] + propKeywords,
+                acceptsTypedTitle: true,
+                boundTarget: target,
+                footerVerb: "run"
+            )
+        ) { typedTitle in
+            executeAndOpenQuickAction(resolved, initialTitle: typedTitle)
+        }
+    }
+
+    /// Single source of truth for all path-targeted commands & quick actions (used both
+    /// for active-note context at root and for drilled-in path scopes via Tab).
+    private func buildPathTargetCommands(
+        scopeDirectory: String,
+        scopeNotePath: String?,
+        isActiveNote: Bool,
+        includeScopedCreation: Bool
+    ) -> [LauncherCommand] {
+        var commands: [LauncherCommand] = []
+        let trimmedDir = scopeDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let scopePath = trimmedDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(trimmedDir)"
+        let target = LauncherRanker.resolveTarget(
+            forDirectory: trimmedDir,
+            entries: store.index.entries,
+            pathCatalog: store.index.pathCatalog
+        )
+
+        func pinKey(for id: String) -> LauncherItemKey {
+            isActiveNote ? .globalCommand(id: id) : .boundCommand(id: id, scopeDirectory: trimmedDir)
         }
 
-        // Contextual active-note commands
-        if let activePath = activeNotePathForCommands {
-            let relativePath = CommandPalettePathFormatter.relativePath(for: activePath)
+        // 1. Path Quick Actions resolved for this scope (preserving surface: .commandPalette)
+        let quickActions = store.resolvedQuickActions(
+            forScopePath: scopePath,
+            surface: .commandPalette
+        )
+        for resolved in quickActions {
+            commands.append(makeQuickActionCommand(resolved))
+        }
+
+        // 2. Scoped creation actions (when drilled into a path scope)
+        if includeScopedCreation {
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "create-note",
+                    pinKey: pinKey(for: "create-note"),
+                    title: "New Note",
+                    subtitle: nil,
+                    category: .create,
+                    systemImage: "square.and.pencil",
+                    keywords: ["new", "create", "note", "page"],
+                    acceptsTypedTitle: false,
+                    boundTarget: target,
+                    footerVerb: "create"
+                )
+            ) { _ in
+                createNewNote(inDirectory: trimmedDir)
+            })
+
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "create-view",
+                    pinKey: pinKey(for: "create-view"),
+                    title: "New View",
+                    subtitle: nil,
+                    category: .create,
+                    systemImage: "rectangle.grid.1x2",
+                    keywords: ["new", "create", "view", "kanban", "table", "list", "calendar"],
+                    acceptsTypedTitle: true,
+                    boundTarget: target,
+                    footerVerb: "create"
+                )
+            ) { typedTitle in
+                newViewTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
+            })
+
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "create-contact",
+                    pinKey: pinKey(for: "create-contact"),
+                    title: "New Contact",
+                    subtitle: nil,
+                    category: .create,
+                    systemImage: "person.crop.circle.badge.plus",
+                    keywords: ["new", "create", "contact", "person", "people"],
+                    acceptsTypedTitle: true,
+                    boundTarget: target,
+                    footerVerb: "create"
+                )
+            ) { typedTitle in
+                newContactTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
+            })
+        }
+
+        // 3. Note-only commands (only when an owning note/README exists at this path)
+        if let notePath = scopeNotePath {
+            let relativePath = CommandPalettePathFormatter.relativePath(for: notePath)
             let fullPath = CommandPalettePathFormatter.fullFilePath(
-                for: activePath,
+                for: notePath,
                 mirrorFolderURL: store.markdownFolderURL
             )
-            let wikilink = CommandPalettePathFormatter.wikilink(for: activePath, in: store.index.pathCatalog)
-            let spitiLink = CommandPalettePathFormatter.spitiLink(for: activePath, groupID: store.groupID)
-            let pinned = store.isPinned(path: activePath)
+            let wikilink = CommandPalettePathFormatter.wikilink(for: notePath, in: store.index.pathCatalog)
+            let spitiLink = CommandPalettePathFormatter.spitiLink(for: notePath, groupID: store.groupID)
+            let pinned = store.isPinned(path: notePath)
 
-            items.append(WorkspaceCommandItem(
-                id: "note.save",
-                title: "Save Note",
-                subtitle: relativePath,
-                category: .note,
-                systemImage: "square.and.arrow.down",
-                keywords: ["save", "note", "flush", "sync", "hook"],
-                hotkeyAction: .saveNote,
-                perform: {
+            if isActiveNote {
+                commands.append(LauncherCommand(
+                    descriptor: LauncherCommandDescriptor(
+                        id: "note.save",
+                        pinKey: .globalCommand(id: "note.save"),
+                        title: "Save Note",
+                        subtitle: nil,
+                        category: .note,
+                        systemImage: "square.and.arrow.down",
+                        keywords: ["save", "note", "flush", "sync", "hook"],
+                        hotkeyAction: .saveNote,
+                        boundTarget: target,
+                        footerVerb: "save"
+                    )
+                ) { _ in
                     saveActiveNote()
-                }
-            ))
+                })
+            }
 
-            items.append(WorkspaceCommandItem(
-                id: "copy-relative-path",
-                title: "Copy Relative File Path",
-                subtitle: relativePath,
-                category: .clipboard,
-                systemImage: "doc.on.doc",
-                keywords: ["copy", "path", "relative", "file", "markdown"],
-                perform: {
-                    UIPasteboard.general.string = relativePath
-                    showCommandPaletteToast("Copied relative path")
-                }
-            ))
+            #if targetEnvironment(macCatalyst)
+            if !isActiveNote {
+                commands.append(LauncherCommand(
+                    descriptor: LauncherCommandDescriptor(
+                        id: "open-new-window",
+                        pinKey: pinKey(for: "open-new-window"),
+                        title: "Open in New Window",
+                        subtitle: nil,
+                        category: .window,
+                        systemImage: "macwindow.badge.plus",
+                        keywords: ["window", "detached", "new window", "open"],
+                        boundTarget: target,
+                        footerVerb: "open"
+                    )
+                ) { _ in
+                    openTargetInDetachedWindow(.note(path: notePath), autoFocus: false)
+                })
 
-            items.append(WorkspaceCommandItem(
-                id: "copy-full-path",
-                title: "Copy Full File Path",
-                subtitle: fullPath,
-                category: .clipboard,
-                systemImage: "doc.on.clipboard",
-                keywords: ["copy", "full", "absolute", "path", "mirror", "disk", "file"],
-                perform: {
-                    UIPasteboard.general.string = fullPath
-                    showCommandPaletteToast("Copied full file path")
-                }
-            ))
+                commands.append(LauncherCommand(
+                    descriptor: LauncherCommandDescriptor(
+                        id: "open-split-right",
+                        pinKey: pinKey(for: "open-split-right"),
+                        title: "Open in Split Right",
+                        subtitle: nil,
+                        category: .window,
+                        systemImage: "rectangle.split.2x1",
+                        keywords: ["split", "right", "vertical", "pane", "side by side", "open"],
+                        boundTarget: target,
+                        footerVerb: "open"
+                    )
+                ) { _ in
+                    WorkspaceNavigator.execute(
+                        selection: .note(path: notePath),
+                        autoFocus: false,
+                        disposition: .split(.right),
+                        sourcePaneID: nil,
+                        controller: layoutController,
+                        availableSize: macSplitContainerSize,
+                        openExternalURL: { openURL($0) },
+                        openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
+                    )
+                })
 
-            items.append(WorkspaceCommandItem(
-                id: "copy-wikilink",
-                title: "Copy Wikilink",
-                subtitle: wikilink,
-                category: .clipboard,
-                systemImage: "link",
-                keywords: ["copy", "wiki", "wikilink", "link", "reference"],
-                perform: {
-                    UIPasteboard.general.string = wikilink
-                    showCommandPaletteToast("Copied wikilink")
-                }
-            ))
+                commands.append(LauncherCommand(
+                    descriptor: LauncherCommandDescriptor(
+                        id: "open-new-tab",
+                        pinKey: pinKey(for: "open-new-tab"),
+                        title: "Open in New Tab",
+                        subtitle: nil,
+                        category: .window,
+                        systemImage: "plus.square.on.square",
+                        keywords: ["tab", "new tab", "open"],
+                        boundTarget: target,
+                        footerVerb: "open"
+                    )
+                ) { _ in
+                    WorkspaceNavigator.execute(
+                        selection: .note(path: notePath),
+                        autoFocus: false,
+                        disposition: .newTab,
+                        sourcePaneID: nil,
+                        controller: layoutController,
+                        availableSize: macSplitContainerSize,
+                        openExternalURL: { openURL($0) },
+                        openInNewWindow: { sel, focus in openTargetInDetachedWindow(sel, autoFocus: focus) }
+                    )
+                })
+            }
+            #endif
 
-            items.append(WorkspaceCommandItem(
-                id: "copy-spiti-link",
-                title: "Copy Spiti Link",
-                subtitle: "spiti://note?…",
-                category: .clipboard,
-                systemImage: "link.circle",
-                keywords: ["copy", "spiti", "deep link", "url", "uri", "link"],
-                perform: {
-                    UIPasteboard.general.string = spitiLink
-                    showCommandPaletteToast("Copied Spiti link")
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "toggle-pin-note",
+                    pinKey: pinKey(for: "toggle-pin-note"),
+                    title: pinned ? "Unpin Note" : "Pin Note",
+                    subtitle: nil,
+                    category: .note,
+                    systemImage: pinned ? "pin.slash" : "pin",
+                    keywords: ["pin", "unpin", "favorite", "sidebar"],
+                    boundTarget: target,
+                    footerVerb: pinned ? "unpin" : "pin"
+                )
+            ) { _ in
+                do {
+                    try sync.setPinned(!pinned, path: notePath)
+                    showCommandPaletteToast(pinned ? "Note unpinned" : "Note pinned")
+                } catch {
+                    commandPaletteAlertMessage = error.localizedDescription
                 }
-            ))
+            })
 
-            items.append(WorkspaceCommandItem(
-                id: "copy-markdown",
-                title: "Copy Markdown Content",
-                subtitle: relativePath,
-                category: .clipboard,
-                systemImage: "doc.plaintext",
-                keywords: ["copy", "markdown", "md", "content", "source", "text"],
-                perform: {
-                    UIPasteboard.general.string = store.text(for: activePath)
-                    showCommandPaletteToast("Copied Markdown content")
-                }
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "page-settings",
+                    pinKey: pinKey(for: "page-settings"),
+                    title: "Page Settings",
+                    subtitle: nil,
+                    category: .note,
+                    systemImage: "slider.horizontal.3",
+                    keywords: ["page", "settings", "properties", "quick actions", "icon", "appearance", "views", "versions", "history"],
+                    boundTarget: target,
+                    footerVerb: "open"
+                )
+            ) { _ in
+                commandPalettePageSettingsPath = notePath
+            })
 
-            items.append(WorkspaceCommandItem(
-                id: "toggle-pin-note",
-                title: pinned ? "Unpin Note" : "Pin Note",
-                subtitle: relativePath,
-                category: .note,
-                systemImage: pinned ? "pin.slash" : "pin",
-                keywords: ["pin", "unpin", "favorite", "sidebar"],
-                perform: {
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "copy-relative-path",
+                    pinKey: pinKey(for: "copy-relative-path"),
+                    title: "Copy Relative File Path",
+                    subtitle: nil,
+                    category: .clipboard,
+                    systemImage: "doc.on.doc",
+                    keywords: ["copy", "path", "relative", "file", "markdown"],
+                    boundTarget: target,
+                    footerVerb: "copy"
+                )
+            ) { _ in
+                UIPasteboard.general.string = relativePath
+                showCommandPaletteToast("Copied relative path")
+            })
+
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "copy-full-path",
+                    pinKey: pinKey(for: "copy-full-path"),
+                    title: "Copy Full File Path",
+                    subtitle: nil,
+                    category: .clipboard,
+                    systemImage: "doc.on.clipboard",
+                    keywords: ["copy", "full", "absolute", "path", "mirror", "disk", "file"],
+                    boundTarget: target,
+                    footerVerb: "copy"
+                )
+            ) { _ in
+                UIPasteboard.general.string = fullPath
+                showCommandPaletteToast("Copied full file path")
+            })
+
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "copy-wikilink",
+                    pinKey: pinKey(for: "copy-wikilink"),
+                    title: "Copy Wikilink",
+                    subtitle: nil,
+                    category: .clipboard,
+                    systemImage: "link",
+                    keywords: ["copy", "wiki", "wikilink", "link", "reference"],
+                    boundTarget: target,
+                    footerVerb: "copy"
+                )
+            ) { _ in
+                UIPasteboard.general.string = wikilink
+                showCommandPaletteToast("Copied wikilink")
+            })
+
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "copy-spiti-link",
+                    pinKey: pinKey(for: "copy-spiti-link"),
+                    title: "Copy Spiti Link",
+                    subtitle: nil,
+                    category: .clipboard,
+                    systemImage: "link.circle",
+                    keywords: ["copy", "spiti", "deep link", "url", "uri", "link"],
+                    boundTarget: target,
+                    footerVerb: "copy"
+                )
+            ) { _ in
+                UIPasteboard.general.string = spitiLink
+                showCommandPaletteToast("Copied Spiti link")
+            })
+
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "copy-markdown",
+                    pinKey: pinKey(for: "copy-markdown"),
+                    title: "Copy Markdown Content",
+                    subtitle: nil,
+                    category: .clipboard,
+                    systemImage: "doc.plaintext",
+                    keywords: ["copy", "markdown", "md", "content", "source", "text"],
+                    boundTarget: target,
+                    footerVerb: "copy"
+                )
+            ) { _ in
+                UIPasteboard.general.string = store.text(for: notePath)
+                showCommandPaletteToast("Copied Markdown content")
+            })
+
+            if store.canArchive(path: notePath) {
+                let isArchived = store.isDirectlyArchived(path: notePath)
+                commands.append(LauncherCommand(
+                    descriptor: LauncherCommandDescriptor(
+                        id: "archive-note",
+                        pinKey: pinKey(for: "archive-note"),
+                        title: isArchived ? "Unarchive Note" : "Archive Note",
+                        subtitle: nil,
+                        category: .note,
+                        systemImage: isArchived ? "tray.and.arrow.up" : "archivebox",
+                        keywords: isArchived ? ["unarchive", "restore", "archive"] : ["archive", "hide", "done"],
+                        boundTarget: target,
+                        footerVerb: isArchived ? "unarchive" : "archive"
+                    )
+                ) { _ in
                     do {
-                        try sync.setPinned(!pinned, path: activePath)
+                        try sync.setArchived(!isArchived, path: notePath)
+                        showCommandPaletteToast(isArchived ? "Note unarchived" : "Note archived")
                     } catch {
                         commandPaletteAlertMessage = error.localizedDescription
                     }
-                }
-            ))
+                })
+            }
 
-            items.append(WorkspaceCommandItem(
-                id: "page-settings",
-                title: "Page Settings",
-                subtitle: relativePath,
+            if !WorkspacePath.isRoot(notePath) {
+                commands.append(LauncherCommand(
+                    descriptor: LauncherCommandDescriptor(
+                        id: "delete-note",
+                        pinKey: pinKey(for: "delete-note"),
+                        title: "Delete Note",
+                        subtitle: nil,
+                        category: .note,
+                        systemImage: "trash",
+                        keywords: ["delete", "remove", "trash"],
+                        isDestructive: true,
+                        boundTarget: target,
+                        footerVerb: "delete"
+                    )
+                ) { _ in
+                    commandPaletteDeletePath = notePath
+                })
+            }
+        }
+
+        return commands
+    }
+
+    private func buildGlobalLauncherCommands(includeViewOpenCommands: Bool) -> [LauncherCommand] {
+        var commands: [LauncherCommand] = []
+
+        // Contextual active-note commands & quick actions
+        if let activePath = activeNotePathForCommands {
+            let activeDir = store.index.pathCatalog.companionDirectory(forStorage: activePath)
+            commands.append(contentsOf: buildPathTargetCommands(
+                scopeDirectory: activeDir,
+                scopeNotePath: activePath,
+                isActiveNote: true,
+                includeScopedCreation: false
+            ))
+        } else {
+            let rootQuickActions = store.resolvedQuickActions(
+                forNotePath: nil,
+                surface: .commandPalette
+            )
+            for resolved in rootQuickActions {
+                commands.append(makeQuickActionCommand(resolved))
+            }
+        }
+
+        // Global workspace commands (zero raw paths in subtitles)
+        let activeCreateTarget = activeNewNoteDirectory.isEmpty
+            ? nil
+            : LauncherRanker.resolveTarget(
+                forDirectory: activeNewNoteDirectory,
+                entries: store.index.entries,
+                pathCatalog: store.index.pathCatalog
+            )
+
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "new-note",
+                title: "New Note",
+                subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
                 category: .note,
-                systemImage: "slider.horizontal.3",
-                keywords: ["page", "settings", "properties", "views", "versions", "history"],
-                perform: {
-                    commandPalettePageSettingsPath = activePath
-                }
-            ))
+                systemImage: "square.and.pencil",
+                keywords: ["create", "draft", "document", "add"],
+                hotkeyAction: .newNote,
+                boundTarget: activeCreateTarget,
+                footerVerb: "create"
+            )
+        ) { _ in
+            createNewNote(inDirectory: activeNewNoteDirectory)
+        })
 
-            if store.canArchive(path: activePath) {
-                let isArchived = store.isDirectlyArchived(path: activePath)
-                items.append(WorkspaceCommandItem(
-                    id: "archive-note",
-                    title: isArchived ? "Unarchive Note" : "Archive Note",
-                    subtitle: relativePath,
-                    category: .note,
-                    systemImage: isArchived ? "tray.and.arrow.up" : "archivebox",
-                    keywords: isArchived ? ["unarchive", "restore", "archive"] : ["archive", "hide", "done"],
-                    perform: {
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "new-note-root",
+                title: "New Note in Root",
+                subtitle: "Create at top level",
+                category: .note,
+                systemImage: "doc.badge.plus",
+                keywords: ["create", "root", "top level", "draft"],
+                footerVerb: "create"
+            )
+        ) { _ in
+            createNewNote(inDirectory: "")
+        })
+
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "new-contact",
+                title: "New Contact",
+                subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
+                category: .note,
+                systemImage: "person.badge.plus",
+                keywords: ["create", "person", "contact", "add"],
+                boundTarget: activeCreateTarget,
+                footerVerb: "create"
+            )
+        ) { _ in
+            presentNewContact(inDirectory: activeNewNoteDirectory)
+        })
+
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "new-view",
+                title: "New View",
+                subtitle: activeCreateTarget == nil ? "Create in workspace root" : nil,
+                category: .views,
+                systemImage: "doc.text.magnifyingglass",
+                keywords: ["create", "view", "kanban", "calendar", "todos", "contacts", "add"],
+                boundTarget: activeCreateTarget,
+                footerVerb: "create"
+            )
+        ) { _ in
+            presentNewView(inDirectory: activeNewNoteDirectory)
+        })
+
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "search-workspace",
+                title: "Search Workspace",
+                subtitle: "Find across all notes",
+                category: .navigation,
+                systemImage: "magnifyingglass",
+                keywords: ["search", "find", "grep", "query"],
+                hotkeyAction: .searchWorkspace,
+                footerVerb: "open"
+            )
+        ) { _ in
+            openSearch(tag: nil, focusField: true)
+        })
+
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "go-home",
+                title: "Go to Home",
+                subtitle: nil,
+                category: .navigation,
+                systemImage: "house",
+                keywords: ["home", "root", "start"],
+                hotkeyAction: .goHome,
+                footerVerb: "open"
+            )
+        ) { _ in
+            splitDetailNavPath = []
+            compactNavPath = []
+            navigateSidebar(to: .home)
+        })
+
+        // Views: only in Commands-only mode (suppressed when paths are visible to avoid duplicates)
+        if includeViewOpenCommands {
+            for view in store.allViews {
+                let viewPath = view.id
+                commands.append(LauncherCommand(
+                    descriptor: LauncherCommandDescriptor(
+                        id: "view-\(viewPath)",
+                        title: "Open \(view.title)",
+                        subtitle: nil,
+                        category: .views,
+                        systemImage: view.systemIcon,
+                        keywords: ["view", view.title, view.viewAs.rawValue],
+                        footerVerb: "open"
+                    )
+                ) { _ in
+                    openEntry(viewPath)
+                })
+            }
+        }
+
+        if agentStore.isEnabled {
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "open-agent",
+                    title: "Open Agent",
+                    category: .navigation,
+                    systemImage: "sparkles",
+                    keywords: ["agent", "ai", "assistant", "chat"],
+                    hotkeyAction: .goAgent,
+                    footerVerb: "open"
+                )
+            ) { _ in
+                if usesSidebarNavigation {
+                    splitDetailNavPath = []
+                    navigateSidebar(to: .agent)
+                } else {
+                    showingAgentSheet = true
+                }
+            })
+        }
+
+        if canGoBack {
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "go-back",
+                    title: "Go Back",
+                    category: .navigation,
+                    systemImage: "chevron.left",
+                    keywords: ["back", "previous", "history"],
+                    hotkeyAction: .back
+                )
+            ) { _ in
+                goBackInSidebar()
+            })
+        }
+
+        if canGoForward {
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "go-forward",
+                    title: "Go Forward",
+                    category: .navigation,
+                    systemImage: "chevron.right",
+                    keywords: ["forward", "next", "history"],
+                    hotkeyAction: .forward
+                )
+            ) { _ in
+                goForwardInSidebar()
+            })
+        }
+
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "toggle-hidden-paths",
+                title: store.showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths",
+                subtitle: store.showHiddenPaths ? "Hide paths marked as hidden" : "Temporarily show paths marked as hidden",
+                category: .views,
+                systemImage: store.showHiddenPaths ? "eye.slash" : "eye",
+                keywords: ["hidden", "paths", "views", "dotfiles", "show", "hide", "sidebar"],
+                hotkeyAction: .toggleHiddenPaths
+            )
+        ) { _ in
+            store.toggleShowHiddenPaths()
+        })
+
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "open-settings",
+                title: "Open Settings",
+                category: .settings,
+                systemImage: "gearshape",
+                keywords: DevicePlatform.supportsHotkeysUI
+                    ? ["settings", "preferences", "hotkeys", "sync", "account"]
+                    : ["settings", "preferences", "sync", "account"],
+                hotkeyAction: .settings,
+                footerVerb: "open"
+            )
+        ) { _ in
+            openSettings()
+        })
+
+        if showsSidebar {
+            for entry in joinedGroups where entry.location != activeGroupLocation {
+                commands.append(LauncherCommand(
+                    descriptor: LauncherCommandDescriptor(
+                        id: "switch-group-\(entry.id)",
+                        title: "Switch Group: \(entry.name)",
+                        subtitle: "Switch active workspace",
+                        category: .groups,
+                        systemImage: "person.2",
+                        keywords: ["group", "switch", "workspace", "household", entry.name],
+                        footerVerb: "switch"
+                    )
+                ) { _ in
+                    Task {
+                        #if targetEnvironment(macCatalyst)
+                        layoutController.flushAllPanes()
+                        layoutController.persistImmediately()
+                        webViewPool.evictAll()
+                        #endif
                         do {
-                            try sync.setArchived(!isArchived, path: activePath)
-                            showCommandPaletteToast(isArchived ? "Note unarchived" : "Note archived")
+                            try await switchGroup(entry)
                         } catch {
                             commandPaletteAlertMessage = error.localizedDescription
                         }
                     }
-                ))
-            }
-
-            if !WorkspacePath.isRoot(activePath) {
-                items.append(WorkspaceCommandItem(
-                    id: "delete-note",
-                    title: "Delete Note",
-                    subtitle: relativePath,
-                    category: .note,
-                    systemImage: "trash",
-                    keywords: ["delete", "remove", "trash"],
-                    isDestructive: true,
-                    perform: {
-                        commandPaletteDeletePath = activePath
-                    }
-                ))
+                })
             }
         }
 
-        // Global workspace commands
-        items.append(WorkspaceCommandItem(
-            id: "new-note",
-            title: "New Note",
-            subtitle: activeNewNoteDirectory.isEmpty ? "In workspace root" : "In \(activeNewNoteDirectory)",
-            category: .note,
-            systemImage: "square.and.pencil",
-            keywords: ["create", "draft", "document", "add"],
-            hotkeyAction: .newNote,
-            perform: {
-                createNewNote(inDirectory: activeNewNoteDirectory)
-            }
-        ))
-
-        items.append(WorkspaceCommandItem(
-            id: "new-note-root",
-            title: "New Note in Root",
-            subtitle: "Create at top level",
-            category: .note,
-            systemImage: "doc.badge.plus",
-            keywords: ["create", "root", "top level", "draft"],
-            perform: {
-                createNewNote(inDirectory: "")
-            }
-        ))
-
-        items.append(WorkspaceCommandItem(
-            id: "new-contact",
-            title: "New Contact",
-            subtitle: activeNewNoteDirectory.isEmpty ? "In workspace root" : "In \(activeNewNoteDirectory)",
-            category: .note,
-            systemImage: "person.badge.plus",
-            keywords: ["create", "person", "contact", "add"],
-            perform: {
-                presentNewContact(inDirectory: activeNewNoteDirectory)
-            }
-        ))
-
-        items.append(WorkspaceCommandItem(
-            id: "new-view",
-            title: "New View",
-            subtitle: activeNewNoteDirectory.isEmpty ? "In workspace root" : "In \(activeNewNoteDirectory)",
-            category: .views,
-            systemImage: "doc.text.magnifyingglass",
-            keywords: ["create", "saved view", "kanban", "calendar", "todos", "contacts", "add"],
-            perform: {
-                presentNewView(inDirectory: activeNewNoteDirectory)
-            }
-        ))
-
-        items.append(WorkspaceCommandItem(
-            id: "quick-open",
-            title: "Quick Open",
-            subtitle: "Jump to or create a note",
-            category: .navigation,
-            systemImage: "bolt.horizontal.circle",
-            keywords: ["open", "jump", "switcher", "file"],
-            hotkeyAction: .quickOpen,
-            perform: {
-                showingQuickOpen = true
-            }
-        ))
-
-        items.append(WorkspaceCommandItem(
-            id: "search-workspace",
-            title: "Search Workspace",
-            subtitle: "Find across all notes",
-            category: .navigation,
-            systemImage: "magnifyingglass",
-            keywords: ["search", "find", "grep", "query"],
-            hotkeyAction: .searchWorkspace,
-            perform: {
-                openSearch(tag: nil, focusField: true)
-            }
-        ))
-
-        items.append(WorkspaceCommandItem(
-            id: "go-home",
-            title: "Go to Home",
-            subtitle: WorkspacePath.rootLogicalPath,
-            category: .navigation,
-            systemImage: "house",
-            keywords: ["home", "readme", "root", "start"],
-            hotkeyAction: .goHome,
-            perform: {
-                splitDetailNavPath = []
-                compactNavPath = []
-                navigateSidebar(to: .home)
-            }
-        ))
-
-        // Saved Views (Todos, Calendar, Contacts, custom views)
-        for view in store.allViews {
-            let viewPath = view.id
-            items.append(WorkspaceCommandItem(
-                id: "saved-view-\(viewPath)",
-                title: "Open \(view.title)",
-                subtitle: viewPath,
-                category: .views,
-                systemImage: view.systemIcon,
-                keywords: ["view", "saved view", view.title, view.viewAs.rawValue],
-                perform: {
-                    openEntry(viewPath)
-                }
-            ))
-        }
-
-        if agentStore.isEnabled {
-            items.append(WorkspaceCommandItem(
-                id: "open-agent",
-                title: "Open Agent",
-                category: .navigation,
-                systemImage: "sparkles",
-                keywords: ["agent", "ai", "assistant", "chat"],
-                hotkeyAction: .goAgent,
-                perform: {
-                    if usesSidebarNavigation {
-                        splitDetailNavPath = []
-                        navigateSidebar(to: .agent)
-                    } else {
-                        showingAgentSheet = true
-                    }
-                }
-            ))
-        }
-
-        if canGoBack {
-            items.append(WorkspaceCommandItem(
-                id: "go-back",
-                title: "Go Back",
-                category: .navigation,
-                systemImage: "chevron.left",
-                keywords: ["back", "previous", "history"],
-                hotkeyAction: .back,
-                perform: {
-                    goBackInSidebar()
-                }
-            ))
-        }
-
-        if canGoForward {
-            items.append(WorkspaceCommandItem(
-                id: "go-forward",
-                title: "Go Forward",
-                category: .navigation,
-                systemImage: "chevron.right",
-                keywords: ["forward", "next", "history"],
-                hotkeyAction: .forward,
-                perform: {
-                    goForwardInSidebar()
-                }
-            ))
-        }
-
-        items.append(WorkspaceCommandItem(
-            id: "toggle-hidden-paths",
-            title: store.showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths",
-            subtitle: store.showHiddenPaths ? "Hide paths marked as hidden" : "Temporarily show paths marked as hidden",
-            category: .views,
-            systemImage: store.showHiddenPaths ? "eye.slash" : "eye",
-            keywords: ["hidden", "paths", "views", "dotfiles", "show", "hide", "sidebar", "quick open"],
-            hotkeyAction: .toggleHiddenPaths,
-            perform: {
-                store.toggleShowHiddenPaths()
-            }
-        ))
-
-        items.append(WorkspaceCommandItem(
-            id: "open-settings",
-            title: "Open Settings",
-            category: .settings,
-            systemImage: "gearshape",
-            keywords: DevicePlatform.supportsHotkeysUI
-                ? ["settings", "preferences", "hotkeys", "sync", "account"]
-                : ["settings", "preferences", "sync", "account"],
-            hotkeyAction: .settings,
-            perform: openSettings
-        ))
-
-        // Group switching (primary workspace windows only)
-        if showsSidebar {
-            for entry in joinedGroups where entry.location != activeGroupLocation {
-                items.append(WorkspaceCommandItem(
-                    id: "switch-group-\(entry.id)",
-                    title: "Switch Group: \(entry.name)",
-                    subtitle: "Switch active workspace",
-                    category: .groups,
-                    systemImage: "person.2",
-                    keywords: ["group", "switch", "workspace", "household", entry.name],
-                    perform: {
-                        Task {
-                            #if targetEnvironment(macCatalyst)
-                            layoutController.flushAllPanes()
-                            layoutController.persistImmediately()
-                            webViewPool.evictAll()
-                            #endif
-                            do {
-                                try await switchGroup(entry)
-                            } catch {
-                                commandPaletteAlertMessage = error.localizedDescription
-                            }
-                        }
-                    }
-                ))
-            }
-        }
-
-        // Mac Catalyst layout & window commands
         #if targetEnvironment(macCatalyst)
         if let toggleSidebar = macToggleSidebarAction {
-            items.append(WorkspaceCommandItem(
-                id: "toggle-sidebar",
-                title: "Toggle Sidebar",
-                category: .window,
-                systemImage: "sidebar.left",
-                keywords: ["sidebar", "hide", "show", "navigation"],
-                hotkeyAction: .toggleSidebar,
-                perform: toggleSidebar
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "toggle-sidebar",
+                    title: "Toggle Sidebar",
+                    category: .window,
+                    systemImage: "sidebar.left",
+                    keywords: ["sidebar", "hide", "show", "navigation"],
+                    hotkeyAction: .toggleSidebar
+                )
+            ) { _ in toggleSidebar() })
         }
 
         if let toggleProperties = macTogglePropertiesAction {
-            items.append(WorkspaceCommandItem(
-                id: "toggle-properties",
-                title: "Toggle Properties",
-                category: .window,
-                systemImage: "sidebar.right",
-                keywords: ["properties", "inspector", "metadata", "frontmatter", "sidebar", "hide", "show"],
-                hotkeyAction: .toggleProperties,
-                perform: toggleProperties
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "toggle-properties",
+                    title: "Toggle Properties",
+                    category: .window,
+                    systemImage: "sidebar.right",
+                    keywords: ["properties", "inspector", "metadata", "frontmatter", "sidebar", "hide", "show"],
+                    hotkeyAction: .toggleProperties
+                )
+            ) { _ in toggleProperties() })
         }
 
         if let newTab = macNewTabAction {
-            items.append(WorkspaceCommandItem(
-                id: "new-tab",
-                title: "New Tab",
-                category: .window,
-                systemImage: "plus.square.on.square",
-                keywords: ["tab", "open", "new"],
-                hotkeyAction: .newTab,
-                perform: newTab
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "new-tab",
+                    title: "New Tab",
+                    category: .window,
+                    systemImage: "plus.square.on.square",
+                    keywords: ["tab", "open", "new"],
+                    hotkeyAction: .newTab
+                )
+            ) { _ in newTab() })
         }
 
         if let newBrowserTab = macNewBrowserTabAction {
-            items.append(WorkspaceCommandItem(
-                id: "open-browser-tab",
-                title: "Open Browser Tab",
-                subtitle: "Open a new in-app browser tab",
-                category: .window,
-                systemImage: "globe",
-                keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"],
-                hotkeyAction: .newBrowserTab,
-                perform: newBrowserTab
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "open-browser-tab",
+                    title: "Open Browser Tab",
+                    subtitle: "Open a new in-app browser tab",
+                    category: .window,
+                    systemImage: "globe",
+                    keywords: ["browser", "web", "url", "tab", "open", "new", "safari", "http"],
+                    hotkeyAction: .newBrowserTab
+                )
+            ) { _ in newBrowserTab() })
         }
 
         if let splitRight = macSplitVerticallyAction {
-            items.append(WorkspaceCommandItem(
-                id: "split-right",
-                title: "Split Right",
-                subtitle: "Split vertically",
-                category: .window,
-                systemImage: "rectangle.split.2x1",
-                keywords: ["split", "right", "vertical", "pane"],
-                hotkeyAction: .splitVertically,
-                perform: splitRight
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "split-right",
+                    title: "Split Right",
+                    subtitle: "Split vertically",
+                    category: .window,
+                    systemImage: "rectangle.split.2x1",
+                    keywords: ["split", "right", "vertical", "pane"],
+                    hotkeyAction: .splitVertically
+                )
+            ) { _ in splitRight() })
         }
 
         if let splitDown = macSplitHorizontallyAction {
-            items.append(WorkspaceCommandItem(
-                id: "split-down",
-                title: "Split Down",
-                subtitle: "Split horizontally",
-                category: .window,
-                systemImage: "rectangle.split.1x2",
-                keywords: ["split", "down", "horizontal", "pane"],
-                hotkeyAction: .splitHorizontally,
-                perform: splitDown
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "split-down",
+                    title: "Split Down",
+                    subtitle: "Split horizontally",
+                    category: .window,
+                    systemImage: "rectangle.split.1x2",
+                    keywords: ["split", "down", "horizontal", "pane"],
+                    hotkeyAction: .splitHorizontally
+                )
+            ) { _ in splitDown() })
         }
 
         if let closePaneOrTab = macClosePaneOrTabAction {
-            items.append(WorkspaceCommandItem(
-                id: "close-pane-or-tab",
-                title: "Close Pane or Tab",
-                category: .window,
-                systemImage: "xmark.square",
-                keywords: ["close", "pane", "tab"],
-                hotkeyAction: .close,
-                perform: closePaneOrTab
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "close-pane-or-tab",
+                    title: "Close Pane or Tab",
+                    category: .window,
+                    systemImage: "xmark.square",
+                    keywords: ["close", "pane", "tab"],
+                    hotkeyAction: .close
+                )
+            ) { _ in closePaneOrTab() })
         }
 
         if let nextTab = macNextTabAction {
-            items.append(WorkspaceCommandItem(
-                id: "next-tab",
-                title: "Next Tab",
-                category: .window,
-                systemImage: "arrow.right.square",
-                keywords: ["tab", "next", "switch"],
-                hotkeyAction: .nextTab,
-                perform: nextTab
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "next-tab",
+                    title: "Next Tab",
+                    category: .window,
+                    systemImage: "arrow.right.square",
+                    keywords: ["tab", "next", "switch"],
+                    hotkeyAction: .nextTab
+                )
+            ) { _ in nextTab() })
         }
 
         if let previousTab = macPreviousTabAction {
-            items.append(WorkspaceCommandItem(
-                id: "previous-tab",
-                title: "Previous Tab",
-                category: .window,
-                systemImage: "arrow.left.square",
-                keywords: ["tab", "previous", "switch"],
-                hotkeyAction: .previousTab,
-                perform: previousTab
-            ))
+            commands.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "previous-tab",
+                    title: "Previous Tab",
+                    category: .window,
+                    systemImage: "arrow.left.square",
+                    keywords: ["tab", "previous", "switch"],
+                    hotkeyAction: .previousTab
+                )
+            ) { _ in previousTab() })
         }
 
-        items.append(WorkspaceCommandItem(
-            id: "open-in-new-window",
-            title: "Open in New Window",
-            subtitle: "Open current view in a detached window",
-            category: .window,
-            systemImage: "macwindow.badge.plus",
-            keywords: ["window", "detach", "detached", "pop out", "independent", "open", "new"],
-            perform: {
-                let pane = layoutController.activePane
-                openTargetInDetachedWindow(
-                    pane.selection,
-                    webTitle: pane.webTitle
-                )
-            }
-        ))
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "open-in-new-window",
+                title: "Open in New Window",
+                subtitle: "Open current view in a detached window",
+                category: .window,
+                systemImage: "macwindow.badge.plus",
+                keywords: ["window", "detach", "detached", "pop out", "independent", "open", "new"]
+            )
+        ) { _ in
+            let pane = layoutController.activePane
+            openTargetInDetachedWindow(
+                pane.selection,
+                webTitle: pane.webTitle
+            )
+        })
 
-        items.append(WorkspaceCommandItem(
-            id: "new-window",
-            title: "New Window",
-            category: .window,
-            systemImage: "macwindow.badge.plus",
-            keywords: ["window", "new", "open"],
-            perform: {
-                openWindow(id: "workspace")
-            }
-        ))
+        commands.append(LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "new-window",
+                title: "New Window",
+                category: .window,
+                systemImage: "macwindow.badge.plus",
+                keywords: ["window", "new", "open"]
+            )
+        ) { _ in
+            openWindow(id: "workspace")
+        })
         #endif
 
-        return items
+        return commands
+    }
+
+    private func resolveLauncherCommand(for key: LauncherItemKey) -> LauncherCommand? {
+        switch key {
+        case .command:
+            return buildGlobalLauncherCommands(includeViewOpenCommands: true)
+                .first(where: { $0.pinKey == key })
+        case .scopedCommand(_, let scopeDirectory):
+            let logical = scopeDirectory.isEmpty ? WorkspacePath.rootLogicalPath : "/\(scopeDirectory)"
+            let notePath = store.index.pathCatalog.resolveStoragePath(forLogical: logical)
+            return buildPathTargetCommands(
+                scopeDirectory: scopeDirectory,
+                scopeNotePath: notePath,
+                isActiveNote: false,
+                includeScopedCreation: true
+            ).first(where: { $0.pinKey == key })
+        case .quickAction(let definedAt, let actionID, let anchor):
+            let resolvedList = store.resolvedQuickActions(
+                forScopePath: anchor,
+                surface: .commandPalette
+            )
+            guard let resolved = resolvedList.first(where: {
+                LayeredSettingsResolver.normalizePath($0.definedAtScopePath).lowercased() == definedAt
+                    && $0.action.id.lowercased() == actionID
+                    && LayeredSettingsResolver.normalizePath($0.anchorScopePath).lowercased() == anchor
+            }) else {
+                return nil
+            }
+            return makeQuickActionCommand(resolved)
+        case .note, .folder:
+            return nil
+        }
     }
 }
 

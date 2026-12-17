@@ -160,21 +160,21 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertEqual(viewsFolder?.isHidden, true)
         XCTAssertEqual(viewsFolder?.children?.first?.isHidden, true)
 
-        // Quick Open omits hidden notes and folders by default, avoids false Create on exact hidden path,
+        // Launcher omits hidden notes and folders by default, avoids false Create on exact hidden path,
         // and includes hidden items when includeHidden == true.
-        let emptyHiddenOff = QuickOpenRanker.rank(
+        let emptyHiddenOff = LauncherRanker.rank(
+            tab: .paths,
             query: "",
             entries: index.entries,
-            history: [:],
             includeHidden: false,
             isHiddenFolder: { isHiddenScope("/\($0)") }
         )
         XCTAssertFalse(emptyHiddenOff.contains(where: { $0.notePath?.hasPrefix("views/") == true }))
 
-        let typedHiddenOff = QuickOpenRanker.rank(
+        let typedHiddenOff = LauncherRanker.rank(
+            tab: .paths,
             query: "views/todos",
             entries: index.entries,
-            history: [:],
             includeHidden: false,
             isHiddenFolder: { isHiddenScope("/\($0)") }
         )
@@ -184,10 +184,10 @@ final class HiddenPathsTests: XCTestCase {
             "Typing an existing hidden note path must not offer to create a duplicate"
         )
 
-        let typedHiddenOn = QuickOpenRanker.rank(
+        let typedHiddenOn = LauncherRanker.rank(
+            tab: .paths,
             query: "views/todos",
             entries: index.entries,
-            history: [:],
             includeHidden: true,
             isHiddenFolder: { isHiddenScope("/\($0)") }
         )

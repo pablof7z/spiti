@@ -88,8 +88,7 @@ enum NavigationSurface: Equatable, Hashable, Sendable {
     case view
     case search
     case agent
-    case quickOpen
-    case commandPalette
+    case launcher
     case breadcrumb
     case quickAction
 }

@@ -429,7 +429,7 @@ enum HotkeyCategory: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .general: return "General"
-        case .search: return "Search & Quick Open"
+        case .search: return "Search & Launcher"
         case .navigation: return "Navigation"
         case .tabs: return "Tabs"
         case .splitPanes: return "Split Panes"
@@ -447,8 +447,8 @@ enum HotkeyCategory: String, CaseIterable, Identifiable, Sendable {
 enum HotkeyScope: Equatable, Sendable {
     /// Active across the main app / menu bar.
     case global
-    /// Active only while the Quick Open sheet/palette is open.
-    case quickOpen
+    /// Active only while the Launcher sheet/palette is open.
+    case launcher
 }
 
 enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
@@ -458,14 +458,13 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
     case settings
     case close
 
-    // Search & Quick Open
-    case quickOpen
+    // Search & Launcher
+    case launcher
     case searchWorkspace
     case findInAllNotes
-    case quickOpenTogglePin
+    case launcherTogglePin
 
     // Navigation
-    case commandPalette
     case back
     case forward
     case toggleSidebar
@@ -507,11 +506,10 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
         case .saveNote: return "Save Note"
         case .settings: return "Settings"
         case .close: return "Close"
-        case .quickOpen: return "Quick Open"
+        case .launcher: return "Launcher"
         case .searchWorkspace: return "Search Workspace"
         case .findInAllNotes: return "Find in All Notes"
-        case .quickOpenTogglePin: return "Pin Result in Quick Open"
-        case .commandPalette: return "Command Palette"
+        case .launcherTogglePin: return "Pin Result in Launcher"
         case .back: return "Back"
         case .forward: return "Forward"
         case .toggleSidebar: return "Toggle Sidebar"
@@ -555,9 +553,9 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
         switch self {
         case .newNote, .saveNote, .settings, .close:
             return .general
-        case .quickOpen, .searchWorkspace, .findInAllNotes, .quickOpenTogglePin:
+        case .launcher, .searchWorkspace, .findInAllNotes, .launcherTogglePin:
             return .search
-        case .commandPalette, .back, .forward, .toggleSidebar, .toggleProperties, .toggleHiddenPaths, .goHome, .goAgent, .goSearch, .calendarToday:
+        case .back, .forward, .toggleSidebar, .toggleProperties, .toggleHiddenPaths, .goHome, .goAgent, .goSearch, .calendarToday:
             return .navigation
         case .newTab, .newBrowserTab, .previousTab, .nextTab,
              .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
@@ -571,7 +569,7 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
 
     var scope: HotkeyScope {
         switch self {
-        case .quickOpenTogglePin: return .quickOpen
+        case .launcherTogglePin: return .launcher
         default: return .global
         }
     }
@@ -639,16 +637,14 @@ enum HotkeyAction: String, CaseIterable, Identifiable, Codable, Hashable, Sendab
             return HotkeyBinding(key: .character(","), modifiers: .command)
         case .close:
             return isMac ? HotkeyBinding(key: .character("w"), modifiers: .command) : nil
-        case .quickOpen:
-            return HotkeyBinding(key: .character("o"), modifiers: .command)
+        case .launcher:
+            return HotkeyBinding(key: .character("p"), modifiers: .command)
         case .searchWorkspace:
             return HotkeyBinding(key: .character("k"), modifiers: .command)
         case .findInAllNotes:
             return HotkeyBinding(key: .character("f"), modifiers: [.command, .shift])
-        case .quickOpenTogglePin:
-            return HotkeyBinding(key: .character("p"), modifiers: .command)
-        case .commandPalette:
-            return HotkeyBinding(key: .character("p"), modifiers: .command)
+        case .launcherTogglePin:
+            return HotkeyBinding(key: .character("p"), modifiers: .option)
         case .back:
             return HotkeyBinding(key: .character("["), modifiers: .command)
         case .forward:

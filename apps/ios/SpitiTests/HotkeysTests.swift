@@ -33,19 +33,19 @@ final class HotkeysTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let store = HotkeysStore(defaults: defaults, isMac: true)
-        let customQuickOpen = HotkeyBinding(key: .character("p"), modifiers: [.command, .shift])
+        let customLauncher = HotkeyBinding(key: .character("p"), modifiers: [.command, .shift])
 
-        store.setBinding(customQuickOpen, for: .quickOpen)
+        store.setBinding(customLauncher, for: .launcher)
         store.setBinding(nil, for: .findInAllNotes)
 
-        XCTAssertEqual(store.binding(for: .quickOpen), customQuickOpen)
+        XCTAssertEqual(store.binding(for: .launcher), customLauncher)
         XCTAssertNil(store.binding(for: .findInAllNotes))
-        XCTAssertTrue(store.isCustomized(.quickOpen))
+        XCTAssertTrue(store.isCustomized(.launcher))
         XCTAssertTrue(store.isCustomized(.findInAllNotes))
         XCTAssertEqual(store.customizedCount, 2)
 
         let reloaded = HotkeysStore(defaults: defaults, isMac: true)
-        XCTAssertEqual(reloaded.binding(for: .quickOpen), customQuickOpen)
+        XCTAssertEqual(reloaded.binding(for: .launcher), customLauncher)
         XCTAssertNil(reloaded.binding(for: .findInAllNotes))
         XCTAssertEqual(reloaded.customizedCount, 2)
     }
@@ -74,14 +74,14 @@ final class HotkeysTests: XCTestCase {
         let cmdK = HotkeyBinding(key: .character("k"), modifiers: .command)
 
         // Global action detects global conflict
-        XCTAssertEqual(store.conflictingAction(for: cmdK, excluding: .quickOpen), .searchWorkspace)
+        XCTAssertEqual(store.conflictingAction(for: cmdK, excluding: .launcher), .searchWorkspace)
 
-        // Quick Open scoped action does not conflict with global Search Workspace
-        XCTAssertNil(store.conflictingAction(for: cmdK, excluding: .quickOpenTogglePin))
+        // Launcher-scoped action does not conflict with global Search Workspace
+        XCTAssertNil(store.conflictingAction(for: cmdK, excluding: .launcherTogglePin))
 
         // Replacing moves the binding and clears the previous owner
-        store.replaceBinding(cmdK, for: .quickOpen)
-        XCTAssertEqual(store.binding(for: .quickOpen), cmdK)
+        store.replaceBinding(cmdK, for: .launcher)
+        XCTAssertEqual(store.binding(for: .launcher), cmdK)
         XCTAssertNil(store.binding(for: .searchWorkspace))
     }
 

@@ -46,7 +46,8 @@ final class WorkspaceStore: ObservableObject {
     let cacheNamespace: String
     let profileStore: UserProfileStore
     let localSettingsStore: LocalSettingsStore
-    let quickOpenHistory: QuickOpenHistoryStore
+    let launcherHistory: LauncherHistoryStore
+    let launcherPins: LauncherPinStore
     let layoutStore: WorkspaceLayoutStore
     let appleCalendarMirror: AppleCalendarMirrorCoordinator
     @Published private(set) var folderUnavailable = false
@@ -189,7 +190,8 @@ final class WorkspaceStore: ObservableObject {
         self.cacheNamespace = cacheNamespace
             ?? folder?.url.standardizedFileURL.path
             ?? directory.standardizedFileURL.path
-        self.quickOpenHistory = QuickOpenHistoryStore(namespace: self.cacheNamespace)
+        self.launcherHistory = LauncherHistoryStore(namespace: self.cacheNamespace)
+        self.launcherPins = LauncherPinStore(namespace: self.cacheNamespace)
         if let preopenedNotes {
             self.notes = preopenedNotes
         } else {

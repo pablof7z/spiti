@@ -1,82 +1,91 @@
 import SwiftUI
 import UIKit
 
-struct QuickOpenScopedAction {
-    let descriptor: QuickOpenActionDescriptor
-    let perform: (_ typedTitle: String?) -> Void
-}
-
-struct QuickOpenView: View {
+struct LauncherView: View {
     @ObservedObject var store: WorkspaceStore
-    let historyStore: QuickOpenHistoryStore
+    let pinStore: LauncherPinStore
+    let historyStore: LauncherHistoryStore
     let activeFolder: String?
     let onOpenNote: (String) -> Void
     let onCreateNote: (String) -> Void
-    let onTogglePin: (String, Bool) -> Void
-    let scopedActionsProvider: (_ scopeDirectory: String, _ scopeNotePath: String?) -> [QuickOpenScopedAction]
+    let globalCommandsProvider: (_ includeViewOpenCommands: Bool) -> [LauncherCommand]
+    let scopedCommandsProvider: (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand]
+    let resolveCommandForKey: (_ key: LauncherItemKey) -> LauncherCommand?
+    let onRunCommand: (LauncherCommand, _ typedTitle: String?) -> Void
     let onDismiss: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject private var hotkeys = HotkeysStore.shared
+    @State private var selectedTab: LauncherTab = .recent
     @State private var query = ""
-    @State private var scope: QuickOpenScope?
-    @State private var isShiftHeld = false
-    @State private var shiftCommandScope: QuickOpenScope?
-    @State private var preShiftSelectedID: String?
-    @State private var scopedActions: [QuickOpenScopedAction] = []
-    @State private var rankedItems: [QuickOpenItem]
+    @State private var scope: LauncherScope?
     @State private var selectedItemID: String?
-    @State private var historySnapshot: [String: QuickOpenHistoryEntry]
+    @State private var pinnedKeysSnapshot: [LauncherItemKey]
+    @State private var historySnapshot: [LauncherItemKey: LauncherHistoryEntry]
     @State private var showHiddenPaths: Bool
+    @State private var cachedGlobalCommandsWithViews: [LauncherCommand] = []
+    @State private var cachedGlobalCommandsWithoutViews: [LauncherCommand] = []
+    @State private var cachedScopedCommands: [LauncherCommand] = []
+    @State private var cachedResolvedKeyCommands: [LauncherItemKey: LauncherCommand] = [:]
+    @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
 
     init(
         store: WorkspaceStore,
-        historyStore: QuickOpenHistoryStore,
+        pinStore: LauncherPinStore,
+        historyStore: LauncherHistoryStore,
         activeFolder: String?,
         onOpenNote: @escaping (String) -> Void,
         onCreateNote: @escaping (String) -> Void,
-        onTogglePin: @escaping (String, Bool) -> Void,
-        scopedActionsProvider: @escaping (_ scopeDirectory: String, _ scopeNotePath: String?) -> [QuickOpenScopedAction] = { _, _ in [] },
+        globalCommandsProvider: @escaping (_ includeViewOpenCommands: Bool) -> [LauncherCommand],
+        scopedCommandsProvider: @escaping (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand],
+        resolveCommandForKey: @escaping (_ key: LauncherItemKey) -> LauncherCommand?,
+        onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.store = store
+        self.pinStore = pinStore
         self.historyStore = historyStore
         self.activeFolder = activeFolder
         self.onOpenNote = onOpenNote
         self.onCreateNote = onCreateNote
-        self.onTogglePin = onTogglePin
-        self.scopedActionsProvider = scopedActionsProvider
+        self.globalCommandsProvider = globalCommandsProvider
+        self.scopedCommandsProvider = scopedCommandsProvider
+        self.resolveCommandForKey = resolveCommandForKey
+        self.onRunCommand = onRunCommand
         self.onDismiss = onDismiss
 
-        let initialShowHidden = store.showHiddenPaths
-        let initialHistory = historyStore.allEntries()
-        let initialItems = QuickOpenRanker.rank(
-            query: "",
-            entries: store.index.entries.filter { !$0.isArchived },
-            history: initialHistory,
-            activeFolder: activeFolder,
-            limit: 50,
-            includeHidden: initialShowHidden,
-            isHiddenFolder: { dir in
-                store.isHidden(scopePath: "/\(dir)")
-            },
-            pathCatalog: store.index.pathCatalog
-        )
-        _showHiddenPaths = State(initialValue: initialShowHidden)
-        _historySnapshot = State(initialValue: initialHistory)
-        _rankedItems = State(initialValue: initialItems)
-        _selectedItemID = State(initialValue: initialItems.first?.id)
+        _showHiddenPaths = State(initialValue: store.showHiddenPaths)
+        _pinnedKeysSnapshot = State(initialValue: pinStore.pinnedKeys())
+        _historySnapshot = State(initialValue: historyStore.allEntries())
     }
 
     private var showsKeyboardHints: Bool {
         DevicePlatform.supportsHotkeysUI
     }
 
-    private var selectedItem: QuickOpenItem? {
-        if let selectedItemID, let match = rankedItems.first(where: { $0.id == selectedItemID }) {
+    private var activeRankedItems: [LauncherItem] {
+        rankedItemsByTab[selectedTab] ?? []
+    }
+
+    private var selectedItem: LauncherItem? {
+        let items = activeRankedItems
+        if let selectedItemID, let match = items.first(where: { $0.id == selectedItemID }) {
             return match
         }
-        return rankedItems.first
+        return items.first
+    }
+
+    private var searchPlaceholder: String {
+        if let scope {
+            let target = scope.breadcrumbs.last?.title ?? ""
+            return "Search or run in \(target)…"
+        }
+        switch selectedTab {
+        case .pinned: return "Filter pinned…"
+        case .recent: return "Search notes, commands, or actions…"
+        case .commands: return "Type a command…"
+        case .paths: return "Jump to or create a note…"
+        }
     }
 
     var body: some View {
@@ -85,29 +94,32 @@ struct QuickOpenView: View {
 
         VStack(spacing: 0) {
             searchHeader
+            if horizontalSizeClass != .compact {
+                Divider()
+                regularTabBar
+            }
             Divider()
-            resultsList(items: rankedItems, activeItemID: activeItem?.id)
+            resultsContainer(activeItemID: activeItem?.id)
             if showsKeyboardHints {
                 Divider()
                 targetFooter(activeItem: activeItem)
             }
         }
         .background(Color(uiColor: .systemBackground))
+        .onAppear {
+            refreshAllTabs(resetSelection: true)
+        }
         .onChange(of: query) { _, _ in
-            refreshRankedItems(resetSelection: true)
+            refreshAllTabs(resetSelection: true)
         }
         .onChange(of: scope) { _, _ in
-            refreshRankedItems(resetSelection: true)
+            refreshAllTabs(resetSelection: true)
         }
-        .onChange(of: isShiftHeld) { _, held in
-            refreshRankedItems(resetSelection: held)
-            if !held, let restored = preShiftSelectedID {
-                selectedItemID = QuickOpenSelection.resolve(currentID: restored, in: rankedItems)
-                preShiftSelectedID = nil
-            }
+        .onChange(of: selectedTab) { _, _ in
+            selectedItemID = activeRankedItems.first?.id
         }
         .onChange(of: showHiddenPaths) { _, _ in
-            refreshRankedItems(resetSelection: false)
+            refreshAllTabs(resetSelection: false)
         }
         .onChange(of: store.showHiddenPaths) { _, newValue in
             if showHiddenPaths != newValue {
@@ -115,66 +127,87 @@ struct QuickOpenView: View {
             }
         }
         .onChange(of: store.revisionTick) { _, _ in
-            refreshRankedItems(resetSelection: false)
+            refreshAllTabs(resetSelection: false)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("quick-open-modal")
+        .accessibilityIdentifier("launcher-modal")
     }
 
-    private func refreshRankedItems(resetSelection: Bool) {
+    // MARK: - Ranking Refresh
+
+    private func refreshAllTabs(resetSelection: Bool) {
         let activeEntries = store.index.entries.filter { !$0.isArchived }
-        let effectiveScope = scope ?? (isShiftHeld ? shiftCommandScope : nil)
-        let resolvedActions: [QuickOpenScopedAction]
-        if let scopeDir = effectiveScope?.directoryPath {
+        let globalWithViews = globalCommandsProvider(true)
+        let globalWithoutViews = globalCommandsProvider(false)
+        cachedGlobalCommandsWithViews = globalWithViews
+        cachedGlobalCommandsWithoutViews = globalWithoutViews
+
+        let scopedCmds: [LauncherCommand]
+        if let scopeDir = scope?.directoryPath {
             let notePath = store.index.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDir)")
-            resolvedActions = scopedActionsProvider(scopeDir, notePath)
+            scopedCmds = scopedCommandsProvider(scopeDir, notePath)
         } else {
-            resolvedActions = []
+            scopedCmds = []
         }
-        scopedActions = resolvedActions
+        cachedScopedCommands = scopedCmds
 
-        let updated = QuickOpenRanker.rank(
-            query: query,
-            entries: activeEntries,
-            history: historySnapshot,
-            activeFolder: activeFolder,
-            scopeDirectory: effectiveScope?.directoryPath,
-            scopedActions: resolvedActions.map(\.descriptor),
-            commandsOnly: isShiftHeld && effectiveScope != nil,
-            limit: 50,
-            includeHidden: showHiddenPaths,
-            isHiddenFolder: { dir in
-                store.isHidden(scopePath: "/\(dir)")
-            },
-            pathCatalog: store.index.pathCatalog
-        )
-        rankedItems = updated
-        if resetSelection {
-            selectedItemID = updated.first?.id
-        } else {
-            selectedItemID = QuickOpenSelection.resolve(currentID: selectedItemID, in: updated)
+        // Resolve live commands for pinned and recent command/quick-action keys.
+        var keyCommandMap: [LauncherItemKey: LauncherCommand] = [:]
+        for cmd in globalWithViews {
+            keyCommandMap[cmd.pinKey] = cmd
         }
-    }
-
-    private func handleShiftHoldChanged(_ held: Bool) {
-        guard held != isShiftHeld else { return }
-        if held {
-            preShiftSelectedID = selectedItemID
-            if scope == nil, let current = selectedItem {
-                shiftCommandScope = QuickOpenRanker.scopeForTab(
-                    item: current,
-                    entries: store.index.entries.filter { !$0.isArchived },
-                    pathCatalog: store.index.pathCatalog
-                )
-            } else {
-                shiftCommandScope = nil
+        let allTrackedKeys = Set(pinnedKeysSnapshot).union(historySnapshot.keys)
+        for key in allTrackedKeys {
+            guard keyCommandMap[key] == nil else { continue }
+            switch key {
+            case .command, .scopedCommand, .quickAction:
+                if let resolved = resolveCommandForKey(key) {
+                    keyCommandMap[key] = resolved
+                }
+            case .note, .folder:
+                break
             }
-            isShiftHeld = true
+        }
+        cachedResolvedKeyCommands = keyCommandMap
+
+        let keyDescriptors = keyCommandMap.mapValues(\.descriptor)
+        let globalDescriptorsWithViews = globalWithViews.map(\.descriptor)
+        let globalDescriptorsWithoutViews = globalWithoutViews.map(\.descriptor)
+        let scopedDescriptors = scopedCmds.map(\.descriptor)
+
+        var nextByTab: [LauncherTab: [LauncherItem]] = [:]
+        for tab in LauncherTab.allCases {
+            let globalsForTab = (tab == .commands) ? globalDescriptorsWithViews : globalDescriptorsWithoutViews
+            nextByTab[tab] = LauncherRanker.rank(
+                tab: tab,
+                query: query,
+                entries: activeEntries,
+                pinnedKeys: pinnedKeysSnapshot,
+                history: historySnapshot,
+                globalCommands: globalsForTab,
+                scopedCommands: scopedDescriptors,
+                resolvedKeyCommands: keyDescriptors,
+                activeFolder: activeFolder,
+                scopeDirectory: scope?.directoryPath,
+                limit: 50,
+                includeHidden: showHiddenPaths,
+                isHiddenFolder: { dir in
+                    store.isHidden(scopePath: "/\(dir)")
+                },
+                pathCatalog: store.index.pathCatalog
+            )
+        }
+        rankedItemsByTab = nextByTab
+
+        let currentItems = nextByTab[selectedTab] ?? []
+        if resetSelection {
+            selectedItemID = currentItems.first?.id
         } else {
-            shiftCommandScope = nil
-            isShiftHeld = false
+            selectedItemID = LauncherSelection.resolve(currentID: selectedItemID, in: currentItems)
         }
     }
+
+    // MARK: - Header & Tab Bar
 
     private var searchHeader: some View {
         HStack(spacing: 8) {
@@ -183,22 +216,26 @@ struct QuickOpenView: View {
                 .font(.system(size: 16, weight: .medium))
                 .accessibilityHidden(true)
 
-            if let activeScope = scope ?? (isShiftHeld ? shiftCommandScope : nil) {
-                scopeBreadcrumbPrefix(activeScope)
+            if let scope {
+                scopeBreadcrumbPrefix(scope)
                     .layoutPriority(0)
             }
 
             QuickOpenTextField(
                 text: $query,
-                placeholder: scope == nil ? "Jump to or create a note…" : "Open or create in \(scope?.breadcrumbs.last?.title ?? "")…",
+                placeholder: searchPlaceholder,
+                accessibilityIdentifier: "launcher-input",
+                accessibilityLabel: "Search notes, commands, or actions",
                 onMoveUp: { moveSelection(by: -1) },
                 onMoveDown: { moveSelection(by: 1) },
                 onTab: { completeSelectedItem() },
                 onBackspaceWhenEmpty: { popScopeLevel() },
                 onSubmit: { submitSelectedItem() },
                 onShiftSubmit: { submitTypedCreateIfPossible() },
-                onShiftHoldChange: { handleShiftHoldChanged($0) },
                 onTogglePin: { togglePinOnSelectedItem() },
+                onSelectTab: { tab in
+                    selectTab(tab)
+                },
                 onCancel: onDismiss
             )
             .frame(minWidth: 140, maxWidth: .infinity)
@@ -218,7 +255,7 @@ struct QuickOpenView: View {
                 .buttonStyle(.plain)
                 .help(showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths")
                 .accessibilityLabel(showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths")
-                .accessibilityIdentifier("quick-open-toggle-hidden")
+                .accessibilityIdentifier("launcher-toggle-hidden")
             }
 
             if !query.isEmpty || scope != nil {
@@ -246,7 +283,37 @@ struct QuickOpenView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func scopeBreadcrumbPrefix(_ activeScope: QuickOpenScope) -> some View {
+    private var regularTabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(LauncherTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    selectTab(tab)
+                } label: {
+                    Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? Color(.label) : Color(.secondaryLabel))
+                        .frame(width: 32, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSelected ? Color(uiColor: .secondarySystemFill) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("\(tab.title) (\(tab.shortcutHint))")
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                .accessibilityIdentifier("launcher-tab-\(tab.title.lowercased())")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.6))
+    }
+
+    private func scopeBreadcrumbPrefix(_ activeScope: LauncherScope) -> some View {
         let resolved = resolvedBreadcrumbs(from: activeScope.breadcrumbs)
         return HStack(spacing: 5) {
             ForEach(resolved.indices, id: \.self) { index in
@@ -261,7 +328,7 @@ struct QuickOpenView: View {
                 } label: {
                     HStack(spacing: 4) {
                         if let icon = resolved[index].icon {
-                            QuickOpenIconView(icon: icon, size: 15)
+                            LauncherIconView(icon: icon, size: 15)
                         }
                         Text(resolved[index].title)
                             .font(.system(size: 15, weight: .medium))
@@ -284,36 +351,59 @@ struct QuickOpenView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Scoped to \(activeScope.breadcrumbs.map(\.title).joined(separator: ", "))")
-        .accessibilityIdentifier("quick-open-scope-breadcrumbs")
+        .accessibilityIdentifier("launcher-scope-breadcrumbs")
     }
 
-    private func resultsList(items: [QuickOpenItem], activeItemID: String?) -> some View {
+    // MARK: - Results Container (Mac/iPad single list vs iPhone native TabView swipe pager)
+
+    @ViewBuilder
+    private func resultsContainer(activeItemID: String?) -> some View {
+        if horizontalSizeClass == .compact && scope == nil && !LauncherRanker.parseCommandPrefix(query).isCommandMode {
+            TabView(selection: $selectedTab) {
+                ForEach(LauncherTab.allCases) { pageTab in
+                    resultsList(
+                        tab: pageTab,
+                        items: rankedItemsByTab[pageTab] ?? [],
+                        activeItemID: pageTab == selectedTab ? activeItemID : nil
+                    )
+                    .tag(pageTab)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+        } else {
+            resultsList(
+                tab: selectedTab,
+                items: activeRankedItems,
+                activeItemID: activeItemID
+            )
+        }
+    }
+
+    private func resultsList(tab: LauncherTab, items: [LauncherItem], activeItemID: String?) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
                     if items.isEmpty {
-                        ContentUnavailableView(
-                            "No Notes Yet",
-                            systemImage: "doc.text",
-                            description: Text(showsKeyboardHints ? "Type a path and press Return to create a note." : "Type a path to create a note.")
-                        )
-                        .padding(.vertical, 32)
+                        emptyStateView(for: tab)
+                            .padding(.vertical, 32)
                     } else {
                         ForEach(items) { item in
-                            QuickOpenRowView(
+                            LauncherRowView(
                                 item: item,
                                 icon: resolvedIcon(for: item),
+                                boundTargetIcon: resolvedTargetIcon(for: item.boundTarget),
                                 breadcrumbs: resolvedBreadcrumbs(for: item),
+                                isScoped: scope != nil,
                                 showsKeyboardHints: showsKeyboardHints,
+                                shortcutText: showsKeyboardHints ? item.commandDescriptor?.hotkeyAction.flatMap { hotkeys.displayString(for: $0) } : nil,
+                                shortcutAccessibilityLabel: showsKeyboardHints ? item.commandDescriptor?.hotkeyAction.flatMap { hotkeys.binding(for: $0)?.accessibilityLabel } : nil,
                                 isSelected: showsKeyboardHints && item.id == activeItemID,
                                 onSelect: {
                                     selectedItemID = item.id
                                     activate(item)
                                 },
                                 onTogglePin: {
-                                    if let path = item.notePath {
-                                        onTogglePin(path, !item.isPinned)
-                                    }
+                                    togglePin(for: item)
                                 }
                             )
                             .id(item.id)
@@ -333,7 +423,38 @@ struct QuickOpenView: View {
         }
     }
 
-    private func targetFooter(activeItem: QuickOpenItem?) -> some View {
+    @ViewBuilder
+    private func emptyStateView(for tab: LauncherTab) -> some View {
+        switch tab {
+        case .pinned:
+            let pinHint = hotkeys.displayString(for: .launcherTogglePin) ?? "⌥P"
+            ContentUnavailableView(
+                query.isEmpty ? "No Pinned Items" : "No Matching Pinned Items",
+                systemImage: "pin",
+                description: Text(
+                    showsKeyboardHints
+                        ? "Press \(pinHint) on any note, command, or action to pin it here."
+                        : "Tap the pin button on any note, command, or action to pin it here."
+                )
+            )
+        case .commands:
+            ContentUnavailableView(
+                "No Matching Commands",
+                systemImage: "command",
+                description: Text("Try a different search term.")
+            )
+        case .recent, .paths:
+            ContentUnavailableView(
+                "No Results",
+                systemImage: "doc.text",
+                description: Text(showsKeyboardHints ? "Type a name and press Return to create a note." : "Type a name to create a note.")
+            )
+        }
+    }
+
+    // MARK: - Footer
+
+    private func targetFooter(activeItem: LauncherItem?) -> some View {
         HStack(spacing: 12) {
             if let activeItem {
                 let footerIcon = resolvedIcon(for: activeItem)
@@ -341,18 +462,18 @@ struct QuickOpenView: View {
                     Text("Press ↵ to \(activeItem.footerVerb)")
                         .foregroundStyle(.secondary)
                     if let footerIcon, !activeItem.isCreate {
-                        QuickOpenIconView(icon: footerIcon, size: 14)
+                        LauncherIconView(icon: footerIcon, size: 14)
                     }
-                    Text(activeItem.notePath != nil ? activeItem.displayTitle : activeItem.footerTargetPath)
+                    Text(activeItem.footerTargetLabel)
                         .foregroundStyle(Color.accentColor)
                         .fontWeight(.medium)
                         .lineLimit(1)
-                        .truncationMode(activeItem.notePath != nil ? .tail : .middle)
+                        .truncationMode(.tail)
                 }
                 .font(.caption)
-                .accessibilityIdentifier("quick-open-footer-target")
+                .accessibilityIdentifier("launcher-footer-target")
             } else {
-                Text("Type a note title or path")
+                Text("Search notes, commands, or actions")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -362,13 +483,11 @@ struct QuickOpenView: View {
             if horizontalSizeClass != .compact {
                 HStack(spacing: 10) {
                     keyHint("↑↓", label: "navigate")
-                    keyHint("Tab", label: "complete")
-                    keyHint("⇧", label: "commands")
-                        .foregroundStyle(isShiftHeld ? Color.accentColor : Color.secondary.opacity(0.6))
-                    if let pinHint = hotkeys.displayString(for: .quickOpenTogglePin) {
+                    keyHint("Tab", label: "scope")
+                    if let pinHint = hotkeys.displayString(for: .launcherTogglePin) {
                         keyHint(pinHint, label: "pin")
                     }
-                    keyHint("↵", label: "open")
+                    keyHint("↵", label: activeItem?.footerVerb ?? "open")
                 }
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -388,14 +507,21 @@ struct QuickOpenView: View {
         }
     }
 
+    // MARK: - Actions & Navigation
+
+    private func selectTab(_ tab: LauncherTab) {
+        guard selectedTab != tab else { return }
+        selectedTab = tab
+    }
+
     private func moveSelection(by delta: Int) {
-        selectedItemID = QuickOpenSelection.moved(from: selectedItemID, by: delta, in: rankedItems)
+        selectedItemID = LauncherSelection.moved(from: selectedItemID, by: delta, in: activeRankedItems)
     }
 
     private func completeSelectedItem() {
         guard let item = selectedItem else { return }
-        if item.isAction { return }
-        if let nextScope = QuickOpenRanker.scopeForTab(
+        if item.isCommand { return }
+        if let nextScope = LauncherRanker.scopeForTab(
             item: item,
             entries: store.index.entries.filter { !$0.isArchived },
             pathCatalog: store.index.pathCatalog
@@ -421,12 +547,13 @@ struct QuickOpenView: View {
     }
 
     private func submitTypedCreateIfPossible() {
-        if isShiftHeld {
+        let parsed = LauncherRanker.parseCommandPrefix(query)
+        guard !parsed.isCommandMode, selectedTab != .commands else {
             submitSelectedItem()
             return
         }
         let rawInput: String = {
-            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = parsed.query
             guard !trimmed.isEmpty else { return "" }
             if let scope {
                 let relative = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -439,6 +566,7 @@ struct QuickOpenView: View {
             return
         }
         if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
+            historyStore.recordUse(key: .notePath(existing))
             onOpenNote(existing)
         } else {
             onCreateNote(createPath)
@@ -446,20 +574,73 @@ struct QuickOpenView: View {
     }
 
     private func togglePinOnSelectedItem() {
-        guard let item = selectedItem, let path = item.notePath else { return }
-        onTogglePin(path, !item.isPinned)
+        guard let item = selectedItem else { return }
+        togglePin(for: item)
     }
 
-    private func resolvedBreadcrumbs(for item: QuickOpenItem) -> [QuickOpenResolvedBreadcrumb] {
-        let relative = QuickOpenRanker.relativeBreadcrumbs(for: item, in: scope ?? (isShiftHeld ? shiftCommandScope : nil))
+    private func togglePin(for item: LauncherItem) {
+        guard let key = item.pinKey else { return }
+        pinStore.togglePin(key)
+        pinnedKeysSnapshot = pinStore.pinnedKeys()
+        refreshAllTabs(resetSelection: false)
+    }
+
+    private func activate(_ item: LauncherItem) {
+        switch item.kind {
+        case .note(let path, _, _, _):
+            historyStore.recordUse(key: .notePath(path))
+            onOpenNote(path)
+        case .folder(let path):
+            let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
+            if let existing = store.index.pathCatalog.resolveStoragePath(forLogical: logical) {
+                historyStore.recordUse(key: .notePath(existing))
+                onOpenNote(existing)
+            } else if dir.isEmpty {
+                historyStore.recordUse(key: .notePath(WorkspacePath.rootStoragePath))
+                onOpenNote(WorkspacePath.rootStoragePath)
+            } else {
+                historyStore.recordUse(key: .folderDirectory(dir))
+                onCreateNote("\(dir).md")
+            }
+        case .create(let path):
+            onCreateNote(path)
+        case .command(let descriptor, let typedTitle):
+            historyStore.recordUse(key: descriptor.pinKey)
+            if let cmd = lookupExecutableCommand(for: descriptor) {
+                onRunCommand(cmd, typedTitle)
+            }
+        }
+    }
+
+    private func lookupExecutableCommand(for descriptor: LauncherCommandDescriptor) -> LauncherCommand? {
+        if let match = cachedScopedCommands.first(where: { $0.pinKey == descriptor.pinKey }) {
+            return match
+        }
+        if let match = cachedGlobalCommandsWithViews.first(where: { $0.pinKey == descriptor.pinKey }) {
+            return match
+        }
+        if let match = cachedGlobalCommandsWithoutViews.first(where: { $0.pinKey == descriptor.pinKey }) {
+            return match
+        }
+        if let match = cachedResolvedKeyCommands[descriptor.pinKey] {
+            return match
+        }
+        return resolveCommandForKey(descriptor.pinKey)
+    }
+
+    // MARK: - Icon & Breadcrumb Resolution
+
+    private func resolvedBreadcrumbs(for item: LauncherItem) -> [LauncherResolvedBreadcrumb] {
+        let relative = LauncherRanker.relativeBreadcrumbs(for: item, in: scope)
         return resolvedBreadcrumbs(from: relative)
     }
 
-    private func resolvedBreadcrumbs(from breadcrumbs: [QuickOpenBreadcrumb]) -> [QuickOpenResolvedBreadcrumb] {
+    private func resolvedBreadcrumbs(from breadcrumbs: [QuickOpenBreadcrumb]) -> [LauncherResolvedBreadcrumb] {
         breadcrumbs.map { crumb in
             let ownerPath = store.index.pathCatalog.resolveStoragePath(forLogical: "/\(crumb.directoryPath)")
                 ?? "\(crumb.directoryPath).md"
-            let icon: QuickOpenResolvedIcon?
+            let icon: LauncherResolvedIcon?
             if let image = store.noteIconImage(forPath: ownerPath, frontmatterIcon: crumb.icon) {
                 icon = .image(image)
             } else if let rawIcon = crumb.icon, !rawIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rawIcon) {
@@ -467,13 +648,33 @@ struct QuickOpenView: View {
             } else {
                 icon = nil
             }
-            return QuickOpenResolvedBreadcrumb(title: crumb.title, icon: icon)
+            return LauncherResolvedBreadcrumb(title: crumb.title, icon: icon)
         }
     }
 
-    private func resolvedIcon(for item: QuickOpenItem) -> QuickOpenResolvedIcon? {
+    private func resolvedTargetIcon(for target: LauncherBoundTarget?) -> LauncherResolvedIcon? {
+        guard let target else { return nil }
+        if let ownerPath = target.ownerNotePath {
+            if let view = store.view(at: ownerPath) {
+                if let emoji = view.emojiIcon { return .emoji(emoji) }
+                return .system(view.systemIcon)
+            }
+            if let image = store.noteIconImage(forPath: ownerPath, frontmatterIcon: target.icon) {
+                return .image(image)
+            }
+        }
+        if let rawIcon = target.icon, !rawIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rawIcon) {
+            return .emoji(rawIcon)
+        }
+        if !target.directoryPath.isEmpty, let image = store.folderIconImage(forDirectory: target.directoryPath) {
+            return .image(image)
+        }
+        return nil
+    }
+
+    private func resolvedIcon(for item: LauncherItem) -> LauncherResolvedIcon? {
         switch item.kind {
-        case .note(let path, _, let rawIcon, _, _):
+        case .note(let path, _, let rawIcon, _):
             if let view = store.view(at: path) {
                 if let emoji = view.emojiIcon {
                     return .emoji(emoji)
@@ -502,48 +703,27 @@ struct QuickOpenView: View {
             return nil
         case .create:
             return nil
-        case .action(let descriptor, _):
+        case .command(let descriptor, _):
             return .system(descriptor.systemImage)
-        }
-    }
-
-    private func activate(_ item: QuickOpenItem) {
-        switch item.kind {
-        case .note(let path, _, _, _, _):
-            onOpenNote(path)
-        case .folder(let path):
-            let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
-            if let existing = store.index.pathCatalog.resolveStoragePath(forLogical: logical) {
-                onOpenNote(existing)
-            } else if dir.isEmpty {
-                onOpenNote(WorkspacePath.rootStoragePath)
-            } else {
-                onCreateNote("\(dir).md")
-            }
-        case .create(let path):
-            onCreateNote(path)
-        case .action(let descriptor, let typedTitle):
-            if let action = scopedActions.first(where: { $0.descriptor.id == descriptor.id }) {
-                action.perform(typedTitle)
-            }
         }
     }
 }
 
-private enum QuickOpenResolvedIcon {
+// MARK: - Supporting Icon, Breadcrumb & Row Views
+
+private enum LauncherResolvedIcon {
     case image(UIImage)
     case emoji(String)
     case system(String)
 }
 
-private struct QuickOpenResolvedBreadcrumb {
+private struct LauncherResolvedBreadcrumb {
     let title: String
-    let icon: QuickOpenResolvedIcon?
+    let icon: LauncherResolvedIcon?
 }
 
-private struct QuickOpenIconView: View {
-    let icon: QuickOpenResolvedIcon
+private struct LauncherIconView: View {
+    let icon: LauncherResolvedIcon
     let size: CGFloat
     var tint: Color? = nil
 
@@ -570,25 +750,53 @@ private struct QuickOpenIconView: View {
     }
 }
 
-private struct QuickOpenRowView: View {
-    let item: QuickOpenItem
-    let icon: QuickOpenResolvedIcon?
-    let breadcrumbs: [QuickOpenResolvedBreadcrumb]
+private struct LauncherRowView: View {
+    let item: LauncherItem
+    let icon: LauncherResolvedIcon?
+    let boundTargetIcon: LauncherResolvedIcon?
+    let breadcrumbs: [LauncherResolvedBreadcrumb]
+    let isScoped: Bool
     let showsKeyboardHints: Bool
+    let shortcutText: String?
+    let shortcutAccessibilityLabel: String?
     let isSelected: Bool
     let onSelect: () -> Void
     let onTogglePin: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button(action: onSelect) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         if let icon {
-                            QuickOpenIconView(icon: icon, size: 18, tint: item.actionDescriptor?.isDestructive == true ? .red : nil)
-                                .opacity(item.isHidden ? 0.55 : 1)
+                            LauncherIconView(
+                                icon: icon,
+                                size: 18,
+                                tint: item.commandDescriptor?.isDestructive == true ? .red : nil
+                            )
+                            .opacity(item.isHidden ? 0.55 : 1)
                         }
                         titleView
+
+                        // Bound target rendered inline at root: `[action-icon] Action on [target-icon] Target`
+                        // Omitted inside a scope because the target is already in the scope chip.
+                        if !isScoped, let target = item.boundTarget {
+                            Text("on")
+                                .font(.subheadline)
+                                .foregroundStyle(.tertiary)
+                                .fixedSize()
+                            HStack(spacing: 4) {
+                                if let boundTargetIcon {
+                                    LauncherIconView(icon: boundTargetIcon, size: 15)
+                                }
+                                Text(target.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+
                         if item.isHidden {
                             Image(systemName: "eye.slash")
                                 .font(.caption2)
@@ -597,125 +805,131 @@ private struct QuickOpenRowView: View {
                         }
                     }
 
-                    if let action = item.actionDescriptor {
-                        let typedTitle = item.actionTypedTitle
-                        let detailText: String? = {
-                            if let typedTitle, !typedTitle.isEmpty {
-                                return "Create “\(typedTitle)”"
-                            }
-                            return action.subtitle
-                        }()
-                        if let detailText, !detailText.isEmpty {
-                            HStack(spacing: 4) {
-                                Text(detailText)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                if !breadcrumbs.isEmpty {
-                                    Text("in")
-                                        .font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                        .fixedSize()
-                                    breadcrumbRowView
-                                }
-                            }
-                        } else if !breadcrumbs.isEmpty {
-                            HStack(spacing: 4) {
-                                breadcrumbRowView
-                            }
-                        }
-                    } else if !breadcrumbs.isEmpty || item.isCreate || item.isFolder {
-                        HStack(spacing: 4) {
-                            if item.isCreate {
-                                Text(breadcrumbs.isEmpty ? "Create note" : "Create in")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .fixedSize()
-                            }
-                            breadcrumbRowView
-                            if item.isFolder && showsKeyboardHints {
-                                Text("· Tab to enter")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                                    .fixedSize()
-                            }
-                        }
-                    }
+                    subtitleRow
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            if item.notePath != nil {
-                Button(action: onTogglePin) {
-                    Image(systemName: item.isPinned ? "pin.fill" : "pin")
-                        .font(.subheadline)
-                        .foregroundStyle(item.isPinned ? Color.accentColor : Color.secondary.opacity(0.45))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help({
-                    let actionLabel = item.isPinned ? "Unpin" : "Pin"
-                    if showsKeyboardHints, let hint = HotkeysStore.shared.displayString(for: .quickOpenTogglePin) {
-                        return "\(actionLabel) (\(hint))"
-                    }
-                    return actionLabel
-                }())
-                .accessibilityLabel(item.isPinned ? "Unpin note" : "Pin note")
-            } else if item.isCreate {
-                Image(systemName: "plus.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 28, height: 28)
-                    .accessibilityHidden(true)
-            } else if let action = item.actionDescriptor {
-                Text(action.category.badgeLabel)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color(.tertiarySystemFill))
-                    )
-                    .accessibilityHidden(true)
-            } else {
-                Image(systemName: "folder")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .accessibilityHidden(true)
-            }
+            trailingAccessory
         }
         .padding(.horizontal, 12)
         #if targetEnvironment(macCatalyst)
         .padding(.vertical, 6)
-        .frame(minHeight: 44)
+        .frame(minHeight: 42)
         #else
         .padding(.vertical, 8)
-        .frame(minHeight: 48)
+        .frame(minHeight: 46)
         #endif
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(isSelected ? Color(.secondarySystemFill) : Color.clear)
         )
+        .contextMenu {
+            if item.pinKey != nil {
+                Button {
+                    onTogglePin()
+                } label: {
+                    Label(
+                        item.isLauncherPinned ? "Unpin from Launcher" : "Pin in Launcher",
+                        systemImage: item.isLauncherPinned ? "pin.slash" : "pin"
+                    )
+                }
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityIdentifier("launcher-row-\(item.id)")
+    }
+
+    @ViewBuilder
+    private var subtitleRow: some View {
+        if let command = item.commandDescriptor {
+            if let typedTitle = item.commandTypedTitle, !typedTitle.isEmpty {
+                Text("Create “\(typedTitle)”")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else if let subtitle = command.subtitle, !subtitle.isEmpty, command.boundTarget == nil {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        } else if !breadcrumbs.isEmpty || item.isCreate || item.isFolder {
+            HStack(spacing: 4) {
+                if item.isCreate {
+                    Text(breadcrumbs.isEmpty ? "Create note" : "Create in")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                breadcrumbRowView
+                if item.isFolder && showsKeyboardHints {
+                    Text("· Tab to enter")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var trailingAccessory: some View {
+        HStack(spacing: 6) {
+            if let shortcutText, !shortcutText.isEmpty {
+                Text(shortcutText)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color(uiColor: .tertiarySystemFill))
+                    )
+                    .accessibilityLabel(shortcutAccessibilityLabel ?? shortcutText)
+            }
+
+            if item.isCreate {
+                Image(systemName: "plus.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+            } else if item.pinKey != nil {
+                Button(action: onTogglePin) {
+                    Image(systemName: item.isLauncherPinned ? "pin.fill" : "pin")
+                        .font(.subheadline)
+                        .foregroundStyle(item.isLauncherPinned ? Color.accentColor : Color.secondary.opacity(0.45))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help({
+                    let actionLabel = item.isLauncherPinned ? "Unpin from Launcher" : "Pin in Launcher"
+                    if showsKeyboardHints, let hint = HotkeysStore.shared.displayString(for: .launcherTogglePin) {
+                        return "\(actionLabel) (\(hint))"
+                    }
+                    return actionLabel
+                }())
+                .accessibilityLabel(item.isLauncherPinned ? "Unpin from Launcher" : "Pin in Launcher")
+            }
+        }
     }
 
     private var titleView: some View {
         let baseColor: Color = {
-            if item.actionDescriptor?.isDestructive == true { return .red }
+            if item.commandDescriptor?.isDestructive == true { return .red }
             return item.isHidden ? .secondary : .primary
         }()
         let titleText = attributedSegment(
             item.displayTitle,
-            baseOffset: 0,
             color: baseColor,
             matches: item.matchedTitleIndices
         )
@@ -737,7 +951,7 @@ private struct QuickOpenRowView: View {
             }
             HStack(spacing: 3) {
                 if let icon = crumb.icon {
-                    QuickOpenIconView(icon: icon, size: 12)
+                    LauncherIconView(icon: icon, size: 12)
                 }
                 Text(crumb.title)
                     .font(.caption)
@@ -751,7 +965,6 @@ private struct QuickOpenRowView: View {
 
     private func attributedSegment(
         _ string: String,
-        baseOffset: Int,
         color: Color,
         matches: Set<Int>
     ) -> AttributedString {
@@ -764,7 +977,7 @@ private struct QuickOpenRowView: View {
         var currentIndex = result.startIndex
         for i in chars.indices {
             let nextIndex = result.index(afterCharacter: currentIndex)
-            if matches.contains(baseOffset + i) {
+            if matches.contains(i) {
                 result[currentIndex..<nextIndex].inlinePresentationIntent = .stronglyEmphasized
             }
             currentIndex = nextIndex
@@ -773,19 +986,21 @@ private struct QuickOpenRowView: View {
     }
 }
 
+// MARK: - Key-Command Search Input Field
+
 struct QuickOpenTextField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
-    var accessibilityIdentifier: String = "quick-open-input"
-    var accessibilityLabel: String = "Search or enter a note path"
+    var accessibilityIdentifier: String = "launcher-input"
+    var accessibilityLabel: String = "Search notes, commands, or actions"
     let onMoveUp: () -> Void
     let onMoveDown: () -> Void
     var onTab: (() -> Void)? = nil
     var onBackspaceWhenEmpty: (() -> Void)? = nil
     let onSubmit: () -> Void
     var onShiftSubmit: (() -> Void)? = nil
-    var onShiftHoldChange: ((Bool) -> Void)? = nil
     var onTogglePin: (() -> Void)? = nil
+    var onSelectTab: ((LauncherTab) -> Void)? = nil
     let onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -855,21 +1070,14 @@ struct QuickOpenTextField: UIViewRepresentable {
         func tabComplete() { parent.onTab?() }
         func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty?() }
         func shiftSubmit() { parent.onShiftSubmit?() }
-        func shiftHoldChanged(_ held: Bool) { parent.onShiftHoldChange?(held) }
         func togglePin() { parent.onTogglePin?() }
+        func selectTab(_ tab: LauncherTab) { parent.onSelectTab?(tab) }
         func cancel() { parent.onCancel() }
     }
 
     final class KeyCommandTextField: UITextField {
         weak var handlers: Coordinator?
         private var didRequestInitialFocus = false
-        private var heldShiftKeyCodes: Set<UIKeyboardHIDUsage> = []
-
-        private func clearShiftHoldIfNeeded() {
-            guard !heldShiftKeyCodes.isEmpty else { return }
-            heldShiftKeyCodes.removeAll()
-            handlers?.shiftHoldChanged(false)
-        }
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             if markedTextRange == nil,
@@ -877,54 +1085,10 @@ struct QuickOpenTextField: UIViewRepresentable {
                    guard let key = press.key, key.keyCode == .keyboardEscape else { return false }
                    return key.modifierFlags.subtracting(.shift).isEmpty
                }) {
-                clearShiftHoldIfNeeded()
                 handlers?.cancel()
                 return
             }
-            let wasEmpty = heldShiftKeyCodes.isEmpty
-            for press in presses {
-                guard let code = press.key?.keyCode else { continue }
-                if code == .keyboardLeftShift || code == .keyboardRightShift {
-                    heldShiftKeyCodes.insert(code)
-                }
-            }
-            if wasEmpty && !heldShiftKeyCodes.isEmpty {
-                handlers?.shiftHoldChanged(true)
-            }
             super.pressesBegan(presses, with: event)
-        }
-
-        override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            let hadShift = !heldShiftKeyCodes.isEmpty
-            for press in presses {
-                guard let code = press.key?.keyCode else { continue }
-                if code == .keyboardLeftShift || code == .keyboardRightShift {
-                    heldShiftKeyCodes.remove(code)
-                }
-            }
-            if hadShift && heldShiftKeyCodes.isEmpty {
-                handlers?.shiftHoldChanged(false)
-            }
-            super.pressesEnded(presses, with: event)
-        }
-
-        override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            let hadShift = !heldShiftKeyCodes.isEmpty
-            for press in presses {
-                guard let code = press.key?.keyCode else { continue }
-                if code == .keyboardLeftShift || code == .keyboardRightShift {
-                    heldShiftKeyCodes.remove(code)
-                }
-            }
-            if hadShift && heldShiftKeyCodes.isEmpty {
-                handlers?.shiftHoldChanged(false)
-            }
-            super.pressesCancelled(presses, with: event)
-        }
-
-        override func resignFirstResponder() -> Bool {
-            clearShiftHoldIfNeeded()
-            return super.resignFirstResponder()
         }
 
         override func deleteBackward() {
@@ -937,10 +1101,7 @@ struct QuickOpenTextField: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window == nil {
-                clearShiftHoldIfNeeded()
-                return
-            }
+            guard window != nil else { return }
             if !didRequestInitialFocus {
                 didRequestInitialFocus = true
                 if !becomeFirstResponder() {
@@ -971,6 +1132,12 @@ struct QuickOpenTextField: UIViewRepresentable {
             if handlers?.parent.onShiftSubmit != nil {
                 commands.append(shiftReturn)
             }
+            if handlers?.parent.onSelectTab != nil {
+                commands.append(UIKeyCommand(input: "1", modifierFlags: .command, action: #selector(handleSelectTab1)))
+                commands.append(UIKeyCommand(input: "2", modifierFlags: .command, action: #selector(handleSelectTab2)))
+                commands.append(UIKeyCommand(input: "3", modifierFlags: .command, action: #selector(handleSelectTab3)))
+                commands.append(UIKeyCommand(input: "4", modifierFlags: .command, action: #selector(handleSelectTab4)))
+            }
             #if targetEnvironment(macCatalyst)
             let cmdReturn = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCommandReturn))
             let cmdShiftReturn = UIKeyCommand(input: "\r", modifierFlags: [.command, .shift], action: #selector(handleCommandShiftReturn))
@@ -978,7 +1145,7 @@ struct QuickOpenTextField: UIViewRepresentable {
             commands.append(cmdShiftReturn)
             #endif
             if handlers?.parent.onTogglePin != nil,
-               let pinBinding = MainActor.assumeIsolated({ HotkeysStore.shared.binding(for: .quickOpenTogglePin) }) {
+               let pinBinding = MainActor.assumeIsolated({ HotkeysStore.shared.binding(for: .launcherTogglePin) }) {
                 let pinCommand = UIKeyCommand(
                     input: pinBinding.key.uiKeyCommandInput,
                     modifierFlags: pinBinding.modifiers.uiKeyModifierFlags,
@@ -996,6 +1163,10 @@ struct QuickOpenTextField: UIViewRepresentable {
         @objc private func handleMoveDown() { handlers?.moveDown() }
         @objc private func handleTab() { handlers?.tabComplete() }
         @objc private func handleShiftReturn() { handlers?.shiftSubmit() }
+        @objc private func handleSelectTab1() { handlers?.selectTab(.pinned) }
+        @objc private func handleSelectTab2() { handlers?.selectTab(.recent) }
+        @objc private func handleSelectTab3() { handlers?.selectTab(.commands) }
+        @objc private func handleSelectTab4() { handlers?.selectTab(.paths) }
         #if targetEnvironment(macCatalyst)
         @objc private func handleCommandReturn() {
             MainActor.assumeIsolated {
@@ -1011,10 +1182,7 @@ struct QuickOpenTextField: UIViewRepresentable {
         }
         #endif
         @objc private func handleTogglePin() { handlers?.togglePin() }
-        @objc private func handleCancel() {
-            clearShiftHoldIfNeeded()
-            handlers?.cancel()
-        }
+        @objc private func handleCancel() { handlers?.cancel() }
         #if targetEnvironment(macCatalyst)
         @objc func cancelOperation(_ sender: Any?) {
             handleCancel()

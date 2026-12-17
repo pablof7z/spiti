@@ -62,8 +62,7 @@ struct WorkspaceSplitView: View {
     @Binding var pendingSearchFocus: Bool
     let onShowSettings: () -> Void
     let onShowSearch: (String?, Bool) -> Void
-    var onOpenQuickOpen: (() -> Void)? = nil
-    var onOpenCommandPalette: (() -> Void)? = nil
+    var onOpenLauncher: (() -> Void)? = nil
     let onOpenEntry: (String) -> Void
     let onCreateNote: (String) -> Void
     var onCreateContact: ((String) -> Void)? = nil
@@ -328,22 +327,8 @@ struct WorkspaceSplitView: View {
             .accessibilityLabel("Search")
             .accessibilityIdentifier("sidebar-footer-search-button")
 
-            if let onOpenQuickOpen {
-                Button(action: onOpenQuickOpen) {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.subheadline)
-                        .foregroundStyle(Color(.secondaryLabel))
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Quick Open (⌘P)")
-                .accessibilityLabel("Quick Open")
-                .accessibilityIdentifier("sidebar-footer-quick-open-button")
-            }
-
-            if let onOpenCommandPalette {
-                Button(action: onOpenCommandPalette) {
+            if let onOpenLauncher {
+                Button(action: onOpenLauncher) {
                     Image(systemName: "command")
                         .font(.subheadline)
                         .foregroundStyle(Color(.secondaryLabel))
@@ -351,9 +336,9 @@ struct WorkspaceSplitView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Command Palette (⇧⌘P)")
-                .accessibilityLabel("Command Palette")
-                .accessibilityIdentifier("sidebar-footer-command-palette-button")
+                .help("Launcher (⌘P)")
+                .accessibilityLabel("Launcher")
+                .accessibilityIdentifier("sidebar-footer-launcher-button")
             }
 
             Button(action: onShowSettings) {
