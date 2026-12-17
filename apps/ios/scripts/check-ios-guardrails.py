@@ -27,6 +27,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   23. no-legacy-shims: this codebase is new; do not add or retain LegacyKeys, LegacyNode, legacyShowMaybe, legacyMaybeFolded, or decodeFlexibleBoolIfPresent compatibility shims. Migrate callers to the canonical schema and delete old formats in the same change.
   24. no-legacy-view-concepts: views are ordinary notes at paths (type: view), not "Saved Views" or attached overlays. Do not re-introduce SavedView*, AttachedViewSpec, SavedViewOverlay, attachedViewID, PersonalViewsStore, defaultTodosPath/defaultCalendarPath/defaultContactsPath/defaultViewPaths, or Kind.savedView.
   25. no-adhoc-view-path-normalization: do not add normalizedViewPath or ad-hoc .md-appending path normalization; resolve paths through LogicalPathCatalog / WorkspaceStore.notePath(_:).
+  26. toolbar-buttons-use-label: toolbar buttons and menus must use `Label("<Title>", systemImage: ...)` instead of bare `Image(systemName:)` so Mac Catalyst's `>>` toolbar overflow menu never renders blank rows.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -722,6 +723,48 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
                 detail_depth = None
             if body_depth <= 0:
                 in_body = False
+
+    # Rule 26: toolbar-buttons-use-label across apps/ios/Spiti/*.swift
+    # SwiftUI toolbar buttons/menus with bare Image(systemName:) leave NSToolbarItem.label empty,
+    # rendering blank rows in Mac Catalyst's `>>` toolbar overflow menu.
+    spiti_dir = root / "apps" / "ios" / "Spiti"
+    if spiti_dir.is_dir():
+        for path in sorted(spiti_dir.rglob("*.swift")):
+            rel = path.relative_to(root)
+            raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            in_scope = False
+            scope_depth = 0
+            label_icon_depth: int | None = None
+            for lineno, raw in enumerate(raw_lines, start=1):
+                code = strip_line_comment(raw)
+                if not in_scope and (
+                    (".toolbar" in code and "{" in code)
+                    or re.search(r"\bfunc\s+editingToolbarControls\b", code)
+                ):
+                    in_scope = True
+                    scope_depth = code.count("{") - code.count("}")
+                    label_icon_depth = None
+                    continue
+                if not in_scope:
+                    continue
+                if label_icon_depth is None and re.search(r"\bicon\s*:\s*\{", code):
+                    before_icon = code.split("icon", 1)[0]
+                    label_icon_depth = scope_depth + before_icon.count("{") - before_icon.count("}")
+                if "Image(systemName:" in code and not re.search(r"\bLabel\s*\(", code) and label_icon_depth is None:
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        raw,
+                        "toolbar-buttons-use-label",
+                        "Use Label(\"<Title>\", systemImage: ...) instead of bare Image(systemName:) inside SwiftUI .toolbar controls; bare icons produce blank rows in Mac Catalyst's >> toolbar overflow menu.",
+                        today,
+                        errors,
+                    )
+                scope_depth += code.count("{") - code.count("}")
+                if label_icon_depth is not None and scope_depth <= label_icon_depth:
+                    label_icon_depth = None
+                if scope_depth <= 0:
+                    in_scope = False
 
     return errors
 

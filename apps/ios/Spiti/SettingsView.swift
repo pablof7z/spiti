@@ -178,7 +178,7 @@ struct SettingsView: View {
                                 Button {
                                     dismiss()
                                 } label: {
-                                    Image(systemName: "xmark")
+                                    Label("Close", systemImage: "xmark")
                                 }
                                 .accessibilityLabel("Close")
                                 .accessibilityIdentifier("settings-done-button")
@@ -360,7 +360,7 @@ struct SettingsView: View {
                     Button {
                         dismiss()
                     } label: {
-                        Image(systemName: "xmark")
+                        Label("Close", systemImage: "xmark")
                     }
                     .accessibilityLabel("Close")
                     .accessibilityIdentifier("settings-done-button")
@@ -494,7 +494,7 @@ struct GroupsListView: View {
                     }
                     .accessibilityIdentifier("settings-menu-join-group")
                 } label: {
-                    Image(systemName: "plus")
+                    Label("Add Group", systemImage: "plus")
                 }
                 .disabled(joiningGroup || switchingLocation != nil || leavingLocation != nil)
                 .accessibilityLabel("Add Group")
@@ -1315,7 +1315,7 @@ struct GroupMembersView: View {
                             )
                         }
                     } label: {
-                        Image(systemName: "plus")
+                        Label("Add Member", systemImage: "plus")
                     } primaryAction: {
                         showingInvite = true
                     }

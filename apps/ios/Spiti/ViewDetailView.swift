@@ -530,7 +530,7 @@ struct ViewDetailView: View {
                         }
                     } label: {
                         if activeView.viewAs == .calendar && horizontalSizeClass == .compact {
-                            Image(systemName: "checkmark")
+                            Label("Save", systemImage: "checkmark")
                         } else {
                             Text("Save")
                         }

@@ -95,7 +95,7 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                     Button {
                         dismiss()
                     } label: {
-                        Image(systemName: "xmark")
+                        Label("Close", systemImage: "xmark")
                     }
                     .accessibilityLabel("Close")
                     .accessibilityIdentifier("path-settings-close")
@@ -453,7 +453,7 @@ struct PageSettingsSheet: View {
                             Button {
                                 dismiss()
                             } label: {
-                                Image(systemName: "xmark")
+                                Label("Close", systemImage: "xmark")
                             }
                             .accessibilityLabel("Close")
                             .accessibilityIdentifier("path-settings-close")
@@ -537,7 +537,7 @@ struct PageSettingsSheet: View {
                     Button {
                         dismiss()
                     } label: {
-                        Image(systemName: "xmark")
+                        Label("Close", systemImage: "xmark")
                     }
                     .accessibilityLabel("Close")
                     .accessibilityIdentifier("path-settings-close")

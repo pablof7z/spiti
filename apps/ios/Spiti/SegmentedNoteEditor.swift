@@ -993,14 +993,17 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
                 )
             }
         } label: {
-            toolbarLabel(Text(SegmentedEditorToolbarSpec.textStyleTitle))
+            toolbarTextLabel(SegmentedEditorToolbarSpec.textStyleTitle)
         }
         .accessibilityLabel(SegmentedEditorToolbarSpec.textStyleAccessibilityLabel)
 
         Button {
             actions.onToggleBold()
         } label: {
-            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.boldSymbol))
+            toolbarLabel(
+                SegmentedEditorToolbarSpec.boldAccessibilityLabel,
+                systemImage: SegmentedEditorToolbarSpec.boldSymbol
+            )
         }
         .accessibilityLabel(SegmentedEditorToolbarSpec.boldAccessibilityLabel)
         .disabled(!state.canFormatProse)
@@ -1008,37 +1011,60 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
         Button {
             actions.onToggleChecklist()
         } label: {
-            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.checklistSymbol(for: state)))
+            toolbarLabel(
+                SegmentedEditorToolbarSpec.checklistAccessibilityLabel(for: state),
+                systemImage: SegmentedEditorToolbarSpec.checklistSymbol(for: state)
+            )
         }
         .accessibilityLabel(SegmentedEditorToolbarSpec.checklistAccessibilityLabel(for: state))
 
         Button {
             actions.onToggleBullet()
         } label: {
-            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.bulletSymbol))
+            toolbarLabel(
+                SegmentedEditorToolbarSpec.bulletAccessibilityLabel,
+                systemImage: SegmentedEditorToolbarSpec.bulletSymbol
+            )
         }
         .accessibilityLabel(SegmentedEditorToolbarSpec.bulletAccessibilityLabel)
 
         Button {
             actions.onCreatePage()
         } label: {
-            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.createPageSymbol))
+            toolbarLabel(
+                SegmentedEditorToolbarSpec.createPageAccessibilityLabel,
+                systemImage: SegmentedEditorToolbarSpec.createPageSymbol
+            )
         }
         .accessibilityLabel(SegmentedEditorToolbarSpec.createPageAccessibilityLabel)
 
         Button {
             actions.onInsertPhoto()
         } label: {
-            toolbarLabel(Image(systemName: SegmentedEditorToolbarSpec.insertPhotoSymbol))
+            toolbarLabel(
+                SegmentedEditorToolbarSpec.insertPhotoAccessibilityLabel,
+                systemImage: SegmentedEditorToolbarSpec.insertPhotoSymbol
+            )
         }
         .accessibilityLabel(SegmentedEditorToolbarSpec.insertPhotoAccessibilityLabel)
     }
 
-    private func toolbarLabel(_ label: some View) -> some View {
+    private func toolbarLabel(_ title: String, systemImage: String) -> some View {
         #if targetEnvironment(macCatalyst)
-        label
+        Label(title, systemImage: systemImage)
         #else
-        label
+        Label(title, systemImage: systemImage)
+            .labelStyle(.iconOnly)
+            .frame(minWidth: 60, minHeight: 44)
+            .contentShape(Rectangle())
+        #endif
+    }
+
+    private func toolbarTextLabel(_ title: String) -> some View {
+        #if targetEnvironment(macCatalyst)
+        Text(title)
+        #else
+        Text(title)
             .frame(minWidth: 60, minHeight: 44)
             .contentShape(Rectangle())
         #endif

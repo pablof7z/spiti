@@ -149,7 +149,7 @@ struct AgentSessionsView: View {
             } else if let onShowSettings {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: onShowSettings) {
-                        Image(systemName: "gearshape")
+                        Label("Settings", systemImage: "gearshape")
                     }
                     .accessibilityLabel("Settings")
                 }
@@ -158,7 +158,7 @@ struct AgentSessionsView: View {
                 Button {
                     openRoute(.newSession)
                 } label: {
-                    Image(systemName: "square.and.pencil")
+                    Label("New Agent Session", systemImage: "square.and.pencil")
                 }
                 .disabled(!agentStore.canStartSession)
                 .accessibilityLabel("New Agent Session")
