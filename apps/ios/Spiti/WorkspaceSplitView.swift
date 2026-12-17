@@ -110,13 +110,6 @@ struct WorkspaceSplitView: View {
         let _ = store.revisionTick
         let tree = store.sidebarTree
 
-        let inspectorPresentedBinding = Binding<Bool>(
-            get: { propertiesInspector.canPresent && propertiesInspector.isPresented },
-            set: { newValue in
-                propertiesInspector.setPresented(newValue)
-            }
-        )
-
         Group {
             if showsSidebar {
                 NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -128,16 +121,13 @@ struct WorkspaceSplitView: View {
                         )
                 } detail: {
                     splitDetailContent
-                        .inspector(isPresented: inspectorPresentedBinding) {
+                        .inspector(isPresented: inspectorPresentedBinding()) {
                             propertiesInspectorContent
                         }
                 }
                 .navigationSplitViewStyle(.balanced)
             } else {
                 splitDetailContent
-                    .inspector(isPresented: inspectorPresentedBinding) {
-                        propertiesInspectorContent
-                    }
             }
         }
         .environment(propertiesInspector)
@@ -222,6 +212,16 @@ struct WorkspaceSplitView: View {
         } message: {
             Text(switchGroupErrorMessage ?? "")
         }
+    }
+
+    private func inspectorPresentedBinding(isActive: Bool = true) -> Binding<Bool> {
+        Binding<Bool>(
+            get: { isActive && propertiesInspector.canPresent && propertiesInspector.isPresented },
+            set: { newValue in
+                guard isActive else { return }
+                propertiesInspector.setPresented(newValue)
+            }
+        )
     }
 
     @ViewBuilder
@@ -848,11 +848,25 @@ struct WorkspaceSplitView: View {
             }
         } else {
             NavigationStack(path: $detailNavPath) {
-                detailRootContent
-                    .modifier(detailHistoryToolbarModifier)
-                    .navigationDestination(for: WorkspaceDestination.self) { destination in
-                        detailDestinationRouter(for: destination)
-                    }
+                if showsSidebar {
+                    detailRootContent
+                        .modifier(detailHistoryToolbarModifier)
+                        .navigationDestination(for: WorkspaceDestination.self) { destination in
+                            detailDestinationRouter(for: destination)
+                        }
+                } else {
+                    detailRootContent
+                        .modifier(detailHistoryToolbarModifier)
+                        .inspector(isPresented: inspectorPresentedBinding(isActive: detailNavPath.isEmpty)) {
+                            propertiesInspectorContent
+                        }
+                        .navigationDestination(for: WorkspaceDestination.self) { destination in
+                            detailDestinationRouter(for: destination)
+                                .inspector(isPresented: inspectorPresentedBinding(isActive: detailNavPath.last == destination)) {
+                                    propertiesInspectorContent
+                                }
+                        }
+                }
             }
             .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
                 { resolved in handler(resolved, nil) }
