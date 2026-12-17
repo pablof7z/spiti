@@ -3,7 +3,6 @@ package io.f7z.spiti.domain.views
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
 import io.f7z.spiti.domain.workspace.WorkspacePath
-import java.time.Instant
 import java.util.Locale
 
 data class ContactRecord(
@@ -130,8 +129,6 @@ object ContactRecordMapper {
 
     fun toContactMarkdown(
         contact: ImportedContact,
-        createdAt: Instant? = null,
-        createdByReference: String? = null
     ): String {
         val effectiveName = contact.name.trim().ifEmpty { "New Contact" }
         val trimmedNotes = contact.notes.trim()
@@ -142,13 +139,6 @@ object ContactRecordMapper {
         }
 
         var content = NoteDocument(body).settingType("contact")
-        if (createdAt != null) {
-            content = NoteDocument(content).settingCreatedAt(createdAt)
-        }
-        if (!createdByReference.isNullOrBlank()) {
-            content = NoteDocument(content)
-                .settingPerson(NoteDocument.PersonField.CREATED_BY, createdByReference)
-        }
 
         val normalizedAddress = singleLineAddress(contact.address)
         val fields = listOf(

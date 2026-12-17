@@ -2,7 +2,6 @@ package io.f7z.spiti.state
 
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.WorkspacePath
-import java.time.Instant
 import java.util.UUID
 
 /** An editable preview with no reserved workspace path or published note. */
@@ -58,17 +57,5 @@ data class NewNoteDraft(
 
         private fun extractedTitle(body: String): String = NoteDocument(body).title?.trim()?.takeIf(String::isNotEmpty)
             ?: body.lineSequence().map(String::trim).firstOrNull { it.isNotEmpty() && it != "#" }.orEmpty()
-
-        internal fun withCreationMetadata(markdown: String, createdAt: Instant?, creator: String?): String {
-            var source = markdown
-            if (createdAt != null && NoteDocument(source).createdAt == null) {
-                source = runCatching { NoteDocument(source).settingCreatedAt(createdAt) }.getOrDefault(source)
-            }
-            if (creator != null && NoteDocument(source).createdBy == null) {
-                source = runCatching { NoteDocument(source).settingPerson(NoteDocument.PersonField.CREATED_BY, creator) }
-                    .getOrDefault(source)
-            }
-            return source
-        }
     }
 }

@@ -85,7 +85,6 @@ import uniffi.notes_peer.normalizeAssetPath
 import uniffi.notes_peer.normalizeNotePath
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -171,6 +170,7 @@ data class WorkspaceUiState(
     val syncSnapshot: PeerSyncSnapshot? = null,
     val collaborators: List<PresenceInput> = emptyList(),
     val notesMap: Map<String, String> = emptyMap(),
+    val createdAtByPath: Map<String, Long> = emptyMap(),
     val updatedAtByPath: Map<String, Long> = emptyMap(),
     val pendingPaths: Set<String> = emptySet(),
     val unseenPaths: Set<String> = emptySet(),
@@ -258,6 +258,7 @@ data class WorkspaceUiState(
             syncSnapshot == other.syncSnapshot &&
             collaborators == other.collaborators &&
             notesMap == other.notesMap &&
+            createdAtByPath == other.createdAtByPath &&
             updatedAtByPath == other.updatedAtByPath &&
             pendingPaths == other.pendingPaths &&
             unseenPaths == other.unseenPaths &&
@@ -800,11 +801,13 @@ class WorkspaceStore(
         }
 
         val notesMap = LinkedHashMap<String, String>(snapshotData.savedNotes.size)
+        val createdAtMap = LinkedHashMap<String, Long>(snapshotData.savedNotes.size)
         val updatedAtMap = LinkedHashMap<String, Long>(snapshotData.savedNotes.size)
         val pending = HashSet<String>()
         val fingerprints = ArrayList<SeenNoteFingerprint>(snapshotData.savedNotes.size)
         for (n in snapshotData.savedNotes) {
             notesMap[n.path] = n.markdown
+            createdAtMap[n.path] = n.createdAtMs
             updatedAtMap[n.path] = n.updatedAtMs
             if (n.pending) pending.add(n.path)
             fingerprints.add(
@@ -844,6 +847,7 @@ class WorkspaceStore(
                 paths = notesMap.keys.sorted(),
                 textForPath = { notesMap[it].orEmpty() },
                 modifiedAtMsForPath = { updatedAtMap[it] ?: 0L },
+                createdAtMsForPath = { createdAtMap[it] ?: 0L },
             )
             val nodes = WorkspaceSidebarTree.build(
                 entries = index.entries.filterNot { it.isView || it.isArchived },
@@ -948,6 +952,7 @@ class WorkspaceStore(
                 syncStatus = nextStatus,
                 syncSnapshot = snapshotData.syncSnapshot,
                 notesMap = notesMap,
+                createdAtByPath = createdAtMap,
                 updatedAtByPath = updatedAtMap,
                 pendingPaths = pending,
                 unseenPaths = nextUnseen,
@@ -1519,6 +1524,7 @@ class WorkspaceStore(
                                     activeGroupName = "",
                                     roster = null,
                                     notesMap = emptyMap(),
+                                    createdAtByPath = emptyMap(),
                                     updatedAtByPath = emptyMap(),
                                     pendingPaths = emptySet(),
                                     unseenPaths = emptySet(),
@@ -2037,10 +2043,7 @@ class WorkspaceStore(
                         continue
                     }
                     checkNotNull(path)
-                    val markdown = if (destination == null) draft.markdown else {
-                        val base = NoteDocument(draft.base)
-                        NewNoteDraft.withCreationMetadata(draft.markdown, base.createdAt, base.createdBy)
-                    }
+                    val markdown = draft.markdown
                     val saved = withContext(Dispatchers.IO) {
                         peer.saveNoteIfUnchanged(path, draft.base, markdown)
                     }
@@ -2090,8 +2093,7 @@ class WorkspaceStore(
         state: WorkspaceUiState,
     ) {
         val draft = destination.draft
-        val creator = state.roster?.let { roster -> roster.currentMember?.reference(roster) }
-        val markdown = NewNoteDraft.withCreationMetadata(pending.markdown, Instant.now(), creator)
+        val markdown = pending.markdown
         val knownPaths = state.notesMap.keys.toMutableSet()
         val requestedPath = draft.explicitPath
         val slug = draft.slugFor(markdown)

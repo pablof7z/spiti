@@ -221,13 +221,11 @@ struct NoteDocument {
     }
 
     enum PersonField: String {
-        case createdBy = "Created by"
         case assignedTo = "Assigned to"
 
         fileprivate static func contains(key: String) -> Bool {
             let normalized = NoteDocument.normalizedKey(key)
-            return normalized == NoteDocument.normalizedKey(createdBy.rawValue)
-                || normalized == NoteDocument.normalizedKey(assignedTo.rawValue)
+            return normalized == NoteDocument.normalizedKey(assignedTo.rawValue)
         }
     }
 
@@ -245,7 +243,7 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "archived", "views"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || ["due", "date", "date-range", "icon", "pinned", "archived", "views"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -421,7 +419,6 @@ struct NoteDocument {
             || calendarDate != nil || !canEditCalendarDate
             || dateRange != nil || !canEditDateRange
             || assignedTo != nil || !canEditPerson(.assignedTo)
-            || createdBy != nil || !canEditPerson(.createdBy)
             || !customProperties.isEmpty
     }
 
@@ -433,7 +430,7 @@ struct NoteDocument {
     }
 
     /// All scalar frontmatter properties normalized for structured search/filtering
-    /// (including single-quoted strings, numbers, booleans, `Created by`, `Assigned to`, `created_at`, and `type`).
+    /// (including single-quoted strings, numbers, booleans, `Assigned to`, and `type`).
     var searchableScalarProperties: [(key: String, value: String)] {
         rows.compactMap { row in
             guard let key = row.key else { return nil }
@@ -460,7 +457,6 @@ struct NoteDocument {
 
     var builtInSummaryPropertyKeys: [String] {
         [
-            personRow(.createdBy)?.key,
             personRow(.assignedTo)?.key,
             dateRow?.key,
             dueRow?.key,
@@ -484,7 +480,6 @@ struct NoteDocument {
         }
     }
 
-    var createdBy: String? { personValue(.createdBy) }
     var assignedTo: String? { personValue(.assignedTo) }
 
     var icon: String? {
@@ -754,30 +749,8 @@ struct NoteDocument {
                                              replacingKey: previous)
     }
 
-    /// Frontmatter `created_at:` (supports ISO-8601 date-time or `YYYY-MM-DD`, quoted or unquoted).
-    var createdAtString: String? {
-        guard let row = rows.first(where: { $0.id == "created_at" }) else { return nil }
-        if let value = row.value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
-            return value
-        }
-        if let raw = Self.extractRawValue(from: row.line.text)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            return raw
-        }
-        return nil
-    }
-
-    var createdAt: Date? {
-        guard let raw = createdAtString else { return nil }
-        return Self.parseCreatedAt(raw)
-    }
-
-    func settingCreatedAt(_ date: Date?) throws -> String {
-        let existingKey = rows.first(where: { $0.id == "created_at" })?.key
-        let formatted = date.map { Self.formatCreatedAtISO($0) }
-        return try changingRawScalarProperty(key: existingKey ?? "created_at", rawValue: formatted, replacingKey: existingKey)
-    }
-
-    static func parseCreatedAt(_ raw: String) -> Date? {
+    /// Parses an ISO-8601 timestamp (with or without fractional seconds) or `YYYY-MM-DD` date string.
+    static func parseFlexibleDate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
         guard !trimmed.isEmpty else { return nil }
@@ -795,13 +768,6 @@ struct NoteDocument {
             return Self.parseISODate(isoDate)
         }
         return nil
-    }
-
-    static func formatCreatedAtISO(_ date: Date) -> String {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        iso.timeZone = TimeZone(secondsFromGMT: 0)
-        return iso.string(from: date)
     }
 
     /// Frontmatter `due: YYYY-MM-DD` (supports both unquoted `2026-12-10` and quoted `"2026-12-10"`).
@@ -1047,7 +1013,7 @@ struct NoteDocument {
                 return (result, "date-range")
             }
             if PersonField.contains(key: parsed.key) {
-                let field: PersonField = normalized == Self.normalizedKey(PersonField.createdBy.rawValue) ? .createdBy : .assignedTo
+                let field: PersonField = .assignedTo
                 guard let reference = Self.resolvePersonReference(parsed.value, roster: roster),
                       let result = try? updatedDoc.settingPerson(field, reference: reference) else { return nil }
                 return (result, field.rawValue)
@@ -1144,8 +1110,6 @@ struct NoteDocument {
             canonicalKey = normalized
         case "assigned to":
             canonicalKey = PersonField.assignedTo.rawValue
-        case "created by":
-            canonicalKey = PersonField.createdBy.rawValue
         default:
             canonicalKey = rawKey
         }

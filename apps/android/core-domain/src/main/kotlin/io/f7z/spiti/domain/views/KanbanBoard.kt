@@ -302,11 +302,16 @@ object KanbanBoard {
         val occupied = existingPaths.mapTo(hashSetOf()) { it.lowercase(Locale.ROOT) }
         var earlierColumn: String? = null
         for (branch in branches) {
-            val draft = runCatching { draftMarkdown(view, branch, column, cleanTitle, description.trim(), identity, now) }
+            val draft = runCatching { draftMarkdown(view, branch, column, cleanTitle, description.trim(), identity) }
                 .getOrNull() ?: continue
             for (folder in candidateFolders(branch)) {
                 val path = nextPath(folder, cleanTitle, occupied) ?: continue
-                val index = WorkspaceIndex.build(listOf(path), { draft }, zoneId = zone)
+                val index = WorkspaceIndex.build(
+                    paths = listOf(path),
+                    textForPath = { draft },
+                    createdAtMsForPath = { now.toEpochMilli() },
+                    zoneId = zone,
+                )
                 val entry = index.entry(path) ?: continue
                 val first = firstMatchingColumn(entry.frontmatterProperties, view.effectiveKanbanConfig, identity)
                 if (first?.id != column.id) {
@@ -334,14 +339,13 @@ object KanbanBoard {
         title: String,
         description: String,
         identity: KanbanIdentity,
-        now: Instant,
     ): String {
         val tags = branch.filter { it.field == FilterField.Tags && it.op in positiveValues }
             .flatMap { it.value.listValue }.map { it.trim().trimStart('#') }
             .filter { it.isNotEmpty() }.distinct()
         val body = listOf("# $title", description, tags.joinToString(" ") { "#$it" })
             .filter { it.isNotBlank() }.joinToString("\n\n", postfix = "\n")
-        var markdown = NoteDocument(body).settingCreatedAt(now)
+        var markdown = body
         if (view.archived == ArchiveFilterMode.ONLY) markdown = NoteDocument(markdown).settingArchived(true)
         for (rule in branch) {
             val document = NoteDocument(markdown)

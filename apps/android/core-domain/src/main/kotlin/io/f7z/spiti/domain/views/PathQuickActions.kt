@@ -346,12 +346,7 @@ object PathQuickActions {
         val singleLineTitle = title.lineSequence().joinToString(" ") { it.trim() }
         val rest = (if (heading == null) templateBody else templateBody.substring(heading.range.last + 1)).trimStart('\n')
         val assembled = if (rest.isBlank()) "# $singleLineTitle\n" else "# $singleLineTitle\n\n${rest.trimEnd('\n')}\n"
-        var markdown = NoteDocument(assembled).settingCreatedAt(context.now)
-        context.roster?.let { roster ->
-            roster.currentMember?.reference(roster)?.let {
-                markdown = NoteDocument(markdown).settingPerson(NoteDocument.PersonField.CREATED_BY, it)
-            }
-        }
+        var markdown = assembled
         for (property in templateProperties + action.properties) {
             if (!supportsProperty(property.key)) continue
             val value = property.defaultValue?.let(::substitute).orEmpty()

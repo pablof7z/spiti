@@ -1283,7 +1283,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             }
             return .absolute(text)
         }
-        if NoteDocument.parseCreatedAt(text) != nil { return .absolute(text) }
+        if NoteDocument.parseFlexibleDate(text) != nil { return .absolute(text) }
         throw SavedQueryError.invalid("Expected a date such as 2026-12-14 or a relative date such as [7, \"days\", \"ago\"].")
     }
 

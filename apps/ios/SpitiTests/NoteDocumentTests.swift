@@ -178,15 +178,12 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertTrue(updated.customProperties.isEmpty)
     }
 
-    func testBuiltInPeopleCanBeSetAndClearedIndependently() throws {
-        let author = "[@Marina](household-member:5f922f49-763b-4b9b-99d5-3eb404136e84)"
+    func testAssignedToCanBeSetAndCleared() throws {
         let assignee = "[@Jordan](household-member:47a8121f-609a-4602-8cf0-5d92880ede85)"
-        let document = try NoteDocument(NoteDocument("Packing").settingPerson(.createdBy, reference: author))
-        let assigned = try NoteDocument(document.settingPerson(.assignedTo, reference: assignee))
+        let assigned = try NoteDocument(NoteDocument("Packing").settingPerson(.assignedTo, reference: assignee))
         let cleared = try NoteDocument(assigned.settingPerson(.assignedTo, reference: nil))
 
         XCTAssertEqual(assigned.assignedTo, assignee)
-        XCTAssertEqual(cleared.createdBy, author)
         XCTAssertNil(cleared.assignedTo)
         XCTAssertTrue(cleared.customProperties.isEmpty)
         XCTAssertEqual(cleared.body, "Packing")

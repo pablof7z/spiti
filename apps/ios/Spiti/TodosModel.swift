@@ -606,12 +606,6 @@ struct WorkspacePageFilterMetadata {
         if let assigned = document.assignedTo?.trimmingCharacters(in: .whitespacesAndNewlines), !assigned.isEmpty {
             frontmatterProperties["assigned to"] = assigned
         }
-        if let createdBy = document.createdBy?.trimmingCharacters(in: .whitespacesAndNewlines), !createdBy.isEmpty {
-            frontmatterProperties["created by"] = createdBy
-        }
-        if let createdAtStr = document.createdAtString?.trimmingCharacters(in: .whitespacesAndNewlines), !createdAtStr.isEmpty {
-            frontmatterProperties["created_at"] = createdAtStr
-        }
 
         return WorkspacePageFilterMetadata(
             blocks: blocks,

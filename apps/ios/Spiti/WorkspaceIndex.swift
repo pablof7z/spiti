@@ -275,6 +275,7 @@ struct WorkspaceIndex {
         paths: [String],
         textForPath: (String) -> String,
         modifiedAtForPath: (String) -> Date,
+        createdAtForPath: (String) -> Date? = { _ in nil },
         roster: HouseholdRoster? = nil,
         isHiddenScope: ((String) -> Bool)? = nil
     ) -> WorkspaceIndex {
@@ -283,6 +284,7 @@ struct WorkspaceIndex {
             paths: paths,
             textForPath: textForPath,
             modifiedAtForPath: modifiedAtForPath,
+            createdAtForPath: createdAtForPath,
             roster: roster,
             isHiddenScope: isHiddenScope
         )
@@ -297,6 +299,7 @@ struct WorkspaceIndex {
             paths: [String],
             textForPath: (String) -> String,
             modifiedAtForPath: (String) -> Date,
+            createdAtForPath: (String) -> Date? = { _ in nil },
             roster: HouseholdRoster? = nil,
             isHiddenScope: ((String) -> Bool)? = nil
         ) -> WorkspaceIndex {
@@ -312,11 +315,22 @@ struct WorkspaceIndex {
             let ordered = paths.map { path in
                 let source = textForPath(path)
                 let date = modifiedAtForPath(path)
+                let createdAt = createdAtForPath(path)
                 let page: Page
-                if let cached = pages[path], cached.source == source, cached.summary.updatedAt == date {
+                if let cached = pages[path],
+                   cached.source == source,
+                   cached.summary.updatedAt == date,
+                   cached.summary.createdAt == createdAt {
                     page = cached
                 } else {
-                    page = Page(path: path, source: source, updatedAt: date, calendar: currentCalendar, roster: roster)
+                    page = Page(
+                        path: path,
+                        source: source,
+                        createdAt: createdAt,
+                        updatedAt: date,
+                        calendar: currentCalendar,
+                        roster: roster
+                    )
                 }
                 livePages[path] = page
                 return page
@@ -334,7 +348,7 @@ struct WorkspaceIndex {
         let todo: (group: WorkspaceTodoPageGroup, fallbackNames: [UUID: String])?
         let calendar: (items: [WorkspaceCalendarItem], fallbackNames: [UUID: String])
 
-        init(path: String, source: String, updatedAt: Date, calendar: Calendar, roster: HouseholdRoster?) {
+        init(path: String, source: String, createdAt: Date?, updatedAt: Date, calendar: Calendar, roster: HouseholdRoster?) {
             self.source = source
             let document = NoteDocument(source)
             self.customPropertyKeys = document.customProperties.map { (id: $0.id, key: $0.key) }
@@ -369,7 +383,7 @@ struct WorkspaceIndex {
             let descriptions = document.linkedDescriptions
             summary.shortDescription = descriptions.short
             summary.description = descriptions.long
-            summary.createdAt = document.createdAt
+            summary.createdAt = createdAt
             summary.calendarDate = document.calendarDate
             summary.dateRange = document.dateRange
             let pageMetadata = WorkspacePageFilterMetadata.extract(summary: summary, document: document, roster: roster)

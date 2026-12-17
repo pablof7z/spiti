@@ -351,6 +351,7 @@ class WorkspaceIndex(
             paths: List<String>,
             textForPath: (String) -> String,
             modifiedAtMsForPath: (String) -> Long,
+            createdAtMsForPath: (String) -> Long = { 0L },
             zoneId: ZoneId = ZoneId.systemDefault()
         ): WorkspaceIndex {
             if (cachedZone != zoneId) {
@@ -361,11 +362,18 @@ class WorkspaceIndex(
             val ordered = paths.map { path ->
                 val source = textForPath(path)
                 val updatedAtMs = modifiedAtMsForPath(path)
+                val createdAtMs = createdAtMsForPath(path)
+                val createdAt = if (createdAtMs > 0L) Instant.ofEpochMilli(createdAtMs) else null
                 val cached = pages[path]
-                val page = if (cached != null && cached.source == source && cached.summary.updatedAtMs == updatedAtMs) {
+                val page = if (
+                    cached != null &&
+                    cached.source == source &&
+                    cached.summary.updatedAtMs == updatedAtMs &&
+                    cached.summary.createdAt == createdAt
+                ) {
                     cached
                 } else {
-                    buildPage(path, source, updatedAtMs, zoneId)
+                    buildPage(path, source, updatedAtMs, createdAt, zoneId)
                 }
                 livePages[path] = page
                 page
@@ -381,13 +389,15 @@ class WorkspaceIndex(
             paths: List<String>,
             textForPath: (String) -> String,
             modifiedAtMsForPath: (String) -> Long = { 0L },
+            createdAtMsForPath: (String) -> Long = { 0L },
             zoneId: ZoneId = ZoneId.systemDefault()
-        ): WorkspaceIndex = PageCache().build(paths, textForPath, modifiedAtMsForPath, zoneId)
+        ): WorkspaceIndex = PageCache().build(paths, textForPath, modifiedAtMsForPath, createdAtMsForPath, zoneId)
 
         private fun buildPage(
             path: String,
             source: String,
             updatedAtMs: Long,
+            createdAt: Instant?,
             zoneId: ZoneId
         ): Page {
             val document = NoteDocument(source)
@@ -421,7 +431,7 @@ class WorkspaceIndex(
                 isPinned = document.isPinned,
                 shortDescription = descriptions.short,
                 description = descriptions.long,
-                createdAt = document.createdAt(zoneId),
+                createdAt = createdAt,
                 calendarDate = document.calendarDate,
                 dateRangeStartMs = dateRange?.toStartInstant(zoneId)?.toEpochMilli(),
                 dateRangeEndMs = dateRange?.toEndInstant(zoneId)?.toEpochMilli(),

@@ -203,7 +203,7 @@ struct FilterCriterionEditorState: Equatable {
                 self.dateComparisonOp = resolvedRule.op.requiresValue ? resolvedRule.op : .greaterThan
             case .absolute(let iso):
                 self.dateTargetKind = .specificDate
-                self.absoluteDate = NoteDocument.parseCreatedAt(iso) ?? Date()
+                self.absoluteDate = NoteDocument.parseFlexibleDate(iso) ?? Date()
                 self.dateComparisonOp = resolvedRule.op.requiresValue ? resolvedRule.op : .equals
             }
         }
@@ -1520,7 +1520,7 @@ struct FilterCriterionEditorView: View {
     static func inferredPropertyMode(forKey key: String, in index: WorkspaceIndex) -> PropertyFilterMode {
         let summaries = index.propertyValueSummaries(forKey: key)
         guard !summaries.isEmpty else { return .values }
-        let allDates = summaries.allSatisfy { NoteDocument.parseCreatedAt($0.value) != nil }
+        let allDates = summaries.allSatisfy { NoteDocument.parseFlexibleDate($0.value) != nil }
         return allDates ? .date : .values
     }
 

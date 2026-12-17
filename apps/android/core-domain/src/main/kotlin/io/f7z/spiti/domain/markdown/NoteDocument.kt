@@ -12,7 +12,6 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeFormatterBuilder
-import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.regex.Pattern
 
@@ -379,14 +378,11 @@ data class InlinePropertyPromotionResult(
 
 class NoteDocument(val source: String) {
     enum class PersonField(val rawValue: String) {
-        CREATED_BY("Created by"),
         ASSIGNED_TO("Assigned to");
 
         companion object {
             fun contains(key: String): Boolean {
-                val normalized = normalizedKey(key)
-                return normalized == normalizedKey(CREATED_BY.rawValue) ||
-                    normalized == normalizedKey(ASSIGNED_TO.rawValue)
+                return normalizedKey(key) == normalizedKey(ASSIGNED_TO.rawValue)
             }
         }
     }
@@ -396,7 +392,6 @@ class NoteDocument(val source: String) {
             "due",
             "date",
             "date-range",
-            "created_at",
             "icon",
             "pinned",
         )
@@ -606,7 +601,6 @@ class NoteDocument(val source: String) {
                 "due" -> dueDateString ?: row.value ?: extractRawValue(row.line.text) ?: ""
                 "date" -> calendarDateString ?: row.value ?: extractRawValue(row.line.text) ?: ""
                 "date-range" -> dateRangeString ?: row.value ?: extractRawValue(row.line.text) ?: ""
-                "created_at" -> createdAtString ?: ""
                 "pinned" -> row.value ?: extractRawValue(row.line.text) ?: ""
                 else -> row.value ?: extractRawValue(row.line.text) ?: ""
             }
@@ -623,7 +617,6 @@ class NoteDocument(val source: String) {
 
     val builtInSummaryPropertyKeys: List<String>
         get() = listOfNotNull(
-            personRow(PersonField.CREATED_BY)?.key,
             personRow(PersonField.ASSIGNED_TO)?.key,
             dateRow?.key,
             dueRow?.key,
@@ -641,7 +634,6 @@ class NoteDocument(val source: String) {
             }
         }
 
-    val createdBy: String? get() = personValue(PersonField.CREATED_BY)
     val assignedTo: String? get() = personValue(PersonField.ASSIGNED_TO)
 
     val icon: String?
@@ -684,22 +676,6 @@ class NoteDocument(val source: String) {
 
     val isContact: Boolean
         get() = noteType?.lowercase(Locale.ROOT) == "contact"
-
-    val createdAtString: String?
-        get() {
-            val row = rows.firstOrNull { it.id == "created_at" } ?: return null
-            val v = row.value?.trim()
-            if (!v.isNullOrEmpty()) return v
-            val raw = extractRawValue(row.line.text)?.trim()
-            if (!raw.isNullOrEmpty()) return raw
-            return null
-        }
-
-    val createdAt: Instant?
-        get() = createdAt(ZoneId.systemDefault())
-
-    fun createdAt(zoneId: ZoneId): Instant? =
-        createdAtString?.let { parseCreatedAt(it, zoneId) }
 
     val dueDateString: String?
         get() {
@@ -758,7 +734,6 @@ class NoteDocument(val source: String) {
             calendarDate != null || !canEditCalendarDate ||
             dateRange != null || !canEditDateRange ||
             assignedTo != null || !canEditPerson(PersonField.ASSIGNED_TO) ||
-            createdBy != null || !canEditPerson(PersonField.CREATED_BY) ||
             customProperties.isNotEmpty()
 
     val linkedDescriptions: LinkedDescriptions
@@ -841,16 +816,6 @@ class NoteDocument(val source: String) {
             key = previous ?: "pinned",
             rawValue = if (pinned) "true" else null,
             replacingKey = previous,
-        )
-    }
-
-    fun settingCreatedAt(instant: Instant?): String {
-        val existingKey = rows.firstOrNull { it.id == "created_at" }?.key
-        val formatted = instant?.let { formatCreatedAtISO(it) }
-        return changingRawScalarProperty(
-            key = existingKey ?: "created_at",
-            rawValue = formatted,
-            replacingKey = existingKey,
         )
     }
 
@@ -979,11 +944,7 @@ class NoteDocument(val source: String) {
                 return InlinePropertyPromotionResult(source = result, key = "date-range")
             }
             if (PersonField.contains(parsed.first)) {
-                val field = if (normalized == normalizedKey(PersonField.CREATED_BY.rawValue)) {
-                    PersonField.CREATED_BY
-                } else {
-                    PersonField.ASSIGNED_TO
-                }
+                val field = PersonField.ASSIGNED_TO
                 val reference = resolvePersonReference(candidateValue, roster) ?: return null
                 val result = runCatching { updatedDoc.settingPerson(field, reference) }.getOrNull() ?: return null
                 return InlinePropertyPromotionResult(source = result, key = field.rawValue)
@@ -1460,9 +1421,6 @@ class NoteDocument(val source: String) {
             return parseISODate(isoDate)?.atStartOfDay(zoneId)?.toInstant()
         }
 
-        fun formatCreatedAtISO(instant: Instant): String =
-            DateTimeFormatter.ISO_INSTANT.format(instant.truncatedTo(ChronoUnit.SECONDS))
-
         private fun isPlainLeadingTitleLine(line: String): Boolean {
             val trimmed = trimHorizontalWhitespace(line)
             if (trimmed.isEmpty()) return false
@@ -1538,7 +1496,6 @@ class NoteDocument(val source: String) {
             val canonicalKey = when (normalized) {
                 "phone", "email", "role", "address", "company", "website", "url", "due", "date", "date-range" -> normalized
                 "assigned to" -> PersonField.ASSIGNED_TO.rawValue
-                "created by" -> PersonField.CREATED_BY.rawValue
                 else -> rawKey
             }
             return canonicalKey to rawValue

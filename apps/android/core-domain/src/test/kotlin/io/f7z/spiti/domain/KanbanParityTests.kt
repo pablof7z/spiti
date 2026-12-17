@@ -163,6 +163,8 @@ class KanbanParityTests {
         val inInbox = create(view, inbox) as KanbanCreation.Ready
         assertEquals("inbox/field-notes.md", inInbox.path)
         assertNull(NoteDocument(inInbox.markdown).propertyValue("status"))
+        assertNull(NoteDocument(inInbox.markdown).propertyValue("created_at"))
+        assertNull(NoteDocument(inInbox.markdown).propertyValue("Created by"))
         val createsAtRoot = create(view, planning, setOf("FIELD-NOTES.md")) as KanbanCreation.Ready
         assertEquals("field-notes-2.md", createsAtRoot.path)
         assertEquals("planning", NoteDocument(createsAtRoot.markdown).propertyValue("status"))

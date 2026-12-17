@@ -94,7 +94,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.Normalizer
-import java.time.Instant
 import java.util.Locale
 
 private data class ContactAlphaSection(
@@ -174,12 +173,7 @@ fun ContactsScreen(
     val newContactDir = if (activeScope.isHome) "contacts" else activeScope.companionDirectory
 
     val createAndOpenContact: (ImportedContact) -> Unit = { imported ->
-        val createdByRef = roster?.currentMember?.reference(roster)
-        val markdown = ContactRecordMapper.toContactMarkdown(
-            contact = imported,
-            createdAt = Instant.now(),
-            createdByReference = createdByRef,
-        )
+        val markdown = ContactRecordMapper.toContactMarkdown(contact = imported)
         val path = uniqueContactPath(
             name = imported.name,
             directory = newContactDir,

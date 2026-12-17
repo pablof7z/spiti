@@ -569,9 +569,6 @@ struct NoteChangeDetailView: View {
         if let assigned = doc.assignedTo, !assigned.isEmpty {
             items.append(NoteDocument.Property(key: "Assigned to", value: HouseholdMember.fallbackName(for: assigned)))
         }
-        if let created = doc.createdBy, !created.isEmpty {
-            items.append(NoteDocument.Property(key: "Created by", value: HouseholdMember.fallbackName(for: created)))
-        }
         if doc.isPinned {
             items.append(NoteDocument.Property(key: "Pinned", value: "Yes"))
         }

@@ -206,7 +206,6 @@ private enum class PropertyValueKind {
     DUE,
     DATE,
     DATE_RANGE,
-    PERSON_CREATED_BY,
     PERSON_ASSIGNED_TO,
     PHONE,
     EMAIL,
@@ -225,7 +224,6 @@ private enum class PropertyValueKind {
                 normalized == "due" -> DUE
                 normalized == "date" -> DATE
                 normalized == "date-range" -> DATE_RANGE
-                normalized == "created by" -> PERSON_CREATED_BY
                 normalized == "assigned to" -> PERSON_ASSIGNED_TO
                 normalized in PHONE_KEYS -> PHONE
                 normalized in EMAIL_KEYS -> EMAIL
@@ -264,9 +262,6 @@ object NotePropertiesHelper {
         fun isHidden(key: String): Boolean = key.trim().lowercase(Locale.ROOT) in hidden
 
         val items = mutableListOf<String>()
-        if (!isHidden("created by") && document.createdBy != null) {
-            items.add("Created by: ${personLabel(document.createdBy!!, roster)}")
-        }
         if (!isHidden("assigned to") && document.assignedTo != null) {
             items.add("Assigned to: ${personLabel(document.assignedTo!!, roster)}")
         }
@@ -688,18 +683,6 @@ fun InlinePropertiesPanel(
                     )
                 }
 
-                if (document.createdBy != null || !document.canEditPerson(NoteDocument.PersonField.CREATED_BY)) {
-                    PersonPropertyRow(
-                        field = NoteDocument.PersonField.CREATED_BY,
-                        reference = document.createdBy,
-                        roster = roster,
-                        canEdit = !isReadOnly && document.canEditPerson(NoteDocument.PersonField.CREATED_BY),
-                        onSelect = { ref ->
-                            applyChange(NotePropertyChange.SetPerson(NoteDocument.PersonField.CREATED_BY, ref))
-                        },
-                    )
-                }
-
                 if (!document.isContact) {
                     orderedCustom.forEach { prop ->
                         CustomPropertyRow(
@@ -909,18 +892,13 @@ fun InlinePropertiesPanel(
                                         }
                                     }
                                 }
-                                PropertyValueKind.PERSON_ASSIGNED_TO, PropertyValueKind.PERSON_CREATED_BY -> {
-                                    val field = if (draftKind == PropertyValueKind.PERSON_CREATED_BY) {
-                                        NoteDocument.PersonField.CREATED_BY
-                                    } else {
-                                        NoteDocument.PersonField.ASSIGNED_TO
-                                    }
+                                PropertyValueKind.PERSON_ASSIGNED_TO -> {
                                     PersonChoiceRow(
                                         roster = roster,
                                         currentReference = null,
                                         onSelect = { ref ->
                                             if (ref != null) {
-                                                applyChange(NotePropertyChange.SetPerson(field, ref))
+                                                applyChange(NotePropertyChange.SetPerson(NoteDocument.PersonField.ASSIGNED_TO, ref))
                                                 draftKey = ""
                                                 draftValue = ""
                                             }
@@ -1383,7 +1361,7 @@ private fun PersonPropertyRow(
     onSelect: (String?) -> Unit,
 ) {
     val labelText = reference?.let { NotePropertiesHelper.personLabel(it, roster) }
-    val testKey = if (field == NoteDocument.PersonField.CREATED_BY) "created-by" else "assigned-to"
+    val testKey = "assigned-to"
 
     Row(
         modifier = Modifier
@@ -1764,12 +1742,11 @@ private fun availablePropertySuggestions(
     if (document.calendarDate != null) existing.add("date")
     if (document.dateRange != null) existing.add("date-range")
     if (document.assignedTo != null) existing.add("assigned to")
-    if (document.createdBy != null) existing.add("created by")
 
     val builtIn = if (document.isContact) {
-        listOf("Role", "Phone", "Email", "Company", "Address", "Website", "Date", "Due", "date-range", "Assigned to", "Created by")
+        listOf("Role", "Phone", "Email", "Company", "Address", "Website", "Date", "Due", "date-range", "Assigned to")
     } else {
-        listOf("Date", "Due", "date-range", "Assigned to", "Created by", "Status", "Role", "Phone", "Email")
+        listOf("Date", "Due", "date-range", "Assigned to", "Status", "Role", "Phone", "Email")
     }
 
     val combined = mutableListOf<String>()

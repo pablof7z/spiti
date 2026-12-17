@@ -82,7 +82,6 @@ import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.domain.workspace.WorkspacePath
-import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -140,18 +139,6 @@ object ChecklistSubNotePromoter {
             ?: return null
 
         var childContent = initialBody
-        runCatching {
-            childContent = NoteDocument(childContent).settingCreatedAt(Instant.now())
-        }
-        val creatorRef = roster?.currentMember?.reference(roster)
-        if (creatorRef != null) {
-            runCatching {
-                childContent = NoteDocument(childContent).settingPerson(
-                    NoteDocument.PersonField.CREATED_BY,
-                    creatorRef,
-                )
-            }
-        }
         if (dueIsoDate != null) {
             runCatching {
                 childContent = NoteDocument(childContent).settingDueDate(dueIsoDate)

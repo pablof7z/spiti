@@ -23,18 +23,17 @@ final class SavedViewsTests: XCTestCase {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let store = try WorkspaceStore(rootDirectory: dir)
         let aliceID = UUID()
         let bobID = UUID()
         let calendar = Calendar(identifier: .gregorian)
         let now = NoteDocument.parseISODate("2026-12-13")!
+        let dec1 = NoteDocument.parseISODate("2026-12-01")!
+        let dec12 = NoteDocument.parseISODate("2026-12-12")!
 
         // Matches: under /projects/move-to-platy-gialos, open todo, assigned to Alice (Me), created <= 7d ago, tagged #option1, not #option3
-        store.edit(
-            "projects/move-to-platy-gialos/movers.md",
-            text: """
+        let texts: [String: String] = [
+            "projects/move-to-platy-gialos/movers.md": """
             ---
-            created_at: 2026-12-01
             due: 2026-12-15
             Assigned to: "[@Alice](household-member:\(aliceID.uuidString.lowercased()))"
             ---
@@ -43,48 +42,43 @@ final class SavedViewsTests: XCTestCase {
             - [ ] Call moving company #option1
             - [x] Already booked #option1
             - [ ] Excluded task #option1 #option3
-            """
-        )
-
-        // Matches via second OR branch (due >= TODAY + 7 days) and unassigned
-        store.edit(
-            "projects/move-to-platy-gialos/utilities.md",
-            text: """
+            """,
+            // Matches via second OR branch (due >= TODAY + 7 days) and unassigned
+            "projects/move-to-platy-gialos/utilities.md": """
             ---
-            created_at: 2026-12-12
             due: 2026-12-25
             ---
             # Utilities
 
             - [ ] Transfer electricity #option2
-            """
-        )
-
-        // Does NOT match: assigned to Bob (not Me and not unassigned)
-        store.edit(
-            "projects/move-to-platy-gialos/bob-task.md",
-            text: """
+            """,
+            // Does NOT match: assigned to Bob (not Me and not unassigned)
+            "projects/move-to-platy-gialos/bob-task.md": """
             ---
-            created_at: 2026-12-01
             Assigned to: "[@Bob](household-member:\(bobID.uuidString.lowercased()))"
             ---
             # Bob Task
 
             - [ ] Bob's chore #option1
-            """
-        )
-
-        // Does NOT match: outside path
-        store.edit(
-            "other/errands.md",
-            text: """
-            ---
-            created_at: 2026-12-01
-            ---
+            """,
+            // Does NOT match: outside path
+            "other/errands.md": """
             # Errands
 
             - [ ] Outside project #option1
-            """
+            """,
+        ]
+        let createdDates: [String: Date] = [
+            "projects/move-to-platy-gialos/movers.md": dec1,
+            "projects/move-to-platy-gialos/utilities.md": dec12,
+            "projects/move-to-platy-gialos/bob-task.md": dec1,
+            "other/errands.md": dec1,
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(texts.keys).sorted(),
+            textForPath: { texts[$0] ?? "" },
+            modifiedAtForPath: { _ in now },
+            createdAtForPath: { createdDates[$0] }
         )
 
         let filter = FilterGroup(
@@ -118,8 +112,8 @@ final class SavedViewsTests: XCTestCase {
 
         // Evaluate as Alice
         let aliceContext = SavedViewEvaluator.Context(
-            index: store.index,
-            textForPath: { store.text(for: $0) },
+            index: index,
+            textForPath: { texts[$0] ?? "" },
             currentMemberID: aliceID,
             unseenPaths: ["projects/move-to-platy-gialos/movers.md"],
             now: now,
@@ -138,8 +132,8 @@ final class SavedViewsTests: XCTestCase {
 
         // Evaluate as Bob -> dynamic `current_user` switches from Alice to Bob!
         let bobContext = SavedViewEvaluator.Context(
-            index: store.index,
-            textForPath: { store.text(for: $0) },
+            index: index,
+            textForPath: { texts[$0] ?? "" },
             currentMemberID: bobID,
             unseenPaths: ["projects/move-to-platy-gialos/movers.md"],
             now: now,
@@ -296,24 +290,22 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertFalse(store.isPinned(path: "notes/groceries.md"))
     }
 
-    func testCreatedAtStampingAndUnquotedParsing() throws {
+    func testCreatedAtOwnedByLoroAndNotStampedInFrontmatter() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
         let createdPath = store.createNote(title: "Fresh Note")
-        let doc = NoteDocument(store.text(for: createdPath))
-        XCTAssertNotNil(doc.createdAt)
+        let markdown = store.text(for: createdPath)
+        XCTAssertFalse(markdown.contains("created_at"))
+        XCTAssertFalse(markdown.contains("Created by"))
+        XCTAssertNotNil(store.createdAt(for: createdPath))
         XCTAssertNotNil(store.index.entry(forPath: createdPath)?.createdAt)
-        // created_at is a reserved built-in field and does not pollute customProperties
-        XCTAssertFalse(doc.customProperties.contains(where: { $0.id == "created_at" }))
 
-        // Unquoted YYYY-MM-DD manual backfill also parses cleanly
-        let manual = NoteDocument("---\ncreated_at: 2026-12-05\n---\n# Old Note\n")
-        XCTAssertNotNil(manual.createdAt)
+        // Reloading from Loro preserves Loro-owned createdAt without any frontmatter.
+        try store.reload()
+        XCTAssertNotNil(store.index.entry(forPath: createdPath)?.createdAt)
 
-        // Missing created_at does not match strict created_at range filter
-        store.edit("legacy.md", text: "# Legacy\nNo created_at")
         let recentView = SavedView(
             title: "Recent Created",
             filter: FilterGroup(children: [
@@ -323,7 +315,23 @@ final class SavedViewsTests: XCTestCase {
         )
         let eval = store.evaluateSavedView(recentView)
         XCTAssertTrue(eval.matchingNotePaths.contains(createdPath.lowercased()))
-        XCTAssertFalse(eval.matchingNotePaths.contains("legacy.md"))
+
+        // A note with missing createdAt does not match strict created_at range filter.
+        let missingIndex = WorkspaceIndex.build(
+            paths: ["legacy.md"],
+            textForPath: { _ in "# Legacy\nNo created_at" },
+            modifiedAtForPath: { _ in Date() },
+            createdAtForPath: { _ in nil }
+        )
+        let missingEval = SavedViewEvaluator.evaluate(
+            view: recentView,
+            context: SavedViewEvaluator.Context(
+                index: missingIndex,
+                textForPath: { _ in "# Legacy\nNo created_at" },
+                currentMemberID: nil
+            )
+        )
+        XCTAssertFalse(missingEval.matchingNotePaths.contains("legacy.md"))
     }
 
     func testDoneOnlyTodoViewAndEmptyNestedOrGroupAndMixedCaseUnseen() throws {
@@ -1589,15 +1597,22 @@ final class SavedViewsTests: XCTestCase {
     // MARK: - Unified Date Expression & Values | Date Property Mode Tests
 
     func testSubDayRelativeDateAndPropertyDateQueryRoundTripAndEvaluation() throws {
-        let now = try XCTUnwrap(NoteDocument.parseCreatedAt("2026-12-16T15:00:00Z"))
+        let now = try XCTUnwrap(NoteDocument.parseFlexibleDate("2026-12-16T15:00:00Z"))
+        let recentCreated = try XCTUnwrap(NoteDocument.parseFlexibleDate("2026-12-16T12:00:00Z"))
+        let olderCreated = try XCTUnwrap(NoteDocument.parseFlexibleDate("2026-12-16T05:00:00Z"))
         let texts: [String: String] = [
-            "recent.md": "---\ncreated_at: 2026-12-16T12:00:00Z\nmy-silly-date: 2026-12-15\n---\n# Recent\n",
-            "older.md": "---\ncreated_at: 2026-12-16T05:00:00Z\nmy-silly-date: 2026-12-01\n---\n# Older\n",
+            "recent.md": "---\nmy-silly-date: 2026-12-15\n---\n# Recent\n",
+            "older.md": "---\nmy-silly-date: 2026-12-01\n---\n# Older\n",
+        ]
+        let createdDates: [String: Date] = [
+            "recent.md": recentCreated,
+            "older.md": olderCreated,
         ]
         let index = WorkspaceIndex.build(
             paths: Array(texts.keys).sorted(),
             textForPath: { texts[$0] ?? "" },
-            modifiedAtForPath: { _ in now }
+            modifiedAtForPath: { _ in now },
+            createdAtForPath: { createdDates[$0] }
         )
 
         // 1. created_at > [7, "hours", "ago"]

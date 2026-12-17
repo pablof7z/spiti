@@ -152,34 +152,5 @@
       "raw": "not-a-date",
       "expectedValid": false
     }
-  ],
-  "createdAtCases": [
-    {
-      "name": "iso_utc_timestamp",
-      "input": "---\ncreated_at: 2026-12-10T14:30:00Z\n---\n# Note",
-      "expectedIsoInstant": "2026-12-10T14:30:00Z"
-    },
-    {
-      "name": "iso_fractional_seconds",
-      "input": "---\ncreated_at: \"2026-12-10T14:30:00.123Z\"\n---\n# Note",
-      "expectedIsoInstant": "2026-12-10T14:30:00.123Z"
-    },
-    {
-      "name": "iso_offset_without_colon",
-      "input": "---\ncreated_at: 2026-12-10T14:30:00+0200\n---\n# Offset Note",
-      "expectedIsoInstant": "2026-12-10T12:30:00Z"
-    },
-    {
-      "name": "date_only_fallback",
-      "input": "---\ncreated_at: 2026-12-05\n---\n# Old Note",
-      "zoneId": "UTC",
-      "expectedIsoInstant": "2026-12-05T00:00:00Z"
-    },
-    {
-      "name": "date_only_athens_zone",
-      "input": "---\ncreated_at: 2026-12-05\n---\n# Old Note",
-      "zoneId": "Europe/Athens",
-      "expectedIsoInstant": "2026-12-04T22:00:00Z"
-    }
   ]
 }

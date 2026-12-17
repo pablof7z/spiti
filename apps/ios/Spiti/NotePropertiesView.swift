@@ -122,9 +122,6 @@ enum NotePropertiesView {
             hidden.contains(key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
         }
         var items: [String] = []
-        if !isHidden("created by"), let createdBy = document.createdBy {
-            items.append("Created by: \(personLabel(createdBy, roster: roster))")
-        }
         if !isHidden("assigned to"), let assignedTo = document.assignedTo {
             items.append("Assigned to: \(personLabel(assignedTo, roster: roster))")
         }
@@ -204,9 +201,6 @@ private enum PropertyValueKind: Equatable {
         }
         if normalized == "date-range" {
             return .dateRange
-        }
-        if normalized == "created by" {
-            return .person(.createdBy)
         }
         if normalized == "assigned to" {
             return .person(.assignedTo)
@@ -421,9 +415,6 @@ struct InlinePropertiesPanel: View {
             if document.assignedTo != nil || !document.canEditPerson(.assignedTo) {
                 result.append(.person(.assignedTo))
             }
-            if document.createdBy != nil || !document.canEditPerson(.createdBy) {
-                result.append(.person(.createdBy))
-            }
         } else {
             if allowsArchiving && document.isArchived {
                 result.append(.archived)
@@ -439,9 +430,6 @@ struct InlinePropertiesPanel: View {
             }
             if document.assignedTo != nil || !document.canEditPerson(.assignedTo) {
                 result.append(.person(.assignedTo))
-            }
-            if document.createdBy != nil || !document.canEditPerson(.createdBy) {
-                result.append(.person(.createdBy))
             }
             for prop in custom {
                 result.append(.custom(prop))
@@ -677,12 +665,12 @@ struct InlinePropertiesPanel: View {
     }
 
     private func personRow(_ field: NoteDocument.PersonField, document: NoteDocument) -> some View {
-        let reference = field == .createdBy ? document.createdBy : document.assignedTo
+        let reference = document.assignedTo
         let editable = !isReadOnly && document.canEditPerson(field)
         let canClear = reference != nil && editable
         let keyLabel = propertyKeyLabel(title: field.rawValue)
         let valueControl = personPicker(field: field, reference: reference, editable: editable)
-        let id = field == .createdBy ? "created-by" : "assigned-to"
+        let id = "assigned-to"
         return propertyRowLayout(
             key: keyLabel,
             value: valueControl,
@@ -759,7 +747,7 @@ struct InlinePropertiesPanel: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(field.rawValue), \(displayTitle)")
             .accessibilityValue(displayTitle)
-            .accessibilityIdentifier(field == .createdBy ? "created-by-picker" : "assigned-to-picker")
+            .accessibilityIdentifier("assigned-to-picker")
         } else {
             Text(roster == nil ? "Sync household members to assign" : label)
                 .font(.subheadline)
@@ -816,11 +804,10 @@ struct InlinePropertiesPanel: View {
         if document.calendarDate != nil { existing.insert("date") }
         if document.dateRange != nil { existing.insert("date-range") }
         if document.assignedTo != nil { existing.insert("assigned to") }
-        if document.createdBy != nil { existing.insert("created by") }
 
         let builtIn = isContact
-            ? ["Role", "Phone", "Email", "Company", "Address", "Website", "Date", "Due", "date-range", "Assigned to", "Created by"]
-            : ["Date", "Due", "date-range", "Assigned to", "Created by", "Status", "Role", "Phone", "Email"]
+            ? ["Role", "Phone", "Email", "Company", "Address", "Website", "Date", "Due", "date-range", "Assigned to"]
+            : ["Date", "Due", "date-range", "Assigned to", "Status", "Role", "Phone", "Email"]
 
         var seen = existing
         var combined: [String] = []

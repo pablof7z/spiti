@@ -353,7 +353,6 @@ class MarkdownParityTests {
         val dueDateCases: List<DueDateCase>,
         val calendarDateCases: List<CalendarDateCase>,
         val dateRangeCases: List<DateRangeCase>,
-        val createdAtCases: List<CreatedAtCase>,
     )
 
     @Serializable
@@ -382,14 +381,6 @@ class MarkdownParityTests {
         val expectedEndDate: String? = null,
         val expectedEndTime: String? = null,
         val expectedFormattedYaml: String? = null,
-    )
-
-    @Serializable
-    private data class CreatedAtCase(
-        val name: String,
-        val input: String,
-        val zoneId: String? = null,
-        val expectedIsoInstant: String,
     )
 
     @Test
@@ -429,12 +420,6 @@ class MarkdownParityTests {
             assertEquals(case.name, case.expectedEndDate?.let { LocalDate.parse(it) }, range.endDate)
             assertEquals(case.name, case.expectedEndTime?.let { LocalTime.parse(it) }, range.endTime)
             assertEquals(case.name, case.expectedFormattedYaml, range.formattedYaml())
-        }
-
-        for (case in fixture.createdAtCases) {
-            val doc = NoteDocument(case.input)
-            val zone = case.zoneId?.let { ZoneId.of(it) } ?: ZoneId.systemDefault()
-            assertEquals(case.name, Instant.parse(case.expectedIsoInstant), doc.createdAt(zone))
         }
     }
 

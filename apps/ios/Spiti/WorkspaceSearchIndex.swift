@@ -1246,7 +1246,7 @@ extension WorkspaceSearchIndex {
             let threshold = DayBucketIndex.utcDayKey(for: target)
             return planDateComparison(op: op, thresholdDay: threshold, index: index)
         case .absolute(let iso):
-            guard let parsed = NoteDocument.parseCreatedAt(iso) else { return .bounded([]) }
+            guard let parsed = NoteDocument.parseFlexibleDate(iso) else { return .bounded([]) }
             let threshold = DayBucketIndex.utcDayKey(for: context.calendar.startOfDay(for: parsed))
             return planDateComparison(op: op, thresholdDay: threshold, index: index)
         }

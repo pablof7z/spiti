@@ -1003,8 +1003,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(contact.waitForExistence(timeout: 5), app.debugDescription)
         contact.tap()
         XCTAssertTrue(app.buttons["property-call-phone"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Created by"].exists)
-        XCTAssertTrue(app.staticTexts["Pablo"].exists)
         capture("Contact properties", in: app)
         XCTAssertFalse(app.staticTexts["Other frontmatter properties are preserved in the file."].exists)
     }

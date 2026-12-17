@@ -942,17 +942,8 @@ enum PathQuickActionResolver {
             return headingLine + "\n" + String(leadingTrimmedRest) + (bodyWithoutLeadingH1.hasSuffix("\n") ? "" : "\n")
         }()
 
-        // 3. Build frontmatter starting with created_at + created by.
+        // 3. Copy template note properties (excluding archived, pinned, created_at, created by, views).
         var working = assembledBody
-        if let withCreated = try? NoteDocument(working).settingCreatedAt(context.now) {
-            working = withCreated
-        }
-        if let memberRef = context.currentMemberReference,
-           let withCreator = try? NoteDocument(working).settingPerson(.createdBy, reference: memberRef) {
-            working = withCreator
-        }
-
-        // 4. Copy template note properties (excluding archived, pinned, created_at, created by, views).
         if let templateDoc, templateDoc.canEditProperties {
             if let typeVal = templateDoc.noteType, !typeVal.isEmpty {
                 let substituted = substitutePlaceholders(typeVal, context: context)

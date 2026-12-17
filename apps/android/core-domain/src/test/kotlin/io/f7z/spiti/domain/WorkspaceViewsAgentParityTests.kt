@@ -379,20 +379,24 @@ class WorkspaceViewsAgentParityTests {
 
         val paths = mutableListOf<String>()
         val textByPath = linkedMapOf<String, String>()
+        val createdByPath = linkedMapOf<String, Long>()
         val modifiedByPath = linkedMapOf<String, Long>()
         for (n in fixture["notes"]!!.jsonArray) {
             val obj = n.jsonObject
             val path = obj["path"]!!.jsonPrimitive.content
+            val createdAtMs = obj["createdAtMs"]?.jsonPrimitive?.long ?: 0L
             val updatedAtMs = obj["updatedAtMs"]!!.jsonPrimitive.long
             val content = obj["content"]!!.jsonPrimitive.content
             paths.add(path)
             textByPath[path] = content
+            createdByPath[path] = createdAtMs
             modifiedByPath[path] = updatedAtMs
         }
         val index = WorkspaceIndex.build(
             paths = paths,
             textForPath = { p -> textByPath[p].orEmpty() },
             modifiedAtMsForPath = { p -> modifiedByPath[p] ?: 0L },
+            createdAtMsForPath = { p -> createdByPath[p] ?: 0L },
             zoneId = ZoneOffset.UTC
         )
 
@@ -478,6 +482,7 @@ class WorkspaceViewsAgentParityTests {
             paths = paths,
             textForPath = { p -> mutatedText[p].orEmpty() },
             modifiedAtMsForPath = { p -> modifiedByPath[p] ?: 0L },
+            createdAtMsForPath = { p -> createdByPath[p] ?: 0L },
             zoneId = ZoneOffset.UTC
         )
         val mutatedEval = SavedViewEvaluator.evaluate(

@@ -85,6 +85,8 @@ class PathQuickActionsTest {
         assertEquals("Spiti: 2026-12-15", doc.title)
         assertEquals("bug", doc.noteType)
         assertEquals("Open", doc.propertyValue("status"))
+        assertNull(doc.propertyValue("created_at"))
+        assertNull(doc.propertyValue("Created by"))
         assertFalse(doc.isArchived)
         assertTrue(doc.body.contains("Report by Ada."))
         assertFalse(doc.body.contains("Inline fallback"))

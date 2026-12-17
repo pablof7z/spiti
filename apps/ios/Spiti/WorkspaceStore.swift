@@ -63,6 +63,7 @@ final class WorkspaceStore: ObservableObject {
     private var pendingReconcileForceReload = false
     private var pendingReconcileNotifyExternalEdit = false
     private var markdown: [String: String] = [:]
+    private var createdAtByPath: [String: Date] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
     private var cachedAssets: [String: Data] = [:]
     enum ResolvedNoteIcon: Equatable {
@@ -651,16 +652,7 @@ final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     func commitNewNoteDraft(_ draft: NewNoteDraft, markdown rawMarkdown: String) throws -> String {
-        var working = rawMarkdown
-        if NoteDocument(working).createdAt == nil,
-           let withCreated = try? NoteDocument(working).settingCreatedAt(Date()) {
-            working = withCreated
-        }
-        if let creator = roster?.currentMember,
-           NoteDocument(working).createdBy == nil,
-           let withCreator = try? NoteDocument(working).settingPerson(.createdBy, reference: creator.reference) {
-            working = withCreator
-        }
+        let working = rawMarkdown
 
         let candidate: String = {
             if let explicit = draft.explicitPath {
@@ -830,7 +822,13 @@ final class WorkspaceStore: ObservableObject {
         let previous = markdown
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
         var dates: [String: Date] = [:]
+        var createdDates: [String: Date] = [:]
         for note in saved {
+            if note.createdAtMs > 0 {
+                createdDates[note.path] = Date(timeIntervalSince1970: TimeInterval(note.createdAtMs) / 1000.0)
+            } else if let existing = createdAtByPath[note.path] {
+                createdDates[note.path] = existing
+            }
             #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
             if let overrideDate = reviewModifiedAtOverrides[note.path] {
                 dates[note.path] = overrideDate
@@ -860,7 +858,7 @@ final class WorkspaceStore: ObservableObject {
         }
         let hiddenSettingsChanged = (hiddenSettingsSignature != previousHiddenSig)
         let changed = (previous != files)
-        updateFiles(files, modifiedAt: dates)
+        updateFiles(files, createdAt: createdDates, modifiedAt: dates)
         if hiddenSettingsChanged {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
@@ -1086,8 +1084,8 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    private func updateFiles(_ files: [String: String], modifiedAt: [String: Date]) {
-        if markdown != files || modifiedAtByPath != modifiedAt {
+    private func updateFiles(_ files: [String: String], createdAt: [String: Date], modifiedAt: [String: Date]) {
+        if markdown != files || createdAtByPath != createdAt || modifiedAtByPath != modifiedAt {
             var sidebarChanged = (paths.count != files.count || paths.contains(where: { files[$0] == nil }))
             for cachedPath in Array(sidebarSignatureByPath.keys) where files[cachedPath] == nil {
                 sidebarSignatureByPath.removeValue(forKey: cachedPath)
@@ -1113,6 +1111,7 @@ final class WorkspaceStore: ObservableObject {
                 }
             }
             markdown = files
+            createdAtByPath = createdAt
             modifiedAtByPath = modifiedAt
             if paths.count != files.count || paths.contains(where: { files[$0] == nil }) {
                 paths = files.keys.sorted()
@@ -1167,6 +1166,7 @@ final class WorkspaceStore: ObservableObject {
                 paths: paths,
                 textForPath: { self.failedDrafts[$0] ?? self.markdown[$0] ?? "" },
                 modifiedAtForPath: { self.modifiedAtByPath[$0] ?? .distantPast },
+                createdAtForPath: { self.createdAtByPath[$0] },
                 roster: roster,
                 isHiddenScope: hasAnyHidden ? { scopePath in
                     LayeredSettingsResolver.resolveHidden(
@@ -1199,6 +1199,11 @@ final class WorkspaceStore: ObservableObject {
             cachedSidebarTick = sidebarRevisionTick
         }
         return cachedSidebarTree
+    }
+
+    func createdAt(for rawPath: String) -> Date? {
+        guard let path = notePath(rawPath) else { return nil }
+        return createdAtByPath[path]
     }
 
     func modifiedAt(for rawPath: String) -> Date {
@@ -1652,6 +1657,7 @@ final class WorkspaceStore: ObservableObject {
         try notes.applyWorkspaceChanges(writes: [], deletes: resolved.map(\.path))
         for item in resolved {
             markdown.removeValue(forKey: item.path)
+            createdAtByPath.removeValue(forKey: item.path)
             modifiedAtByPath.removeValue(forKey: item.path)
             sidebarSignatureByPath.removeValue(forKey: item.path)
             pendingPaths.remove(item.path)
@@ -1770,6 +1776,9 @@ final class WorkspaceStore: ObservableObject {
             }
             sidebarSignatureByPath[path] = newSig
             markdown[path] = text
+            if createdAtByPath[path] == nil {
+                createdAtByPath[path] = now
+            }
             modifiedAtByPath[path] = now
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
@@ -1814,15 +1823,7 @@ final class WorkspaceStore: ObservableObject {
     func createNote(inDirectory directory: String = "", title: String = "", body: String? = nil) -> String {
         let slug = WorkspacePath.slugify(title.isEmpty ? "note" : title)
         let candidate = availablePath(inDirectory: directory, slug: slug)
-        var initial = body ?? (title.isEmpty ? "" : "# \(title)\n")
-        if NoteDocument(initial).createdAt == nil,
-           let withCreated = try? NoteDocument(initial).settingCreatedAt(Date()) {
-            initial = withCreated
-        }
-        if let creator = roster?.currentMember,
-           let withCreator = try? NoteDocument(initial).settingPerson(.createdBy, reference: creator.reference) {
-            initial = withCreator
-        }
+        let initial = body ?? (title.isEmpty ? "" : "# \(title)\n")
         edit(candidate, text: initial)
         return candidate
     }
@@ -1834,14 +1835,7 @@ final class WorkspaceStore: ObservableObject {
             return existing
         }
         let title = QuickOpenPathFormatting.initialTitle(forNotePath: normalized)
-        var initial = title.isEmpty ? "" : "# \(title)\n"
-        if let withCreated = try? NoteDocument(initial).settingCreatedAt(Date()) {
-            initial = withCreated
-        }
-        if let creator = roster?.currentMember,
-           let withCreator = try? NoteDocument(initial).settingPerson(.createdBy, reference: creator.reference) {
-            initial = withCreator
-        }
+        let initial = title.isEmpty ? "" : "# \(title)\n"
         edit(normalized, text: initial)
         return normalized
     }
@@ -1867,13 +1861,6 @@ final class WorkspaceStore: ObservableObject {
         var content = body
         if let withType = try? NoteDocument(content).settingType("contact") {
             content = withType
-        }
-        if let withCreated = try? NoteDocument(content).settingCreatedAt(Date()) {
-            content = withCreated
-        }
-        if let creator = roster?.currentMember,
-           let withCreator = try? NoteDocument(content).settingPerson(.createdBy, reference: creator.reference) {
-            content = withCreator
         }
         let normalizedAddress = ContactImportMapper.singleLineAddress(address)
         let fields: [(String, String)] = [
@@ -1975,12 +1962,7 @@ final class WorkspaceStore: ObservableObject {
         guard let parentPath = notePath(rawParent),
               let targetPath = notePath(rawTarget) else { return }
 
-        var childContent = initialText
-        if !exists(targetPath), let creator = roster?.currentMember {
-            if let withCreator = try? NoteDocument(childContent).settingPerson(.createdBy, reference: creator.reference) {
-                childContent = withCreator
-            }
-        }
+        let childContent = initialText
         let parentSource = text(for: parentPath)
         let parentDoc = NoteDocument(parentSource)
         let candidates = MarkdownBlocks.parse(parentDoc.body).filter {
@@ -2110,6 +2092,7 @@ final class WorkspaceStore: ObservableObject {
         let now = Date()
         for oldPath in deletes {
             markdown.removeValue(forKey: oldPath)
+            createdAtByPath.removeValue(forKey: oldPath)
             modifiedAtByPath.removeValue(forKey: oldPath)
             sidebarSignatureByPath.removeValue(forKey: oldPath)
             failedDrafts.removeValue(forKey: oldPath)
@@ -2118,6 +2101,9 @@ final class WorkspaceStore: ObservableObject {
         }
         for (path, content) in writes {
             markdown[path] = resolvedSavedText(for: path, fallback: content)
+            if createdAtByPath[path] == nil {
+                createdAtByPath[path] = now
+            }
             modifiedAtByPath[path] = now
             sidebarSignatureByPath.removeValue(forKey: path)
             failedDrafts.removeValue(forKey: path)
@@ -2637,8 +2623,7 @@ final class WorkspaceStore: ObservableObject {
             suffix += 1
         }
 
-        let createdTimestamp = ISO8601DateFormatter().string(from: Date())
-        var working = "---\ncreated_at: \(createdTimestamp)\n---\n\n# \(cleanTitle)\n"
+        var working = "# \(cleanTitle)\n"
         var doc = NoteDocument(working)
         if let typeVal = defaults.type, !typeVal.isEmpty {
             working = (try? doc.settingType(typeVal)) ?? working

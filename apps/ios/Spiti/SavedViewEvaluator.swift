@@ -1417,7 +1417,7 @@ enum SavedViewEvaluator {
             let thresholdDay = context.calendar.startOfDay(for: thresholdDate)
             return compareDays(candidateDay, op: op, threshold: thresholdDay)
         case .absolute(let iso):
-            guard let parsed = NoteDocument.parseCreatedAt(iso) else { return false }
+            guard let parsed = NoteDocument.parseFlexibleDate(iso) else { return false }
             let threshold = context.calendar.startOfDay(for: parsed)
             return compareDays(candidateDay, op: op, threshold: threshold)
         }
@@ -1525,7 +1525,7 @@ enum SavedViewEvaluator {
             return op == .lessThan || op == .lessThanOrEqual || op == .greaterThan || op == .greaterThanOrEqual
         }()
         if isDateComparison {
-            let parsedCandidate = actual.flatMap { NoteDocument.parseCreatedAt($0) }
+            let parsedCandidate = actual.flatMap { NoteDocument.parseFlexibleDate($0) }
             return evaluateDateRule(op: op, value: value, candidate: parsedCandidate, context: context)
         }
         guard let actual else {

@@ -125,7 +125,6 @@ final class WorkspaceStoreTests: XCTestCase {
             """,
             "task.md": """
             ---
-            Created by: Alex
             Assigned to: Casey
             due: 2026-12-12
             status: Open
@@ -139,7 +138,7 @@ final class WorkspaceStoreTests: XCTestCase {
             textForPath: { files[$0, default: ""] },
             modifiedAtForPath: { _ in .distantPast }
         )
-        XCTAssertEqual(index.summaryPropertyKeys, ["Assigned to", "Created by", "date", "date-range", "due", "Status"])
+        XCTAssertEqual(index.summaryPropertyKeys, ["Assigned to", "date", "date-range", "due", "Status"])
         XCTAssertEqual(index.allPropertyKeys, ["Status"])
 
         let afterRemoval = cache.build(
@@ -192,7 +191,8 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: readme, encoding: .utf8), "Home\n* [packing](packing.md)")
         let packingOnDisk = try String(contentsOf: folderURL.appendingPathComponent("packing.md"), encoding: .utf8)
         XCTAssertEqual(NoteDocument(packingOnDisk).body, "Pack bags")
-        XCTAssertTrue(packingOnDisk.contains("Created by"))
+        XCTAssertFalse(packingOnDisk.contains("Created by"))
+        XCTAssertFalse(packingOnDisk.contains("created_at"))
 
         try Data("Updated elsewhere".utf8).write(to: trip, options: .atomic)
         store.refreshFolder()

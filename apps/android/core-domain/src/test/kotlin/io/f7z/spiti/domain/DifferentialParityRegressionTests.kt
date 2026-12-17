@@ -227,33 +227,38 @@ class DifferentialParityRegressionTests {
             NoteDocument.parseCreatedAt("2026-12-10T14:30:00.456-0530"),
         )
 
-        // 2. Date-only created_at aligns with ZoneId.systemDefault() (matching iOS Calendar.current)
+        // 2. Date-only ISO strings align with ZoneId.systemDefault() (matching iOS Calendar.current)
         val previousTz = TimeZone.getDefault()
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("Europe/Athens"))
-            val doc = NoteDocument("---\ncreated_at: 2026-12-05\n---\n# Note\n")
-            assertEquals(Instant.parse("2026-12-04T22:00:00Z"), doc.createdAt)
+            assertEquals(Instant.parse("2026-12-04T22:00:00Z"), NoteDocument.parseCreatedAt("2026-12-05"))
         } finally {
             TimeZone.setDefault(previousTz)
         }
 
         // 3. WorkspaceIndex.build honors explicit zoneId (and PageCache rebuilds on zoneId change)
+        //    and takes createdAt from Loro createdAtMsForPath rather than YAML frontmatter.
         val cache = WorkspaceIndex.PageCache()
-        val notes = mapOf("old.md" to "---\ncreated_at: 2026-12-05\n---\n# Old Note\n")
+        val notes = mapOf("old.md" to "---\ncreated_at: 2026-12-05\ndate-range: 2026-12-05 to 2026-12-06\n---\n# Old Note\n")
+        val loroCreatedAtMs = Instant.parse("2026-12-01T10:00:00Z").toEpochMilli()
         val athensIndex = cache.build(
             paths = listOf("old.md"),
             textForPath = { notes[it].orEmpty() },
             modifiedAtMsForPath = { 0L },
+            createdAtMsForPath = { loroCreatedAtMs },
             zoneId = ZoneId.of("Europe/Athens"),
         )
         val nyIndex = cache.build(
             paths = listOf("old.md"),
             textForPath = { notes[it].orEmpty() },
             modifiedAtMsForPath = { 0L },
+            createdAtMsForPath = { 0L },
             zoneId = ZoneId.of("America/New_York"),
         )
-        assertEquals(Instant.parse("2026-12-04T22:00:00Z"), athensIndex.entry("old.md")?.createdAt)
-        assertEquals(Instant.parse("2026-12-05T05:00:00Z"), nyIndex.entry("old.md")?.createdAt)
+        assertEquals(Instant.ofEpochMilli(loroCreatedAtMs), athensIndex.entry("old.md")?.createdAt)
+        assertNull(nyIndex.entry("old.md")?.createdAt)
+        assertEquals(Instant.parse("2026-12-04T22:00:00Z").toEpochMilli(), athensIndex.entry("old.md")?.dateRangeStartMs)
+        assertEquals(Instant.parse("2026-12-05T05:00:00Z").toEpochMilli(), nyIndex.entry("old.md")?.dateRangeStartMs)
 
         // 4. Reject single-quoted due: '2026-12-10' (matching Swift NoteDocument)
         val singleQuotedDue = NoteDocument("---\ndue: '2026-12-10'\n---\n# Task\n")

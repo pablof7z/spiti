@@ -308,9 +308,10 @@ final class PathQuickActionsTests: XCTestCase {
         XCTAssertEqual(doc.customProperties.first(where: { $0.id == "status" })?.value, "triage")
         // `severity` with empty default + allowedValues is written so the picker row is immediately shown.
         XCTAssertEqual(doc.customProperties.first(where: { $0.id == "severity" })?.value, "")
-        // Template archived flag is NOT copied onto newly created notes.
+        // Template archived flag is NOT copied onto newly created notes, and filesystem metadata is owned by Loro (not frontmatter).
         XCTAssertFalse(doc.isArchived)
-        XCTAssertEqual(doc.createdBy, "pablo")
+        XCTAssertFalse(rendered.markdown.contains("created_at:"))
+        XCTAssertFalse(rendered.markdown.contains("Created by:"))
         XCTAssertTrue(doc.body.contains("## Steps to reproduce (Spiti+)"))
         XCTAssertTrue(doc.body.contains("Reported by Pablo on"))
     }
