@@ -298,54 +298,68 @@ struct WorkspaceSidebarDrawerOverlay: View {
     }
 
     private var drawerGlassActionBar: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                if let onOpenSearch {
-                    Button {
-                        dismissDrawer()
-                        onOpenSearch()
-                    } label: {
-                        Label("Search", systemImage: "magnifyingglass")
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.regular)
-                    .accessibilityIdentifier("sidebar-drawer-search-button")
+        HStack(spacing: 8) {
+            if let onOpenSearch {
+                Button {
+                    dismissDrawer()
+                    onOpenSearch()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color(.tertiarySystemFill))
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Search")
+                .accessibilityIdentifier("sidebar-drawer-search-button")
+            }
 
-                if let onOpenQuickOpen {
-                    Button {
-                        dismissDrawer()
-                        onOpenQuickOpen()
-                    } label: {
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.subheadline.weight(.medium))
-                            .frame(minWidth: 24)
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.regular)
-                    .accessibilityLabel("Quick Open")
-                    .accessibilityIdentifier("sidebar-drawer-quick-open-button")
+            if let onOpenQuickOpen {
+                Button {
+                    dismissDrawer()
+                    onOpenQuickOpen()
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color(.tertiarySystemFill))
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Quick Open")
+                .accessibilityIdentifier("sidebar-drawer-quick-open-button")
+            }
 
-                if let onOpenCommandPalette {
-                    Button {
-                        dismissDrawer()
-                        onOpenCommandPalette()
-                    } label: {
-                        Image(systemName: "command")
-                            .font(.subheadline.weight(.medium))
-                            .frame(minWidth: 24)
-                    }
-                    .buttonStyle(.glass)
-                    .controlSize(.regular)
-                    .accessibilityLabel("Command Palette")
-                    .accessibilityIdentifier("sidebar-drawer-command-palette-button")
+            if let onOpenCommandPalette {
+                Button {
+                    dismissDrawer()
+                    onOpenCommandPalette()
+                } label: {
+                    Image(systemName: "command")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color(.tertiarySystemFill))
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Command Palette")
+                .accessibilityIdentifier("sidebar-drawer-command-palette-button")
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.top, 8)
         .padding(.bottom, 4)
     }

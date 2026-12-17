@@ -623,6 +623,7 @@ private struct SearchTitleAndFieldModifier: ViewModifier {
                 placement: .automatic,
                 prompt: "Notes, contacts, or #tags"
             )
+            .searchToolbarBehavior(.minimize)
         #endif
     }
 }

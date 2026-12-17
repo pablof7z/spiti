@@ -189,24 +189,77 @@ extension EnvironmentValues {
 struct PullDownQuickOpenModifier: ViewModifier {
     let isEnabled: Bool
     @Environment(\.workspacePullDownQuickOpen) private var onPullDownQuickOpen
+    @State private var overscroll: CGFloat = 0
     @State private var didTrigger = false
 
+    private let cueStartOffset: CGFloat = 24
+    private let triggerThreshold: CGFloat = 136
+
+    private var progress: CGFloat {
+        guard isEnabled, onPullDownQuickOpen != nil else { return 0 }
+        let span = max(1, triggerThreshold - cueStartOffset)
+        return min(1, max(0, (overscroll - cueStartOffset) / span))
+    }
+
     func body(content: Content) -> some View {
-        content.onScrollGeometryChange(for: CGFloat.self) { geo in
-            max(0, -(geo.contentOffset.y + geo.contentInsets.top))
-        } action: { _, overscroll in
-            guard isEnabled, let onPullDownQuickOpen else {
-                if overscroll < 8 { didTrigger = false }
-                return
+        content
+            .onScrollGeometryChange(for: CGFloat.self) { geo in
+                max(0, -(geo.contentOffset.y + geo.contentInsets.top))
+            } action: { _, nextOverscroll in
+                overscroll = nextOverscroll
+                guard isEnabled, let onPullDownQuickOpen else {
+                    if nextOverscroll < 8 { didTrigger = false }
+                    return
+                }
+                if nextOverscroll >= triggerThreshold && !didTrigger {
+                    didTrigger = true
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onPullDownQuickOpen()
+                } else if nextOverscroll < 12 {
+                    didTrigger = false
+                }
             }
-            if overscroll >= 76 && !didTrigger {
-                didTrigger = true
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                onPullDownQuickOpen()
-            } else if overscroll < 12 {
-                didTrigger = false
+            .overlay(alignment: .top) {
+                if progress > 0.02 {
+                    let armed = progress >= 1 || didTrigger
+                    HStack(spacing: 8) {
+                        ZStack {
+                            Circle()
+                                .stroke(Color(.tertiaryLabel).opacity(0.35), lineWidth: 2)
+                                .frame(width: 24, height: 24)
+                            Circle()
+                                .trim(from: 0, to: progress)
+                                .stroke(
+                                    armed ? Color(.label) : Color(.secondaryLabel),
+                                    style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                                )
+                                .rotationEffect(.degrees(-90))
+                                .frame(width: 24, height: 24)
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(armed ? Color(.label) : Color(.secondaryLabel))
+                        }
+                        Text(armed ? "Quick Open" : "Pull for Quick Open")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(armed ? Color(.label) : Color(.secondaryLabel))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color(.secondarySystemBackground).opacity(0.92))
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(Color(.separator).opacity(0.4), lineWidth: 0.5)
+                    )
+                    .scaleEffect(0.86 + 0.14 * progress)
+                    .opacity(min(1, progress * 1.4))
+                    .padding(.top, min(28, max(8, (overscroll - cueStartOffset) * 0.28)))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
             }
-        }
     }
 }
 
@@ -589,7 +642,7 @@ struct WorkspaceRootView: View {
                             drawerPathSettingsTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
                         },
                         onOpenSearch: {
-                            openSearch(tag: nil, focusField: true)
+                            openSearch(tag: nil, focusField: false)
                         },
                         onOpenQuickOpen: {
                             showingCommandPalette = false
