@@ -34,6 +34,7 @@ pub enum ReadNoteOutcome {
     Found {
         display_path: String,
         text: String,
+        created_at_ms: i64,
         updated_at_ms: i64,
         structured: Option<serde_json::Map<String, serde_json::Value>>,
     },
@@ -175,7 +176,7 @@ impl FolderWorkspace {
                 None => None,
             };
             let mut items = Vec::with_capacity(indexed.len());
-            for (room, raw_path, maybe_updated_at_ms) in indexed {
+            for (room, raw_path, maybe_timestamps) in indexed {
                 let Ok(path) = WorkspacePath::parse(&raw_path) else {
                     continue;
                 };
@@ -184,18 +185,19 @@ impl FolderWorkspace {
                 {
                     continue;
                 }
-                let updated_at_ms = match maybe_updated_at_ms {
+                let (created_at_ms, updated_at_ms) = match maybe_timestamps {
                     Some(ts) => ts,
                     None => {
                         let cp = tx.load(&room)?;
-                        match cp.document.get_map("note").get("updated_at_ms") {
-                            Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
-                            _ => 0,
-                        }
+                        (
+                            notes_peer::note_created_at_ms(&cp.document),
+                            notes_peer::note_updated_at_ms(&cp.document),
+                        )
                     }
                 };
                 items.push(crate::control_socket::NoteListItem {
                     path: resolver.logical_for_storage(&path).as_str().to_owned(),
+                    created_at_ms,
                     updated_at_ms,
                 });
             }
@@ -292,10 +294,8 @@ impl FolderWorkspace {
                 }
                 let (checkpoint, applied_version) = tx.load_with_version(&room)?;
                 let text = checkpoint.document.get_text("content").to_string();
-                let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
-                    Some(loro::ValueOrContainer::Value(loro::LoroValue::I64(ts))) => ts,
-                    _ => 0,
-                };
+                let created_at_ms = notes_peer::note_created_at_ms(&checkpoint.document);
+                let updated_at_ms = notes_peer::note_updated_at_ms(&checkpoint.document);
 
                 let baseline_write = if let (Some(sid), Some(ver)) = (
                     session_id.map(str::trim).filter(|s| !s.is_empty()),
@@ -345,6 +345,7 @@ impl FolderWorkspace {
                     ReadNoteOutcome::Found {
                         display_path,
                         text,
+                        created_at_ms,
                         updated_at_ms,
                         structured: structured_map,
                     },

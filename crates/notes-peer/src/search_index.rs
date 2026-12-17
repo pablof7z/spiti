@@ -7,7 +7,7 @@ use serde_json::Value as JsonValue;
 
 use crate::workspace_path::WorkspacePath;
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"1";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"2";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
@@ -31,6 +31,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
              has_todo INTEGER NOT NULL CHECK (has_todo IN (0, 1)),
              has_open_todo INTEGER NOT NULL CHECK (has_open_todo IN (0, 1)),
              has_done_todo INTEGER NOT NULL CHECK (has_done_todo IN (0, 1)),
+             created_at_ms INTEGER NOT NULL DEFAULT 0,
              updated_at_ms INTEGER NOT NULL
          ) STRICT;
          CREATE INDEX IF NOT EXISTS idx_search_note_active
@@ -64,6 +65,18 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_search_person_room ON search_person (room);",
     )?;
+    let has_created_at_ms: bool = db
+        .prepare("PRAGMA table_info(search_note)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .iter()
+        .any(|col| col == "created_at_ms");
+    if !has_created_at_ms {
+        db.execute(
+            "ALTER TABLE search_note ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -71,8 +84,6 @@ pub fn canonical_property_key(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     match trimmed.as_str() {
         "assigned_to" | "assigned-to" | "assigned to" => "assigned to".to_owned(),
-        "created_by" | "created-by" | "created by" => "created by".to_owned(),
-        "created_at" | "created-at" | "created at" => "created_at".to_owned(),
         "date_range" | "date range" | "date-range" => "date-range".to_owned(),
         _ => trimmed,
     }
@@ -498,13 +509,15 @@ pub(crate) fn index_note_in_tx(
     } else {
         has_archived_ancestor(tx, &path)?
     };
-    let updated_at_ms = latest_edit_ms(document);
+    let created_at_ms = crate::history::note_created_at_ms(document);
+    let updated_at_ms = crate::history::note_updated_at_ms(document);
 
     tx.prepare_cached(
         "INSERT INTO search_note (
              room, path, path_lower, has_document, is_directly_archived, is_archived,
-             is_contact, is_view, has_todo, has_open_todo, has_done_todo, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             is_contact, is_view, has_todo, has_open_todo, has_done_todo,
+             created_at_ms, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(room) DO UPDATE SET
              path = excluded.path,
              path_lower = excluded.path_lower,
@@ -516,6 +529,7 @@ pub(crate) fn index_note_in_tx(
              has_todo = excluded.has_todo,
              has_open_todo = excluded.has_open_todo,
              has_done_todo = excluded.has_done_todo,
+             created_at_ms = excluded.created_at_ms,
              updated_at_ms = excluded.updated_at_ms",
     )?
     .execute(params![
@@ -530,6 +544,7 @@ pub(crate) fn index_note_in_tx(
         i64::from(meta.has_todo),
         i64::from(meta.has_open_todo),
         i64::from(meta.has_done_todo),
+        created_at_ms,
         updated_at_ms,
     ])?;
 
@@ -610,13 +625,6 @@ pub(crate) fn index_note_in_tx(
     }
 
     Ok(())
-}
-
-fn latest_edit_ms(doc: &LoroDoc) -> i64 {
-    match doc.get_map("note").get("updated_at_ms") {
-        Some(loro::ValueOrContainer::Value(LoroValue::I64(ts))) => ts,
-        _ => 0,
-    }
 }
 
 /// Conservative SQLite candidate planner for structured `spiti-view` / CLI search JSON.
@@ -1028,7 +1036,9 @@ fn normalize_field_name(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     match lower.as_str() {
         "type" | "status" | "assigned" | "mentions" | "path" | "tags" | "due" | "date"
-        | "date_range" | "created_at" | "updated_at" | "text" => lower,
+        | "date_range" | "created_at" | "updated_at" | "created_by" | "updated_by" | "text" => {
+            lower
+        }
         _ if lower.starts_with("property:") => lower,
         _ => format!("property:{lower}"),
     }

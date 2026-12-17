@@ -50,12 +50,11 @@ def exercise_search(cli, socket, group, root):
     bob = "d62821f9-0ccd-4a80-9b14-0e61ed0a76b3"
     zone = "Asia/Tokyo"
     today = dt.datetime.now(ZoneInfo(zone)).date()
-    recent = today - dt.timedelta(days=3)
     upcoming = today + dt.timedelta(days=11)
     prefix = "projects/move"
     entries = {
         f"/{prefix}/movers": (
-            f'---\ncreated_at: {recent}\nAssigned to: "[@Alice](household-member:{alice})"\n---\n'
+            f'---\nAssigned to: "[@Alice](household-member:{alice})"\n---\n'
             "# Movers\n\n- [ ] Call moving company #option1\n- [x] Already booked #option1\n"
             "- [ ] Excluded task #option1 #option3\n"
         ),
@@ -69,10 +68,10 @@ def exercise_search(cli, socket, group, root):
             f"---\ndue: {today + dt.timedelta(days=12)}\n---\n# Later\n\n- [ ] Outside window #option2\n"
         ),
         f"/{prefix}/bob": (
-            f'---\ncreated_at: {recent}\nAssigned to: "[@Bob](household-member:{bob})"\n---\n'
+            f'---\nAssigned to: "[@Bob](household-member:{bob})"\n---\n'
             "# Bob\n\n- [ ] Bob's task #option1\n"
         ),
-        "/projects/move-other/outside": f"---\ncreated_at: {recent}\n---\n# Outside\n\n- [ ] Wrong path #option1\n",
+        "/projects/move-other/outside": "# Outside\n\n- [ ] Wrong path #option1\n",
         "/contacts/plumber": "---\ntype: contact\n---\n# Niki Plumber\n",
         "/": "# Workspace Home\n\nRoot folder readme-token overview.\n",
         f"/{prefix}": "# Move Overview\n\nFolder readme-token overview.\n",
@@ -111,13 +110,16 @@ def exercise_search(cli, socket, group, root):
             ["assigned", "in", ["me", "unassigned"]],
             ["path", "under", "/" + prefix],
             {"any": [
-                ["created_at", ">=", [3, "days", "ago"]],
                 {"all": [
+                    ["created_at", ">=", [3, "days", "ago"]],
+                    ["tags", "in", ["#option1"]],
+                ]},
+                {"all": [
+                    ["tags", "in", ["#option2"]],
                     ["due", ">=", [0, "days", "in the future"]],
                     ["due", "<=", [11, "days", "in the future"]],
                 ]},
             ]},
-            ["tags", "in", ["#option1", "#option2"]],
             ["tags", "not in", ["#option3"]],
         ]},
     }

@@ -52,7 +52,12 @@ pub struct PeerNote {
     pub path: String,
     pub markdown: String,
     pub pending: bool,
+    pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    pub created_by_id: Option<String>,
+    pub created_by_name: Option<String>,
+    pub updated_by_id: Option<String>,
+    pub updated_by_name: Option<String>,
     pub note_id: String,
     pub remote_version: String,
     pub content_hash: String,
@@ -1149,10 +1154,12 @@ impl LocalNotes {
             let room = format!("note/{}", entry.document);
             if store.has_document(&room)? {
                 let checkpoint = store.load(&room)?;
-                let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
-                    Some(loro::ValueOrContainer::Value(LoroValue::I64(ts))) => ts,
-                    _ => 0,
-                };
+                let meta = crate::history::extract_note_metadata(
+                    &checkpoint.document,
+                    local_author,
+                    Some(self.peer.endpoint_id()),
+                    people.as_ref(),
+                );
                 let markdown = checkpoint.document.get_text("content").to_string();
                 let vv = checkpoint.document.oplog_vv();
                 let remote_version = remote_version_token(
@@ -1170,7 +1177,12 @@ impl LocalNotes {
                         .confirmed_coverage
                         .as_ref()
                         .is_none_or(|version| !version.includes_vv(&vv)),
-                    updated_at_ms,
+                    created_at_ms: meta.created_at_ms,
+                    updated_at_ms: meta.updated_at_ms,
+                    created_by_id: meta.created_by_id,
+                    created_by_name: meta.created_by_name,
+                    updated_by_id: meta.updated_by_id,
+                    updated_by_name: meta.updated_by_name,
                     note_id: entry.document.to_string(),
                     remote_version,
                     content_hash,
@@ -1222,10 +1234,12 @@ impl LocalNotes {
                 continue;
             }
             let checkpoint = store.load(&room).map_err(|_| WorkspaceError::Read)?;
-            let updated_at_ms = match checkpoint.document.get_map("note").get("updated_at_ms") {
-                Some(loro::ValueOrContainer::Value(LoroValue::I64(ts))) => ts,
-                _ => 0,
-            };
+            let meta = crate::history::extract_note_metadata(
+                &checkpoint.document,
+                local_author,
+                Some(self.peer.endpoint_id()),
+                people.as_ref(),
+            );
             let markdown = checkpoint.document.get_text("content").to_string();
             let vv = checkpoint.document.oplog_vv();
             let remote_version = remote_version_token(
@@ -1244,7 +1258,12 @@ impl LocalNotes {
                     .confirmed_coverage
                     .as_ref()
                     .is_none_or(|version| !version.includes_vv(&vv)),
-                updated_at_ms,
+                created_at_ms: meta.created_at_ms,
+                updated_at_ms: meta.updated_at_ms,
+                created_by_id: meta.created_by_id,
+                created_by_name: meta.created_by_name,
+                updated_by_id: meta.updated_by_id,
+                updated_by_name: meta.updated_by_name,
                 note_id,
                 remote_version,
                 content_hash,
@@ -1553,10 +1572,16 @@ impl LocalNotes {
                 .get(&key)
                 .and_then(|matches| matches.first())
                 .cloned();
-            let id = if let Some(entry) = existing {
+            let (id, preserved_created_at_ms) = if let Some(entry) = existing {
                 if entry.path == path {
-                    entry.document
+                    (entry.document, None)
                 } else {
+                    let old_room = format!("note/{}", entry.document);
+                    let preserved = store
+                        .load(&old_room)
+                        .ok()
+                        .map(|cp| crate::history::note_created_at_ms(&cp.document))
+                        .filter(|ts| *ts > 0);
                     catalog.delete(&catalog_doc.document, entry.document)?;
                     catalog.record_delete(entry.document);
                     if let Some(group) = claims.get_mut(&key) {
@@ -1569,7 +1594,7 @@ impl LocalNotes {
                         document: id,
                         path: path.clone(),
                     });
-                    id
+                    (id, preserved)
                 }
             } else {
                 let id = Uuid::new_v4();
@@ -1579,16 +1604,15 @@ impl LocalNotes {
                     document: id,
                     path: path.clone(),
                 });
-                id
+                (id, None)
             };
             let room = format!("note/{id}");
             let checkpoint = store.load(&room)?;
             if checkpoint.document.oplog_vv().is_empty() {
                 // Even an empty note needs a CRDT operation to transfer its existence.
-                checkpoint
-                    .document
-                    .get_map("note")
-                    .insert("created", true)?;
+                let note_map = checkpoint.document.get_map("note");
+                note_map.insert("created", true)?;
+                note_map.insert("created_at_ms", preserved_created_at_ms.unwrap_or(now_ms))?;
             }
             checkpoint
                 .document

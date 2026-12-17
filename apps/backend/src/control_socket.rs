@@ -120,6 +120,7 @@ pub enum ControlRequest {
 #[derive(Debug, Serialize)]
 pub struct NoteListItem {
     pub path: String,
+    pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
 
@@ -403,6 +404,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                             "notes": notes.into_iter().map(|note| serde_json::json!({
                                 "path": note.path,
                                 "text": note.markdown,
+                                "createdAtMs": note.created_at_ms,
                                 "updatedAtMs": note.updated_at_ms,
                             })).collect::<Vec<_>>(),
                         }),
@@ -519,6 +521,7 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 Ok(Ok(ReadNoteOutcome::Found {
                     display_path,
                     text,
+                    created_at_ms,
                     updated_at_ms,
                     structured,
                 })) => {
@@ -526,6 +529,10 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     body.insert("path".into(), serde_json::Value::String(display_path));
                     body.insert("exists".into(), serde_json::Value::Bool(true));
                     body.insert("text".into(), serde_json::Value::String(text));
+                    body.insert(
+                        "created_at_ms".into(),
+                        serde_json::Value::Number(created_at_ms.into()),
+                    );
                     body.insert(
                         "updated_at_ms".into(),
                         serde_json::Value::Number(updated_at_ms.into()),

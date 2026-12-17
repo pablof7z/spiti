@@ -3,6 +3,7 @@ import Foundation
 private struct Note: Decodable {
     let path: String
     let text: String
+    let createdAtMs: Int64?
     let updatedAtMs: Int64
 }
 
@@ -167,6 +168,10 @@ private func evaluate(_ request: Request) throws -> Response {
         paths: request.notes.map(\.path),
         textForPath: textForPath,
         modifiedAtForPath: { byPath[$0].map { date(milliseconds: $0.updatedAtMs) } ?? .distantPast },
+        createdAtForPath: { byPath[$0].flatMap { note in
+            guard let ms = note.createdAtMs, ms > 0 else { return nil }
+            return date(milliseconds: ms)
+        } },
         roster: roster
     )
     let context = SavedViewEvaluator.Context(

@@ -273,6 +273,10 @@ pub(crate) fn commit_staged_writes(
             text_container.update(new_text, Default::default())?;
         }
         let meta = note_cp.document.get_map("note");
+        if note_cp.document.oplog_vv().is_empty() {
+            meta.insert("created", true)?;
+            meta.insert("created_at_ms", LoroValue::I64(ts))?;
+        }
         meta.insert("updated_at_ms", LoroValue::I64(ts))?;
         if let Some(msg) = commit_message {
             note_cp.document.set_next_commit_message(msg);
@@ -394,16 +398,16 @@ pub(crate) fn save_live_note(
 
     let room = format!("note/{id}");
     let checkpoint = store.load(&room)?;
+    let ts = now_ms();
     if checkpoint.document.oplog_vv().is_empty() {
-        checkpoint
-            .document
-            .get_map("note")
-            .insert("created", true)?;
+        let note_map = checkpoint.document.get_map("note");
+        note_map.insert("created", true)?;
+        note_map.insert("created_at_ms", ts)?;
     }
     checkpoint
         .document
         .get_map("note")
-        .insert("updated_at_ms", now_ms())?;
+        .insert("updated_at_ms", ts)?;
     checkpoint
         .document
         .get_text("content")

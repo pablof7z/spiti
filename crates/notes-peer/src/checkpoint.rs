@@ -229,22 +229,28 @@ impl<'a> CheckpointReadTx<'a> {
             .map_err(Into::into)
     }
 
-    /// Returns `(room, path, updated_at_ms)` for all live catalog notes that have a local
-    /// checkpoint in deterministic lowest-UUID order (`ORDER BY sc.room ASC`).
-    /// `updated_at_ms` is `None` only if `search_note` has not indexed that room yet.
-    pub fn list_indexed_notes(&self) -> Result<Vec<(String, String, Option<i64>)>> {
+    /// Returns `(room, path, Option<(created_at_ms, updated_at_ms)>)` for all live catalog notes
+    /// that have a local checkpoint in deterministic lowest-UUID order (`ORDER BY sc.room ASC`).
+    /// Timestamps are `None` only if `search_note` has not indexed that room yet.
+    pub fn list_indexed_notes(&self) -> Result<Vec<(String, String, Option<(i64, i64)>)>> {
         let mut stmt = self.tx.prepare_cached(
-            "SELECT sc.room, sc.path, sn.updated_at_ms
+            "SELECT sc.room, sc.path, sn.created_at_ms, sn.updated_at_ms
              FROM search_catalog sc
              JOIN room_checkpoint rc ON rc.room = sc.room
              LEFT JOIN search_note sn ON sn.room = sc.room
              ORDER BY sc.room ASC",
         )?;
         let rows = stmt.query_map([], |row| {
+            let created_at_ms = row.get::<_, Option<i64>>(2)?;
+            let updated_at_ms = row.get::<_, Option<i64>>(3)?;
+            let timestamps = match (created_at_ms, updated_at_ms) {
+                (Some(c), Some(u)) => Some((c, u)),
+                _ => None,
+            };
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, Option<i64>>(2)?,
+                timestamps,
             ))
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()

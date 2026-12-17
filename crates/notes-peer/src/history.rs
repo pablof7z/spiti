@@ -16,6 +16,124 @@ pub fn note_last_saved_ms(doc: &LoroDoc) -> Option<i64> {
         _ => None,
     }
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NoteMetadata {
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub created_by_id: Option<String>,
+    pub created_by_name: Option<String>,
+    pub updated_by_id: Option<String>,
+    pub updated_by_name: Option<String>,
+}
+
+pub fn note_updated_at_ms(doc: &LoroDoc) -> i64 {
+    match doc.get_map("note").get("updated_at_ms") {
+        Some(ValueOrContainer::Value(LoroValue::I64(ts))) if ts > 0 => ts,
+        _ => 0,
+    }
+}
+
+pub fn note_created_at_ms(doc: &LoroDoc) -> i64 {
+    if let Some(ValueOrContainer::Value(LoroValue::I64(ts))) =
+        doc.get_map("note").get("created_at_ms")
+        && ts > 0
+    {
+        return ts;
+    }
+    let tips: Vec<ID> = doc.oplog_frontiers().iter().collect();
+    let mut earliest_ts_ms: Option<i64> = None;
+    if !tips.is_empty() {
+        let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
+            if meta.timestamp > 0 {
+                let ts_ms = meta.timestamp.saturating_mul(1000);
+                earliest_ts_ms = Some(match earliest_ts_ms {
+                    Some(prev) => prev.min(ts_ms),
+                    None => ts_ms,
+                });
+            }
+            ControlFlow::Continue(())
+        });
+    }
+    earliest_ts_ms.unwrap_or_else(|| note_updated_at_ms(doc))
+}
+
+pub fn extract_note_metadata(
+    doc: &LoroDoc,
+    local_author: u64,
+    local_endpoint: Option<EndpointId>,
+    people: Option<&People>,
+) -> NoteMetadata {
+    let map_updated_at_ms = note_updated_at_ms(doc);
+    let map_created_at_ms = match doc.get_map("note").get("created_at_ms") {
+        Some(ValueOrContainer::Value(LoroValue::I64(ts))) if ts > 0 => Some(ts),
+        _ => None,
+    };
+
+    let tips: Vec<ID> = doc.oplog_frontiers().iter().collect();
+    let mut first_commit: Option<(u32, u64, i64)> = None;
+    let mut last_content_commit: Option<(u32, u64, i64)> = None;
+    let mut last_any_commit: Option<(u32, u64, i64)> = None;
+
+    if !tips.is_empty() {
+        let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
+            let entry = (meta.lamport, meta.id.peer, meta.timestamp);
+            if first_commit.is_none_or(|prev| (entry.0, entry.1) < (prev.0, prev.1)) {
+                first_commit = Some(entry);
+            }
+            if last_any_commit.is_none_or(|prev| (entry.0, entry.1) > (prev.0, prev.1)) {
+                last_any_commit = Some(entry);
+            }
+            if meta.message.as_deref() != Some(USER_SAVE_COMMIT_MESSAGE)
+                && last_content_commit.is_none_or(|prev| (entry.0, entry.1) > (prev.0, prev.1))
+            {
+                last_content_commit = Some(entry);
+            }
+            ControlFlow::Continue(())
+        });
+    }
+
+    let last_commit = last_content_commit.or(last_any_commit);
+    let updated_at_ms = if map_updated_at_ms > 0 {
+        map_updated_at_ms
+    } else {
+        last_commit
+            .filter(|(_, _, ts)| *ts > 0)
+            .map(|(_, _, ts)| ts.saturating_mul(1000))
+            .unwrap_or(0)
+    };
+    let created_at_ms = map_created_at_ms
+        .or_else(|| {
+            first_commit
+                .filter(|(_, _, ts)| *ts > 0)
+                .map(|(_, _, ts)| ts.saturating_mul(1000))
+        })
+        .unwrap_or(updated_at_ms);
+
+    let (created_by_id, created_by_name) = match first_commit {
+        Some((_, peer_id, _)) => {
+            let (id, name, _) = resolve_author_opt(peer_id, local_author, local_endpoint, people);
+            (id, name)
+        }
+        None => (None, None),
+    };
+    let (updated_by_id, updated_by_name) = match last_commit {
+        Some((_, peer_id, _)) => {
+            let (id, name, _) = resolve_author_opt(peer_id, local_author, local_endpoint, people);
+            (id, name)
+        }
+        None => (None, None),
+    };
+
+    NoteMetadata {
+        created_at_ms,
+        updated_at_ms,
+        created_by_id,
+        created_by_name,
+        updated_by_id,
+        updated_by_name,
+    }
+}
 const MAX_AGENT_SESSION_TITLE_CHARS: usize = 60;
 const COALESCE_GAP_MS: i64 = 30_000;
 const MAX_BURST_SPAN_MS: i64 = 300_000;
@@ -319,6 +437,15 @@ fn resolve_author(
     local_endpoint: EndpointId,
     people: Option<&People>,
 ) -> (Option<String>, Option<String>, bool) {
+    resolve_author_opt(peer_id, local_author, Some(local_endpoint), people)
+}
+
+fn resolve_author_opt(
+    peer_id: u64,
+    local_author: u64,
+    local_endpoint: Option<EndpointId>,
+    people: Option<&People>,
+) -> (Option<String>, Option<String>, bool) {
     if let Some(people) = people {
         if let Some(author) = people.author_for_peer_id(peer_id) {
             return match author {
@@ -331,9 +458,10 @@ fn resolve_author(
             };
         }
         if peer_id == local_author
+            && let Some(endpoint) = local_endpoint
             && let Some(person) = people
                 .peers
-                .get(&local_endpoint)
+                .get(&endpoint)
                 .and_then(|peer| peer.person)
                 .and_then(|id| people.people.get(&id))
         {
@@ -425,5 +553,154 @@ fn line_diff_counts(previous: Option<&str>, current: &str) -> (u32, u32) {
             }
         }
         (added, removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::group::{Group, GroupPeer, GroupPerson, People};
+    use loro::ExportMode;
+    use std::collections::{BTreeMap, BTreeSet};
+    use uuid::Uuid;
+
+    fn test_people(alice_id: Uuid, alice_peer: u64, bob_id: Uuid, bob_peer: u64) -> People {
+        let mut people = BTreeMap::new();
+        people.insert(
+            alice_id,
+            GroupPerson {
+                id: alice_id,
+                name: "Alice".to_owned(),
+                detail: None,
+            },
+        );
+        people.insert(
+            bob_id,
+            GroupPerson {
+                id: bob_id,
+                name: "Bob".to_owned(),
+                detail: None,
+            },
+        );
+        let mut peers = BTreeMap::new();
+        let alice_ep = iroh::SecretKey::generate().public();
+        let bob_ep = iroh::SecretKey::generate().public();
+        peers.insert(
+            alice_ep,
+            GroupPeer {
+                endpoint: alice_ep,
+                person: Some(alice_id),
+                loro_peer_id: Some(alice_peer),
+                extra_loro_peer_ids: Vec::new(),
+                device_id: None,
+                device_name: Some("Alice Mac".to_owned()),
+                device_class: None,
+            },
+        );
+        peers.insert(
+            bob_ep,
+            GroupPeer {
+                endpoint: bob_ep,
+                person: Some(bob_id),
+                loro_peer_id: Some(bob_peer),
+                extra_loro_peer_ids: Vec::new(),
+                device_id: None,
+                device_name: Some("Bob iPhone".to_owned()),
+                device_class: None,
+            },
+        );
+        People {
+            group: Group {
+                id: Uuid::new_v4(),
+                name: "Test".to_owned(),
+            },
+            people,
+            peers,
+            avatars: BTreeMap::new(),
+            auto_hide_properties: Vec::new(),
+            revoked_people: BTreeSet::new(),
+            revoked_peers: BTreeSet::new(),
+            hidden_people: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn extract_note_metadata_tracks_creator_and_updater_ignoring_user_save() {
+        let alice_id = Uuid::new_v4();
+        let bob_id = Uuid::new_v4();
+        let people = test_people(alice_id, 101, bob_id, 202);
+
+        // Alice creates the note.
+        let doc_a = LoroDoc::new();
+        doc_a.set_peer_id(101).unwrap();
+        doc_a.set_record_timestamp(true);
+        doc_a.get_map("note").insert("created", true).unwrap();
+        doc_a
+            .get_map("note")
+            .insert("created_at_ms", 1_700_000_000_123i64)
+            .unwrap();
+        doc_a
+            .get_map("note")
+            .insert("updated_at_ms", 1_700_000_000_123i64)
+            .unwrap();
+        doc_a.get_text("content").insert(0, "# Hello\n").unwrap();
+        doc_a.commit();
+
+        // Bob edits the note.
+        let doc_b = LoroDoc::new();
+        doc_b.set_peer_id(202).unwrap();
+        doc_b.set_record_timestamp(true);
+        doc_b
+            .import(&doc_a.export(ExportMode::Snapshot).unwrap())
+            .unwrap();
+        doc_b
+            .get_map("note")
+            .insert("updated_at_ms", 1_700_000_090_456i64)
+            .unwrap();
+        doc_b.get_text("content").insert(8, "World\n").unwrap();
+        doc_b.commit();
+
+        // Alice triggers a pure `user-save` marker commit; updated_by should remain Bob.
+        doc_a
+            .import(&doc_b.export(ExportMode::Snapshot).unwrap())
+            .unwrap();
+        doc_a
+            .get_map("note")
+            .insert("last_saved_ms", 1_700_000_095_000i64)
+            .unwrap();
+        doc_a.set_next_commit_message(USER_SAVE_COMMIT_MESSAGE);
+        doc_a.commit();
+
+        let meta = extract_note_metadata(&doc_a, 101, None, Some(&people));
+        assert_eq!(meta.created_at_ms, 1_700_000_000_123);
+        assert_eq!(meta.updated_at_ms, 1_700_000_090_456);
+        assert_eq!(
+            meta.created_by_id.as_deref(),
+            Some(alice_id.to_string().as_str())
+        );
+        assert_eq!(meta.created_by_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            meta.updated_by_id.as_deref(),
+            Some(bob_id.to_string().as_str())
+        );
+        assert_eq!(meta.updated_by_name.as_deref(), Some("Bob"));
+    }
+
+    #[test]
+    fn note_created_at_ms_falls_back_to_oplog_timestamp_for_legacy_docs() {
+        let doc = LoroDoc::new();
+        doc.set_peer_id(77).unwrap();
+        doc.set_record_timestamp(true);
+        doc.get_map("note").insert("created", true).unwrap();
+        doc.get_map("note")
+            .insert("updated_at_ms", 1_800_000_000_000i64)
+            .unwrap();
+        doc.get_text("content").insert(0, "Legacy note").unwrap();
+        doc.commit();
+
+        let created = note_created_at_ms(&doc);
+        assert!(created > 0);
+        // Legacy doc without `created_at_ms` derives from oplog commit timestamp (seconds * 1000).
+        assert_eq!(created % 1000, 0);
     }
 }

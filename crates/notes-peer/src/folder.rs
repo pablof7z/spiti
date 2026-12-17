@@ -1188,9 +1188,11 @@ impl<'a> FolderProjection<'a> {
                 cache.catalog.insert(&cache.doc.document, id, path)?;
                 let room = format!("note/{id}");
                 let checkpoint = self.store.load(&room)?;
+                let now_ms = unix_timestamp_ms();
                 let note_map = checkpoint.document.get_map("note");
                 note_map.insert("created", true)?;
-                note_map.insert("updated_at_ms", unix_timestamp_ms())?;
+                note_map.insert("created_at_ms", now_ms)?;
+                note_map.insert("updated_at_ms", now_ms)?;
                 checkpoint.document.get_text("content").insert(0, &text)?;
                 checkpoint.document.commit();
                 let projection = FileProjection {
@@ -1271,9 +1273,20 @@ impl<'a> FolderProjection<'a> {
                 let new_id = Uuid::new_v4();
                 let new_room = format!("note/{new_id}");
                 let new_checkpoint = self.store.load(&new_room)?;
+                let now_ms = unix_timestamp_ms();
+                let preserved_created_at_ms =
+                    crate::history::note_created_at_ms(&checkpoint.document);
                 let note_map = new_checkpoint.document.get_map("note");
                 note_map.insert("created", true)?;
-                note_map.insert("updated_at_ms", unix_timestamp_ms())?;
+                note_map.insert(
+                    "created_at_ms",
+                    if preserved_created_at_ms > 0 {
+                        preserved_created_at_ms
+                    } else {
+                        now_ms
+                    },
+                )?;
+                note_map.insert("updated_at_ms", now_ms)?;
                 new_checkpoint
                     .document
                     .get_text("content")
@@ -1652,9 +1665,20 @@ pub(crate) fn resolve_catalog_conflicts_in_doc(
             let new_room = format!("note/{new_id}");
             let new_checkpoint = store.load(&new_room)?;
             if new_checkpoint.document.oplog_vv().is_empty() {
+                let now_ms = unix_timestamp_ms();
+                let preserved_created_at_ms =
+                    crate::history::note_created_at_ms(&loser_checkpoint.document);
                 let note_map = new_checkpoint.document.get_map("note");
                 note_map.insert("created", true)?;
-                note_map.insert("updated_at_ms", unix_timestamp_ms())?;
+                note_map.insert(
+                    "created_at_ms",
+                    if preserved_created_at_ms > 0 {
+                        preserved_created_at_ms
+                    } else {
+                        now_ms
+                    },
+                )?;
+                note_map.insert("updated_at_ms", now_ms)?;
                 new_checkpoint
                     .document
                     .get_text("content")
