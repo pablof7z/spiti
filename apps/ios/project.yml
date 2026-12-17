@@ -41,6 +41,7 @@ targets:
             CFBundleURLSchemes: [spiti]
         NSCameraUsageDescription: Take photos to insert into notes or scan a Spiti+ invite QR code.
         NSCalendarsFullAccessUsageDescription: Show your chosen Spiti+ Calendar views in Apple Calendar and keep them updated automatically.
+        NSLocalNetworkUsageDescription: Sync notes directly with your household devices on the local network.
         LSApplicationCategoryType: public.app-category.productivity
         UIApplicationSupportsIndirectInputEvents: true
         UIApplicationSceneManifest:

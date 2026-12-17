@@ -37,6 +37,8 @@
 	<string>Show your chosen Spiti+ Calendar views in Apple Calendar and keep them updated automatically.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Take photos to insert into notes or scan a Spiti+ invite QR code.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Sync notes directly with your household devices on the local network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

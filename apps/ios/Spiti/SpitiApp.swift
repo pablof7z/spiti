@@ -268,10 +268,18 @@ struct SpitiApp: App {
     @Environment(\.dismissWindow) private var dismissWindow
     @StateObject private var pool: WorkspacePool
 
+    private static var isRunningUnitTestHost: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     init() {
         let dir = Self.resolvedStorageDirectory()
         let prefs = Self.resolvedPreferences()
-        let pool = WorkspacePool(storageDirectory: dir, preferences: prefs, sharingEnabled: true)
+        let pool = WorkspacePool(
+            storageDirectory: dir,
+            preferences: prefs,
+            sharingEnabled: !Self.isRunningUnitTestHost
+        )
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "agent-showcase" {
             pool.customAgentBackendFactory = { gid in ShowcaseAgentBackend(groupID: gid) }
@@ -307,6 +315,10 @@ struct SpitiApp: App {
     }
 
     private static func resolvedPreferences() -> UserDefaults {
+        if isRunningUnitTestHost,
+           let defaults = UserDefaults(suiteName: "SpitiUnitTestHost.\(ProcessInfo.processInfo.processIdentifier)") {
+            return defaults
+        }
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if let id = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"],
            let defaults = UserDefaults(suiteName: "SpitiUIReview.\(id)") {
@@ -317,6 +329,11 @@ struct SpitiApp: App {
     }
 
     private static func resolvedStorageDirectory() -> URL {
+        if isRunningUnitTestHost {
+            return URL.temporaryDirectory
+                .appendingPathComponent("SpitiUnitTestHost", isDirectory: true)
+                .appendingPathComponent(String(ProcessInfo.processInfo.processIdentifier), isDirectory: true)
+        }
         var directory = URL.applicationSupportDirectory
             .appendingPathComponent("Spiti", isDirectory: true)
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))

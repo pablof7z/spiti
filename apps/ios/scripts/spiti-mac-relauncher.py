@@ -177,6 +177,11 @@ def is_app_running(target: pathlib.Path | None = None) -> bool:
 def atomic_swap_app(staged: pathlib.Path, target: pathlib.Path) -> None:
     if not staged.exists():
         return
+    lsregister = (
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+        "LaunchServices.framework/Support/lsregister"
+    )
+    has_lsregister = os.path.exists(lsregister)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         rc = _libc.renamex_np(
@@ -187,20 +192,62 @@ def atomic_swap_app(staged: pathlib.Path, target: pathlib.Path) -> None:
         if rc != 0:
             err = ctypes.get_errno()
             raise OSError(err, os.strerror(err), str(staged), None, str(target))
-        # `staged` now points to the previous bundle; remove it cleanly.
+        # `staged` now points to the previous bundle; unregister and remove it cleanly.
         old_trash = target.parent / f".{target.name}.old.{os.getpid()}"
         os.rename(staged, old_trash)
+        if has_lsregister:
+            subprocess.run([lsregister, "-u", str(old_trash)], capture_output=True, check=False)
+            subprocess.run([lsregister, "-u", str(staged)], capture_output=True, check=False)
         shutil.rmtree(old_trash, ignore_errors=True)
     else:
         os.rename(staged, target)
+        if has_lsregister:
+            subprocess.run([lsregister, "-u", str(staged)], capture_output=True, check=False)
 
-    # Refresh LaunchServices metadata for the swapped bundle (best-effort).
-    lsregister = (
-        "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
-        "LaunchServices.framework/Support/lsregister"
-    )
-    if os.path.exists(lsregister):
+    # Refresh LaunchServices metadata for the swapped bundle (best-effort) so
+    # nehelper/Local Network Privacy maps app.pfer.spiti to the live bundle UUID.
+    if has_lsregister:
+        if os.environ.get("SPITI_MAC_RESTART_NO_LAUNCHD") != "1":
+            _unregister_stale_ls_bundles(target, lsregister)
         subprocess.run([lsregister, "-f", str(target)], capture_output=True, check=False)
+
+
+def _unregister_stale_ls_bundles(target: pathlib.Path, lsregister: str) -> None:
+    """Unregister stale DerivedData / /tmp Spiti.app bundles so LaunchServices
+    maps app.pfer.spiti unambiguously to the installed target bundle."""
+    try:
+        keep = str(target.resolve())
+        proc = subprocess.run(
+            [lsregister, "-dump"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return
+        stale: set[str] = set()
+        for block in proc.stdout.split("--------------------------------------------------------------------------------"):
+            if "app.pfer.spiti" not in block and "/Spiti.app" not in block and "/Spiti+.app" not in block:
+                continue
+            for line in block.splitlines():
+                stripped = line.strip()
+                if not stripped.startswith("path:"):
+                    continue
+                raw_path = stripped[len("path:"):].strip()
+                # Strip trailing "(0x...)" if present.
+                if " (0x" in raw_path:
+                    raw_path = raw_path.split(" (0x", 1)[0].strip()
+                if not (raw_path.endswith("/Spiti.app") or raw_path.endswith("/Spiti+.app")):
+                    continue
+                if raw_path == keep or "/CoreSimulator/" in raw_path or "/Daemon Containers/" in raw_path:
+                    continue
+                stale.add(raw_path)
+        for path in stale:
+            subprocess.run([lsregister, "-u", path], capture_output=True, timeout=5, check=False)
+    except Exception:
+        pass
 
 
 def promote_pending_to_applied_locked() -> None:
@@ -319,7 +366,14 @@ def install_launch_agent(script_source: pathlib.Path | None = None) -> pathlib.P
 def ensure_relauncher_running(port: int) -> None:
     if os.environ.get("SPITI_MAC_RESTART_NO_LAUNCHD") == "1":
         return
-    if health_check(port):
+    src = pathlib.Path(__file__).resolve()
+    installed = state_dir() / "relauncher.py"
+    needs_upgrade = (
+        src != installed
+        and src.exists()
+        and (not installed.exists() or src.read_bytes() != installed.read_bytes())
+    )
+    if health_check(port) and not needs_upgrade:
         return
     install_launch_agent()
     deadline = time.monotonic() + 3.0
