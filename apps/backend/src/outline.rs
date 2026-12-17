@@ -914,21 +914,51 @@ fn assign_item_slugs(items: &mut [ParsedItem]) {
 
 /// Rejects YAML frontmatter fences inside `content` fields so properties are always passed
 /// through structured CLI flags (`--prop` / `--prop-json`) or top-level patch keys.
-fn ensure_no_leading_frontmatter(md: &str) -> Result<()> {
+///
+/// When `allow_thematic_break` is true (a `# Title` or frontmatter block already precedes `md`,
+/// so `md` will not start on line 1 of the file), a bare Markdown horizontal rule (`---\n\n...`)
+/// is permitted while a YAML frontmatter block (`---\nkey: val\n---`) is still rejected.
+pub(crate) fn ensure_no_leading_frontmatter(md: &str, allow_thematic_break: bool) -> Result<()> {
     let trimmed = md.strip_prefix('\u{feff}').unwrap_or(md).trim_start();
-    let first_line = trimmed
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('\r');
-    if first_line == "---" {
-        anyhow::bail!(
-            "content must contain note body only (do not include YAML frontmatter `---`); \
-             pass properties via `--prop KEY=VALUE` / `--prop-json KEY=JSON` (`spiti edit`) \
-             or top-level patch keys (`spiti apply`)"
-        );
+    let mut lines = trimmed.lines().map(|l| l.trim_end_matches('\r'));
+    let first_line = lines.next().unwrap_or_default();
+    if first_line != "---" {
+        return Ok(());
     }
-    Ok(())
+    if allow_thematic_break {
+        // Distinguish a YAML frontmatter block from a thematic break (`---` followed by blank line).
+        let mut saw_yaml_or_content = false;
+        let mut looks_like_frontmatter = false;
+        for line in lines {
+            if matches!(line, "---" | "...") && saw_yaml_or_content {
+                looks_like_frontmatter = true;
+                break;
+            }
+            if line.trim().is_empty() {
+                if !saw_yaml_or_content {
+                    // Blank line right after `---`: Markdown horizontal rule, not frontmatter.
+                    break;
+                }
+                continue;
+            }
+            saw_yaml_or_content = true;
+            if let Some((k, _)) = line.split_once(':')
+                && !k.trim().is_empty()
+                && !k.contains(' ')
+            {
+                looks_like_frontmatter = true;
+                break;
+            }
+        }
+        if !looks_like_frontmatter {
+            return Ok(());
+        }
+    }
+    anyhow::bail!(
+        "content must contain note body only (do not include YAML frontmatter `---`); \
+         pass properties via `--prop KEY=VALUE` / `--prop-json KEY=JSON` (`spiti edit`) \
+         or top-level patch keys (`spiti apply`)"
+    );
 }
 
 /// Renders a new note + recursively collects any materialized Option A child notes.
@@ -943,6 +973,7 @@ pub fn render_note_tree(
     existing_keys.insert(path.comparison_key());
     let fm = render_frontmatter(properties)?;
     let mut parts: Vec<String> = Vec::new();
+    let has_title = title.is_some_and(|t| !t.trim().is_empty());
     if let Some(t) = title {
         let trimmed = t.trim();
         if !trimmed.is_empty() {
@@ -952,21 +983,23 @@ pub fn render_note_tree(
     if let Some(content) = content {
         match content {
             ContentInput::Markdown(md) => {
-                ensure_no_leading_frontmatter(md)?;
+                ensure_no_leading_frontmatter(md, has_title)?;
                 let trimmed = md.trim();
                 if !trimmed.is_empty() {
                     parts.push(trimmed.to_owned());
                 }
             }
             ContentInput::Blocks(blocks) => {
-                for (idx, block) in blocks.iter().enumerate() {
+                let mut seen_body = false;
+                for block in blocks {
                     match block {
                         ContentBlockInput::Markdown(md) => {
-                            if idx == 0 {
-                                ensure_no_leading_frontmatter(md)?;
-                            }
                             let trimmed = md.trim();
                             if !trimmed.is_empty() {
+                                if !seen_body {
+                                    ensure_no_leading_frontmatter(trimmed, has_title)?;
+                                }
+                                seen_body = true;
                                 parts.push(trimmed.to_owned());
                             }
                         }
@@ -987,6 +1020,7 @@ pub fn render_note_tree(
                                 sec_lines.push(line);
                             }
                             if !sec_lines.is_empty() {
+                                seen_body = true;
                                 parts.push(sec_lines.join("\n"));
                             }
                         }

@@ -38,7 +38,9 @@ fn format_yaml_key(key: &str) -> Result<String> {
     ensure!(
         !trimmed.is_empty()
             && !trimmed.contains(['\n', '\r', ':', '#', '"', '\''])
-            && !trimmed.starts_with(['-', '?', '[', '{', '*', '&', '!', '%', '@', '`']),
+            && !trimmed.starts_with([
+                '-', '?', '[', ']', '{', '}', ',', '*', '&', '!', '|', '>', '%', '@', '`'
+            ]),
         "invalid frontmatter key {key:?}: must be a clean single-line YAML key"
     );
     Ok(trimmed.to_owned())
@@ -81,6 +83,9 @@ fn needs_yaml_quotes(s: &str) -> bool {
         return true;
     }
     if s.parse::<i64>().is_ok() || s.parse::<f64>().is_ok() {
+        return true;
+    }
+    if s.chars().any(|c| c == '\t' || c.is_control()) {
         return true;
     }
     if s.starts_with([
@@ -337,16 +342,24 @@ impl<'a> Frontmatter<'a> {
 /// Renders a clean single-line scalar YAML frontmatter block for a new note.
 pub(crate) fn render_frontmatter(properties: &BTreeMap<String, Value>) -> Result<String> {
     let mut lines = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
     for (key, value) in properties {
         if value.is_null() {
             continue;
         }
         let k = format_yaml_key(key)?;
+        let norm = normalized_key(&k);
+        ensure!(
+            seen_keys.insert(norm),
+            "duplicate frontmatter property key {k:?} (keys are case-insensitive)"
+        );
         let v = format_yaml_scalar(value)?;
         lines.push(format!("{k}: {v}"));
     }
     if lines.is_empty() {
         return Ok(String::new());
     }
-    Ok(format!("---\n{}\n---\n\n", lines.join("\n")))
+    let rendered = format!("---\n{}\n---\n\n", lines.join("\n"));
+    Frontmatter::parse(&rendered).context("rendered frontmatter is not valid YAML")?;
+    Ok(rendered)
 }

@@ -14,12 +14,13 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint, resolve_for_write_checked},
     force::{ForceFlags, ForceOption},
-    frontmatter::Frontmatter,
+    frontmatter::{Frontmatter, normalized_key},
     link_rewrite::{image_insertion_offset, rewrite_links_for_move},
     outline::{
         DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
-        canonical_tree_path, canonical_tree_path_with_resolver, format_list_item_line,
-        materialize_item_input, relative_link_path, relative_posix_path, render_note_tree,
+        canonical_tree_path, canonical_tree_path_with_resolver, ensure_no_leading_frontmatter,
+        format_list_item_line, materialize_item_input, relative_link_path, relative_posix_path,
+        render_note_tree,
     },
     workspace_peer::FolderWorkspace,
     write_tx::{
@@ -773,20 +774,31 @@ fn replace_h1_title(markdown: &str, new_title: &str) -> Result<String> {
         ""
     };
     let body = fm.body();
+    let trimmed_title = new_title.trim();
     let mut lines: Vec<String> = body.lines().map(str::to_owned).collect();
     let mut replaced = false;
-    for line in &mut lines {
+    let mut removed_idx: Option<usize> = None;
+    for (idx, line) in lines.iter_mut().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        if line.trim().starts_with("# ") {
-            *line = format!("# {}", new_title.trim());
+        if line.trim().starts_with("# ") || line.trim() == "#" {
+            if trimmed_title.is_empty() {
+                removed_idx = Some(idx);
+            } else {
+                *line = format!("# {trimmed_title}");
+            }
             replaced = true;
         }
         break;
     }
-    if !replaced {
-        lines.insert(0, format!("# {}", new_title.trim()));
+    if let Some(idx) = removed_idx {
+        lines.remove(idx);
+        while idx < lines.len() && lines[idx].trim().is_empty() {
+            lines.remove(idx);
+        }
+    } else if !replaced && !trimmed_title.is_empty() {
+        lines.insert(0, format!("# {trimmed_title}"));
         if lines.len() > 1 && !lines[1].trim().is_empty() {
             lines.insert(1, String::new());
         }
@@ -1103,6 +1115,17 @@ async fn apply_tree_changes(
                             candidates: None,
                         });
                         continue;
+                    }
+                    if !patch.properties.is_empty()
+                        || patch.title.is_some()
+                        || patch.content.is_some()
+                        || patch.replace.is_some()
+                        || patch.checked.is_some()
+                    {
+                        bail!(
+                            "section target {raw_path:?} only supports --add or --delete; \
+                             pass note properties/title/content against the note path instead"
+                        );
                     }
                     let current_text = overlay
                         .get_text(&note_path)
@@ -1480,13 +1503,20 @@ fn apply_note_patch(
 ) -> Result<()> {
     let mut updated = current_text;
     if let Some(replace) = &patch.replace {
-        let count = updated.matches(&replace.old).count();
+        let fm = Frontmatter::parse(&updated)?;
+        let body = fm.body();
+        let fm_prefix = if fm.has_frontmatter() {
+            &updated[..updated.len() - body.len()]
+        } else {
+            ""
+        };
+        let count = body.matches(&replace.old).count();
         if count == 0 {
             blocked.push(TreeEditResult {
                 path: overlay.display_path(note_path),
                 status: "conflict".into(),
                 change_id: None,
-                message: Some("replace.old text was not found in note".into()),
+                message: Some("replace.old text was not found in note body".into()),
                 candidates: None,
             });
             return Ok(());
@@ -1503,7 +1533,9 @@ fn apply_note_patch(
             });
             return Ok(());
         }
-        updated = updated.replacen(&replace.old, &replace.new, 1);
+        let replaced_body = body.replacen(&replace.old, &replace.new, 1);
+        ensure_no_leading_frontmatter(&replaced_body, fm.has_frontmatter())?;
+        updated = format!("{fm_prefix}{replaced_body}");
     }
     if let Some(new_content) = &patch.content {
         let note_key = note_path.comparison_key();
@@ -1522,8 +1554,17 @@ fn apply_note_patch(
         let existing_fm = Frontmatter::parse(&updated)?;
         let mut merged_props = existing_fm.properties_map()?;
         for (k, v) in &patch.properties {
+            let target_norm = normalized_key(k);
+            let existing_key = merged_props
+                .keys()
+                .find(|existing| normalized_key(existing) == target_norm)
+                .cloned();
             if v.is_null() {
-                merged_props.remove(k);
+                if let Some(ek) = existing_key {
+                    merged_props.remove(&ek);
+                }
+            } else if let Some(ek) = existing_key {
+                merged_props.insert(ek, v.clone());
             } else {
                 merged_props.insert(k.clone(), v.clone());
             }

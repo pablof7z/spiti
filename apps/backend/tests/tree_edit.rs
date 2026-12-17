@@ -1523,3 +1523,213 @@ fn content_rejects_inline_yaml_frontmatter_and_accepts_cli_props() {
         "unexpected rendered note:\n{saved}"
     );
 }
+
+#[test]
+fn cli_interrogate_hardening_regression_suite() {
+    let d = TestDaemon::start();
+
+    // F1: --prop / --prop-json / --unset-prop must reject reserved NodePatch verbs.
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/f1", "--prop-json", "delete=true"],
+        None,
+        Some("s1"),
+    );
+    assert_ne!(code, 0, "--prop-json delete=true must be rejected");
+    assert!(stderr.contains("reserved patch verb"), "{stderr}");
+
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/f1", "--prop", "move_to=/other"],
+        None,
+        Some("s1"),
+    );
+    assert_ne!(code, 0, "--prop move_to=... must be rejected");
+    assert!(stderr.contains("reserved patch verb"), "{stderr}");
+
+    let (code, _, stderr) =
+        d.run_spiti(&["edit", "/f1", "--unset-prop", "title"], None, Some("s1"));
+    assert_ne!(code, 0, "--unset-prop title must be rejected");
+    assert!(stderr.contains("reserved patch verb"), "{stderr}");
+
+    // F3: case-insensitive property update & unset with --content-file must not duplicate keys.
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/f3",
+            "--title",
+            "Case",
+            "--prop",
+            "Status=draft",
+            "--content-file",
+            "-",
+        ],
+        Some("Body 1.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/f3",
+            "--prop",
+            "status=done",
+            "--content-file",
+            "-",
+        ],
+        Some("Body 2.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let saved = d.read_disk("f3.md").unwrap();
+    assert!(
+        saved.contains("Status: done") && !saved.contains("\nstatus: "),
+        "must update Status in place without duplicate key:\n{saved}"
+    );
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/f3",
+            "--unset-prop",
+            "status",
+            "--content-file",
+            "-",
+        ],
+        Some("Body 3.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let saved = d.read_disk("f3.md").unwrap();
+    assert!(
+        !saved.contains("Status:") && !saved.contains("---"),
+        "case-insensitive --unset-prop must remove Status:\n{saved}"
+    );
+
+    // Duplicate case-colliding keys on creation must fail rather than bricking the note.
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit", "/f3dup", "--title", "Dup", "--prop", "Status=a", "--prop", "status=b",
+        ],
+        None,
+        Some("s1"),
+    );
+    assert_ne!(code, 0, "duplicate case-colliding props must fail");
+    assert!(
+        stderr.contains("duplicate frontmatter property key"),
+        "{stderr}"
+    );
+
+    // F4: ContentInput::Blocks with empty leading block must not bypass frontmatter guard.
+    let bad_blocks = json!({
+        "/f4": { "content": ["", "---\nstatus: hacked\n---\n\nBody."] }
+    });
+    let (code, _, stderr) = d.run_spiti(&["apply"], Some(&bad_blocks.to_string()), Some("s1"));
+    assert_ne!(
+        code, 0,
+        "empty leading block must not bypass frontmatter guard"
+    );
+    assert!(stderr.contains("YAML frontmatter"), "{stderr}");
+
+    // F5: --replace must operate on body only and reject injecting YAML frontmatter.
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/f5",
+            "--title",
+            "Rep",
+            "--prop",
+            "status=ok",
+            "--content-file",
+            "-",
+        ],
+        Some("Body.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, stdout, _) = d.run_spiti(
+        &["edit", "/f5", "--replace", "status: ok", "status: hacked"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 3,
+        "--replace must not match frontmatter lines: {stdout}"
+    );
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/f5",
+            "--replace",
+            "# Rep",
+            "---\nstatus: [broken\n---\n\n# Rep",
+        ],
+        None,
+        Some("s1"),
+    );
+    assert_ne!(code, 0, "--replace must reject injected frontmatter");
+    assert!(stderr.contains("YAML frontmatter"), "{stderr}");
+
+    // F6: legitimate horizontal rule under --title must be allowed.
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/f6", "--title", "Divider", "--content-file", "-"],
+        Some("---\n\nSection after divider.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "HR under --title must succeed: {stderr}");
+    let saved = d.read_disk("f6.md").unwrap();
+    assert!(
+        saved.contains("# Divider\n\n---\n\nSection after divider."),
+        "{saved}"
+    );
+
+    // F7: invalid YAML key |pipe must fail; tab + comment value must round-trip cleanly.
+    let (code, _, _) = d.run_spiti(
+        &["edit", "/f7", "--title", "K", "--prop", "|pipe=val"],
+        None,
+        Some("s1"),
+    );
+    assert_ne!(code, 0, "invalid YAML key |pipe must fail");
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/f7b", "--title", "T", "--prop", "v=alpha\t#secret"],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, stdout, stderr) = d.run_spiti(&["prop", "get", "/f7b", "v"], None, Some("s1"));
+    assert_eq!(code, 0, "{stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed["properties"][0]["value"], "alpha\t#secret");
+
+    // F8: --title "" removes H1 cleanly; section target rejects unsupported --prop.
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/f8", "--title", "Old", "--content-file", "-"],
+        Some("Body.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = d.run_spiti(&["edit", "/f8", "--title", ""], None, Some("s1"));
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(d.read_disk("f8.md").unwrap(), "Body.\n");
+
+    let (code, _, stderr) = d.run_spiti(
+        &["edit", "/f8s", "--title", "Notes", "--content-file", "-"],
+        Some("## Tasks\n- [ ] One\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/f8s/tasks",
+            "--add",
+            "Two",
+            "--prop",
+            "status=done",
+        ],
+        None,
+        Some("s1"),
+    );
+    assert_ne!(code, 0, "section target must reject --prop");
+    assert!(
+        stderr.contains("only supports --add or --delete"),
+        "{stderr}"
+    );
+}
