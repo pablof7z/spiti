@@ -8,7 +8,7 @@ struct LauncherView: View {
     let activeFolder: String?
     let onOpenNote: (String) -> Void
     let onCreateNote: (String) -> Void
-    let globalCommandsProvider: (_ includeViewOpenCommands: Bool) -> [LauncherCommand]
+    let globalCommandsProvider: () -> [LauncherCommand]
     let scopedCommandsProvider: (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand]
     let resolveCommandForKey: (_ key: LauncherItemKey) -> LauncherCommand?
     let onRunCommand: (LauncherCommand, _ typedTitle: String?) -> Void
@@ -22,11 +22,7 @@ struct LauncherView: View {
     @State private var selectedItemID: String?
     @State private var pinnedKeysSnapshot: [LauncherItemKey]
     @State private var historySnapshot: [LauncherItemKey: LauncherHistoryEntry]
-    @State private var showHiddenPaths: Bool
-    @State private var cachedGlobalCommandsWithViews: [LauncherCommand] = []
-    @State private var cachedGlobalCommandsWithoutViews: [LauncherCommand] = []
-    @State private var cachedScopedCommands: [LauncherCommand] = []
-    @State private var cachedResolvedKeyCommands: [LauncherItemKey: LauncherCommand] = [:]
+    @State private var executableCommands: [LauncherItemKey: LauncherCommand] = [:]
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
 
     init(
@@ -34,12 +30,9 @@ struct LauncherView: View {
         pinStore: LauncherPinStore,
         historyStore: LauncherHistoryStore,
         activeFolder: String?,
-        initialTab: LauncherTab = .recent,
-        initialQuery: String = "",
-        initialScope: LauncherScope? = nil,
         onOpenNote: @escaping (String) -> Void,
         onCreateNote: @escaping (String) -> Void,
-        globalCommandsProvider: @escaping (_ includeViewOpenCommands: Bool) -> [LauncherCommand],
+        globalCommandsProvider: @escaping () -> [LauncherCommand],
         scopedCommandsProvider: @escaping (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand],
         resolveCommandForKey: @escaping (_ key: LauncherItemKey) -> LauncherCommand?,
         onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?) -> Void,
@@ -57,10 +50,6 @@ struct LauncherView: View {
         self.onRunCommand = onRunCommand
         self.onDismiss = onDismiss
 
-        _selectedTab = State(initialValue: initialTab)
-        _query = State(initialValue: initialQuery)
-        _scope = State(initialValue: initialScope)
-        _showHiddenPaths = State(initialValue: store.showHiddenPaths)
         _pinnedKeysSnapshot = State(initialValue: pinStore.pinnedKeys())
         _historySnapshot = State(initialValue: historyStore.allEntries())
     }
@@ -113,40 +102,40 @@ struct LauncherView: View {
         }
         .background(Color(uiColor: .systemBackground))
         .onAppear {
-            refreshAllTabs(resetSelection: true)
+            refreshTabs(resetSelection: true)
         }
         .onChange(of: query) { _, _ in
-            refreshAllTabs(resetSelection: true)
+            refreshTabs(resetSelection: true)
         }
         .onChange(of: scope) { _, _ in
-            refreshAllTabs(resetSelection: true)
+            refreshTabs(resetSelection: true)
         }
         .onChange(of: selectedTab) { _, _ in
-            selectedItemID = activeRankedItems.first?.id
-        }
-        .onChange(of: showHiddenPaths) { _, _ in
-            refreshAllTabs(resetSelection: false)
-        }
-        .onChange(of: store.showHiddenPaths) { _, newValue in
-            if showHiddenPaths != newValue {
-                showHiddenPaths = newValue
+            if isCompactSwipePagerActive {
+                selectedItemID = activeRankedItems.first?.id
+            } else {
+                refreshTabs(resetSelection: true)
             }
         }
+        .onChange(of: store.showHiddenPaths) { _, _ in
+            refreshTabs(resetSelection: false)
+        }
         .onChange(of: store.revisionTick) { _, _ in
-            refreshAllTabs(resetSelection: false)
+            refreshTabs(resetSelection: false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launcher-modal")
     }
 
+    private var isCompactSwipePagerActive: Bool {
+        horizontalSizeClass == .compact && scope == nil && !LauncherRanker.parseCommandPrefix(query).isCommandMode
+    }
+
     // MARK: - Ranking Refresh
 
-    private func refreshAllTabs(resetSelection: Bool) {
+    private func refreshTabs(resetSelection: Bool) {
         let activeEntries = store.index.entries.filter { !$0.isArchived }
-        let globalWithViews = globalCommandsProvider(true)
-        let globalWithoutViews = globalCommandsProvider(false)
-        cachedGlobalCommandsWithViews = globalWithViews
-        cachedGlobalCommandsWithoutViews = globalWithoutViews
+        let globalWithViews = globalCommandsProvider()
 
         let scopedCmds: [LauncherCommand]
         if let scopeDir = scope?.directoryPath {
@@ -155,35 +144,40 @@ struct LauncherView: View {
         } else {
             scopedCmds = []
         }
-        cachedScopedCommands = scopedCmds
 
-        // Resolve live commands for pinned and recent command/quick-action keys.
-        var keyCommandMap: [LauncherItemKey: LauncherCommand] = [:]
+        // Build a single executable command lookup table for global, scoped, and pinned/recent keys.
+        var commandsByKey: [LauncherItemKey: LauncherCommand] = [:]
         for cmd in globalWithViews {
-            keyCommandMap[cmd.pinKey] = cmd
+            commandsByKey[cmd.pinKey] = cmd
+        }
+        for cmd in scopedCmds {
+            commandsByKey[cmd.pinKey] = cmd
         }
         let allTrackedKeys = Set(pinnedKeysSnapshot).union(historySnapshot.keys)
-        for key in allTrackedKeys {
-            guard keyCommandMap[key] == nil else { continue }
+        for key in allTrackedKeys where commandsByKey[key] == nil {
             switch key {
-            case .command, .scopedCommand, .quickAction:
+            case .scopedCommand, .quickAction:
                 if let resolved = resolveCommandForKey(key) {
-                    keyCommandMap[key] = resolved
+                    commandsByKey[key] = resolved
                 }
-            case .note, .folder:
+            case .command, .note, .folder:
                 break
             }
         }
-        cachedResolvedKeyCommands = keyCommandMap
+        executableCommands = commandsByKey
 
-        let keyDescriptors = keyCommandMap.mapValues(\.descriptor)
+        let keyDescriptors = commandsByKey.mapValues(\.descriptor)
         let globalDescriptorsWithViews = globalWithViews.map(\.descriptor)
-        let globalDescriptorsWithoutViews = globalWithoutViews.map(\.descriptor)
+        let globalDescriptorsWithoutViews = LauncherRanker.nonViewCommands(from: globalDescriptorsWithViews)
         let scopedDescriptors = scopedCmds.map(\.descriptor)
 
         let isCommandPrefix = LauncherRanker.parseCommandPrefix(query).isCommandMode
+        let tabsToRank: [LauncherTab] = (horizontalSizeClass == .compact && scope == nil && !isCommandPrefix)
+            ? LauncherTab.allCases
+            : [selectedTab]
+
         var nextByTab: [LauncherTab: [LauncherItem]] = [:]
-        for tab in LauncherTab.allCases {
+        for tab in tabsToRank {
             let globalsForTab = (tab == .commands || isCommandPrefix) ? globalDescriptorsWithViews : globalDescriptorsWithoutViews
             nextByTab[tab] = LauncherRanker.rank(
                 tab: tab,
@@ -197,7 +191,7 @@ struct LauncherView: View {
                 activeFolder: activeFolder,
                 scopeDirectory: scope?.directoryPath,
                 limit: 50,
-                includeHidden: showHiddenPaths,
+                includeHidden: store.showHiddenPaths,
                 isHiddenFolder: { dir in
                     store.isHidden(scopePath: "/\(dir)")
                 },
@@ -248,22 +242,6 @@ struct LauncherView: View {
             .frame(minWidth: 140, maxWidth: .infinity)
             .layoutPriority(1)
             .fixedSize(horizontal: false, vertical: true)
-
-            if store.hasAnyHiddenPaths || showHiddenPaths {
-                Button {
-                    showHiddenPaths.toggle()
-                } label: {
-                    Image(systemName: showHiddenPaths ? "eye" : "eye.slash")
-                        .font(.subheadline)
-                        .foregroundStyle(showHiddenPaths ? Color(.label) : Color(.secondaryLabel))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths")
-                .accessibilityLabel(showHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths")
-                .accessibilityIdentifier("launcher-toggle-hidden")
-            }
 
             if !query.isEmpty || scope != nil {
                 Button {
@@ -365,7 +343,7 @@ struct LauncherView: View {
 
     @ViewBuilder
     private func resultsContainer(activeItemID: String?) -> some View {
-        if horizontalSizeClass == .compact && scope == nil && !LauncherRanker.parseCommandPrefix(query).isCommandMode {
+        if isCompactSwipePagerActive {
             TabView(selection: $selectedTab) {
                 ForEach(LauncherTab.allCases) { pageTab in
                     resultsList(
@@ -434,15 +412,19 @@ struct LauncherView: View {
     private func emptyStateView(for tab: LauncherTab) -> some View {
         switch tab {
         case .pinned:
-            let pinHint = hotkeys.displayString(for: .launcherTogglePin) ?? "⌥P"
+            let descriptionText: String = {
+                if showsKeyboardHints {
+                    if let pinHint = hotkeys.displayString(for: .launcherTogglePin) {
+                        return "Press \(pinHint) on any note, command, or action to pin it here."
+                    }
+                    return "Click the pin button on any note, command, or action to pin it here."
+                }
+                return "Tap the pin button on any note, command, or action to pin it here."
+            }()
             ContentUnavailableView(
                 query.isEmpty ? "No Pinned Items" : "No Matching Pinned Items",
                 systemImage: "pin",
-                description: Text(
-                    showsKeyboardHints
-                        ? "Press \(pinHint) on any note, command, or action to pin it here."
-                        : "Tap the pin button on any note, command, or action to pin it here."
-                )
+                description: Text(descriptionText)
             )
         case .commands:
             ContentUnavailableView(
@@ -490,11 +472,12 @@ struct LauncherView: View {
             if horizontalSizeClass != .compact {
                 HStack(spacing: 10) {
                     keyHint("↑↓", label: "navigate")
-                    keyHint("Tab", label: "scope")
+                    if let activeItem, !activeItem.isCommand, !activeItem.isCreate {
+                        keyHint("Tab", label: "scope")
+                    }
                     if let pinHint = hotkeys.displayString(for: .launcherTogglePin) {
                         keyHint(pinHint, label: "pin")
                     }
-                    keyHint("↵", label: activeItem?.footerVerb ?? "open")
                 }
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -578,8 +561,15 @@ struct LauncherView: View {
             historyStore.recordUse(key: .notePath(existing))
             onOpenNote(existing)
         } else {
+            clearMacKeyModifiers()
             onCreateNote(createPath)
         }
+    }
+
+    private func clearMacKeyModifiers() {
+        #if targetEnvironment(macCatalyst)
+        MacKeyModifiers.clear()
+        #endif
     }
 
     private func togglePinOnSelectedItem() {
@@ -598,12 +588,12 @@ struct LauncherView: View {
         }
         pinStore.togglePin(primaryKey: key, aliasKeys: aliasKeys)
         pinnedKeysSnapshot = pinStore.pinnedKeys()
-        refreshAllTabs(resetSelection: false)
+        refreshTabs(resetSelection: false)
     }
 
     private func activate(_ item: LauncherItem) {
         switch item.kind {
-        case .note(let path, _, _, _):
+        case .note(let path, _, _):
             historyStore.recordUse(key: .notePath(path))
             onOpenNote(path)
         case .folder(let path):
@@ -616,12 +606,15 @@ struct LauncherView: View {
                 historyStore.recordUse(key: .notePath(WorkspacePath.rootStoragePath))
                 onOpenNote(WorkspacePath.rootStoragePath)
             } else {
+                clearMacKeyModifiers()
                 historyStore.recordUse(key: .folderDirectory(dir))
                 onCreateNote("\(dir).md")
             }
         case .create(let path):
+            clearMacKeyModifiers()
             onCreateNote(path)
         case .command(let descriptor, let typedTitle):
+            clearMacKeyModifiers()
             historyStore.recordUse(key: descriptor.pinKey)
             if let cmd = lookupExecutableCommand(for: descriptor) {
                 onRunCommand(cmd, typedTitle)
@@ -630,22 +623,30 @@ struct LauncherView: View {
     }
 
     private func lookupExecutableCommand(for descriptor: LauncherCommandDescriptor) -> LauncherCommand? {
-        if let match = cachedScopedCommands.first(where: { $0.pinKey == descriptor.pinKey }) {
-            return match
-        }
-        if let match = cachedGlobalCommandsWithViews.first(where: { $0.pinKey == descriptor.pinKey }) {
-            return match
-        }
-        if let match = cachedGlobalCommandsWithoutViews.first(where: { $0.pinKey == descriptor.pinKey }) {
-            return match
-        }
-        if let match = cachedResolvedKeyCommands[descriptor.pinKey] {
-            return match
-        }
-        return resolveCommandForKey(descriptor.pinKey)
+        executableCommands[descriptor.pinKey] ?? resolveCommandForKey(descriptor.pinKey)
     }
 
     // MARK: - Icon & Breadcrumb Resolution
+
+    private func resolveNoteIcon(
+        path: String?,
+        frontmatterIcon: String?,
+        checkView: Bool = true
+    ) -> LauncherResolvedIcon? {
+        if let path {
+            if checkView, let view = store.view(at: path) {
+                if let emoji = view.emojiIcon { return .emoji(emoji) }
+                return .system(view.systemIcon)
+            }
+            if let image = store.noteIconImage(forPath: path, frontmatterIcon: frontmatterIcon) {
+                return .image(image)
+            }
+        }
+        if let frontmatterIcon, !frontmatterIcon.isEmpty, !WorkspacePath.isSupportedImagePath(frontmatterIcon) {
+            return .emoji(frontmatterIcon)
+        }
+        return nil
+    }
 
     private func resolvedBreadcrumbs(for item: LauncherItem) -> [LauncherResolvedBreadcrumb] {
         let relative = LauncherRanker.relativeBreadcrumbs(for: item, in: scope)
@@ -656,31 +657,17 @@ struct LauncherView: View {
         breadcrumbs.map { crumb in
             let ownerPath = store.index.pathCatalog.resolveStoragePath(forLogical: "/\(crumb.directoryPath)")
                 ?? "\(crumb.directoryPath).md"
-            let icon: LauncherResolvedIcon?
-            if let image = store.noteIconImage(forPath: ownerPath, frontmatterIcon: crumb.icon) {
-                icon = .image(image)
-            } else if let rawIcon = crumb.icon, !rawIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rawIcon) {
-                icon = .emoji(rawIcon)
-            } else {
-                icon = nil
-            }
-            return LauncherResolvedBreadcrumb(title: crumb.title, icon: icon)
+            return LauncherResolvedBreadcrumb(
+                title: crumb.title,
+                icon: resolveNoteIcon(path: ownerPath, frontmatterIcon: crumb.icon, checkView: false)
+            )
         }
     }
 
     private func resolvedTargetIcon(for target: LauncherBoundTarget?) -> LauncherResolvedIcon? {
         guard let target else { return nil }
-        if let ownerPath = target.ownerNotePath {
-            if let view = store.view(at: ownerPath) {
-                if let emoji = view.emojiIcon { return .emoji(emoji) }
-                return .system(view.systemIcon)
-            }
-            if let image = store.noteIconImage(forPath: ownerPath, frontmatterIcon: target.icon) {
-                return .image(image)
-            }
-        }
-        if let rawIcon = target.icon, !rawIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rawIcon) {
-            return .emoji(rawIcon)
+        if let icon = resolveNoteIcon(path: target.ownerNotePath, frontmatterIcon: target.icon) {
+            return icon
         }
         if !target.directoryPath.isEmpty, let image = store.folderIconImage(forDirectory: target.directoryPath) {
             return .image(image)
@@ -690,33 +677,11 @@ struct LauncherView: View {
 
     private func resolvedIcon(for item: LauncherItem) -> LauncherResolvedIcon? {
         switch item.kind {
-        case .note(let path, _, let rawIcon, _):
-            if let view = store.view(at: path) {
-                if let emoji = view.emojiIcon {
-                    return .emoji(emoji)
-                }
-                return .system(view.systemIcon)
-            }
-            if let image = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon) {
-                return .image(image)
-            }
-            if let rawIcon, !rawIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rawIcon) {
-                return .emoji(rawIcon)
-            }
-            return nil
+        case .note(let path, _, let rawIcon):
+            return resolveNoteIcon(path: path, frontmatterIcon: rawIcon)
         case .folder(let path):
             let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if let image = store.folderIconImage(forDirectory: dir) {
-                return .image(image)
-            }
-            let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
-            if let ownerPath = store.index.pathCatalog.resolveStoragePath(forLogical: logical),
-               let folderIcon = store.index.entry(forPath: ownerPath)?.icon,
-               !folderIcon.isEmpty,
-               !WorkspacePath.isSupportedImagePath(folderIcon) {
-                return .emoji(folderIcon)
-            }
-            return nil
+            return store.folderIconImage(forDirectory: dir).map(LauncherResolvedIcon.image)
         case .create:
             return nil
         case .command(let descriptor, _):

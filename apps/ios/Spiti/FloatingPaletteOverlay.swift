@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Instant, zero-animation floating palette container for keyboard-driven modals
-/// (Quick Open, Command Palette) on Mac Catalyst and regular-width iPad.
+/// (Launcher) on Mac Catalyst and regular-width iPad.
 struct FloatingPaletteOverlay<Content: View>: View {
     let idealWidth: CGFloat
     let idealHeight: CGFloat

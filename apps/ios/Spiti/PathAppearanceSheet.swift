@@ -326,7 +326,7 @@ struct PathAdvancedContentView: View {
                 .disabled(isRootPath || !canEditShared)
                 .accessibilityIdentifier("path-advanced-hidden-toggle")
             } footer: {
-                Text("Hides this path and its subpaths from the sidebar, Quick Open, and search unless Show Hidden Paths is enabled.")
+                Text("Hides this path and its subpaths from the sidebar, Launcher, and search unless Show Hidden Paths is enabled.")
             }
 
             if let errorMessage {
