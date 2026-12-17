@@ -428,7 +428,7 @@ enum ViewEvaluator {
 
     /// Folds on-board entries into a forest by nearest matching ancestor.
     /// - Root note (`ownerDir == ""`) never acts as a container.
-    /// - Coexisting `<dir>.md` and legacy folder index notes are resolved via `LogicalPathCatalog`
+    /// - Coexisting `<dir>.md` and folder index notes are resolved via `LogicalPathCatalog`
     ///   (matching `WorkspaceSidebarTree` and `WorkspaceIndex.directoryCards`).
     /// - Only depth-1 direct children are attached when `includeDirectChildren == true`; depth 2+ are omitted.
     private static func foldKanbanHierarchy(
