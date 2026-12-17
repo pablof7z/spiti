@@ -23,6 +23,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   19. no-new-legacy-compat: Spiti+ has zero backwards compatibility; per-file ceiling ratchet blocks any new `legacy*` / `backward(s)-compat` / `compat-shim` lines in Swift, Rust, or backend code both locally and in CI.
   20. mac-catalyst-typing-perf-guards: keep the `showWritingTools(_:)` `canPerformAction` short-circuit in `SegmentedProseTextView.swift` and `FSEventStreamCreate` in `NotesFolder.swift` (`FolderWatcher`) on Mac Catalyst so typing lag and idle polling loops cannot regress.
   21. no-outer-inspector-on-navigation: in `WorkspaceSplitView.swift`, attach `.inspector(isPresented:)` inside the `NavigationSplitView` `detail:` column or inside `NavigationStack`, never on the outer `Group` or detached `splitDetailContent` (fixes `f387845` and `224b3f1`).
+  22. no-frontmatter-filesystem-metadata: filesystem-like note metadata (`created_at`, `created_by`, `Created by`, `updated_at`, `updated_by`) is owned exclusively by Loro (`PeerNote` / `crates/notes-peer/src/history.rs::extract_note_metadata`), never stamped or edited in YAML frontmatter (fixed in `1f5471e`, `d4a7667`).
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -116,6 +117,17 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             "no-note-lock-mode",
             re.compile(r"\b(?:isLocked|lockedBy|settingLocked|canBeUnlocked|isPageLocked|isNoteLocked)\b|\"(?:locked_by|locked by|note-lock-toggle|toggle-lock-note|page-settings-lock-toggle|Lock Page|Lock Note)\""),
             "Note/path lock mode was completely removed as YAGNI (2fe95a5); do not re-introduce lock mode properties, guards, or UI.",
+            lambda p: True,
+        ),
+        (
+            "no-frontmatter-filesystem-metadata",
+            re.compile(
+                r"\b(?:settingCreatedAt|createdAtString|formatCreatedAtISO)\b"
+                r"|\bcase\s+createdBy\b|\b\.createdBy\b"
+                r"|\"(?:created-by-picker|Created by)\""
+                r"|(?:created_at|Created by|created_by|updated_at|updated_by):\s"
+            ),
+            "Filesystem-like note metadata (created_at, created_by, updated_at, updated_by) is owned exclusively by Loro (1f5471e, d4a7667); never stamp or edit it in YAML frontmatter. Read PeerNote.createdAtMs / updatedAtMs / createdBy* / updatedBy* from crates/notes-peer/src/history.rs::extract_note_metadata instead.",
             lambda p: True,
         ),
     ]

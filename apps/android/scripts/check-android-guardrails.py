@@ -163,6 +163,25 @@ def check_no_deleted_attached_views(errors: list[str]) -> None:
                 )
 
 
+def check_no_frontmatter_filesystem_metadata(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
+    android_root = root / "apps" / "android"
+    forbidden_re = re.compile(
+        r"\b(?:settingCreatedAt|withCreationMetadata|createdAtString|formatCreatedAtISO|PERSON_CREATED_BY|CREATED_BY)\b"
+        r"|\"Created by\""
+        r"|(?:created_at|Created by|created_by|updated_at|updated_by):\s"
+    )
+    for kt in iter_kotlin_files(android_root):
+        if "test" in kt.parts or "androidTest" in kt.parts:
+            continue
+        for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
+            code = line.split("//", 1)[0]
+            if forbidden_re.search(code):
+                errors.append(
+                    f"[no-frontmatter-filesystem-metadata] {kt.relative_to(root)}:{idx} stamps or models filesystem-like metadata in YAML frontmatter "
+                    "(removed in 1f5471e, d4a7667); read PeerNote.createdAtMs / updatedAtMs / createdBy* / updatedBy* from Loro instead"
+                )
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -175,6 +194,7 @@ def main() -> int:
     check_no_note_lock_mode(errors)
     check_no_new_legacy_compat(errors)
     check_no_deleted_attached_views(errors)
+    check_no_frontmatter_filesystem_metadata(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)
