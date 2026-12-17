@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -88,6 +89,13 @@ pub enum ControlRequest {
         session: Option<EditSession>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         baseline_session_id: Option<String>,
+    },
+    Attach {
+        group: Option<String>,
+        path: String,
+        image_base64: String,
+        alt: String,
+        session: Option<EditSession>,
     },
     Move {
         #[serde(default)]
@@ -565,6 +573,55 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 &force_flags,
                 session.as_ref(),
                 baseline_session_id.as_deref(),
+            )
+            .await
+            {
+                Ok(response) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::to_value(response).unwrap_or_default(),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "invalid_request".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        ControlRequest::Attach {
+            group,
+            path,
+            image_base64,
+            alt,
+            session,
+        } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let bytes = match STANDARD.decode(image_base64) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "invalid_request".into(),
+                        message: "invalid photo encoding".into(),
+                    };
+                }
+            };
+            match tree_edit::attach_photo(
+                &entry.workspace,
+                &entry.peer,
+                &entry.edit_lock,
+                path,
+                bytes,
+                &alt,
+                session.as_ref(),
             )
             .await
             {

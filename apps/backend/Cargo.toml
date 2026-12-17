@@ -17,6 +17,7 @@ path = "src/bin/spiti.rs"
 [dependencies]
 anstream = "1"
 anyhow = "1"
+base64 = "0.22"
 blake3 = "1"
 clap = { version = "4", features = ["derive", "env", "color", "suggestions", "wrap_help"] }
 clap_complete = "4"

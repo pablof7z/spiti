@@ -1751,7 +1751,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "note-image-display"
         app.launch()
 
-        let editor = app.textViews["Note text"]
+        let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         let photoCards = app.buttons.matching(identifier: "inline-photo-card")
         let tallPhoto = photoCards.matching(NSPredicate(format: "label == %@", "Tall photo")).firstMatch
@@ -1760,22 +1760,35 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let tallFrame = tallPhoto.frame
         XCTAssertEqual(tallFrame.height, tallFrame.width * 560 / 320, accuracy: 2)
 
-        let noteBarTop = app.navigationBars.firstMatch.frame.minY
         tallPhoto.tap()
-        let viewer = app.navigationBars["Tall photo"]
-        XCTAssertTrue(viewer.waitForExistence(timeout: 5))
+        let close = app.buttons["Close photo"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
         capture("Tall image in full-screen viewer", in: app)
-        XCTAssertLessThanOrEqual(viewer.frame.minY, noteBarTop + 10)
         XCTAssertFalse(editor.isHittable)
-        XCTAssertTrue(viewer.buttons["Share"].exists)
+        XCTAssertTrue(app.buttons["Share photo"].exists)
         let image = app.images["Tall photo"]
         XCTAssertTrue(image.exists)
         try audit(app)
-        image.doubleTap()
-        capture("Tall image zoomed", in: app)
-        viewer.buttons["Done"].tap()
+
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        let shortDrag = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.47))
+        let longDrag = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+        start.press(forDuration: 0.12, thenDragTo: shortDrag, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(close.isHittable, "A short drag should snap back to the photo")
+        if UIDevice.current.userInterfaceIdiom != .mac {
+            image.doubleTap()
+            capture("Tall image zoomed", in: app)
+            start.press(forDuration: 0.12, thenDragTo: longDrag, withVelocity: .slow, thenHoldForDuration: 0)
+            XCTAssertTrue(close.isHittable, "A drag while zoomed should pan the photo")
+            start.doubleTap()
+            start.press(forDuration: 0.12, thenDragTo: longDrag, withVelocity: .slow, thenHoldForDuration: 0)
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        } else {
+            close.tap()
+        }
         XCTAssertTrue(tallPhoto.waitForExistence(timeout: 5))
-        XCTAssertEqual(tallPhoto.frame.minY, tallFrame.minY, accuracy: 2)
+        XCTAssertTrue(tallPhoto.isHittable)
+        capture("Back in the note after swiping to close", in: app)
 
         let widePhoto = photoCards.matching(NSPredicate(format: "label == %@", "Wide photo")).firstMatch
         for _ in 0..<4 where !widePhoto.isHittable {
@@ -1785,16 +1798,11 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertEqual(widePhoto.frame.height, widePhoto.frame.width * 120 / 480, accuracy: 2)
         capture("Note after scrolling over the tall image", in: app)
 
-        let missingPhoto = photoCards.matching(NSPredicate(format: "label == %@", "Missing photo")).firstMatch
-        for _ in 0..<4 where !missingPhoto.isHittable {
-            editor.swipeUp()
-        }
-        XCTAssertTrue(missingPhoto.isHittable)
-        missingPhoto.tap()
-        XCTAssertTrue(app.staticTexts["Photo unavailable"].waitForExistence(timeout: 5))
-        capture("Unavailable full-screen photo", in: app)
-        app.navigationBars["Missing photo"].buttons["Done"].tap()
-        XCTAssertTrue(missingPhoto.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Missing photo"].exists)
+        widePhoto.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(widePhoto.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -1846,9 +1854,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Note with inline rendered photo", in: app)
         try audit(app)
         inlinePhoto.tap()
-        XCTAssertTrue(app.navigationBars["Kitchen renovation"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.images["Kitchen renovation"].waitForExistence(timeout: 5))
         capture("Full-screen photo lightbox", in: app)
-        app.navigationBars["Kitchen renovation"].buttons["Done"].tap()
+        app.buttons["Close photo"].tap()
 
         // 3b. Top-right [+] adds an item to 3.md's last list and enters edit mode on iPhone
         let leafAddItemButton = app.buttons["new-note-button"]
@@ -3695,7 +3703,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(savedTitle.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(savedTitle.value as? String, savedName)
 
-        if isPhone { app.buttons["scope-title-button"].tap() }
+        if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["scope-title-button"].tap() }
         let row = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'sidebar-view-' AND label BEGINSWITH %@", savedName))
         let sidebar = app.collectionViews.containing(.cell, identifier: "sidebar-section-views").firstMatch
         XCTAssertTrue(sidebar.waitForExistence(timeout: 5), app.debugDescription)

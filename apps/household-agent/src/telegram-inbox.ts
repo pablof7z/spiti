@@ -94,7 +94,7 @@ export function createTelegramInbox(dbPath: string, config: InboxConfig, quietMs
         return;
       }
     }
-    if (!telegramText(message) && !message.voice?.file_id) return;
+    if (!telegramText(message) && !message.voice?.file_id && !(Array.isArray(message.photo) && message.photo.length)) return;
 
     const key = telegramMessageKey(chatId, message.message_id);
     const lane = `${chatId}:${message.message_thread_id ?? 0}:${message.from?.id ?? 0}`;

@@ -230,6 +230,15 @@ pub(crate) enum Command {
     )]
     Apply(ApplyArgs),
 
+    /// Attach an image to an existing note or the linked note for a checklist item
+    #[command(
+        display_order = 105,
+        after_long_help = styled_examples(&[
+            "spiti attach /home/groceries/evaporated-milk-2 photo.jpg --alt \"Product label\" -g spitimas",
+        ])
+    )]
+    Attach(AttachArgs),
+
     /// Move or rename a note and rewrite backlinks
     #[command(
         display_order = 105,
@@ -558,6 +567,21 @@ pub(crate) struct EditArgs {
     #[command(flatten)]
     pub(crate) group: GroupArgs,
 
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AttachArgs {
+    /// Logical path to an existing note or checklist item
+    pub(crate) path: String,
+    /// JPEG, PNG, WebP or HEIC file, or "-" for stdin (up to 3 MiB)
+    pub(crate) file: PathBuf,
+    /// Describe the important details of the photo
+    #[arg(long)]
+    pub(crate) alt: String,
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
     #[command(flatten)]
     pub(crate) socket: SocketArgs,
 }

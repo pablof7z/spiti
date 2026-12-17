@@ -26,7 +26,8 @@ test('debounces per topic, delivers tagged messages over WebSocket, and falls ba
     body: JSON.stringify({
       update_id: wireId, message: {
         chat: { id: chatId, type: chatId > 0 ? 'private' : 'supergroup' }, message_id: id, date: 1, message_thread_id: topic,
-        from: { id: user, is_bot: false }, caption: text,
+        from: { id: user, is_bot: false },
+        ...(text ? { caption: text } : { photo: [{ file_id: "shopping_photo", width: 320, height: 240 }] }),
       },
     }),
   });
@@ -35,6 +36,9 @@ test('debounces per topic, delivers tagged messages over WebSocket, and falls ba
   const bridge = {
     async handleBatch(updates: TelegramUpdate[]) {
       handled.push(updates.map((item) => item.message!.message_id));
+      for (const item of updates) {
+        if (item.message?.message_id === 2) assert.equal(item.message.photo?.[0].file_id, 'shopping_photo');
+      }
       if (updates[0].message!.message_id === 4) {
         await new Promise<void>((resolve) => { releaseTagged = resolve; });
       }
@@ -51,7 +55,7 @@ test('debounces per topic, delivers tagged messages over WebSocket, and falls ba
   t.after(stopPush);
   assert.equal((await post(1, 'Buy apples')).status, 204);
   await delay(200);
-  await post(2, 'Buy pears');
+  await post(2, '');
   await post(3, 'Unmapped actor', 7);
   await post(31, 'Unapproved chat', 8, 2, 31, -200);
   await post(32, 'Unapproved direct message', 8, 2, 32, 8);

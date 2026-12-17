@@ -47,6 +47,7 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
       sent.push({ chatId, text, replyTo, messageId: message_id });
       return { message_id };
     },
+    async downloadPhoto() { return Buffer.from('fake-jpeg-bytes'); },
     async downloadVoice() {
       return Buffer.from('fake-ogg-bytes');
     },
@@ -118,9 +119,9 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
         reply_to_message: { message_id: sent[0].messageId },
       },
     });
-    assert.equal(sent.length, 2);
+    assert.equal(sent.length, 1);
     assert.equal(store.listSessions(group.groupId, 'member-pablo').length, 1);
-    assert.ok(sent[1].text.includes(sessionsAfterMention[0].id));
+    assert.equal(store.lookupTelegramRoute(-1005780982225, 13)?.sessionId, sessionsAfterMention[0].id);
 
     // 5. Duplicate webhook delivery is idempotent (no extra reply).
     await bridge.handleUpdate({
@@ -134,7 +135,7 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
         reply_to_message: { message_id: sent[0].messageId },
       },
     });
-    assert.equal(sent.length, 2);
+    assert.equal(sent.length, 1);
 
     // 6. Voice note in Brain dump transcribes and routes into Spiti+ (never legacy tasks.md).
     await bridge.handleUpdate({
@@ -147,8 +148,8 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
         voice: { file_id: 'voice-1', duration: 8 },
       },
     });
-    assert.equal(sent.length, 3);
-    assert.ok(sent[2].text.includes('Updated projects/kitchen.md'));
+    assert.equal(sent.length, 2);
+    assert.ok(sent[1].text.includes('Updated projects/kitchen.md'));
     assert.equal(store.listSessions(group.groupId, 'member-marina').length, 1);
     assert.equal(existsSync(join(dir, 'tasks.md')), false);
 
@@ -224,8 +225,8 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
         text: 'Olive oil',
       },
     });
-    assert.equal(sent.length, sentBeforeGrocery + 1);
-    assert.equal(sent.at(-1)?.chatId, -1006056286750);
+    assert.equal(sent.length, sentBeforeGrocery);
+    assert.ok(store.lookupTelegramRoute(-1006056286750, 20));
 
     // The deployed inbox bridge never sends group errors or raw model output.
     tgConfig.inbox = { url: 'https://test.invalid/telegram/inbox', token: 'test-worker' };

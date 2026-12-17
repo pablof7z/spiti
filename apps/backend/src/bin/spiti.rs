@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use notes_peer::{
     LocalNotes,
     checkpoint::CheckpointStore,
@@ -35,9 +36,10 @@ use spiti::{
     write_tx::EditSession,
 };
 use spiti_cli::{
-    ApplyArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs, GroupLeaveArgs,
-    GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs, MoveArgs, ParseOutcome,
-    PropCommand, ReadArgs, build_cli_command, cli_styles, generate_completions, parse_cli_from,
+    ApplyArgs, AttachArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs,
+    GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs, MoveArgs,
+    ParseOutcome, PropCommand, ReadArgs, build_cli_command, cli_styles, generate_completions,
+    parse_cli_from,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -109,6 +111,7 @@ async fn run(cli: Cli) -> Result<()> {
             let group = args.group.resolved();
             run_apply(&socket_path, group, args).await
         }
+        Command::Attach(args) => run_attach(args).await,
         Command::Mv(args) => {
             let socket_path = args.socket.resolve_socket_path()?;
             let group = args.group.resolved();
@@ -1068,6 +1071,41 @@ async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Resul
         .and_then(|v| v.as_array())
         .is_some_and(|arr| !arr.is_empty());
     if has_blocked {
+        std::process::exit(3);
+    }
+    Ok(())
+}
+
+async fn run_attach(args: AttachArgs) -> Result<()> {
+    let socket = args.socket.resolve_socket_path()?;
+    let group = args.group.resolved();
+    let limit = spiti::tree_edit::MAX_ATTACHMENT_BYTES;
+    let mut bytes = Vec::new();
+    if args.file.as_os_str() == "-" {
+        stdin().take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    } else {
+        ensure!(
+            fs::metadata(&args.file)?.is_file(),
+            "photo must be a regular file"
+        );
+        let file =
+            fs::File::open(&args.file).with_context(|| format!("open {}", args.file.display()))?;
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    }
+    ensure!(bytes.len() <= limit, "photo must be at most 3 MiB");
+    let response = rpc_call(
+        &socket,
+        &ControlRequest::Attach {
+            group,
+            path: args.path,
+            image_base64: STANDARD.encode(bytes),
+            alt: args.alt,
+            session: env_session(),
+        },
+    )
+    .await?;
+    println!("{}", serde_json::to_string_pretty(&response)?);
+    if has_blocked_tree_result(&response) {
         std::process::exit(3);
     }
     Ok(())

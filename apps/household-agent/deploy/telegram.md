@@ -16,6 +16,21 @@ Automatic group capture is silent. Explicit group replies contain confirmed
 Spiti note paths or responses to operator commands. Failures are recorded
 locally.
 
+Telegram photos are exposed to the worker's agent as turn-scoped IDs. Use
+`spiti_workspace` with `action: "attach"`, the todo item path, `photo_id`, and
+`alt`. The bridge pipes the image into the same group-scoped command available
+to CLI users:
+
+```sh
+spiti attach /home/groceries/evaporated-milk photo.jpg --alt "Product label" -g spitimas
+```
+
+The command creates a linked note if the checkbox is inline, then saves the
+image in the note and syncs its bytes as a workspace asset. The checklist
+keeps the checkbox and its link. For an inline item under a named section,
+include the section ID, for example `/home/groceries/shopping/evaporated-milk`.
+Use the child note path in the CLI receipt for subsequent attachments.
+
 ## Live configuration
 
 - Kind2's `/var/lib/household-telegram/inbox.json` holds the worker credential,

@@ -158,7 +158,7 @@ function classifyToolActivity(toolName: string, args: Record<string, unknown> | 
   const command = typeof args?.command === 'string' ? args.command : '';
   const pathArg = typeof args?.path === 'string' ? args.path : undefined;
   if (name === 'spiti_workspace') {
-    return args?.action === 'edit'
+    return args?.action === 'edit' || args?.action === 'attach'
       ? { kind: 'editingNote', label: 'Editing household notes' }
       : { kind: 'readingNote', label: 'Reading household notes', notePath: pathArg };
   }
@@ -302,7 +302,7 @@ export class PiSessionManager {
     }, this.options.idleTimeoutMs);
   }
 
-  private ensureProcess(session: SessionRecord, group: GroupConfig): ActiveProcess {
+  private ensureProcess(session: SessionRecord, group: GroupConfig, photoDir?: string): ActiveProcess {
     const existing = this.processes.get(session.id);
     if (existing && !existing.child.killed && existing.child.exitCode === null) {
       return existing;
@@ -341,6 +341,7 @@ export class PiSessionManager {
         SPITI_GROUP: group.groupId,
         SPITI_SESSION_ID: session.id,
         SPITI_SESSION_TITLE: session.title,
+        SPITI_TELEGRAM_PHOTO_DIR: limited ? photoDir : undefined,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -576,8 +577,9 @@ export class PiSessionManager {
     turnId: string;
     message: string;
     streamingBehavior?: 'steer' | 'followUp';
+    photoDir?: string;
   }): Promise<TurnCompletion> {
-    const proc = this.ensureProcess(input.session, input.group);
+    const proc = this.ensureProcess(input.session, input.group, input.photoDir);
     if (proc.idleTimer) {
       clearTimeout(proc.idleTimer);
       proc.idleTimer = null;

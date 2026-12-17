@@ -352,6 +352,51 @@ fn fence_marker(line: &str) -> Option<(u8, usize)> {
     Some((ch, len))
 }
 
+fn inside_fenced_code(line: &str, open: &mut Option<(u8, usize)>) -> bool {
+    if let Some((kind, size)) = *open {
+        if let Some((closing, count)) = fence_marker(line)
+            && closing == kind
+            && count >= size
+            && line.trim().bytes().all(|byte| byte == kind)
+        {
+            *open = None;
+        }
+        true
+    } else {
+        *open = fence_marker(line);
+        open.is_some()
+    }
+}
+
+/// Finds where to insert a standalone image, or returns None when it is already visible.
+pub(crate) fn image_insertion_offset(markdown: &str, target: &str) -> Option<usize> {
+    let (frontmatter, body) = split_verbatim_frontmatter(markdown);
+    let mut open = None;
+    let mut opening_offset = None;
+    let mut offset = frontmatter.len();
+    let suffix = format!("]({target})");
+    for raw in body.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let was_open = open.is_some();
+        if inside_fenced_code(line, &mut open) {
+            if !was_open {
+                opening_offset = Some(offset);
+            } else if open.is_none() {
+                opening_offset = None;
+            }
+        } else if let Some(alt) = line
+            .trim()
+            .strip_prefix("![")
+            .and_then(|line| line.strip_suffix(&suffix))
+            && !alt.contains(['[', ']'])
+        {
+            return None;
+        }
+        offset += raw.len();
+    }
+    Some(opening_offset.unwrap_or(markdown.len()))
+}
+
 /// Finds the matching closing `]` for an opening `[` at `open_idx`, handling balanced nested
 /// brackets (such as linked images `[![alt](img.png)](target)`) and inline code spans.
 fn find_matching_bracket(line: &str, open_idx: usize) -> Option<usize> {
@@ -634,17 +679,7 @@ pub fn rewrite_links_for_move(
         let trimmed_eol = raw_line.trim_end_matches(['\r', '\n']);
         let eol = &raw_line[trimmed_eol.len()..];
 
-        if let Some((f_ch, f_len)) = open_fence {
-            if let Some((c_ch, c_len)) = fence_marker(trimmed_eol)
-                && c_ch == f_ch
-                && c_len >= f_len
-                && trimmed_eol.trim().bytes().all(|b| b == f_ch)
-            {
-                open_fence = None;
-            }
-            out.push_str(raw_line);
-        } else if let Some(fence) = fence_marker(trimmed_eol) {
-            open_fence = Some(fence);
+        if inside_fenced_code(trimmed_eol, &mut open_fence) {
             out.push_str(raw_line);
         } else {
             let rewritten = rewrite_inline_line(
@@ -671,6 +706,23 @@ mod tests {
 
     fn wp(s: &str) -> WorkspacePath {
         WorkspacePath::parse(s).unwrap()
+    }
+
+    #[test]
+    fn locates_standalone_images_outside_fences() {
+        let path = "../assets/photo.png";
+        let image = format!("![Label]({path})");
+        let text = format!("# Item\n\n```markdown\n{image}\n```\n");
+        assert_eq!(image_insertion_offset(&text, path), Some(text.len()));
+        let open_fence = format!("# Item\n\n```markdown\n{image}\n");
+        assert_eq!(
+            image_insertion_offset(&open_fence, path),
+            open_fence.find("```")
+        );
+        assert_eq!(
+            image_insertion_offset(&format!("{text}\n{image}\n"), path),
+            None
+        );
     }
 
     #[test]

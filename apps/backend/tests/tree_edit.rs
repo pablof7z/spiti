@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use iroh::SecretKey;
 use notes_peer::{
     checkpoint::CheckpointStore,
@@ -217,6 +218,76 @@ impl Drop for TestDaemon {
             let _ = c.wait();
         }
     }
+}
+
+#[test]
+fn cli_attach_promotes_checkbox_and_keeps_photo_in_its_linked_note() {
+    let d = TestDaemon::start();
+    let setup = json!({
+        "home/groceries": {
+            "title": "Groceries",
+            "content": [{"checkboxes": "Shopping", "items": ["Evaporated milk"]}]
+        }
+    });
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), None);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+
+    let image = STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRioAAAAASUVORK5CYII=")
+        .unwrap();
+    let input_file = d._tmp.path().join("photo.png");
+    std::fs::write(&input_file, &image).unwrap();
+    let incomplete = d._tmp.path().join("incomplete.png");
+    std::fs::write(&incomplete, &image[..8]).unwrap();
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "attach",
+            "/home/groceries/shopping/evaporated-milk",
+            incomplete.to_str().unwrap(),
+            "--alt",
+            "Product label",
+        ],
+        None,
+        None,
+    );
+    assert_ne!(code, 0, "{stdout}\n{stderr}");
+    assert!(d.read_disk("home/groceries/evaporated-milk.md").is_none());
+
+    let args = [
+        "attach",
+        "/home/groceries/shopping/evaporated-milk",
+        input_file.to_str().unwrap(),
+        "--alt",
+        "Product label [front]",
+    ];
+    let (code, stdout, stderr) = d.run_spiti(&args, None, Some("telegram-photo"));
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+
+    let list = d.read_disk("home/groceries.md").unwrap();
+    assert!(
+        list.contains("- [ ] [groceries/evaporated-milk.md]"),
+        "{list}"
+    );
+    assert!(!list.contains("!["), "{list}");
+    let target = "home/groceries/evaporated-milk.md";
+    let child = d.read_disk(target).unwrap();
+    let asset = format!("assets/{}.png", blake3::hash(&image));
+    let image_ref = format!("![Product label (front)](../../{asset})");
+    assert!(child.contains(&image_ref), "{child}");
+    assert_eq!(std::fs::read(d.markdown_dir.join(&asset)).unwrap(), image);
+    assert!(
+        d.note_change_session_ids(target)
+            .contains(&Some("telegram-photo".into()))
+    );
+
+    let (code, stdout, stderr) = d.run_spiti(&args, None, None);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert_eq!(d.read_disk(target).unwrap().matches(&image_ref).count(), 1);
+    let mut missing = args;
+    missing[1] = "/home/groceries/typo";
+    let (code, stdout, stderr) = d.run_spiti(&missing, None, None);
+    assert_ne!(code, 0, "{stdout}\n{stderr}");
+    assert!(d.read_disk("home/groceries/typo.md").is_none());
 }
 
 #[test]

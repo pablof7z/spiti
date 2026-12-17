@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 function publicPath(path) {
   if (typeof path !== 'string') return false;
@@ -43,18 +45,20 @@ export default function register(pi) {
   pi.registerTool({
     name: 'spiti_workspace',
     label: 'Spitimas notes',
-    description: 'List, read, and update notes in the assigned Spiti+ workspace. Edit uses the Spiti CLI JSON tree format.',
+    description: 'List, read, and update notes in the assigned Spiti+ workspace. Edit uses the Spiti CLI JSON tree format. Attach puts a supplied Telegram photo inside the matching todo item note.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'read', 'edit'] },
+        action: { type: 'string', enum: ['list', 'read', 'edit', 'attach'] },
         path: { type: 'string', description: 'Relative note or folder path' },
         patch: { type: 'string', description: 'For edit, a JSON object mapping note or tree paths to patches' },
+        photo_id: { type: 'string', description: 'For attach, the photo_id supplied with the Telegram message' },
+        alt: { type: 'string', description: 'For attach, a short description of the photo' },
       },
       required: ['action'],
       additionalProperties: false,
     },
-    async execute(_id, { action, path, patch }, signal) {
+    async execute(_id, { action, path, patch, photo_id, alt }, signal) {
       if (path !== undefined && !publicPath(path)) throw new Error('Use a relative workspace path.');
       if (action === 'list') return spiti(['ls', ...(path ? [path] : []), '--json'], undefined, signal);
       if (action === 'read' && path) return spiti(['read', path, '--json', '--depth', '1'], undefined, signal);
@@ -66,7 +70,17 @@ export default function register(pi) {
         }
         return spiti(['apply'], JSON.stringify(edits), signal);
       }
-      throw new Error('Specify list, read with a path, or edit with a JSON patch.');
+      if (action === 'attach' && path && typeof alt === 'string' && alt.trim() && alt.length <= 160) {
+        const directory = process.env.SPITI_TELEGRAM_PHOTO_DIR;
+        if (!directory || typeof photo_id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(photo_id)) {
+          throw new Error('Use a photo_id from this Telegram turn.');
+        }
+        const image = await readFile(join(directory, photo_id), { signal }).catch(() => {
+          throw new Error('That photo is unavailable in this Telegram turn.');
+        });
+        return spiti(['attach', path, '-', `--alt=${alt}`], image, signal);
+      }
+      throw new Error('Specify list, read with a path, edit with a JSON patch, or attach with a path, photo_id, and alt text.');
     },
   });
 }

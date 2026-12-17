@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     checkpoint::CheckpointStore,
-    folder::FolderProjection,
+    folder::{FolderProjection, prepare_asset},
     group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
     group_mobile::{GroupMobile, PeerSyncSnapshot, read_initial_sync_complete},
     history::{self, RESTORE_COMMIT_MESSAGE, USER_SAVE_COMMIT_MESSAGE},
@@ -1351,47 +1351,11 @@ impl LocalNotes {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save asset"))?;
-        let catalog_doc = store.load(ASSETS_ROOM)?;
-        let catalog = AssetsCatalog::load(&catalog_doc.document)?;
-        let claims = catalog.claims();
-        let matches = claims
-            .get(&path.comparison_key())
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        if matches.len() > 1 {
-            for duplicate in &matches[1..] {
-                catalog.tombstone(&catalog_doc.document, duplicate.document)?;
-            }
-        }
-        let id = if let Some(entry) = matches.first() {
-            if entry.path == path {
-                entry.document
-            } else {
-                catalog.tombstone(&catalog_doc.document, entry.document)?;
-                let id = Uuid::new_v4();
-                AssetsCatalog::load(&catalog_doc.document)?.insert(
-                    &catalog_doc.document,
-                    id,
-                    &path,
-                )?;
-                id
-            }
-        } else {
-            let id = Uuid::new_v4();
-            catalog.insert(&catalog_doc.document, id, &path)?;
-            id
-        };
-        let room = format!("asset/{id}");
-        let checkpoint = store.load(&room)?;
-        checkpoint
-            .document
-            .get_map("asset")
-            .insert("data", LoroValue::from(bytes.to_vec()))?;
-        checkpoint.document.commit();
-        store.save_all(&[(room.as_str(), &checkpoint), (ASSETS_ROOM, &catalog_doc)])?;
+        let asset = prepare_asset(&store, &path, bytes)?;
+        store.save_all(&asset.checkpoints())?;
         if let Some(folder) = &self.folder {
             let mut projection = FolderProjection::new(&mut store, folder);
-            projection.project_asset_room(&room, &path, bytes)?;
+            projection.project_asset_room(&asset.room, &path, bytes)?;
         }
         Ok(())
     }

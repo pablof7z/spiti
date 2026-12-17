@@ -2,12 +2,13 @@ use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
-use loro::LoroValue;
+use loro::{LoroValue, VersionVector};
 use notes_peer::{
-    checkpoint::{CheckpointStore, FileProjection, RoomCheckpoint},
+    checkpoint::{CheckpointStore, FileProjection, RoomCheckpoint, RoomStore},
+    folder::{FolderProjection, prepare_asset},
     markdown::MarkdownRoot,
     workspace::{CATALOG_ROOM, Catalog},
-    workspace_path::WorkspacePath,
+    workspace_path::{AssetPath, WorkspacePath},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -160,10 +161,23 @@ pub(crate) fn commit_staged_writes(
     writes: &[StagedWrite<'_>],
     commit_message: Option<&str>,
     session_id: Option<&str>,
+    attachment: Option<(&AssetPath, &[u8])>,
 ) -> Result<Vec<CommittedWrite>> {
-    if writes.is_empty() {
+    if writes.is_empty() && attachment.is_none() {
         return Ok(Vec::new());
     }
+    let prepared_asset = attachment
+        .map(|(path, bytes)| {
+            files.validate_writable_asset(path, bytes)?;
+            ensure!(
+                files
+                    .read_bytes(path)?
+                    .is_none_or(|existing| existing == bytes),
+                "asset path is occupied by a different file"
+            );
+            prepare_asset(store, path, bytes)
+        })
+        .transpose()?;
     let ts = now_ms();
     let catalog_doc = store.load(CATALOG_ROOM)?;
     let catalog = Catalog::load(&catalog_doc.document)?;
@@ -173,7 +187,6 @@ pub(crate) fn commit_staged_writes(
     let mut projections: Vec<FileProjection> = Vec::new();
     let mut results: Vec<CommittedWrite> = Vec::new();
     let mut disk_deletes: Vec<(WorkspacePath, Option<blake3::Hash>)> = Vec::new();
-    let mut disk_writes: Vec<(WorkspacePath, Uuid, Option<blake3::Hash>, String)> = Vec::new();
     let mut tombstoned_docs: HashSet<Uuid> = HashSet::new();
 
     // Process deletes before creates/updates so case-only renames (same comparison_key,
@@ -248,10 +261,11 @@ pub(crate) fn commit_staged_writes(
             }
         };
         let room = format!("note/{doc_id}");
-        let prev_expected = store
-            .projection(&room)?
-            .and_then(|p| p.expected)
-            .and_then(|hex| blake3::Hash::from_hex(&hex).ok());
+        let previous = store.projection(&room)?;
+        ensure!(
+            previous.as_ref().is_none_or(|job| !job.pending),
+            "earlier Markdown projection must recover before accepting another write"
+        );
         let note_cp = store.load(&room)?;
         let text_container = note_cp.document.get_text("content");
         let existing_text = text_container.to_string();
@@ -271,23 +285,18 @@ pub(crate) fn commit_staged_writes(
             .next()
             .map(|id| format!("{}:{}", id.peer, id.counter));
 
-        let job_id = Uuid::new_v4();
-        let expected_hash = blake3::hash(new_text.as_bytes()).to_hex().to_string();
         projections.push(FileProjection {
             room: room.clone(),
             path: write.path.as_str().to_owned(),
-            job: job_id,
-            expected: Some(expected_hash),
-            expected_version: note_cp.document.oplog_vv().encode(),
-            pending: false,
+            job: Uuid::new_v4(),
+            expected_version: previous.as_ref().map_or_else(
+                || VersionVector::default().encode(),
+                |job| job.expected_version.clone(),
+            ),
+            expected: previous.and_then(|job| job.expected),
+            pending: true,
         });
         owned_checkpoints.push((room, note_cp));
-        disk_writes.push((
-            write.path.clone(),
-            job_id,
-            prev_expected,
-            new_text.to_owned(),
-        ));
         results.push(CommittedWrite {
             path: write.path.clone(),
             status: if is_create { "created" } else { "applied" },
@@ -305,7 +314,14 @@ pub(crate) fn commit_staged_writes(
     for (room, cp) in &owned_checkpoints {
         cp_refs.push((room.as_str(), cp));
     }
+    if let Some(asset) = &prepared_asset {
+        cp_refs.extend(asset.checkpoints());
+    }
     store.save_with_projections(&cp_refs, &projections)?;
+    if let (Some(asset), Some((path, bytes))) = (&prepared_asset, attachment) {
+        // The SQLite transaction is authoritative. Reconciliation repairs failed disk projection.
+        let _ = FolderProjection::new(store, files).project_asset_room(&asset.room, path, bytes);
+    }
 
     // Always project deletes before writes so case-only renames on case-insensitive filesystems
     // (macOS APFS) unlink the old casing before writing the new casing.
@@ -314,8 +330,10 @@ pub(crate) fn commit_staged_writes(
             let _ = files.remove_if_unmodified(path, *expected);
         }
     }
-    for (path, job_id, prev_expected, text) in &disk_writes {
-        let _ = files.project(*job_id, path, *prev_expected, text);
+    let mut folder = FolderProjection::new(store, files);
+    for (room, _) in &owned_checkpoints {
+        // A failed disk write leaves a pending job for the normal folder reconciler.
+        let _ = folder.load_room(room);
     }
 
     if let Some(sid) = session_id {

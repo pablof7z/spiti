@@ -58,6 +58,75 @@ impl CatalogCache {
     }
 }
 
+/// Asset checkpoints prepared for the caller's SQLite transaction.
+pub struct PreparedAsset {
+    pub room: String,
+    asset: RoomCheckpoint,
+    catalog: RoomCheckpoint,
+}
+
+impl PreparedAsset {
+    pub fn checkpoints(&self) -> [(&str, &RoomCheckpoint); 2] {
+        [
+            (self.room.as_str(), &self.asset),
+            (ASSETS_ROOM, &self.catalog),
+        ]
+    }
+}
+
+/// Prepare the same asset write used by the app, without committing it yet.
+pub fn prepare_asset(
+    store: &CheckpointStore,
+    path: &AssetPath,
+    bytes: &[u8],
+) -> Result<PreparedAsset> {
+    ensure!(
+        bytes.len() <= crate::markdown::MAX_ASSET_BYTES,
+        "asset size is out of bounds"
+    );
+    let catalog_doc = store.load(ASSETS_ROOM)?;
+    let catalog = AssetsCatalog::load(&catalog_doc.document)?;
+    let claims = catalog.claims();
+    let matches = claims
+        .get(&path.comparison_key())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if matches.len() > 1 {
+        for duplicate in &matches[1..] {
+            catalog.tombstone(&catalog_doc.document, duplicate.document)?;
+        }
+    }
+    let id = if let Some(entry) = matches.first() {
+        if entry.path == *path {
+            entry.document
+        } else {
+            catalog.tombstone(&catalog_doc.document, entry.document)?;
+            let id = Uuid::new_v4();
+            AssetsCatalog::load(&catalog_doc.document)?.insert(&catalog_doc.document, id, path)?;
+            id
+        }
+    } else {
+        let id = Uuid::new_v4();
+        catalog.insert(&catalog_doc.document, id, path)?;
+        id
+    };
+    let room = format!("asset/{id}");
+    let checkpoint = store.load(&room)?;
+    let asset = checkpoint.document.get_map("asset");
+    if !matches!(
+        asset.get("data"),
+        Some(loro::ValueOrContainer::Value(LoroValue::Binary(current))) if current.as_slice() == bytes
+    ) {
+        asset.insert("data", LoroValue::from(bytes.to_vec()))?;
+        checkpoint.document.commit();
+    }
+    Ok(PreparedAsset {
+        room,
+        asset: checkpoint,
+        catalog: catalog_doc,
+    })
+}
+
 pub struct FolderProjection<'a> {
     store: &'a mut CheckpointStore,
     files: &'a MarkdownRoot,

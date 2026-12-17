@@ -4023,6 +4023,7 @@ version = "0.1.0"
 dependencies = [
  "anstream",
  "anyhow",
+ "base64 0.22.1",
  "blake3",
  "clap",
  "clap_complete",

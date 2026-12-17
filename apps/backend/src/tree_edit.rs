@@ -7,7 +7,7 @@ use notes_peer::{
     history::format_agent_session_message,
     logical_path::{LogicalPath, PathResolver, ResolvedWrite},
     workspace::{CATALOG_ROOM, Catalog},
-    workspace_path::{WorkspacePath, slugify_label},
+    workspace_path::{AssetPath, WorkspacePath, slugify_label},
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,11 +15,11 @@ use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint, resolve_for_write_checked},
     force::{ForceFlags, ForceOption},
     frontmatter::Frontmatter,
-    link_rewrite::rewrite_links_for_move,
+    link_rewrite::{image_insertion_offset, rewrite_links_for_move},
     outline::{
         DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
         canonical_tree_path, canonical_tree_path_with_resolver, format_list_item_line,
-        materialize_item_input, relative_link_path, render_note_tree,
+        materialize_item_input, relative_link_path, relative_posix_path, render_note_tree,
     },
     workspace_peer::FolderWorkspace,
     write_tx::{
@@ -434,6 +434,26 @@ impl WorkspaceOverlay {
         }
     }
 
+    fn inline_item_conflicts_with_note(&self, raw_path: &str, resolver: &PathResolver) -> bool {
+        let Ok(logical) = LogicalPath::parse(raw_path) else {
+            return false;
+        };
+        let (parent, item) = logical
+            .inner()
+            .rsplit_once('/')
+            .unwrap_or(("", logical.inner()));
+        let Ok(parent) = LogicalPath::parse(&format!("/{parent}")) else {
+            return false;
+        };
+        let Some(parent) = resolver.resolve_existing(&parent) else {
+            return false;
+        };
+        matches!(
+            self.walk_inside_note(raw_path, parent, &[item.to_owned()], false),
+            ResolvedTarget::Item { item, .. } if item.resolved_path.is_none()
+        )
+    }
+
     fn walk_inside_note(
         &self,
         raw_path: &str,
@@ -786,6 +806,107 @@ fn join_lines_with_trailing_nl(lines: &[String]) -> String {
     s
 }
 
+pub const MAX_ATTACHMENT_BYTES: usize = 3 * 1024 * 1024;
+
+struct PhotoAttachment {
+    path: AssetPath,
+    bytes: Vec<u8>,
+    alt: String,
+}
+
+impl PhotoAttachment {
+    fn new(bytes: Vec<u8>, alt: &str) -> Result<Self> {
+        anyhow::ensure!(
+            !bytes.is_empty() && bytes.len() <= MAX_ATTACHMENT_BYTES,
+            "photo must be between 1 byte and 3 MiB"
+        );
+        let extension = if bytes.starts_with(&[0xff, 0xd8, 0xff])
+            && bytes.len() > 25
+            && bytes.ends_with(&[0xff, 0xd9])
+        {
+            "jpg"
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+            && bytes.len() > 45
+            && bytes.ends_with(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82")
+        {
+            "png"
+        } else if bytes.starts_with(b"RIFF")
+            && bytes.get(8..12) == Some(b"WEBP")
+            && bytes.len() > 20
+            && u32::from_le_bytes(bytes[4..8].try_into()?) as usize == bytes.len() - 8
+        {
+            "webp"
+        } else if bytes.len() > 32
+            && bytes.get(4..8) == Some(b"ftyp")
+            && matches!(
+                bytes.get(8..12),
+                Some(b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1")
+            )
+            && u32::from_be_bytes(bytes[..4].try_into()?) as usize <= bytes.len() - 8
+        {
+            "heic"
+        } else {
+            bail!("photo must be a complete JPEG, PNG, WebP or HEIC file");
+        };
+        let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
+        anyhow::ensure!(
+            !alt.is_empty() && alt.len() <= 512,
+            "provide 1–512 bytes of photo description"
+        );
+        // The note image codec recognizes single-line alt text without square brackets.
+        let alt = alt.replace('[', "(").replace(']', ")");
+        let path = AssetPath::parse(&format!(
+            "assets/{}.{extension}",
+            blake3::hash(&bytes).to_hex()
+        ))?;
+        Ok(Self { path, bytes, alt })
+    }
+
+    fn append_to(&self, overlay: &mut WorkspaceOverlay, note: &WorkspacePath) -> Result<()> {
+        let text = overlay
+            .get_text(note)
+            .context("attachment note is missing")?;
+        let relative = relative_posix_path(note.as_str(), self.path.as_str());
+        if let Some(offset) = image_insertion_offset(text, &relative) {
+            let (before, after) = text.split_at(offset);
+            let updated = format!(
+                "{}\n\n![{}]({relative})\n\n{after}",
+                before.trim_end_matches(['\r', '\n']),
+                self.alt,
+            );
+            overlay.set_text(
+                note.clone(),
+                updated.trim_end_matches('\n').to_owned() + "\n",
+            );
+        }
+        Ok(())
+    }
+}
+
+pub async fn attach_photo(
+    workspace: &FolderWorkspace,
+    peer: &LocalNotes,
+    edit_lock: &tokio::sync::Mutex<()>,
+    path: String,
+    bytes: Vec<u8>,
+    alt: &str,
+    session: Option<&EditSession>,
+) -> Result<TreeEditResponse> {
+    let photo = PhotoAttachment::new(bytes, alt)?;
+    apply_tree_changes(
+        workspace,
+        peer,
+        edit_lock,
+        OrderedPatches(vec![(path, NodePatch::default())]),
+        false,
+        &ForceFlags::default(),
+        session,
+        None,
+        Some(&photo),
+    )
+    .await
+}
+
 /// Applies a path-keyed `OrderedPatches` map atomically to the workspace.
 pub async fn apply_tree_edit(
     workspace: &FolderWorkspace,
@@ -796,6 +917,32 @@ pub async fn apply_tree_edit(
     force: &ForceFlags,
     session: Option<&EditSession>,
     baseline_session_id: Option<&str>,
+) -> Result<TreeEditResponse> {
+    apply_tree_changes(
+        workspace,
+        peer,
+        edit_lock,
+        patches,
+        dry_run,
+        force,
+        session,
+        baseline_session_id,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_tree_changes(
+    workspace: &FolderWorkspace,
+    peer: &LocalNotes,
+    edit_lock: &tokio::sync::Mutex<()>,
+    patches: OrderedPatches,
+    dry_run: bool,
+    force: &ForceFlags,
+    session: Option<&EditSession>,
+    baseline_session_id: Option<&str>,
+    photo: Option<&PhotoAttachment>,
 ) -> Result<TreeEditResponse> {
     if patches.0.is_empty() {
         bail!("edit patch map cannot be empty");
@@ -836,6 +983,9 @@ pub async fn apply_tree_edit(
                     });
                 }
                 ResolvedTarget::CreateNote(note_path) => {
+                    if photo.is_some() {
+                        bail!("attach a photo to an existing note or checklist item");
+                    }
                     let mut existing_keys = overlay.existing_keys();
                     let mut generated = Vec::new();
                     render_note_tree(
@@ -860,6 +1010,23 @@ pub async fn apply_tree_edit(
                     }
                 }
                 ResolvedTarget::ExistingNote(note_path) => {
+                    if let Some(photo) = photo {
+                        if overlay.inline_item_conflicts_with_note(raw_path, &initial_resolver) {
+                            blocked.push(TreeEditResult {
+                                path: overlay.display_path(&note_path),
+                                status: "ambiguous".into(),
+                                change_id: None,
+                                message: Some(
+                                    "path matches both a note and an inline item; qualify the item path with its checklist section ID (root if unnamed)"
+                                        .into(),
+                                ),
+                                candidates: None,
+                            });
+                        } else {
+                            photo.append_to(&mut overlay, &note_path)?;
+                        }
+                        continue;
+                    }
                     let current_text = overlay
                         .get_text(&note_path)
                         .context("resolved existing note missing")?
@@ -922,6 +1089,9 @@ pub async fn apply_tree_edit(
                     note: note_path,
                     section_index,
                 } => {
+                    if photo.is_some() {
+                        bail!("attach a photo to a note or checklist item, not a section");
+                    }
                     if patch.move_to.is_some() {
                         blocked.push(TreeEditResult {
                             path: raw_path.to_owned(),
@@ -1021,6 +1191,10 @@ pub async fn apply_tree_edit(
                         .as_ref()
                         .map(|p| overlay.resolve_linked_child(p));
                     if let Some(child_path) = &resolved_child {
+                        if let Some(photo) = photo {
+                            photo.append_to(&mut overlay, child_path)?;
+                            continue;
+                        }
                         let needs_child_edit = patch.title.is_some()
                             || patch.content.is_some()
                             || patch.add.is_some()
@@ -1050,7 +1224,7 @@ pub async fn apply_tree_edit(
                             );
                             overlay.set_text(parent_path, join_lines_with_trailing_nl(&lines));
                         }
-                    } else if patch.requires_child_file() {
+                    } else if photo.is_some() || patch.requires_child_file() {
                         // Case 2: Transparent promotion of an inline item to an Option A child note!
                         if patch.replace.is_some() {
                             let target_display = LogicalPath::parse(raw_path)
@@ -1101,6 +1275,9 @@ pub async fn apply_tree_edit(
                                 items_to_add,
                             )?;
                             overlay.set_text(child_path.clone(), updated);
+                        }
+                        if let Some(photo) = photo {
+                            photo.append_to(&mut overlay, &child_path)?;
                         }
                         let rel = relative_link_path(&parent_path, &child_path);
                         lines[item.line_index] = format!(
@@ -1248,6 +1425,7 @@ pub async fn apply_tree_edit(
             &staged,
             commit_message.as_deref(),
             effective_baseline_session_id,
+            photo.map(|photo| (&photo.path, photo.bytes.as_slice())),
         )?;
         let results = committed
             .into_iter()
@@ -2194,6 +2372,7 @@ pub async fn apply_move(
                 &staged,
                 commit_message.as_deref(),
                 effective_baseline_session_id,
+                None,
             )?;
             let primary = staged_outcome
                 .moved_pairs

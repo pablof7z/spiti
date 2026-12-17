@@ -628,6 +628,8 @@ struct SegmentedNoteEditor: View {
                                                 .frame(maxHeight: 360)
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel(alt.isEmpty ? "Photo" : alt)
+                                        .accessibilityIdentifier("inline-photo-card")
                                         .padding(.horizontal, 20)
                                         .padding(.vertical, 4)
                                     } else {
