@@ -518,17 +518,6 @@ final class ArchiveItemsTests: XCTestCase {
         XCTAssertNotEqual(onlyKey, includeKey)
     }
 
-    func testAttachedViewOverlayRoundTripsArchivedMode() throws {
-        let base = "# Host\n\nBody\n"
-        let overlay = SavedViewOverlay(id: "ov1", name: "Archived View", archived: .only, viewAs: .notes)
-        let updated = try NoteDocument(base).settingAttachedViews([.overlay(overlay)])
-        let parsed = NoteDocument(updated).attachedViews
-        guard case .overlay(let roundTripped)? = parsed.first else {
-            return XCTFail("Expected parsed overlay")
-        }
-        XCTAssertEqual(roundTripped.archived, .only)
-    }
-
     func testTodoOutlineDoesNotLeakArchivedParentAndCalendarAppendsArchivedLabel() {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [

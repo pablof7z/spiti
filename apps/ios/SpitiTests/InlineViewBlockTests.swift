@@ -374,9 +374,9 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertEqual(store.viewsDefinitionRevisionTick, tickAfterSetup)
 
         // Editing a type: view note's JSON body (without changing title or frontmatter) MUST bump it.
-        var todosView = try XCTUnwrap(store.savedView(at: SavedView.defaultTodosPath))
+        var todosView = try XCTUnwrap(store.savedView(at: "views/todos.md"))
         todosView.todoLayout = .list
-        try store.saveViewNote(todosView, at: SavedView.defaultTodosPath)
+        try store.saveViewNote(todosView, at: "views/todos.md")
         XCTAssertGreaterThan(store.viewsDefinitionRevisionTick, tickAfterSetup)
     }
 

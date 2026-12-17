@@ -3,17 +3,11 @@ import SwiftUI
 struct ContactsTabView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    @Binding var navPath: [WorkspaceDestination]
-    let activeScope: WorkspaceScope
-    let onOpenTagSearch: (String) -> Void
-    let onOpenTreeSheet: (() -> Void)?
-    let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
-    let embedInNavigationStack: Bool
     let customTitle: String?
     let overrideContacts: [WorkspaceEntrySummary]?
     let nonMatchingPaths: Set<String>
     let editableTitle: SavedViewInlineTitle?
-    let onSelectContact: ((String) -> Void)?
+    let onSelectContact: (String) -> Void
 
     @State private var showingNewContact = false
     @State private var showingContactPicker = false
@@ -22,37 +16,19 @@ struct ContactsTabView: View {
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
-        navPath: Binding<[WorkspaceDestination]>,
-        activeScope: WorkspaceScope = .home,
-        onOpenTagSearch: @escaping (String) -> Void,
-        onOpenTreeSheet: (() -> Void)? = nil,
-        scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil,
-        embedInNavigationStack: Bool = true,
         customTitle: String? = nil,
         overrideContacts: [WorkspaceEntrySummary]? = nil,
         nonMatchingPaths: Set<String> = [],
-        embeddedInSavedView: Bool = false,
         editableTitle: SavedViewInlineTitle? = nil,
-        onSelectContact: ((String) -> Void)? = nil,
-        onOpenSearch: (() -> Void)? = nil,
-        onEditView: (() -> Void)? = nil
+        onSelectContact: @escaping (String) -> Void
     ) {
         self.store = store
         self.sync = sync
-        self._navPath = navPath
-        self.activeScope = activeScope
-        self.onOpenTagSearch = onOpenTagSearch
-        self.onOpenTreeSheet = onOpenTreeSheet
-        self.scopeHeaderTitle = scopeHeaderTitle
-        self.embedInNavigationStack = embedInNavigationStack
         self.customTitle = customTitle
         self.overrideContacts = overrideContacts
         self.nonMatchingPaths = nonMatchingPaths
-        _ = embeddedInSavedView
         self.editableTitle = editableTitle
         self.onSelectContact = onSelectContact
-        _ = onOpenSearch
-        _ = onEditView
     }
 
     var body: some View {
@@ -61,10 +37,9 @@ struct ContactsTabView: View {
         #endif
         let _ = store.revisionTick
         let index = store.index
-        let contacts = overrideContacts ?? index.contacts(in: activeScope)
-        let newContactDirectory = activeScope.isHome ? "contacts" : activeScope.companionDirectory
+        let contacts = overrideContacts ?? index.contacts(in: .home)
 
-        let content = Group {
+        Group {
             if contacts.isEmpty && editableTitle == nil {
                 emptyContacts
             } else {
@@ -84,111 +59,60 @@ struct ContactsTabView: View {
                             Section(section.letter) {
                                 ForEach(section.contacts) { contact in
                                     let isNonMatching = nonMatchingPaths.contains(contact.path.lowercased())
-                                    if let onSelectContact {
-                                        Button {
-                                            onSelectContact(contact.path)
-                                        } label: {
-                                            ContactListRow(contact: contact)
-                                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                                        .accessibilityIdentifier("contact-row-\(contact.path)")
-                                    } else {
-                                        NavigationLink(value: WorkspaceDestination.file(path: contact.path, autoFocus: false)) {
-                                            ContactListRow(contact: contact)
-                                                .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
-                                        }
-                                        .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                                        .accessibilityIdentifier("contact-row-\(contact.path)")
+                                    Button {
+                                        onSelectContact(contact.path)
+                                    } label: {
+                                        ContactListRow(contact: contact)
+                                            .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
                                     }
+                                    .buttonStyle(.plain)
+                                    .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
+                                    .accessibilityIdentifier("contact-row-\(contact.path)")
                                 }
                             }
                         }
                     }
                 }
-                .id(activeScope.rootPath)
                 .listStyle(.plain)
             }
         }
-            .sheet(isPresented: $showingNewContact, onDismiss: {
-                if pendingContactPickerAfterDismiss {
-                    pendingContactPickerAfterDismiss = false
-                    showingContactPicker = true
-                }
-            }) {
-                NewContactSheet(
-                    onImportFromContacts: {
-                        pendingContactPickerAfterDismiss = true
-                    },
-                    onCreate: { name, phone, email, role, notes in
-                        let createdPath = store.createContact(
-                            name: name,
-                            phone: phone,
-                            email: email,
-                            role: role,
-                            notes: notes,
-                            inDirectory: newContactDirectory
-                        )
-                        if let onSelectContact {
-                            onSelectContact(createdPath)
-                        } else {
-                            navPath.append(.file(path: createdPath, autoFocus: false))
-                        }
-                    }
-                )
+        .sheet(isPresented: $showingNewContact, onDismiss: {
+            if pendingContactPickerAfterDismiss {
+                pendingContactPickerAfterDismiss = false
+                showingContactPicker = true
             }
-            .background(
-                ContactPickerPresenter(isPresented: $showingContactPicker) { imported in
+        }) {
+            NewContactSheet(
+                onImportFromContacts: {
+                    pendingContactPickerAfterDismiss = true
+                },
+                onCreate: { name, phone, email, role, notes in
                     let createdPath = store.createContact(
-                        name: imported.name,
-                        phone: imported.phone,
-                        email: imported.email,
-                        role: imported.role,
-                        address: imported.address,
-                        notes: imported.notes,
-                        inDirectory: newContactDirectory
+                        name: name,
+                        phone: phone,
+                        email: email,
+                        role: role,
+                        notes: notes,
+                        inDirectory: "contacts"
                     )
-                    if let onSelectContact {
-                        onSelectContact(createdPath)
-                    } else {
-                        navPath.append(.file(path: createdPath, autoFocus: false))
-                    }
+                    onSelectContact(createdPath)
                 }
             )
-
-        if embedInNavigationStack {
-            NavigationStack(path: $navPath) {
-                content
-                    .navigationDestination(for: WorkspaceDestination.self) { destination in
-                        WorkspaceDestinationRouter(
-                            destination: destination,
-                            store: store,
-                            sync: sync,
-                            onNavigate: { navPath.append($0) },
-                            onNavigateBack: {
-                                if !navPath.isEmpty { navPath.removeLast() }
-                            },
-                            onJumpToHierarchy: { target in
-                                switch target {
-                                case .contactsRoot:
-                                    navPath = []
-                                case .note(let path):
-                                    if store.index.isContact(path: path) {
-                                        navPath = [.file(path: path, autoFocus: false)]
-                                    } else {
-                                        navPath.append(.file(path: path, autoFocus: false))
-                                    }
-                                }
-                            },
-                            onOpenTagSearch: onOpenTagSearch,
-                            onOpenTreeSheet: onOpenTreeSheet
-                        )
-                    }
-            }
-        } else {
-            content
         }
+        .background(
+            ContactPickerPresenter(isPresented: $showingContactPicker) { imported in
+                let createdPath = store.createContact(
+                    name: imported.name,
+                    phone: imported.phone,
+                    email: imported.email,
+                    role: imported.role,
+                    address: imported.address,
+                    notes: imported.notes,
+                    inDirectory: "contacts"
+                )
+                onSelectContact(createdPath)
+            }
+        )
     }
 
     private var emptyContacts: some View {

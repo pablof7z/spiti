@@ -17,7 +17,6 @@ final class WorkspaceLayoutController: ObservableObject {
     init(
         layoutStore: WorkspaceLayoutStore? = nil,
         initialSelection: WorkspaceSidebarSelection = .home,
-        initialAttachedViewID: String? = nil,
         initialWebTitle: String? = nil,
         initialAutoFocus: Bool = false
     ) {
@@ -37,7 +36,6 @@ final class WorkspaceLayoutController: ObservableObject {
         }
         let initialPane = WorkspacePaneState(
             selection: initialSelection,
-            attachedViewID: initialAttachedViewID,
             webTitle: initialWebTitle,
             pendingAutoFocusPath: initialAutoFocus ? initialSelection.activeNotePath : nil
         )
@@ -70,10 +68,6 @@ final class WorkspaceLayoutController: ObservableObject {
 
     var activeSelection: WorkspaceSidebarSelection {
         activePane.selection
-    }
-
-    var activeAttachedViewID: String? {
-        activePane.attachedViewID
     }
 
     var isSingleTabSinglePane: Bool {
@@ -178,11 +172,9 @@ final class WorkspaceLayoutController: ObservableObject {
             if case .newDraft = sourcePane.selection { return .home }
             return sourcePane.selection
         }()
-        let clonedAttachedViewID: String? = target == nil ? sourcePane.attachedViewID : nil
         let autoFocusPath = autoFocus ? resolvedTarget.activeNotePath : nil
         let newPane = WorkspacePaneState(
             selection: resolvedTarget,
-            attachedViewID: clonedAttachedViewID,
             pendingAutoFocusPath: autoFocusPath
         )
         tabs[tabIdx].root = tabs[tabIdx].root.splittingPane(
@@ -346,7 +338,6 @@ final class WorkspaceLayoutController: ObservableObject {
         let tabIdx = activeTabIndex
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
             pane.selection = .home
-            pane.attachedViewID = nil
             pane.webTitle = nil
             pane.detailNavPath = []
             pane.agentNavPath = []
@@ -441,10 +432,9 @@ final class WorkspaceLayoutController: ObservableObject {
 
     func navigateActivePane(
         to selection: WorkspaceSidebarSelection,
-        attachedViewID: String? = nil,
         recordHistory: Bool = true
     ) {
-        navigatePane(id: activePaneID, to: selection, attachedViewID: attachedViewID, recordHistory: recordHistory)
+        navigatePane(id: activePaneID, to: selection, recordHistory: recordHistory)
     }
 
     /// Reveals and focuses an existing tab and pane already displaying `target`, returning `true` if found.
@@ -496,7 +486,6 @@ final class WorkspaceLayoutController: ObservableObject {
     func navigatePane(
         id paneID: UUID,
         to selection: WorkspaceSidebarSelection,
-        attachedViewID: String? = nil,
         recordHistory: Bool = true
     ) {
         let tabIdx = activeTabIndex
@@ -508,22 +497,7 @@ final class WorkspaceLayoutController: ObservableObject {
             flushPane(id: paneID)
         }
         tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
-            pane.navigate(to: selection, attachedViewID: attachedViewID, recordHistory: recordHistory)
-        }
-        persistImmediately()
-    }
-
-    func setAttachedView(_ attachedViewID: String?, inPane paneID: UUID, recordHistory: Bool = true) {
-        let tabIdx = activeTabIndex
-        guard tabs[tabIdx].root.containsPane(id: paneID) else { return }
-        if tabs[tabIdx].activePaneID != paneID {
-            flushPane(id: tabs[tabIdx].activePaneID)
-            tabs[tabIdx].activePaneID = paneID
-        } else {
-            flushPane(id: paneID)
-        }
-        tabs[tabIdx].root = tabs[tabIdx].root.updatingPane(id: paneID) { pane in
-            pane.setAttachedViewID(attachedViewID, recordHistory: recordHistory)
+            pane.navigate(to: selection, recordHistory: recordHistory)
         }
         persistImmediately()
     }
@@ -623,7 +597,7 @@ final class WorkspaceLayoutController: ObservableObject {
                 updated.history = pane.history.map { entry in
                     if case .note(let path) = entry.selection,
                        let remapped = lowerMap[path.lowercased()] {
-                        return WorkspaceHistoryEntry(selection: .note(path: remapped), attachedViewID: entry.attachedViewID)
+                        return WorkspaceHistoryEntry(selection: .note(path: remapped))
                     }
                     return entry
                 }

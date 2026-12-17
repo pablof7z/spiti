@@ -1,214 +1,11 @@
 import SwiftUI
 
-struct HostNoteViewSwitcher {
-    let views: [AttachedViewSpec]
-    let selectedID: String?
-    let onSelect: (String?) -> Void
-}
-
-struct HostNoteViewSwitcherMenu: View {
-    let switcher: HostNoteViewSwitcher
-
-    private var resolvedSelectedSpec: AttachedViewSpec? {
-        guard let selectedID = switcher.selectedID else { return nil }
-        return switcher.views.first(where: { $0.id == selectedID })
-    }
-
-    private var effectiveSelectedID: String? {
-        resolvedSelectedSpec?.id
-    }
-
-    private var activeTitle: String {
-        resolvedSelectedSpec?.displayName ?? "Note"
-    }
-
-    private var activeIcon: String {
-        effectiveSelectedID == nil ? "doc.text" : "rectangle.stack"
-    }
-
-    var body: some View {
-        #if targetEnvironment(macCatalyst)
-        MacHostNoteViewSwitcherButton(
-            switcher: switcher,
-            effectiveSelectedID: effectiveSelectedID,
-            activeTitle: activeTitle,
-            activeIcon: activeIcon
-        )
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityLabel("Active view: \(activeTitle)")
-        .accessibilityIdentifier("host-note-view-switcher-menu")
-        #else
-        Menu {
-            Button {
-                switcher.onSelect(nil)
-            } label: {
-                if effectiveSelectedID == nil {
-                    Label("Note", systemImage: "checkmark")
-                } else {
-                    Label("Note", systemImage: "doc.text")
-                }
-            }
-            Divider()
-            ForEach(switcher.views) { spec in
-                Button {
-                    switcher.onSelect(spec.id)
-                } label: {
-                    if effectiveSelectedID == spec.id {
-                        Label(spec.displayName, systemImage: "checkmark")
-                    } else {
-                        Label(spec.displayName, systemImage: "rectangle.stack")
-                    }
-                }
-            }
-        } label: {
-            Label(activeTitle, systemImage: activeIcon)
-                .labelStyle(.titleAndIcon)
-        }
-        .accessibilityLabel("Active view: \(activeTitle)")
-        .accessibilityIdentifier("host-note-view-switcher-menu")
-        #endif
-    }
-}
-
-#if targetEnvironment(macCatalyst)
-private struct MacHostNoteViewSwitcherButton: UIViewRepresentable {
-    let switcher: HostNoteViewSwitcher
-    let effectiveSelectedID: String?
-    let activeTitle: String
-    let activeIcon: String
-
-    struct MenuItemSignature: Equatable {
-        let id: String
-        let displayName: String
-    }
-
-    struct LabelSignature: Equatable {
-        let title: String
-        let icon: String
-    }
-
-    struct MenuSignature: Equatable {
-        let selectedID: String?
-        let items: [MenuItemSignature]
-    }
-
-    final class Coordinator {
-        var onSelect: (String?) -> Void
-        var lastLabelSignature: LabelSignature?
-        var lastMenuSignature: MenuSignature?
-
-        init(onSelect: @escaping (String?) -> Void) {
-            self.onSelect = onSelect
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onSelect: switcher.onSelect)
-    }
-
-    func makeUIView(context: Context) -> UIButton {
-        let button = UIButton(type: .system)
-        button.showsMenuAsPrimaryAction = true
-        button.setContentHuggingPriority(.required, for: .horizontal)
-        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        button.accessibilityIdentifier = "host-note-view-switcher-menu"
-        configureIfNeeded(button, coordinator: context.coordinator)
-        return button
-    }
-
-    func updateUIView(_ button: UIButton, context: Context) {
-        context.coordinator.onSelect = switcher.onSelect
-        configureIfNeeded(button, coordinator: context.coordinator)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
-        let size = uiView.intrinsicContentSize
-        guard size.width > 0, size.height > 0 else { return nil }
-        if let proposedWidth = proposal.width, proposedWidth.isFinite, proposedWidth >= 0 {
-            return CGSize(width: min(size.width, proposedWidth), height: size.height)
-        }
-        return size
-    }
-
-    private func configureIfNeeded(_ button: UIButton, coordinator: Coordinator) {
-        let labelSignature = LabelSignature(title: activeTitle, icon: activeIcon)
-        let menuSignature = MenuSignature(
-            selectedID: effectiveSelectedID,
-            items: switcher.views.map { MenuItemSignature(id: $0.id, displayName: $0.displayName) }
-        )
-
-        if coordinator.lastLabelSignature != labelSignature {
-            coordinator.lastLabelSignature = labelSignature
-            var config = UIButton.Configuration.plain()
-            config.image = UIImage(systemName: activeIcon)
-            config.title = activeTitle
-            config.imagePadding = 5
-            config.baseForegroundColor = .label
-            config.titleLineBreakMode = .byTruncatingTail
-            config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 4)
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.font = UIFont.systemFont(ofSize: 13, weight: .medium)
-                return out
-            }
-            config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-            config.indicator = .automatic
-            button.configuration = config
-            button.accessibilityLabel = "Active view: \(activeTitle)"
-            button.invalidateIntrinsicContentSize()
-        }
-
-        if coordinator.lastMenuSignature != menuSignature {
-            coordinator.lastMenuSignature = menuSignature
-            let noteAction = UIAction(
-                title: "Note",
-                image: UIImage(systemName: effectiveSelectedID == nil ? "checkmark" : "doc.text"),
-                state: .off
-            ) { [weak coordinator] _ in
-                coordinator?.onSelect(nil)
-            }
-
-            let viewActions = switcher.views.map { spec in
-                UIAction(
-                    title: spec.displayName,
-                    image: UIImage(systemName: effectiveSelectedID == spec.id ? "checkmark" : "rectangle.stack"),
-                    state: .off
-                ) { [weak coordinator] _ in
-                    coordinator?.onSelect(spec.id)
-                }
-            }
-
-            let noteSection = UIMenu(options: .displayInline, children: [noteAction])
-            let viewsSection = UIMenu(options: .displayInline, children: viewActions)
-            button.menu = UIMenu(children: [noteSection, viewsSection])
-        }
-    }
-}
-#endif
-
-enum SavedViewSource: Equatable {
-    case viewNote(path: String)
-    case attached(hostPath: String, spec: AttachedViewSpec)
-
-    var trackingID: String {
-        switch self {
-        case .viewNote(let path): return path
-        case .attached(let hostPath, let spec): return "\(hostPath)#\(spec.id)"
-        }
-    }
-
-    var viewNotePath: String? {
-        if case .viewNote(let path) = self { return path }
-        return nil
-    }
-}
-
 /// Native Saved View screen: clean edge-to-edge content with native inline-editable navigation title,
 /// single toolbar options menu (filters hidden by default until opened), and one-tap Save when dirty.
 struct SavedViewDetailView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    let source: SavedViewSource
+    let path: String
     let onOpenPage: (String) -> Void
     let onOpenPageInEditMode: ((String) -> Void)?
     let onOpenPageInSplit: ((String, Bool) -> Void)?
@@ -216,7 +13,6 @@ struct SavedViewDetailView: View {
     let onJumpToHome: () -> Void
     let onOpenTagSearch: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
-    let hostViewSwitcher: HostNoteViewSwitcher?
 
     @State private var draftTitle: String
     @State private var showsIconEditor = false
@@ -278,47 +74,18 @@ struct SavedViewDetailView: View {
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
-        viewID: String,
+        path: String,
         onOpenPage: @escaping (String) -> Void,
         onOpenPageInEditMode: ((String) -> Void)? = nil,
         onOpenPageInSplit: ((String, Bool) -> Void)? = nil,
         onOpenSubNote: ((PendingSubNote) -> Void)?,
         onJumpToHome: @escaping () -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
-        onOpenTreeSheet: (() -> Void)?,
-        hostViewSwitcher: HostNoteViewSwitcher? = nil
-    ) {
-        self.init(
-            store: store,
-            sync: sync,
-            source: .viewNote(path: viewID),
-            onOpenPage: onOpenPage,
-            onOpenPageInEditMode: onOpenPageInEditMode,
-            onOpenPageInSplit: onOpenPageInSplit,
-            onOpenSubNote: onOpenSubNote,
-            onJumpToHome: onJumpToHome,
-            onOpenTagSearch: onOpenTagSearch,
-            onOpenTreeSheet: onOpenTreeSheet,
-            hostViewSwitcher: hostViewSwitcher
-        )
-    }
-
-    init(
-        store: WorkspaceStore,
-        sync: WorkspaceSyncCoordinator,
-        source: SavedViewSource,
-        onOpenPage: @escaping (String) -> Void,
-        onOpenPageInEditMode: ((String) -> Void)? = nil,
-        onOpenPageInSplit: ((String, Bool) -> Void)? = nil,
-        onOpenSubNote: ((PendingSubNote) -> Void)?,
-        onJumpToHome: @escaping () -> Void,
-        onOpenTagSearch: @escaping (String) -> Void,
-        onOpenTreeSheet: (() -> Void)?,
-        hostViewSwitcher: HostNoteViewSwitcher? = nil
+        onOpenTreeSheet: (() -> Void)?
     ) {
         self.store = store
         self.sync = sync
-        self.source = source
+        self.path = path
         self.onOpenPage = onOpenPage
         self.onOpenPageInEditMode = onOpenPageInEditMode
         self.onOpenPageInSplit = onOpenPageInSplit
@@ -326,17 +93,8 @@ struct SavedViewDetailView: View {
         self.onJumpToHome = onJumpToHome
         self.onOpenTagSearch = onOpenTagSearch
         self.onOpenTreeSheet = onOpenTreeSheet
-        self.hostViewSwitcher = hostViewSwitcher
 
-        let initial: SavedView? = {
-            switch source {
-            case .viewNote(let path):
-                return store.resolveSavedView(at: path)?.resolvedView
-            case .attached(let hostPath, let spec):
-                let latestSpec = store.attachedViews(for: hostPath).first(where: { $0.id == spec.id }) ?? spec
-                return store.resolveAttachedView(latestSpec, on: hostPath).resolvedView
-            }
-        }()
+        let initial = store.resolveSavedView(at: path)?.resolvedView
         _draftTitle = State(initialValue: initial?.title ?? "")
         _draftFilter = State(initialValue: initial?.filter ?? FilterGroup(id: "where"))
         _draftArchived = State(initialValue: initial?.archived ?? .exclude)
@@ -353,13 +111,7 @@ struct SavedViewDetailView: View {
     }
 
     private func currentResolution() -> SavedViewResolution? {
-        switch source {
-        case .viewNote(let path):
-            return store.resolveSavedView(at: path)
-        case .attached(let hostPath, let spec):
-            let latestSpec = store.attachedViews(for: hostPath).first(where: { $0.id == spec.id }) ?? spec
-            return store.resolveAttachedView(latestSpec, on: hostPath)
-        }
+        store.resolveSavedView(at: path)
     }
 
     private func cachedEvaluation(for view: SavedView) -> SavedViewEvaluationResult {
@@ -434,7 +186,7 @@ struct SavedViewDetailView: View {
             let activeView = liveDraftView(from: original)
             let evaluation = cachedEvaluation(for: activeView)
             let retentionKey = SavedViewStickyRetention.ResetKey(
-                viewID: source.trackingID,
+                viewID: path,
                 filter: activeView.filter,
                 archived: activeView.archived,
                 viewAs: activeView.viewAs,
@@ -523,7 +275,7 @@ struct SavedViewDetailView: View {
                     let seedEval = cachedEvaluation(for: seedView)
                     stickyRetention.sync(with: seedEval, key: seedKey, index: store.index)
                 }
-                .onChange(of: source.trackingID) { _, _ in
+                .onChange(of: path) { _, _ in
                     if case .resolved(let next, _) = currentResolution() {
                         loadDraft(from: next)
                         let nextKey = SavedViewStickyRetention.ResetKey(
@@ -549,7 +301,7 @@ struct SavedViewDetailView: View {
                 }
                 .onChange(of: store.revisionTick) { _, _ in
                     let currentKey = SavedViewStickyRetention.ResetKey(
-                        viewID: source.trackingID,
+                        viewID: path,
                         filter: activeView.filter,
                         archived: activeView.archived,
                         viewAs: activeView.viewAs,
@@ -644,7 +396,7 @@ struct SavedViewDetailView: View {
     @ViewBuilder
     private func brokenBaseView(title: String, message: String) -> some View {
         let candidates = store.allSavedViews.filter {
-            $0.extendsPath == nil && $0.id.lowercased() != source.viewNotePath?.lowercased()
+            $0.extendsPath == nil && $0.id.lowercased() != path.lowercased()
         }
         ContentUnavailableView {
             Label(title, systemImage: "exclamationmark.triangle")
@@ -668,14 +420,6 @@ struct SavedViewDetailView: View {
             .buttonStyle(.bordered)
         }
         .navigationTitle("View")
-        .toolbar {
-            if isActiveWorkspacePane, let hostViewSwitcher {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HostNoteViewSwitcherMenu(switcher: hostViewSwitcher)
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
-        }
     }
 
     @ViewBuilder
@@ -729,12 +473,6 @@ struct SavedViewDetailView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
                 }
-            }
-            if let hostViewSwitcher {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HostNoteViewSwitcherMenu(switcher: hostViewSwitcher)
-                }
-                .sharedBackgroundVisibility(.hidden)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if draftViewAs == .calendar {
@@ -847,14 +585,12 @@ struct SavedViewDetailView: View {
             showUnreadIndicator: $draftShowUnread,
             showFilterPillsToggle: !draftFilter.isEmpty,
             isShowingFilterPills: $isShowingFilterPills,
-            isPinned: source.viewNotePath.map { store.isPinned(path: $0) },
-            onTogglePinned: source.viewNotePath.map { path in
-                {
-                    do {
-                        try sync.setPinned(!store.isPinned(path: path), path: path)
-                    } catch {
-                        saveErrorMessage = error.localizedDescription
-                    }
+            isPinned: store.isPinned(path: path),
+            onTogglePinned: {
+                do {
+                    try sync.setPinned(!store.isPinned(path: path), path: path)
+                } catch {
+                    saveErrorMessage = error.localizedDescription
                 }
             },
             onRenameCalendar: activeView.viewAs == .calendar ? {
@@ -996,83 +732,23 @@ struct SavedViewDetailView: View {
     }
 
     private func persistKanbanConfigToCurrentLayer(_ updatedConfig: KanbanBoardConfig) throws {
-        try Self.persistKanbanConfig(updatedConfig, for: source, store: store, sync: sync)
+        try Self.persistKanbanConfig(updatedConfig, for: path, store: store, sync: sync)
     }
 
     @MainActor
     static func persistKanbanConfig(
         _ updatedConfig: KanbanBoardConfig,
-        for source: SavedViewSource,
+        for path: String,
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator
     ) throws {
-        switch source {
-        case .viewNote(let path):
-            guard var rawView = store.savedView(at: path) else { return }
-            rawView.kanbanConfig = updatedConfig
-            try sync.saveViewNote(rawView, at: path)
-        case .attached(let hostPath, let spec):
-            switch spec {
-            case .viewNote(let targetPath):
-                guard var rawView = store.savedView(at: targetPath) else { return }
-                rawView.kanbanConfig = updatedConfig
-                try sync.saveViewNote(rawView, at: targetPath)
-            case .overlay(let existing):
-                var specs = store.attachedViews(for: hostPath)
-                if let idx = specs.firstIndex(where: { $0.id == spec.id }) {
-                    var updatedOverlay: SavedViewOverlay
-                    if case .overlay(let latest) = specs[idx] {
-                        updatedOverlay = latest
-                    } else {
-                        updatedOverlay = existing
-                    }
-                    updatedOverlay.kanbanConfig = updatedConfig
-                    specs[idx] = .overlay(updatedOverlay)
-                    let updatedText = try NoteDocument(store.text(for: hostPath)).settingAttachedViews(specs)
-                    store.edit(hostPath, text: updatedText)
-                }
-            }
-        }
+        guard var rawView = store.savedView(at: path) else { return }
+        rawView.kanbanConfig = updatedConfig
+        try sync.saveViewNote(rawView, at: path)
     }
 
     private func saveToCurrentLayer(_ view: SavedView) throws {
-        switch source {
-        case .viewNote(let path):
-            try sync.saveViewNote(view, at: path)
-        case .attached(let hostPath, let spec):
-            switch spec {
-            case .viewNote(let targetPath):
-                try sync.saveViewNote(view, at: targetPath)
-            case .overlay(let existing):
-                var specs = store.attachedViews(for: hostPath)
-                let idx = specs.firstIndex(where: { $0.id == spec.id })
-                var updatedOverlay: SavedViewOverlay
-                if let idx, case .overlay(let latest) = specs[idx] {
-                    updatedOverlay = latest
-                } else {
-                    updatedOverlay = existing
-                }
-                updatedOverlay.name = view.title
-                updatedOverlay.icon = view.icon
-                updatedOverlay.filter = view.filter
-                updatedOverlay.archived = view.archived
-                updatedOverlay.sort = view.sort
-                updatedOverlay.viewAs = view.viewAs
-                updatedOverlay.notesLayout = view.notesLayout
-                updatedOverlay.todoLayout = view.todoLayout
-                updatedOverlay.calendarLayout = view.calendarLayout
-                if view.viewAs == .kanban {
-                    updatedOverlay.kanbanConfig = view.kanbanConfig
-                }
-                updatedOverlay.showMatchingCount = view.showMatchingCount
-                updatedOverlay.showUnreadIndicator = view.showUnreadIndicator
-                if let idx {
-                    specs[idx] = .overlay(updatedOverlay)
-                }
-                let updatedText = try NoteDocument(store.text(for: hostPath)).settingAttachedViews(specs)
-                store.edit(hostPath, text: updatedText)
-            }
-        }
+        try sync.saveViewNote(view, at: path)
     }
 
     private func saveToBaseView(_ edited: SavedView, basePath: String) throws {
@@ -1091,28 +767,9 @@ struct SavedViewDetailView: View {
     }
 
     private func replaceExtendsBase(with newBasePath: String?) throws {
-        switch source {
-        case .viewNote(let path):
-            guard var view = store.savedView(at: path) else { return }
-            view.extendsPath = newBasePath
-            try sync.saveViewNote(view, at: path)
-        case .attached(let hostPath, let spec):
-            var specs = store.attachedViews(for: hostPath)
-            guard let idx = specs.firstIndex(where: { $0.id == spec.id }) else { return }
-            switch spec {
-            case .viewNote:
-                if let newBasePath {
-                    specs[idx] = .viewNote(path: newBasePath)
-                } else {
-                    specs.remove(at: idx)
-                }
-            case .overlay(var overlay):
-                overlay.extendsPath = newBasePath
-                specs[idx] = .overlay(overlay)
-            }
-            let updatedText = try NoteDocument(store.text(for: hostPath)).settingAttachedViews(specs)
-            store.edit(hostPath, text: updatedText)
-        }
+        guard var view = store.savedView(at: path) else { return }
+        view.extendsPath = newBasePath
+        try sync.saveViewNote(view, at: path)
     }
 
     private func handleKanbanMove(path: String, to targetColumn: KanbanColumn, in view: SavedView) {
@@ -1183,8 +840,6 @@ struct SavedViewResultsView<FilterBar: View>: View {
     var showsFilterBar: Bool = false
     @ViewBuilder let filterBar: () -> FilterBar
 
-    @State private var dummyNavPath: [WorkspaceDestination] = []
-
     var body: some View {
         switch activeView.viewAs {
         case .todos:
@@ -1205,7 +860,6 @@ struct SavedViewResultsView<FilterBar: View>: View {
                     includeMatchedCompletedInSections: includesCompleted,
                     initialSortOption: Self.todoSortOption(for: activeView.sort),
                     todoLayout: activeView.todoLayout,
-                    embeddedInSavedView: true,
                     editableTitle: editableTitle
                 )
             } else {
@@ -1233,15 +887,9 @@ struct SavedViewResultsView<FilterBar: View>: View {
                 ContactsTabView(
                     store: store,
                     sync: sync,
-                    navPath: $dummyNavPath,
-                    activeScope: .home,
-                    onOpenTagSearch: onOpenTagSearch,
-                    onOpenTreeSheet: nil,
-                    embedInNavigationStack: false,
                     customTitle: activeView.title,
                     overrideContacts: resolved.entries,
                     nonMatchingPaths: resolved.nonMatchingEntryPaths,
-                    embeddedInSavedView: true,
                     editableTitle: editableTitle,
                     onSelectContact: onOpenPage
                 )

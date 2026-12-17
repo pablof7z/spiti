@@ -668,4 +668,78 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertFalse(uidLine.contains("/"))
         XCTAssertFalse(uidLine.contains(" "))
     }
+
+    @MainActor
+    func testMirrorReconcileResolvesExtendsAndMoveRemapsMirrorKey() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let client = MockEventKitCalendarClient()
+        let store = try WorkspaceStore(rootDirectory: dir, appleCalendarClient: client)
+        store.appleCalendarMirrorDebounceMilliseconds = 0
+
+        let todayISO = NoteDocument.formatISODate(Date())
+        store.edit("trips/flight.md", text: "---\ndate: \(todayISO)\n---\n# Flight to Athens\n")
+        store.edit("work/standup.md", text: "---\ndate: \(todayISO)\n---\n# Daily Standup\n")
+
+        let baseCalendar = SavedView(
+            id: "views/base-calendar.md",
+            title: "Base Calendar",
+            filter: FilterGroup(match: .all, children: [
+                .rule(FilterRule(field: .path, op: .startsWith, value: .string("trips")))
+            ]),
+            viewAs: .calendar
+        )
+        try store.saveViewNote(baseCalendar, at: baseCalendar.id)
+
+        let extendedCalendar = SavedView(
+            id: "views/trips-calendar.md",
+            title: "Trips Calendar",
+            extendsPath: baseCalendar.id,
+            viewAs: .calendar
+        )
+        try store.saveViewNote(extendedCalendar, at: extendedCalendar.id)
+
+        let resolved = try XCTUnwrap(store.resolveSavedView(at: extendedCalendar.id)?.resolvedView)
+        let initialItems = store.evaluateSavedView(resolved).calendarItems
+        XCTAssertEqual(initialItems.map(\.pagePath), ["trips/flight.md"])
+
+        try await store.appleCalendarMirror.enable(
+            view: resolved,
+            items: initialItems,
+            groupID: store.groupID,
+            groupName: store.groupName
+        )
+        let calID = try XCTUnwrap(store.appleCalendarMirror.config(for: extendedCalendar.id)?.calendarIdentifier)
+        XCTAssertEqual((client.eventsByCalendar[calID] ?? []).map(\.title), ["Flight to Athens"])
+
+        // Reconciling via WorkspaceStore must resolve `extends` (not evaluate raw view without base filter).
+        store.reconcileAppleCalendarMirrorsIfNeeded()
+        await store.waitForPendingCalendarMirrorReconcile()
+        XCTAssertEqual(
+            (client.eventsByCalendar[calID] ?? []).map(\.title),
+            ["Flight to Athens"],
+            "Reconcile must honor base view's path filter via resolveSavedView"
+        )
+
+        // Moving the mirrored view note to another directory must remap its mirror key instead of deleting the calendar.
+        let viewNode = WorkspaceSidebarNode(
+            id: extendedCalendar.id,
+            title: extendedCalendar.title,
+            notePath: extendedCalendar.id,
+            childDirectory: "views/trips-calendar",
+            isDirectory: false,
+            iconKind: .document,
+            icon: nil,
+            children: nil
+        )
+        let moveResult = try XCTUnwrap(store.moveNode(viewNode, toDirectory: "trips"))
+        let movedPath = moveResult.primaryNewPath
+        await store.waitForPendingCalendarMirrorReconcile()
+
+        XCTAssertNil(store.appleCalendarMirror.config(for: extendedCalendar.id))
+        XCTAssertTrue(store.appleCalendarMirror.isEnabled(for: movedPath))
+        XCTAssertEqual(store.appleCalendarMirror.config(for: movedPath)?.calendarIdentifier, calID)
+        XCTAssertEqual((client.eventsByCalendar[calID] ?? []).map(\.title), ["Flight to Athens"])
+    }
 }

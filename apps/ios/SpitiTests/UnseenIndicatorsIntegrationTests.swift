@@ -124,7 +124,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             children: [child, siblingChild]
         )
 
-        let contactsView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultContactsPath }!
+        let contactsView = SavedView.defaultHouseholdViews.first { $0.viewAs == .contacts }!
         let pinnedSummary = SavedViewSidebarSummary(view: contactsView, matchingCount: 3, hasUnread: true)
         let contactsEntry = WorkspaceEntrySummary(
             path: contactsView.id,
@@ -175,7 +175,7 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
         let homeDot = try XCTUnwrap(homeCell?.unreadDotFrameForTesting)
         XCTAssertLessThan(homeDot.midX, try XCTUnwrap(homeCell).bounds.midX)
 
-        let contactsCell = cells.first { $0.accessibilityIdentifier == "sidebar-pinned-\(SavedView.defaultContactsPath)" }
+        let contactsCell = cells.first { $0.accessibilityIdentifier == "sidebar-pinned-\(contactsView.id)" }
         XCTAssertEqual(contactsCell?.accessories.count, 0)
         XCTAssertEqual(contactsCell?.accessibilityValue, "Contains unread changes")
         let contactsDot = try XCTUnwrap(contactsCell?.unreadDotFrameForTesting)

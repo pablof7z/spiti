@@ -320,7 +320,6 @@ struct WorkspaceRootView: View {
             controller = WorkspaceLayoutController(
                 layoutStore: nil,
                 initialSelection: detached.resolvedSidebarSelection,
-                initialAttachedViewID: detached.attachedViewID,
                 initialWebTitle: detached.selection.persistedWebTitle,
                 initialAutoFocus: detached.autoFocus
             )
@@ -357,7 +356,6 @@ struct WorkspaceRootView: View {
     @State private var compactNavPath: [WorkspaceDestination] = []
     @State private var splitDetailNavPath: [WorkspaceDestination] = []
     @State private var sidebarSelection: WorkspaceSidebarSelection? = .home
-    @State private var sidebarAttachedViewID: String? = nil
     @State private var sidebarHistory: [WorkspaceHistoryEntry] = [WorkspaceHistoryEntry(selection: .home)]
     @State private var sidebarHistoryIndex = 0
     @State private var isNavigatingSidebarHistory = false
@@ -385,14 +383,6 @@ struct WorkspaceRootView: View {
         true
         #else
         horizontalSizeClass == .regular
-        #endif
-    }
-
-    private var activeAttachedViewID: String? {
-        #if targetEnvironment(macCatalyst)
-        layoutController.activeAttachedViewID
-        #else
-        sidebarAttachedViewID
         #endif
     }
 
@@ -563,10 +553,6 @@ struct WorkspaceRootView: View {
                         executeAndOpenQuickAction(resolved, sourcePaneID: paneID)
                     },
                     onSelectHistoryTarget: navigateSidebar(to:),
-                    selectedAttachedViewID: activeAttachedViewID,
-                    onSelectAttachedView: { nextID, recordHistory in
-                        setSidebarAttachedView(nextID, recordHistory: recordHistory)
-                    },
                     canGoBack: canGoBack,
                     canGoForward: canGoForward,
                     onGoBack: goBackInSidebar,
@@ -836,11 +822,6 @@ struct WorkspaceRootView: View {
                     path: path,
                     title: title,
                     currentDirectory: directory,
-                    onSaveAttachedViews: { updatedSpecs in
-                        let updated = try NoteDocument(store.text(for: path)).settingAttachedViews(updatedSpecs)
-                        store.edit(path, text: updated)
-                        if store.didFailSave(path) { throw WorkspaceError.Save }
-                    },
                     onRestoredVersion: {
                         commandPalettePageSettingsPath = nil
                     }
@@ -1402,11 +1383,7 @@ struct WorkspaceRootView: View {
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                 onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: nil,
-                externalAttachedViewID: sidebarAttachedViewID,
-                onSelectAttachedView: { nextID, recordHistory in
-                    setSidebarAttachedView(nextID, recordHistory: recordHistory)
-                }
+                onOpenSearch: nil
             )
             .id("compact-home")
 
@@ -1442,11 +1419,7 @@ struct WorkspaceRootView: View {
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                 onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: nil,
-                externalAttachedViewID: sidebarAttachedViewID,
-                onSelectAttachedView: { nextID, recordHistory in
-                    setSidebarAttachedView(nextID, recordHistory: recordHistory)
-                }
+                onOpenSearch: nil
             )
             .id("compact-note-\(path)")
 
@@ -1493,27 +1466,25 @@ struct WorkspaceRootView: View {
 
     private func openTargetInDetachedWindow(
         _ target: NavigationTarget,
-        attachedViewID: String? = nil,
         webTitle: String? = nil
     ) {
         layoutController.flushPane(id: layoutController.activePaneID)
         let request = DetachedWindowTarget(
             location: activeGroupLocation,
             sidebarSelection: target.sidebarSelection,
-            attachedViewID: attachedViewID,
             webTitle: webTitle,
             autoFocus: target.autoFocus
         )
         openWindow(id: "detached", value: request)
     }
 
-    private var macOpenInNewWindowHandler: ((NavigationTarget, String?, String?) -> Void)? {
-        { target, attachedViewID, webTitle in
-            openTargetInDetachedWindow(target, attachedViewID: attachedViewID, webTitle: webTitle)
+    private var macOpenInNewWindowHandler: ((NavigationTarget, String?) -> Void)? {
+        { target, webTitle in
+            openTargetInDetachedWindow(target, webTitle: webTitle)
         }
     }
     #else
-    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, String?, String?) -> Void)? {
+    private var macOpenInNewWindowHandler: ((WorkspaceSidebarSelection, String?) -> Void)? {
         nil
     }
     #endif
@@ -1638,9 +1609,11 @@ struct WorkspaceRootView: View {
         case .note(let path):
             openEntry(path)
         case .contactsRoot:
-            splitDetailNavPath = []
-            compactNavPath = []
-            navigateSidebar(to: .note(path: SavedView.defaultContactsPath))
+            if let contactsViewPath = store.allSavedViews.first(where: { $0.viewAs == .contacts })?.id {
+                splitDetailNavPath = []
+                compactNavPath = []
+                navigateSidebar(to: .note(path: contactsViewPath))
+            }
         }
     }
 
@@ -1836,42 +1809,14 @@ struct WorkspaceRootView: View {
         layoutController.navigateActivePane(to: target)
         sidebarSelection = layoutController.activeSelection
         #else
-        sidebarAttachedViewID = nil
         sidebarSelection = target
-        #endif
-    }
-
-    private func setSidebarAttachedView(_ nextID: String?, recordHistory: Bool = true) {
-        #if targetEnvironment(macCatalyst)
-        layoutController.setAttachedView(nextID, inPane: layoutController.activePaneID, recordHistory: recordHistory)
-        #else
-        let currentSelection = sidebarSelection ?? .home
-        guard currentSelection.activeNotePath != nil else { return }
-        guard sidebarAttachedViewID != nextID else { return }
-        sidebarAttachedViewID = nextID
-        let entry = WorkspaceHistoryEntry(selection: currentSelection, attachedViewID: nextID)
-        if !recordHistory {
-            if sidebarHistoryIndex < sidebarHistory.count, sidebarHistory[sidebarHistoryIndex].selection == currentSelection {
-                sidebarHistory[sidebarHistoryIndex] = entry
-            }
-            return
-        }
-        if sidebarHistoryIndex < sidebarHistory.count, sidebarHistory[sidebarHistoryIndex] == entry {
-            return
-        }
-        if sidebarHistoryIndex < sidebarHistory.count - 1 {
-            sidebarHistory.removeSubrange((sidebarHistoryIndex + 1)...)
-        }
-        sidebarHistory.append(entry)
-        sidebarHistoryIndex = sidebarHistory.count - 1
         #endif
     }
 
     private func recordSidebarHistoryIfNeeded(_ target: WorkspaceSidebarSelection) {
         guard !isNavigatingSidebarHistory else { return }
         if case .newDraft = target { return }
-        let attachedID = target.activeNotePath != nil ? sidebarAttachedViewID : nil
-        let entry = WorkspaceHistoryEntry(selection: target, attachedViewID: attachedID)
+        let entry = WorkspaceHistoryEntry(selection: target)
         if sidebarHistoryIndex < sidebarHistory.count, sidebarHistory[sidebarHistoryIndex] == entry {
             return
         }
@@ -1897,14 +1842,12 @@ struct WorkspaceRootView: View {
             isNavigatingSidebarHistory = true
             sidebarHistoryIndex -= 1
             let entry = sidebarHistory[sidebarHistoryIndex]
-            sidebarAttachedViewID = entry.attachedViewID
             sidebarSelection = entry.selection
             isNavigatingSidebarHistory = false
-        } else if sidebarSelection != .home || sidebarAttachedViewID != nil {
+        } else if sidebarSelection != .home {
             isNavigatingSidebarHistory = true
             sidebarHistory = [WorkspaceHistoryEntry(selection: .home)]
             sidebarHistoryIndex = 0
-            sidebarAttachedViewID = nil
             sidebarSelection = .home
             isNavigatingSidebarHistory = false
         }
@@ -1927,7 +1870,6 @@ struct WorkspaceRootView: View {
         isNavigatingSidebarHistory = true
         sidebarHistoryIndex += 1
         let entry = sidebarHistory[sidebarHistoryIndex]
-        sidebarAttachedViewID = entry.attachedViewID
         sidebarSelection = entry.selection
         isNavigatingSidebarHistory = false
         #endif
@@ -2584,7 +2526,6 @@ struct WorkspaceRootView: View {
                 let pane = layoutController.activePane
                 openTargetInDetachedWindow(
                     .selection(pane.selection),
-                    attachedViewID: pane.attachedViewID,
                     webTitle: pane.webTitle
                 )
             }
@@ -2807,8 +2748,6 @@ struct WorkspaceDocumentScreen: View {
     let onUnregisterFlush: ((UUID) -> Void)?
     let shouldKeepPresenceOpen: ((String) -> Bool)?
     let onRequestFocusPane: (() -> Void)?
-    let externalAttachedViewID: String?
-    let onSelectAttachedView: ((String?, Bool) -> Void)?
     let onOpenInSplit: ((String, Bool) -> Void)?
 
     @State private var activePath: String?
@@ -2831,7 +2770,6 @@ struct WorkspaceDocumentScreen: View {
     private let initialAutoExpandProperties: Bool
     @State private var showsIconEditor = false
     @State private var showsPageSettings = false
-    @State private var selectedAttachedViewID: String? = nil
     @State private var confirmsDelete = false
     @State private var noteActionIssue: String?
     @State private var saveErrorTrigger = 0
@@ -2885,8 +2823,6 @@ struct WorkspaceDocumentScreen: View {
         onUnregisterFlush: ((UUID) -> Void)? = nil,
         shouldKeepPresenceOpen: ((String) -> Bool)? = nil,
         onRequestFocusPane: (() -> Void)? = nil,
-        externalAttachedViewID: String? = nil,
-        onSelectAttachedView: ((String?, Bool) -> Void)? = nil,
         onOpenInSplit: ((String, Bool) -> Void)? = nil
     ) {
         self.initialPath = path
@@ -2915,8 +2851,6 @@ struct WorkspaceDocumentScreen: View {
         self.onUnregisterFlush = onUnregisterFlush
         self.shouldKeepPresenceOpen = shouldKeepPresenceOpen
         self.onRequestFocusPane = onRequestFocusPane
-        self.externalAttachedViewID = externalAttachedViewID
-        self.onSelectAttachedView = onSelectAttachedView
         self.onOpenInSplit = onOpenInSplit
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
@@ -3159,7 +3093,7 @@ struct WorkspaceDocumentScreen: View {
                 SavedViewDetailView(
                     store: store,
                     sync: sync,
-                    viewID: activePath,
+                    path: activePath,
                     onOpenPage: { targetPath in
                         onNavigate(.file(path: targetPath, autoFocus: false))
                     },
@@ -3234,9 +3168,6 @@ struct WorkspaceDocumentScreen: View {
             localPropertiesOpen = false
         }
         showsIconEditor = false
-        if onSelectAttachedView == nil {
-            selectedAttachedViewID = nil
-        }
         showsPageSettings = false
         confirmsDelete = false
         reconciledUnlinkedPath = nil
@@ -3299,24 +3230,10 @@ struct WorkspaceDocumentScreen: View {
         }
     }
 
-    private var effectiveAttachedViewID: String? {
-        onSelectAttachedView != nil ? externalAttachedViewID : selectedAttachedViewID
-    }
-
-    private func selectAttachedView(_ nextID: String?, recordHistory: Bool = true) {
-        if let onSelectAttachedView {
-            onSelectAttachedView(nextID, recordHistory)
-        } else {
-            selectedAttachedViewID = nextID
-        }
-    }
-
     @ViewBuilder
     private func regularDocumentBody(document: NoteDocument, assetTick: Int) -> some View {
-        let attachedViews = activePath != nil ? document.attachedViews : []
-        let activeAttachedSpec = attachedViews.first { $0.id == effectiveAttachedViewID }
         let pageQuickActions: [ResolvedPathQuickAction] = {
-            guard let activePath, !isDraft, activeAttachedSpec == nil else { return [] }
+            guard let activePath, !isDraft else { return [] }
             return store.resolvedQuickActions(forNotePath: activePath, surface: .pageHeader)
         }()
         let documentIsContact = activePath != nil && document.isContact
@@ -3346,7 +3263,7 @@ struct WorkspaceDocumentScreen: View {
             }
             return document.body
         }()
-        let showsContactRenderer = documentIsContact && !isEditing && !isDraft && activeAttachedSpec == nil
+        let showsContactRenderer = documentIsContact && !isEditing && !isDraft
         let usesNativeLargeTitle = false
         let scopeHeader = documentScopeHeader(for: summary)
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
@@ -3362,15 +3279,8 @@ struct WorkspaceDocumentScreen: View {
 
         let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective
         let hasCustomLargeTitleTypography = resolvedAppearance.effectiveHeadingFont != .default || resolvedAppearance.fontSize != .default
-        let viewSwitcher: HostNoteViewSwitcher? = attachedViews.isEmpty ? nil : HostNoteViewSwitcher(
-            views: attachedViews,
-            selectedID: effectiveAttachedViewID,
-            onSelect: { nextID in
-                selectAttachedView(nextID, recordHistory: true)
-            }
-        )
         let supportsProperties = activePath != nil || draft != nil
-        let canShowPropertiesInspector = supportsProperties && activeAttachedSpec == nil
+        let canShowPropertiesInspector = supportsProperties
         let compactPropertiesSheetBinding = Binding<Bool>(
             get: { !usesNativeWindowInspector && canShowPropertiesInspector && isPropertiesPresented },
             set: { newValue in
@@ -3411,33 +3321,7 @@ struct WorkspaceDocumentScreen: View {
         }
 
         Group {
-            if let activePath, let activeAttachedSpec {
-                SavedViewDetailView(
-                    store: store,
-                    sync: sync,
-                    source: .attached(hostPath: activePath, spec: activeAttachedSpec),
-                    onOpenPage: { targetPath in
-                        onNavigate(.file(path: targetPath, autoFocus: false))
-                    },
-                    onOpenPageInEditMode: { targetPath in
-                        onNavigate(.file(path: targetPath, autoFocus: true))
-                    },
-                    onOpenPageInSplit: onOpenInSplit,
-                    onOpenSubNote: { draft in
-                        onNavigate(.file(
-                            path: store.proposedSubNotePath(for: draft),
-                            autoFocus: true,
-                            pendingSubNote: draft
-                        ))
-                    },
-                    onJumpToHome: {
-                        onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
-                    },
-                    onOpenTagSearch: onOpenTagSearch,
-                    onOpenTreeSheet: onOpenTreeSheet,
-                    hostViewSwitcher: viewSwitcher
-                )
-            } else if showsContactRenderer {
+            if showsContactRenderer {
                 ContactDetailView(
                     store: store,
                     path: effectivePath,
@@ -3576,7 +3460,7 @@ struct WorkspaceDocumentScreen: View {
                         .sharedBackgroundVisibility(.hidden)
                 }
                 #endif
-                if activeAttachedSpec == nil, !pageQuickActions.isEmpty, let runQuickAction {
+                if !pageQuickActions.isEmpty, let runQuickAction {
                     ToolbarItem(placement: .topBarTrailing) {
                         QuickActionsToolbarControl(
                             actions: pageQuickActions,
@@ -3585,113 +3469,105 @@ struct WorkspaceDocumentScreen: View {
                         )
                     }
                 }
-                if activeAttachedSpec == nil, let viewSwitcher {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        HostNoteViewSwitcherMenu(switcher: viewSwitcher)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if activeAttachedSpec == nil {
-                        if !isDraft && !sync.collaborators.isEmpty {
-                            peopleMenu
+                    if !isDraft && !sync.collaborators.isEmpty {
+                        peopleMenu
+                    }
+                    if let onOpenSearch, !isEditorFocused, !isDraft {
+                        Button(action: onOpenSearch) {
+                            Label("Search", systemImage: "magnifyingglass")
                         }
-                        if let onOpenSearch, !isEditorFocused, !isDraft {
-                            Button(action: onOpenSearch) {
-                                Label("Search", systemImage: "magnifyingglass")
+                        .accessibilityIdentifier("open-search-button")
+                    }
+                    if !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
+                        Button("Done") {
+                            editorFlushHandle.flush?()
+                            if let activePath {
+                                markExplicitSave(for: activePath, force: true)
                             }
-                            .accessibilityIdentifier("open-search-button")
+                            editorFlushHandle.dismissEditing?()
+                            isEditing = false
                         }
-                        if !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
-                            Button("Done") {
-                                editorFlushHandle.flush?()
-                                if let activePath {
-                                    markExplicitSave(for: activePath, force: true)
-                                }
-                                editorFlushHandle.dismissEditing?()
-                                isEditing = false
-                            }
-                            .buttonStyle(.glassProminent)
-                            .accessibilityIdentifier("note-edit-toggle")
-                        }
-                        if let path = activePath {
-                            Menu {
-                                #if DEBUG && targetEnvironment(simulator)
-                                let _ = IdleRenderReview.record("note-actions")
-                                #endif
-                                if documentIsContact && !isDraft && !isEditing {
-                                    Button {
-                                        isEditing = true
-                                        focusEditorTrigger += 1
-                                    } label: {
-                                        Label("Edit", systemImage: "pencil")
-                                    }
-                                    .accessibilityIdentifier("note-edit-toggle")
-                                }
+                        .buttonStyle(.glassProminent)
+                        .accessibilityIdentifier("note-edit-toggle")
+                    }
+                    if let path = activePath {
+                        Menu {
+                            #if DEBUG && targetEnvironment(simulator)
+                            let _ = IdleRenderReview.record("note-actions")
+                            #endif
+                            if documentIsContact && !isDraft && !isEditing {
                                 Button {
-                                    if usesInspectorSidebar {
+                                    isEditing = true
+                                    focusEditorTrigger += 1
+                                } label: {
+                                    Label("Edit", systemImage: "pencil")
+                                }
+                                .accessibilityIdentifier("note-edit-toggle")
+                            }
+                            Button {
+                                if usesInspectorSidebar {
+                                    setPropertiesPresented(!isPropertiesPresented)
+                                } else {
+                                    withAnimation {
                                         setPropertiesPresented(!isPropertiesPresented)
-                                    } else {
-                                        withAnimation {
-                                            setPropertiesPresented(!isPropertiesPresented)
-                                        }
-                                    }
-                                } label: {
-                                    Label(
-                                        usesInspectorSidebar
-                                            ? (isPropertiesPresented ? "Hide Properties" : "Show Properties")
-                                            : "Properties",
-                                        systemImage: usesInspectorSidebar ? "sidebar.right" : "info.circle"
-                                    )
-                                }
-                                .accessibilityIdentifier("note-properties-toggle")
-                                let pinned = store.isPinned(path: path)
-                                Button {
-                                    performNoteAction {
-                                        try sync.setPinned(!pinned, path: path)
-                                    }
-                                } label: {
-                                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
-                                }
-                                archiveMenuItem(for: path, hasSavedDocument: hasSavedDocument)
-                                Button { showsPageSettings = true } label: {
-                                    Label("Settings", systemImage: "gearshape")
-                                }
-                                .accessibilityIdentifier("note-settings-action")
-                                if hasSavedDocument {
-                                    Divider()
-                                    Button(role: .destructive) { confirmsDelete = true } label: {
-                                        Label("Delete", systemImage: "trash")
                                     }
                                 }
                             } label: {
-                                Label("Note Actions", systemImage: "ellipsis")
+                                Label(
+                                    usesInspectorSidebar
+                                        ? (isPropertiesPresented ? "Hide Properties" : "Show Properties")
+                                        : "Properties",
+                                    systemImage: usesInspectorSidebar ? "sidebar.right" : "info.circle"
+                                )
                             }
-                            .accessibilityIdentifier("note-actions")
-                        } else if draft != nil {
-                            Menu {
-                                Button {
-                                    if usesInspectorSidebar {
-                                        setPropertiesPresented(!isPropertiesPresented)
-                                    } else {
-                                        withAnimation {
-                                            setPropertiesPresented(!isPropertiesPresented)
-                                        }
-                                    }
-                                } label: {
-                                    Label(
-                                        usesInspectorSidebar
-                                            ? (isPropertiesPresented ? "Hide Properties" : "Show Properties")
-                                            : "Properties",
-                                        systemImage: usesInspectorSidebar ? "sidebar.right" : "info.circle"
-                                    )
+                            .accessibilityIdentifier("note-properties-toggle")
+                            let pinned = store.isPinned(path: path)
+                            Button {
+                                performNoteAction {
+                                    try sync.setPinned(!pinned, path: path)
                                 }
-                                .accessibilityIdentifier("note-properties-toggle")
                             } label: {
-                                Label("Note Actions", systemImage: "ellipsis")
+                                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
                             }
-                            .accessibilityIdentifier("note-actions")
+                            archiveMenuItem(for: path, hasSavedDocument: hasSavedDocument)
+                            Button { showsPageSettings = true } label: {
+                                Label("Settings", systemImage: "gearshape")
+                            }
+                            .accessibilityIdentifier("note-settings-action")
+                            if hasSavedDocument {
+                                Divider()
+                                Button(role: .destructive) { confirmsDelete = true } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        } label: {
+                            Label("Note Actions", systemImage: "ellipsis")
                         }
+                        .accessibilityIdentifier("note-actions")
+                    } else if draft != nil {
+                        Menu {
+                            Button {
+                                if usesInspectorSidebar {
+                                    setPropertiesPresented(!isPropertiesPresented)
+                                } else {
+                                    withAnimation {
+                                        setPropertiesPresented(!isPropertiesPresented)
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    usesInspectorSidebar
+                                        ? (isPropertiesPresented ? "Hide Properties" : "Show Properties")
+                                        : "Properties",
+                                    systemImage: usesInspectorSidebar ? "sidebar.right" : "info.circle"
+                                )
+                            }
+                            .accessibilityIdentifier("note-properties-toggle")
+                        } label: {
+                            Label("Note Actions", systemImage: "ellipsis")
+                        }
+                        .accessibilityIdentifier("note-actions")
                     }
                 }
             }
@@ -4077,15 +3953,6 @@ struct WorkspaceDocumentScreen: View {
             path: path,
             title: title,
             currentDirectory: currentDirectory,
-            onSaveAttachedViews: { updatedSpecs in
-                editorFlushHandle.flush?()
-                let updated = try NoteDocument(metadataBaseSource(for: path)).settingAttachedViews(updatedSpecs)
-                try saveMetadata(updated, at: path)
-                if let currentSelected = effectiveAttachedViewID,
-                   !updatedSpecs.contains(where: { $0.id == currentSelected }) {
-                    selectAttachedView(nil, recordHistory: false)
-                }
-            },
             onRestoredVersion: {
                 showsPageSettings = false
             }

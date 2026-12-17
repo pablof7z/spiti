@@ -1,7 +1,7 @@
 import Foundation
 
 /// Strictly local, per-device, per-group persistence for Mac workspace tabs and split-pane trees.
-/// Stored atomically alongside `personal-views.json` in `<rootDirectory>/workspace-layout.json`
+/// Stored atomically in `<rootDirectory>/workspace-layout.json`
 /// and never synchronized via `notes-peer`.
 final class WorkspaceLayoutStore {
     let fileURL: URL

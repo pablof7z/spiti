@@ -156,7 +156,7 @@ final class SavedViewsTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         store.seedDefaultViewNotesIfNeeded()
-        XCTAssertEqual(Set(store.allSavedViews.map(\.id)), Set(SavedView.defaultViewPaths))
+        XCTAssertEqual(Set(store.allSavedViews.map(\.id)), Set(SavedView.defaultHouseholdViews.map(\.id)))
 
         // Add a regular note and verify view notes do NOT pollute ordinary note queries
         store.edit("projects/spiti/card.md", text: "---\nstatus: backlog\n---\n# Card 1\n")
@@ -192,7 +192,7 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(parsed.todoLayout, .list)
     }
 
-    func testOneLevelExtendsAndAttachedViewsAndCreationDefaults() throws {
+    func testOneLevelExtendsAndCreationDefaults() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -219,21 +219,19 @@ final class SavedViewsTests: XCTestCase {
         )
         try store.saveViewNote(baseBoard, at: baseBoard.id)
 
-        // Attach a 1-level overlay to projects/spiti/README.md (leading slash in extends is normalized)
-        let overlay = SavedViewOverlay(
-            id: "board",
-            name: "Board",
+        // Create a 1-level extended view note (leading slash in extends is normalized)
+        let scopedBoard = SavedView(
+            id: "projects/spiti/board.md",
+            title: "Board",
             extendsPath: "/views/project-board.md",
             filter: FilterGroup(match: .all, children: [
                 .rule(FilterRule(field: .path, op: .startsWith, value: .string("projects/spiti")))
-            ])
+            ]),
+            viewAs: .kanban
         )
-        let hostText = try NoteDocument("# Spiti\n").settingAttachedViews([.overlay(overlay)])
-        store.edit("projects/spiti/README.md", text: hostText)
+        try store.saveViewNote(scopedBoard, at: scopedBoard.id)
 
-        let attached = store.attachedViews(for: "projects/spiti/README.md")
-        XCTAssertEqual(attached.count, 1)
-        let resolution = store.resolveAttachedView(attached[0], on: "projects/spiti/README.md")
+        let resolution = try XCTUnwrap(store.resolveSavedView(at: scopedBoard.id))
         guard case .resolved(let resolvedView, let basePath) = resolution else {
             return XCTFail("Expected resolved view, got \(resolution)")
         }
@@ -512,7 +510,7 @@ final class SavedViewsTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("errands.md", text: "# Errands\n\n- [ ] Buy milk\n- [ ] Buy eggs\n")
 
-        let openTodosView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosPath }!
+        let openTodosView = SavedView.defaultHouseholdViews.first { $0.viewAs == .todos }!
         let key = SavedViewStickyRetention.ResetKey(
             viewID: openTodosView.id,
             filter: openTodosView.filter,
@@ -696,7 +694,7 @@ final class SavedViewsTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("errands.md", text: "# Errands\n\n- [ ] Buy milk\n- [ ] Buy eggs\n")
 
-        let openTodosView = SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosPath }!
+        let openTodosView = SavedView.defaultHouseholdViews.first { $0.viewAs == .todos }!
         let key = SavedViewStickyRetention.ResetKey(
             viewID: openTodosView.id,
             filter: openTodosView.filter,
@@ -1379,29 +1377,6 @@ final class SavedViewsTests: XCTestCase {
         let dateB = SavedViewDocument.parse(path: "views/dates.md", markdown: legacyDateMarkdown)
         XCTAssertNotNil(dateA)
         XCTAssertEqual(dateA, dateB)
-
-        // 5. Attached overlay view without `where:` in frontmatter is deterministic.
-        let hostMarkdown = """
-        ---
-        views:
-          - name: Board
-            extends: views/all.md
-            viewAs: kanban
-        ---
-
-        # Project
-        """
-        let attachedA = NoteDocument(hostMarkdown).attachedViews
-        let attachedB = NoteDocument(hostMarkdown).attachedViews
-        XCTAssertEqual(attachedA.count, 1)
-        XCTAssertEqual(attachedA, attachedB)
-        let attachedResA = SavedViewDocument.resolve(attached: attachedA[0], hostPath: "project.md") { path in
-            path == "views/all.md" ? SavedViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
-        }
-        let attachedResB = SavedViewDocument.resolve(attached: attachedB[0], hostPath: "project.md") { path in
-            path == "views/all.md" ? SavedViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
-        }
-        XCTAssertEqual(attachedResA, attachedResB)
     }
 
     // MARK: - Arbitrary Property Filter & Archived Filter List Tests

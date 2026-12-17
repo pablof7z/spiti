@@ -237,6 +237,6 @@ enum WorkspaceNavigator {
 extension EnvironmentValues {
     @Entry var workspaceOpenLinkInSplit: ((_ target: String, _ disposition: OpenDisposition) -> Void)? = nil
     @Entry var workspaceOpenWebLink: ((_ url: URL, _ disposition: OpenDisposition) -> Void)? = nil
-    @Entry var workspaceOpenInNewWindow: ((_ selection: WorkspaceSidebarSelection, _ attachedViewID: String?) -> Void)? = nil
+    @Entry var workspaceOpenInNewWindow: ((_ selection: WorkspaceSidebarSelection) -> Void)? = nil
 }
 #endif

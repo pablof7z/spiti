@@ -281,14 +281,14 @@ final class KanbanTests: XCTestCase {
         XCTAssertNil(board.buckets[1].column)
     }
 
-    func testPersistKanbanConfigSurvivesReloadForViewNoteAndAttachedOverlay() throws {
+    func testPersistKanbanConfigSurvivesReloadForViewNote() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
 
-        // 1. Standalone saved view note.
+        // Standalone saved view note.
         let viewPath = "views/work-board.md"
         let baseView = SavedView(id: viewPath, title: "Work Board", viewAs: .kanban, kanbanConfig: .fizzyDefaults)
         try sync.saveViewNote(baseView, at: viewPath)
@@ -299,7 +299,7 @@ final class KanbanTests: XCTestCase {
 
         try SavedViewDetailView.persistKanbanConfig(
             updatedConfig,
-            for: .viewNote(path: viewPath),
+            for: viewPath,
             store: store,
             sync: sync
         )
@@ -308,182 +308,6 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(reloadedView.effectiveKanbanConfig, updatedConfig)
         XCTAssertTrue(reloadedView.effectiveKanbanConfig.columns[1].startsFolded)
         XCTAssertFalse(reloadedView.effectiveKanbanConfig.columns[2].startsFolded)
-
-        // 2. Attached overlay extending the base view preserves its own filter without duplicating base filter.
-        let hostPath = "projects/spiti/README.md"
-        let overlay = SavedViewOverlay(
-            id: "board",
-            name: "Board",
-            extendsPath: viewPath,
-            filter: FilterGroup(match: .all, children: [
-                .rule(FilterRule(field: .path, op: .startsWith, value: .string("projects/spiti")))
-            ]),
-            viewAs: .kanban
-        )
-        let hostDoc = try NoteDocument("# Spiti\n").settingAttachedViews([.overlay(overlay)])
-        store.edit(hostPath, text: hostDoc)
-
-        var overlayConfig = KanbanBoardConfig.fizzyDefaults
-        overlayConfig.columns.removeAll { $0.isFallback }
-        overlayConfig.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultNotNowID)
-
-        try SavedViewDetailView.persistKanbanConfig(
-            overlayConfig,
-            for: .attached(hostPath: hostPath, spec: .overlay(overlay)),
-            store: store,
-            sync: sync
-        )
-
-        let reloadedSpecs = store.attachedViews(for: hostPath)
-        guard case .overlay(let reloadedOverlay)? = reloadedSpecs.first else {
-            return XCTFail("Expected attached overlay after persisting kanban config")
-        }
-        XCTAssertEqual(reloadedOverlay.kanbanConfig, overlayConfig)
-        XCTAssertEqual(reloadedOverlay.extendsPath, viewPath)
-        XCTAssertEqual(reloadedOverlay.filter.ruleCount, 1)
-    }
-
-    func testAttachedOverlayYAMLRoundTripPreservesSort() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        let hostPath = "projects/spiti/README.md"
-        let overlay = SavedViewOverlay(
-            id: "board",
-            name: "Board",
-            sort: SavedViewSort(field: .title, direction: .ascending),
-            viewAs: .kanban,
-            kanbanConfig: .fizzyDefaults
-        )
-        let hostDoc = try NoteDocument("# Spiti\n").settingAttachedViews([.overlay(overlay)])
-        store.edit(hostPath, text: hostDoc)
-
-        var updatedConfig = KanbanBoardConfig.fizzyDefaults
-        updatedConfig.setColumnFolded(true, forBucketID: KanbanBoardConfig.maybeColumnID)
-        try SavedViewDetailView.persistKanbanConfig(
-            updatedConfig,
-            for: .attached(hostPath: hostPath, spec: .overlay(overlay)),
-            store: store,
-            sync: sync
-        )
-
-        guard case .overlay(let reloaded)? = store.attachedViews(for: hostPath).first else {
-            return XCTFail("Expected attached overlay")
-        }
-        XCTAssertEqual(reloaded.sort, SavedViewSort(field: .title, direction: .ascending))
-        XCTAssertEqual(reloaded.kanbanConfig, updatedConfig)
-    }
-
-    func testLegacyAttachedOverlayWithNumericYAMLBooleansMigratesCleanly() throws {
-        let legacyDoc = """
-        ---
-        views:
-        - id: board
-          name: Board
-          viewAs: kanban
-          kanbanConfig:
-            showMaybeColumn: 1
-            maybeStartsFolded: 1
-            columns:
-            - id: not-now
-              title: Not Now
-              color: slate
-              startsFolded: 1
-              rules:
-              - id: r1
-                key: status
-                target:
-                  kind: value
-                  value: not-now
-        ---
-        # Host
-        """
-        let specs = NoteDocument(legacyDoc).attachedViews
-        guard case .overlay(let overlay)? = specs.first else {
-            return XCTFail("Expected overlay from legacy YAML")
-        }
-        let config = try XCTUnwrap(overlay.kanbanConfig, "Pre-6262790 1/0 boolean YAML must decode and migrate")
-        XCTAssertEqual(config.columns.count, 2)
-        XCTAssertEqual(config.columns[0].id, "not-now")
-        XCTAssertTrue(config.columns[0].startsFolded)
-        XCTAssertTrue(config.columns[1].isFallback)
-        XCTAssertTrue(config.columns[1].startsFolded)
-    }
-
-    func testAttachedOverlayKanbanFoldPreservesUnsavedTitleDraft() throws {
-        struct LiveAttachedHost: View {
-            @ObservedObject var store: WorkspaceStore
-            @ObservedObject var sync: WorkspaceSyncCoordinator
-            let hostPath: String
-            let viewID: String
-
-            var body: some View {
-                let _ = store.revisionTick
-                if let spec = store.attachedViews(for: hostPath).first(where: { $0.id == viewID }) {
-                    SavedViewDetailView(
-                        store: store,
-                        sync: sync,
-                        source: .attached(hostPath: hostPath, spec: spec),
-                        onOpenPage: { _ in },
-                        onOpenSubNote: nil,
-                        onJumpToHome: {},
-                        onOpenTagSearch: { _ in },
-                        onOpenTreeSheet: nil
-                    )
-                }
-            }
-        }
-
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        let hostPath = "projects/spiti/README.md"
-        store.edit("projects/spiti/card.md", text: "# Card\n")
-        let overlay = SavedViewOverlay(
-            id: "board",
-            name: "Board",
-            viewAs: .kanban,
-            kanbanConfig: .fizzyDefaults
-        )
-        let hostDoc = try NoteDocument("# Spiti\n").settingAttachedViews([.overlay(overlay)])
-        store.edit(hostPath, text: hostDoc)
-
-        let hostView = LiveAttachedHost(
-            store: store,
-            sync: sync,
-            hostPath: hostPath,
-            viewID: AttachedViewSpec.overlay(overlay).id
-        )
-        .environment(\.horizontalSizeClass, .regular)
-        let (window, host) = mountInWindow(hostView, size: CGSize(width: 1024, height: 768))
-        defer { window.isHidden = true }
-
-        let titleField = try XCTUnwrap(
-            collectSubviews(of: UITextField.self, in: host.view).first(where: { $0.text == "Board" })
-        )
-        titleField.text = "Unsaved Draft Title"
-        titleField.sendActions(for: .editingChanged)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
-
-        // Persist a column fold (updating hostPath frontmatter & store.revisionTick).
-        var folded = KanbanBoardConfig.fizzyDefaults
-        folded.setColumnFolded(true, forBucketID: KanbanBoardConfig.maybeColumnID)
-        try SavedViewDetailView.persistKanbanConfig(
-            folded,
-            for: .attached(hostPath: hostPath, spec: .overlay(overlay)),
-            store: store,
-            sync: sync
-        )
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-
-        let currentField = try XCTUnwrap(
-            collectSubviews(of: UITextField.self, in: host.view).first(where: { $0.text == "Unsaved Draft Title" || $0.text == "Board" })
-        )
-        XCTAssertEqual(currentField.text, "Unsaved Draft Title")
     }
 
     private func collectAccessibilityElements(in root: Any, visited: inout Set<ObjectIdentifier>) -> [NSObject] {
@@ -770,7 +594,7 @@ final class KanbanTests: XCTestCase {
             SavedViewDetailView(
                 store: store,
                 sync: sync,
-                viewID: view.id,
+                path: view.id,
                 onOpenPage: { _ in },
                 onOpenSubNote: nil,
                 onJumpToHome: {},

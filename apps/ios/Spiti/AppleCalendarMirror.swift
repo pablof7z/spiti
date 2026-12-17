@@ -164,7 +164,7 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
 // MARK: - Mirror Configuration & Persistence
 
 struct AppleCalendarMirrorConfig: Codable, Equatable, Identifiable, Sendable {
-    let viewID: String
+    var viewID: String
     var isEnabled: Bool
     var calendarIdentifier: String?
     var calendarTitle: String
@@ -214,6 +214,29 @@ final class AppleCalendarMirrorStore {
     func remove(viewID: String) -> [String: AppleCalendarMirrorConfig] {
         var updated = snapshot
         updated.mirrorsByViewID.removeValue(forKey: viewID)
+        persistIfChanged(updated)
+        return snapshot.mirrorsByViewID
+    }
+
+    @discardableResult
+    func remapViewIDs(_ pathMapping: [String: String]) -> [String: AppleCalendarMirrorConfig] {
+        guard !pathMapping.isEmpty else { return snapshot.mirrorsByViewID }
+        let lowerMap = Dictionary(
+            pathMapping.map { ($0.key.lowercased(), $0.value) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        var updated = snapshot
+        var remapped: [String: AppleCalendarMirrorConfig] = [:]
+        for (oldKey, config) in snapshot.mirrorsByViewID {
+            if let newPath = lowerMap[oldKey.lowercased()], newPath != oldKey {
+                var moved = config
+                moved.viewID = newPath
+                remapped[newPath] = moved
+            } else {
+                remapped[oldKey] = config
+            }
+        }
+        updated.mirrorsByViewID = remapped
         persistIfChanged(updated)
         return snapshot.mirrorsByViewID
     }
@@ -883,6 +906,22 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         for viewID in viewIDs {
             disable(viewID: viewID, removeCalendar: removeCalendars)
         }
+    }
+
+    func remapMovedPaths(_ pathMapping: [String: String]) {
+        guard !pathMapping.isEmpty else { return }
+        let lowerMap = Dictionary(
+            pathMapping.map { ($0.key.lowercased(), $0.value) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        configsByViewID = store.remapViewIDs(pathMapping)
+        syncingViewIDs = Set(syncingViewIDs.map { lowerMap[$0.lowercased()] ?? $0 })
+        pendingRemovalViewIDs = Set(pendingRemovalViewIDs.map { lowerMap[$0.lowercased()] ?? $0 })
+        var remappedCounts: [String: Int] = [:]
+        for (id, count) in syncingCountsByViewID {
+            remappedCounts[lowerMap[id.lowercased()] ?? id, default: 0] += count
+        }
+        syncingCountsByViewID = remappedCounts
     }
 
     @discardableResult

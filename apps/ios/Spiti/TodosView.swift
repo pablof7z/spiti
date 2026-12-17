@@ -266,10 +266,7 @@ struct TodosView: View {
         includeMatchedCompletedInSections: Bool = false,
         initialSortOption: TodoSortOption? = nil,
         todoLayout: TodoViewLayout = .nested,
-        embeddedInSavedView: Bool = false,
-        editableTitle: SavedViewInlineTitle? = nil,
-        onOpenSearch: (() -> Void)? = nil,
-        onEditView: (() -> Void)? = nil
+        editableTitle: SavedViewInlineTitle? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -286,10 +283,7 @@ struct TodosView: View {
         self.includeMatchedCompletedInSections = includeMatchedCompletedInSections
         self.externalSortOption = initialSortOption
         self.todoLayout = todoLayout
-        _ = embeddedInSavedView
         self.editableTitle = editableTitle
-        _ = onOpenSearch
-        _ = onEditView
         _sortOption = State(initialValue: initialSortOption ?? Self.loadInitialSortOption())
     }
 

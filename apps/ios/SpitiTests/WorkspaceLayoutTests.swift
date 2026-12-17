@@ -33,12 +33,12 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(
             controller.splitActivePane(
                 axis: .horizontal,
-                opening: .note(path: SavedView.defaultTodosPath),
+                opening: .note(path: "views/todos.md"),
                 availableSize: CGSize(width: 900, height: 700)
             )
         )
         XCTAssertEqual(controller.activeTab.paneCount, 3)
-        XCTAssertEqual(controller.activeSelection, .note(path: SavedView.defaultTodosPath))
+        XCTAssertEqual(controller.activeSelection, .note(path: "views/todos.md"))
 
         // Reject split when pane width is too small for 2x280
         XCTAssertFalse(
@@ -152,12 +152,12 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "tab1-right.md")))
         XCTAssertEqual(controller.activeTab.paneCount, 2)
 
-        let tab2ID = controller.createTab(opening: .note(path: SavedView.defaultCalendarPath))
+        let tab2ID = controller.createTab(opening: .note(path: "views/calendar.md"))
         XCTAssertTrue(controller.hasMultipleTabs)
         XCTAssertEqual(controller.tabs.count, 2)
         XCTAssertEqual(controller.activeTabID, tab2ID)
         XCTAssertEqual(controller.activeTab.paneCount, 1)
-        XCTAssertEqual(controller.activeSelection, .note(path: SavedView.defaultCalendarPath))
+        XCTAssertEqual(controller.activeSelection, .note(path: "views/calendar.md"))
 
         // Cycle back to tab 1
         controller.selectAdjacentTab(delta: -1)
@@ -309,18 +309,16 @@ final class WorkspaceLayoutTests: XCTestCase {
         let groupID = UUID()
         let location = WorkspaceLocation.workspace(groupID)
 
-        // Note with attached view
+        // Note target
         let noteTarget = DetachedWindowTarget(
             location: location,
             sidebarSelection: .note(path: "projects/spiti/README.md"),
-            attachedViewID: "board",
             autoFocus: true
         )
         let encodedNote = try JSONEncoder().encode(noteTarget)
         let decodedNote = try JSONDecoder().decode(DetachedWindowTarget.self, from: encodedNote)
         XCTAssertEqual(decodedNote, noteTarget)
         XCTAssertEqual(decodedNote.resolvedSidebarSelection, .note(path: "projects/spiti/README.md"))
-        XCTAssertEqual(decodedNote.attachedViewID, "board")
         XCTAssertTrue(decodedNote.autoFocus)
 
         // Web target preserves URL and title
@@ -354,12 +352,10 @@ final class WorkspaceLayoutTests: XCTestCase {
         let detachedController = WorkspaceLayoutController(
             layoutStore: nil,
             initialSelection: decodedNote.resolvedSidebarSelection,
-            initialAttachedViewID: decodedNote.attachedViewID,
             initialWebTitle: decodedNote.selection.persistedWebTitle,
             initialAutoFocus: decodedNote.autoFocus
         )
         XCTAssertEqual(detachedController.activeSelection, .note(path: "projects/spiti/README.md"))
-        XCTAssertEqual(detachedController.activeAttachedViewID, "board")
         XCTAssertEqual(detachedController.activePane.pendingAutoFocusPath, "projects/spiti/README.md")
         detachedController.navigateActivePane(to: .note(path: "projects/spiti/other.md"))
         XCTAssertFalse(
@@ -537,43 +533,44 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(decoded, .home)
     }
 
-    func testAttachedViewPreservedAcrossBackForwardPersistenceAndSplit() throws {
+    func testLegacyAttachedViewIDIgnoredOnDecodeAndSplitAutoFocus() throws {
         let dir = try makeTempDirectory()
         let layoutStore = WorkspaceLayoutStore(rootDirectory: dir)
-        let controller = WorkspaceLayoutController(
-            layoutStore: layoutStore,
-            initialSelection: .note(path: "projects/spiti/README.md")
-        )
-        controller.ratioSaveDebounceNanoseconds = 0
-        let paneID = controller.activePaneID
+        let tabID = UUID()
+        let paneID = UUID()
+        let legacyJSON = """
+        {
+          "version": 1,
+          "activeTabID": "\(tabID.uuidString)",
+          "tabs": [
+            {
+              "id": "\(tabID.uuidString)",
+              "activePaneID": "\(paneID.uuidString)",
+              "root": {
+                "kind": "leaf",
+                "id": "\(paneID.uuidString)",
+                "attachedViewID": "board",
+                "selection": {
+                  "kind": "note",
+                  "path": "projects/spiti/README.md"
+                }
+              }
+            }
+          ]
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: layoutStore.fileURL)
 
-        // Switch to an attached view on the host note
-        controller.setAttachedView("board", inPane: paneID)
+        let controller = WorkspaceLayoutController(layoutStore: layoutStore)
         XCTAssertEqual(controller.activeSelection, .note(path: "projects/spiti/README.md"))
-        XCTAssertEqual(controller.activeAttachedViewID, "board")
 
-        // Navigate away to another note, then navigate back -> must return to the attached view, not default Note view
-        controller.navigateActivePane(to: .note(path: "projects/spiti/card-1.md"))
-        XCTAssertEqual(controller.activeSelection, .note(path: "projects/spiti/card-1.md"))
-        XCTAssertNil(controller.activeAttachedViewID)
-
-        XCTAssertTrue(controller.goBackInActivePane())
-        XCTAssertEqual(controller.activeSelection, .note(path: "projects/spiti/README.md"))
-        XCTAssertEqual(controller.activeAttachedViewID, "board")
-
-        // Back once more returns to the default Note view of the host note
-        XCTAssertTrue(controller.goBackInActivePane())
-        XCTAssertEqual(controller.activeSelection, .note(path: "projects/spiti/README.md"))
-        XCTAssertNil(controller.activeAttachedViewID)
-
-        // Forward restores the attached view, then the card note
-        XCTAssertTrue(controller.goForwardInActivePane())
-        XCTAssertEqual(controller.activeAttachedViewID, "board")
-
-        // Persistence round-trip preserves attachedViewID
-        let restored = WorkspaceLayoutController(layoutStore: layoutStore)
-        XCTAssertEqual(restored.activeSelection, .note(path: "projects/spiti/README.md"))
-        XCTAssertEqual(restored.activeAttachedViewID, "board")
+        // Re-encoding must never write attachedViewID back out
+        let reencoded = try JSONEncoder().encode(WorkspaceLayoutSnapshot(
+            activeTabID: controller.activeTabID,
+            tabs: controller.tabs.map { PersistedWorkspaceTab(from: $0) }
+        ))
+        let reencodedString = try XCTUnwrap(String(data: reencoded, encoding: .utf8))
+        XCTAssertFalse(reencodedString.contains("attachedViewID"))
 
         // Opening a newly created card in a vertical split pane with autoFocus sets pendingAutoFocusPath
         XCTAssertTrue(

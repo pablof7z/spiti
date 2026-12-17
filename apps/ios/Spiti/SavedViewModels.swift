@@ -1473,18 +1473,10 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         return icon
     }
 
-    static let defaultTodosPath = "views/todos.md"
-    static let defaultCalendarPath = "views/calendar.md"
-    static let defaultContactsPath = "views/contacts.md"
-
-    static var defaultViewPaths: [String] {
-        [defaultTodosPath, defaultCalendarPath, defaultContactsPath]
-    }
-
     static var defaultHouseholdViews: [SavedView] {
         [
             SavedView(
-                id: defaultTodosPath,
+                id: "views/todos.md",
                 title: "Todos",
                 icon: "checklist",
                 filter: FilterGroup(
@@ -1503,7 +1495,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
                 showUnreadIndicator: false
             ),
             SavedView(
-                id: defaultCalendarPath,
+                id: "views/calendar.md",
                 title: "Calendar",
                 icon: "calendar",
                 filter: FilterGroup(
@@ -1521,7 +1513,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
                 showUnreadIndicator: false
             ),
             SavedView(
-                id: defaultContactsPath,
+                id: "views/contacts.md",
                 title: "Contacts",
                 icon: "person.crop.circle",
                 filter: FilterGroup(
@@ -1583,92 +1575,6 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
             showMatchingCount: viewAs == .todos,
             showUnreadIndicator: false
         )
-    }
-}
-
-/// Overlay fields that can specialize a base view (used by 1-level `extends` on view notes or host-note `views:` entries).
-struct SavedViewOverlay: Codable, Equatable, Hashable, Identifiable, Sendable {
-    var id: String
-    var name: String
-    var icon: String?
-    var extendsPath: String?
-    var filter: FilterGroup
-    var archived: ArchiveFilterMode?
-    var sort: SavedViewSort?
-    var viewAs: SavedViewPresentation?
-    var notesLayout: NotesViewLayout?
-    var todoLayout: TodoViewLayout?
-    var calendarLayout: CalendarViewLayout?
-    var kanbanConfig: KanbanBoardConfig?
-    var showMatchingCount: Bool?
-    var showUnreadIndicator: Bool?
-
-    init(
-        id: String = UUID().uuidString,
-        name: String,
-        icon: String? = nil,
-        extendsPath: String? = nil,
-        filter: FilterGroup = FilterGroup(),
-        archived: ArchiveFilterMode? = nil,
-        sort: SavedViewSort? = nil,
-        viewAs: SavedViewPresentation? = nil,
-        notesLayout: NotesViewLayout? = nil,
-        todoLayout: TodoViewLayout? = nil,
-        calendarLayout: CalendarViewLayout? = nil,
-        kanbanConfig: KanbanBoardConfig? = nil,
-        showMatchingCount: Bool? = nil,
-        showUnreadIndicator: Bool? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.icon = icon
-        self.extendsPath = extendsPath
-        self.filter = filter
-        self.archived = archived
-        self.sort = sort
-        self.viewAs = viewAs
-        self.notesLayout = notesLayout
-        self.todoLayout = todoLayout
-        self.calendarLayout = calendarLayout
-        self.kanbanConfig = kanbanConfig
-        self.showMatchingCount = showMatchingCount
-        self.showUnreadIndicator = showUnreadIndicator
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, name, icon
-        case extendsPath = "extends"
-        case filter = "where"
-        case archived
-        case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
-        case showMatchingCount, showUnreadIndicator
-    }
-}
-
-/// An entry in a host note's frontmatter `views:` list.
-enum AttachedViewSpec: Equatable, Hashable, Identifiable, Sendable {
-    case viewNote(path: String)
-    case overlay(SavedViewOverlay)
-
-    var id: String {
-        switch self {
-        case .viewNote(let path): return "note:\(path.lowercased())"
-        case .overlay(let overlay): return "overlay:\(overlay.id)"
-        }
-    }
-
-    var displayName: String {
-        switch self {
-        case .viewNote(let path):
-            return WorkspacePath.displayName(for: path)
-        case .overlay(let overlay):
-            let trimmed = overlay.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-            if let base = overlay.extendsPath {
-                return WorkspacePath.displayName(for: base)
-            }
-            return "View"
-        }
     }
 }
 
@@ -1868,70 +1774,6 @@ enum SavedViewDocument {
             merged.kanbanConfig = base.kanbanConfig
         }
         return .resolved(view: merged, basePath: basePath)
-    }
-
-    /// Resolves an attached view entry from a host note's `views:` frontmatter.
-    static func resolve(
-        attached: AttachedViewSpec,
-        hostPath: String,
-        lookupView: (String) -> SavedView?
-    ) -> SavedViewResolution {
-        switch attached {
-        case .viewNote(let rawPath):
-            let targetPath = normalizedViewPath(rawPath)
-            guard let target = lookupView(targetPath) else {
-                return .unresolvedBase(missingPath: targetPath)
-            }
-            return resolve(target, lookupView: lookupView)
-
-        case .overlay(let overlay):
-            let resolvedID = "\(hostPath)#view:\(overlay.id)"
-            if let rawExtends = overlay.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !rawExtends.isEmpty {
-                let basePath = normalizedViewPath(rawExtends)
-                guard let base = lookupView(basePath) else {
-                    return .unresolvedBase(missingPath: basePath)
-                }
-                if let chained = base.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !chained.isEmpty {
-                    return .chainedExtensionNotAllowed(basePath: basePath)
-                }
-                let merged = SavedView(
-                    id: resolvedID,
-                    title: overlay.name.isEmpty ? base.title : overlay.name,
-                    icon: overlay.icon ?? base.icon,
-                    extendsPath: basePath,
-                    filter: conjoin(base.filter, overlay.filter),
-                    archived: overlay.archived ?? base.archived,
-                    sort: overlay.sort ?? base.sort,
-                    viewAs: overlay.viewAs ?? base.viewAs,
-                    notesLayout: overlay.notesLayout ?? base.notesLayout,
-                    todoLayout: overlay.todoLayout ?? base.todoLayout,
-                    calendarLayout: overlay.calendarLayout ?? base.calendarLayout,
-                    kanbanConfig: overlay.kanbanConfig ?? base.kanbanConfig,
-                    showMatchingCount: overlay.showMatchingCount ?? base.showMatchingCount,
-                    showUnreadIndicator: overlay.showUnreadIndicator ?? base.showUnreadIndicator
-                )
-                return .resolved(view: merged, basePath: basePath)
-            }
-
-            let standalone = SavedView(
-                id: resolvedID,
-                title: overlay.name.isEmpty ? "View" : overlay.name,
-                icon: overlay.icon,
-                extendsPath: nil,
-                filter: overlay.filter,
-                archived: overlay.archived ?? .exclude,
-                sort: overlay.sort ?? .defaultRecent,
-                viewAs: overlay.viewAs ?? .notes,
-                notesLayout: overlay.notesLayout ?? .list,
-                todoLayout: overlay.todoLayout ?? .nested,
-                calendarLayout: overlay.calendarLayout ?? .month,
-                kanbanConfig: overlay.kanbanConfig,
-                showMatchingCount: overlay.showMatchingCount ?? true,
-                showUnreadIndicator: overlay.showUnreadIndicator ?? false
-            )
-            return .resolved(view: standalone, basePath: nil)
-        }
     }
 }
 

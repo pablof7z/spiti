@@ -94,19 +94,6 @@ final class CrossPlatformFixturesTests: XCTestCase {
         let decoded = try XCTUnwrap(SavedViewDocument.parse(path: path, markdown: serialized))
         XCTAssertEqual(decoded.effectiveKanbanConfig, view.effectiveKanbanConfig)
         XCTAssertEqual(decoded.filter.ruleCount, view.filter.ruleCount)
-
-        let host = try String(contentsOf: fixturesRoot.appendingPathComponent("views/attached-views.md"),
-                              encoding: .utf8)
-        let attachments = NoteDocument(host).attachedViews
-        XCTAssertEqual(attachments.map(\.id), ["note:views/base.md", "overlay:next"])
-        guard case .overlay(let overlay) = try XCTUnwrap(attachments.last) else {
-            return XCTFail("Expected the fixture’s Calendar overlay")
-        }
-        XCTAssertEqual(overlay.extendsPath, "views/base.md")
-        XCTAssertEqual(overlay.viewAs, .calendar)
-        let update = try NoteDocument(host).settingAttachedViews(Array(attachments.reversed()))
-        XCTAssertEqual(NoteDocument(update).attachedViews.map(\.id), Array(attachments.map(\.id).reversed()))
-        XCTAssertEqual(NoteDocument(update).propertyValue(forKey: "project"), "North")
     }
 
     func testHashtagFixturesMatchWorkspaceHashtags() throws {

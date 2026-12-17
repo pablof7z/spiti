@@ -458,7 +458,7 @@ final class TodosTests: XCTestCase {
         }
         try store.reload()
 
-        let todosViewDef = try XCTUnwrap(SavedView.defaultHouseholdViews.first { $0.id == SavedView.defaultTodosPath })
+        let todosViewDef = try XCTUnwrap(SavedView.defaultHouseholdViews.first { $0.viewAs == .todos })
         let evalStart = CFAbsoluteTimeGetCurrent()
         let evaluation = store.evaluateSavedView(todosViewDef)
         let evalMs = (CFAbsoluteTimeGetCurrent() - evalStart) * 1000
@@ -494,8 +494,7 @@ final class TodosTests: XCTestCase {
             customTitle: "Todos",
             allowedItemIDs: allowedIDs,
             initialSortOption: .mostRecent,
-            todoLayout: .nested,
-            embeddedInSavedView: true
+            todoLayout: .nested
         )
         let mountStart = CFAbsoluteTimeGetCurrent()
         let host = UIHostingController(rootView: view)

@@ -85,7 +85,7 @@ struct KanbanCardView: View {
                         entry.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
                         ? .home
                         : .note(path: entry.path)
-                    openInNewWindow(target, nil)
+                    openInNewWindow(target)
                 } label: {
                     Label("Open in New Window", systemImage: "macwindow.badge.plus")
                 }
@@ -198,7 +198,7 @@ struct KanbanChildRowView: View {
                         child.entry.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
                         ? .home
                         : .note(path: child.entry.path)
-                    openInNewWindow(target, nil)
+                    openInNewWindow(target)
                 } label: {
                     Label("Open in New Window", systemImage: "macwindow.badge.plus")
                 }

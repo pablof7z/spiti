@@ -70,8 +70,6 @@ struct WorkspaceSplitView: View {
     var onCreateView: ((String) -> Void)? = nil
     var onRunQuickAction: ((ResolvedPathQuickAction, UUID?) -> Void)? = nil
     let onSelectHistoryTarget: (WorkspaceSidebarSelection) -> Void
-    var selectedAttachedViewID: String? = nil
-    var onSelectAttachedView: ((String?, Bool) -> Void)? = nil
     let canGoBack: Bool
     let canGoForward: Bool
     let onGoBack: () -> Void
@@ -82,9 +80,9 @@ struct WorkspaceSplitView: View {
     var showsSidebar: Bool = true
     var windowSceneID: String? = nil
     #if targetEnvironment(macCatalyst)
-    var onOpenInNewWindow: ((NavigationTarget, String?, String?) -> Void)? = nil
+    var onOpenInNewWindow: ((NavigationTarget, String?) -> Void)? = nil
     #else
-    var onOpenInNewWindow: ((WorkspaceSidebarSelection, String?, String?) -> Void)? = nil
+    var onOpenInNewWindow: ((WorkspaceSidebarSelection, String?) -> Void)? = nil
     #endif
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -454,7 +452,7 @@ struct WorkspaceSplitView: View {
                         controller: controller,
                         availableSize: macSplitContainerSize,
                         openExternalURL: { openURL($0) },
-                        openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
+                        openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
                     )
                     #else
                     controller.splitActivePane(axis: axis, opening: target, availableSize: nil)
@@ -470,7 +468,7 @@ struct WorkspaceSplitView: View {
                 #if targetEnvironment(macCatalyst)
                 return onOpenInNewWindow.map { handler in
                     { target in
-                        handler(.selection(target), nil, nil)
+                        handler(.selection(target), nil)
                     }
                 }
                 #else
@@ -939,8 +937,6 @@ struct WorkspaceSplitView: View {
                         controller.activeSelection.activeNotePath?.caseInsensitiveCompare(path) == .orderedSame
                     }
                 },
-                externalAttachedViewID: layoutController?.activeAttachedViewID ?? selectedAttachedViewID,
-                onSelectAttachedView: onSelectAttachedView,
                 onOpenInSplit: layoutController.map { controller in
                     { targetPath, autoFocus in
                         let target: WorkspaceSidebarSelection = targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
@@ -954,7 +950,7 @@ struct WorkspaceSplitView: View {
                             controller: controller,
                             availableSize: macSplitContainerSize,
                             openExternalURL: { openURL($0) },
-                            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
+                            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
                         )
                         #else
                         let paneID = controller.activePaneID
@@ -1048,12 +1044,18 @@ struct WorkspaceSplitView: View {
         #endif
     }
 
+    private var contactsViewPath: String? {
+        store.allSavedViews.first(where: { $0.viewAs == .contacts })?.id
+    }
+
     private func handleJumpToHierarchy(_ target: WorkspaceHierarchyTarget) {
         switch target {
         case .note(let path):
             onOpenEntry(path)
         case .contactsRoot:
-            onSelectHistoryTarget(.note(path: SavedView.defaultContactsPath))
+            if let contactsViewPath {
+                onSelectHistoryTarget(.note(path: contactsViewPath))
+            }
         }
     }
 
@@ -1170,7 +1172,7 @@ struct WorkspaceSplitView: View {
             controller: layoutController,
             availableSize: macSplitContainerSize,
             openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
+            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
         )
     }
 
@@ -1189,15 +1191,6 @@ struct WorkspaceSplitView: View {
         let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
             ? .home
             : .note(path: resolved)
-        let attachedViewID: String? = {
-            guard disposition == .newWindow,
-                  let sourcePaneID,
-                  let sourcePane = controller.activeTab.root.pane(id: sourcePaneID),
-                  sourcePane.selection == targetSelection else {
-                return nil
-            }
-            return sourcePane.attachedViewID
-        }()
         WorkspaceNavigator.execute(
             target: .selection(targetSelection),
             disposition: disposition,
@@ -1205,7 +1198,7 @@ struct WorkspaceSplitView: View {
             controller: controller,
             availableSize: macSplitContainerSize,
             openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, attachedViewID, nil) } }
+            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
         )
     }
 
@@ -1228,7 +1221,7 @@ struct WorkspaceSplitView: View {
             controller: layoutController,
             availableSize: macSplitContainerSize,
             openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
+            openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
         )
     }
 
@@ -1350,8 +1343,8 @@ struct WorkspaceSplitView: View {
                         handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: controller.activePaneID)
                     }
                     .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
-                        { targetSelection, attachedViewID in
-                            handler(.selection(targetSelection), attachedViewID, nil)
+                        { targetSelection in
+                            handler(.selection(targetSelection), nil)
                         }
                     })
             } else {
@@ -1408,7 +1401,7 @@ struct WorkspaceSplitView: View {
                                             { tabID in
                                                 guard let tab = controller.tabs.first(where: { $0.id == tabID }) else { return }
                                                 let pane = tab.activePane
-                                                handler(.selection(pane.selection), pane.attachedViewID, pane.webTitle)
+                                                handler(.selection(pane.selection), pane.webTitle)
                                             }
                                         }
                                     )
@@ -1533,8 +1526,8 @@ struct WorkspaceSplitView: View {
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
         .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
-            { targetSelection, attachedViewID in
-                handler(.selection(targetSelection), attachedViewID, nil)
+            { targetSelection in
+                handler(.selection(targetSelection), nil)
             }
         })
         .navigationDestination(for: WorkspaceDestination.self) { destination in
@@ -1561,7 +1554,9 @@ struct WorkspaceSplitView: View {
                     case .note(let path):
                         controller.navigatePane(id: pane.id, to: .note(path: path))
                     case .contactsRoot:
-                        controller.navigatePane(id: pane.id, to: .note(path: SavedView.defaultContactsPath))
+                        if let contactsViewPath {
+                            controller.navigatePane(id: pane.id, to: .note(path: contactsViewPath))
+                        }
                     }
                 },
                 onOpenTagSearch: { tag in
@@ -1637,7 +1632,9 @@ struct WorkspaceSplitView: View {
                 case .note(let parentPath):
                     controller.navigatePane(id: paneID, to: .note(path: parentPath))
                 case .contactsRoot:
-                    controller.navigatePane(id: paneID, to: .note(path: SavedView.defaultContactsPath))
+                    if let contactsViewPath {
+                        controller.navigatePane(id: paneID, to: .note(path: contactsViewPath))
+                    }
                 }
             },
             onOpenPath: { path in
@@ -1759,8 +1756,8 @@ struct WorkspaceSplitView: View {
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
             .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
-                { targetSelection, attachedViewID in
-                    handler(.selection(targetSelection), attachedViewID, nil)
+                { targetSelection in
+                    handler(.selection(targetSelection), nil)
                 }
             })
             .id(pane.id)
@@ -1800,7 +1797,9 @@ struct WorkspaceSplitView: View {
                                 case .note(let path):
                                     controller.navigatePane(id: pane.id, to: .note(path: path))
                                 case .contactsRoot:
-                                    controller.navigatePane(id: pane.id, to: .note(path: SavedView.defaultContactsPath))
+                                    if let contactsViewPath {
+                                        controller.navigatePane(id: pane.id, to: .note(path: contactsViewPath))
+                                    }
                                 }
                             },
                             onOpenTagSearch: { tag in
@@ -1814,8 +1813,8 @@ struct WorkspaceSplitView: View {
             .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
             .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
             .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
-                { targetSelection, attachedViewID in
-                    handler(.selection(targetSelection), attachedViewID, nil)
+                { targetSelection in
+                    handler(.selection(targetSelection), nil)
                 }
             })
             .id(pane.id)
@@ -1896,7 +1895,9 @@ struct WorkspaceSplitView: View {
                     case .note(let path):
                         controller.navigatePane(id: pane.id, to: .note(path: path))
                     case .contactsRoot:
-                        controller.navigatePane(id: pane.id, to: .note(path: SavedView.defaultContactsPath))
+                        if let contactsViewPath {
+                            controller.navigatePane(id: pane.id, to: .note(path: contactsViewPath))
+                        }
                     }
                 },
                 onOpenTagSearch: { tag in
@@ -1918,10 +1919,6 @@ struct WorkspaceSplitView: View {
                 onRequestFocusPane: {
                     controller.focusPane(id: pane.id)
                 },
-                externalAttachedViewID: pane.attachedViewID,
-                onSelectAttachedView: { nextID, recordHistory in
-                    controller.setAttachedView(nextID, inPane: pane.id, recordHistory: recordHistory)
-                },
                 onOpenInSplit: { targetPath, autoFocus in
                     let target: WorkspaceSidebarSelection = targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
                         ? .home
@@ -1933,7 +1930,7 @@ struct WorkspaceSplitView: View {
                         controller: controller,
                         availableSize: macSplitContainerSize,
                         openExternalURL: { openURL($0) },
-                        openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil, nil) } }
+                        openInNewWindow: onOpenInNewWindow.map { handler in { handler($0, nil) } }
                     )
                 }
             )

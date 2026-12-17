@@ -2147,6 +2147,7 @@ final class WorkspaceStore: ObservableObject {
         pinnedViewSummariesTick += 1
         revisionTick += 1
         didSave?()
+        appleCalendarMirror.remapMovedPaths(pathMapping)
         reconcileAppleCalendarMirrorsIfNeeded()
         return WorkspaceMoveResult(primaryNewPath: primaryNewPath, pathMapping: pathMapping)
     }
@@ -2365,24 +2366,8 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    func attachedViews(for hostPath: String) -> [AttachedViewSpec] {
-        guard let canonical = notePath(hostPath), exists(canonical) else { return [] }
-        return NoteDocument(text(for: canonical)).attachedViews
-    }
-
-    func resolveAttachedView(_ spec: AttachedViewSpec, on hostPath: String) -> SavedViewResolution {
-        SavedViewDocument.resolve(attached: spec, hostPath: hostPath) { [weak self] basePath in
-            self?.savedView(at: basePath)
-        }
-    }
-
     var pinnedPaths: [String] {
-        let rawPaths: [String]
-        if let stored = LayeredSettingsResolver.pinnedPaths(for: currentPinPersonKey, in: sharedPathSettings) {
-            rawPaths = stored
-        } else {
-            rawPaths = SavedView.defaultViewPaths
-        }
+        let rawPaths = LayeredSettingsResolver.pinnedPaths(for: currentPinPersonKey, in: sharedPathSettings) ?? []
         var seen = Set<String>()
         var result: [String] = []
         for raw in rawPaths {
@@ -2989,7 +2974,9 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func performAppleCalendarMirrorReconcile() async {
-        let views = allSavedViews
+        let views = index.entries
+            .filter(\.isView)
+            .compactMap { resolveSavedView(at: $0.path)?.resolvedView }
         let gid = groupID
         let gname = groupName
         await appleCalendarMirror.reconcileAllEnabled(

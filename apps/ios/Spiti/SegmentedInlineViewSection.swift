@@ -1161,9 +1161,7 @@ struct InlineViewBlockEditorSheet: View {
         if let initialRawCode, let existing = InlineViewBlockParser.parse(initialRawCode) {
             parsed = existing
         } else {
-            let defaultBase: String? = store.savedView(at: SavedView.defaultTodosPath) != nil
-                ? SavedView.defaultTodosPath
-                : store.allSavedViews.first(where: { $0.viewAs == .todos && $0.extendsPath == nil })?.id
+            let defaultBase = store.allSavedViews.first(where: { $0.viewAs == .todos && $0.extendsPath == nil })?.id
             parsed = InlineViewBlockSpec(
                 extendsPath: defaultBase,
                 filter: defaultBase == nil ? InlineViewFilterHelpers.defaultCustomTodoFilter() : nil,
