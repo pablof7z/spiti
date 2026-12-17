@@ -82,7 +82,7 @@ struct KanbanCardView: View {
             if let openInNewWindow {
                 Button {
                     let target: WorkspaceSidebarSelection =
-                        entry.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        WorkspacePath.isRoot(entry.path)
                         ? .home
                         : .note(path: entry.path)
                     openInNewWindow(target)
@@ -195,7 +195,7 @@ struct KanbanChildRowView: View {
             if let openInNewWindow {
                 Button {
                     let target: WorkspaceSidebarSelection =
-                        child.entry.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        WorkspacePath.isRoot(child.entry.path)
                         ? .home
                         : .note(path: child.entry.path)
                     openInNewWindow(target)

@@ -924,7 +924,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
         let path = store.createNote(inDirectory: "", title: "Draft", body: "# Draft\n\nInitial line\n")
         let initialText = store.text(for: path)
         _ = store.sidebarTree
-        _ = store.rootReadmeIcon
+        _ = store.rootNoteIcon
         _ = store.pinnedEntries
         _ = store.pinnedViewSummariesByPath
 

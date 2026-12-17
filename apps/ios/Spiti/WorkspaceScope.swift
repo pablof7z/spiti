@@ -1,25 +1,25 @@
 import Foundation
 
 struct WorkspaceScope: Equatable, Hashable {
-    static let home = WorkspaceScope(rootPath: WorkspacePath.rootReadme)
+    static let home = WorkspaceScope(rootPath: WorkspacePath.rootStoragePath)
 
     let rootPath: String
 
     init(rootPath: String) {
         let trimmed = rootPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            self.rootPath = WorkspacePath.rootReadme
+        if trimmed.isEmpty || WorkspacePath.isRoot(trimmed) {
+            self.rootPath = WorkspacePath.rootStoragePath
         } else if let normalized = WorkspacePath.normalize(trimmed) {
-            self.rootPath = normalized.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
-                ? WorkspacePath.rootReadme
+            self.rootPath = WorkspacePath.isRoot(normalized)
+                ? WorkspacePath.rootStoragePath
                 : normalized
         } else {
-            self.rootPath = WorkspacePath.rootReadme
+            self.rootPath = WorkspacePath.rootStoragePath
         }
     }
 
     var isHome: Bool {
-        rootPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+        WorkspacePath.isRoot(rootPath)
     }
 
     var companionDirectory: String {
@@ -60,7 +60,7 @@ struct WorkspaceScope: Equatable, Hashable {
     func relativeBreadcrumb(for path: String, in index: WorkspaceIndex) -> String? {
         let candidate = WorkspacePath.normalize(path) ?? path
         if candidate.caseInsensitiveCompare(rootPath) == .orderedSame
-            || candidate.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            || WorkspacePath.isRoot(candidate) {
             return nil
         }
 
@@ -94,7 +94,7 @@ struct WorkspaceScope: Equatable, Hashable {
             guard idx >= prefixLength else { continue }
             let resolvedStorage = index.pathCatalog.resolveStoragePath(forLogical: "/\(runningPath)")
             let title = resolvedStorage.flatMap { index.entry(forPath: $0)?.title }
-                ?? WorkspacePath.displayName(for: "\(runningPath)/README.md")
+                ?? WorkspacePath.displayName(forDirectory: runningPath)
             titles.append(title)
         }
         return titles.isEmpty ? nil : titles.joined(separator: " › ")

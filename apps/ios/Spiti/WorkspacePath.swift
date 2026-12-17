@@ -101,6 +101,10 @@ struct LogicalPathCatalog {
         return logical == "/" ? "" : String(logical.dropFirst())
     }
 
+    func isRoot(storagePath: String) -> Bool {
+        logicalPath(forStorage: storagePath) == WorkspacePath.rootLogicalPath
+    }
+
     func isFolderReadme(forStorage storagePath: String) -> Bool {
         if let entry = byLowerStorage[storagePath.lowercased()] {
             return entry.isFolderReadme
@@ -140,11 +144,20 @@ struct LogicalPathCatalog {
 }
 
 enum WorkspacePath {
-    static let rootReadme = "README.md"
+    static let rootLogicalPath = "/"
+    static let rootStoragePath = "README.md"
     static let assetsDirectory = "assets"
     static let supportedImageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "heic"]
     static let blankBrowserURLString = "about:blank"
     static let blankBrowserURL = URL(string: blankBrowserURLString)!
+
+    static func isRoot(_ path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == rootLogicalPath {
+            return true
+        }
+        return trimmed.caseInsensitiveCompare(rootStoragePath) == .orderedSame
+    }
 
     static func normalize(_ input: String) -> String? {
         normalizeNotePath(path: input)
@@ -196,7 +209,7 @@ enum WorkspacePath {
         return normalizeAsset(joined)
     }
 
-    static func isReadme(_ path: String) -> Bool {
+    fileprivate static func isReadme(_ path: String) -> Bool {
         let last = path.split(separator: "/").last.map(String.init) ?? path
         return last.caseInsensitiveCompare("README.md") == .orderedSame
     }
@@ -353,7 +366,7 @@ enum WorkspacePath {
     )
 
     static func displayName(for path: String) -> String {
-        if path.caseInsensitiveCompare(rootReadme) == .orderedSame {
+        if isRoot(path) {
             return "Notes"
         }
         let parts = path.split(separator: "/").map(String.init)
@@ -364,6 +377,19 @@ enum WorkspacePath {
             let last = parts.last ?? path
             stem = last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
         }
+        return formatDisplayStem(stem)
+    }
+
+    /// Formats a directory/logical path segment for display without stripping a literal `.md` suffix
+    /// (e.g. `"projects/workout.md"` -> `"Workout.md"`).
+    static func displayName(forDirectory directory: String) -> String {
+        let trimmed = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return "Notes" }
+        let segment = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+        return formatDisplayStem(segment)
+    }
+
+    private static func formatDisplayStem(_ stem: String) -> String {
         let nsStem = stem as NSString
         if let match = leadingISODatePattern.firstMatch(in: stem, range: NSRange(location: 0, length: nsStem.length)) {
             let datePart = nsStem.substring(with: match.range(at: 1))
@@ -385,8 +411,18 @@ enum WorkspacePath {
     /// Basename including extension (e.g. `projects/untitled.md` -> `untitled.md`).
     static func fileName(for path: String) -> String {
         let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return rootReadme }
+        guard !trimmed.isEmpty else { return rootStoragePath }
         return trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+    }
+
+    /// Logical parent container directory (e.g. `trips/athens/hotels.md` -> `"trips/athens"`,
+    /// `trips/README.md` -> `""`, `README.md` -> `""`).
+    static func parentContainerDirectory(for path: String, in catalog: LogicalPathCatalog) -> String {
+        let logical = catalog.logicalPath(forStorage: path)
+        guard logical != rootLogicalPath else { return "" }
+        let parts = logical.split(separator: "/").map(String.init)
+        guard parts.count >= 2 else { return "" }
+        return parts.dropLast().joined(separator: "/")
     }
 
     /// Immediate parent directory name for the back button (e.g. `path1/a/b/c/file.md` -> `"c"`,

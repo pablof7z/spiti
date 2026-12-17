@@ -391,7 +391,7 @@ struct WorkspaceIndex {
             summary.mentionedMemberIDs = pageMetadata.allMentionedMemberIDs
             summary.frontmatterProperties = pageMetadata.frontmatterProperties
             summary.isDirectlyArchived = document.isArchived
-                && path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame
+                && !WorkspacePath.isRoot(path)
             let previewBody = pageMetadata.blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
             let explicitTitle: String?
             if let first = pageMetadata.blocks.first(where: { !$0.rawText.trimmingCharacters(in: .whitespaces).isEmpty }),
@@ -609,8 +609,8 @@ struct WorkspaceIndex {
     /// Direct children in the companion directory of a note (sorted by most recent activity),
     /// including implicit child directories that exist only because deeper notes share their prefix,
     /// omitting any child already linked inside `body`.
-    /// - For `README.md` -> direct files in `/`, `<subdir>/README.md`, and implicit `<subdir>/README.md` (excluding contacts).
-    /// - For `trips/README.md` -> direct files in `trips/` and direct child folders under `trips/`.
+    /// - For root (`/`) -> direct files in `/`, materialized child folder notes, and implicit child folders (excluding contacts).
+    /// - For `/trips` -> direct files in `trips/` and direct child folders under `trips/`.
     /// - For `something.md` -> direct files in `something/` and direct child folders under `something/`.
     func directoryCards(
         forDocumentPath documentPath: String,
@@ -676,15 +676,15 @@ struct WorkspaceIndex {
             let candidateLogical = dir.isEmpty ? "/\(info.segment)" : "/\(dir)/\(info.segment)"
             // Suppress synthetic directory cards whenever any materialized note already owns this logical path.
             guard pathCatalog.resolveStoragePath(forLogical: candidateLogical) == nil else { continue }
-            let childReadmePath = dir.isEmpty ? "\(info.segment)/README.md" : "\(dir)/\(info.segment)/README.md"
-            guard !linkedLowerStoragePaths.contains(childReadmePath.lowercased()),
+            let childNotePath = dir.isEmpty ? "\(info.segment).md" : "\(dir)/\(info.segment).md"
+            guard !linkedLowerStoragePaths.contains(childNotePath.lowercased()),
                   !linkedLowerLogicalPaths.contains(candidateLogical.lowercased()) else {
                 continue
             }
             results.append(
                 WorkspaceEntrySummary(
-                    path: childReadmePath,
-                    title: WorkspacePath.displayName(for: childReadmePath),
+                    path: childNotePath,
+                    title: WorkspacePath.displayName(forDirectory: info.segment),
                     preview: nil,
                     updatedAt: info.updatedAt,
                     dueDateString: nil,
@@ -706,12 +706,6 @@ struct WorkspaceIndex {
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
             return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
         }
-    }
-
-    /// Direct files in the directory of a README.md (sorted by most recent activity).
-    func directoryCards(forReadmePath readmePath: String, includeHidden: Bool = false) -> [WorkspaceEntrySummary] {
-        guard WorkspacePath.isReadme(readmePath) else { return [] }
-        return directoryCards(forDocumentPath: readmePath, includeHidden: includeHidden)
     }
 
     func search(

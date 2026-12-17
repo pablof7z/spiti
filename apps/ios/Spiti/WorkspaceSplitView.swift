@@ -13,7 +13,7 @@ enum WorkspaceSidebarSelection: Hashable {
     var activeNotePath: String? {
         switch self {
         case .home:
-            return WorkspacePath.rootReadme
+            return WorkspacePath.rootStoragePath
         case .note(let path):
             return path
         case .agent, .search, .newDraft, .web, .whatsNew, .pendingUpdates:
@@ -379,8 +379,8 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private func sidebar(tree: [WorkspaceSidebarNode]) -> some View {
-        let rootIcon = store.rootReadmeIcon
-        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
+        let rootIcon = store.rootNoteIcon
+        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootStoragePath.lowercased())
 
         #if targetEnvironment(macCatalyst)
         let extraInsets = UIEdgeInsets(top: macTopBarHeight, left: 0, bottom: macBottomBarHeight, right: 0)
@@ -610,8 +610,8 @@ struct WorkspaceSplitView: View {
             return nil
         }
 
-        // Never show the group name / root README in breadcrumbs.
-        if path?.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+        // Never show the group name / root note in breadcrumbs.
+        if let path, WorkspacePath.isRoot(path) {
             return nil
         }
 
@@ -891,10 +891,10 @@ struct WorkspaceSplitView: View {
                 switch selection ?? .home {
                 case .home:
                     return (
-                        WorkspacePath.rootReadme,
+                        WorkspacePath.rootStoragePath,
                         nil,
                         true,
-                        pendingAutoFocusPath == WorkspacePath.rootReadme,
+                        pendingAutoFocusPath == WorkspacePath.rootStoragePath,
                         nil
                     )
                 case .note(let path):
@@ -917,7 +917,7 @@ struct WorkspaceSplitView: View {
                         }
                     )
                 default:
-                    return (WorkspacePath.rootReadme, nil, true, false, nil)
+                    return (WorkspacePath.rootStoragePath, nil, true, false, nil)
                 }
             }()
             WorkspaceDocumentScreen(
@@ -953,7 +953,7 @@ struct WorkspaceSplitView: View {
                 },
                 onOpenInSplit: layoutController.map { controller in
                     { targetPath, autoFocus in
-                        let target: WorkspaceSidebarSelection = targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(targetPath)
                             ? .home
                             : .note(path: targetPath)
                         #if targetEnvironment(macCatalyst)
@@ -1078,7 +1078,7 @@ struct WorkspaceSplitView: View {
         let modifiedTarget: WorkspaceSidebarSelection = {
             switch destination {
             case .file(let path, _, _):
-                return path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                return WorkspacePath.isRoot(path)
                     ? .home
                     : .note(path: path)
             case .newDraft(let draft):
@@ -1094,7 +1094,7 @@ struct WorkspaceSplitView: View {
             detailNavPath.append(destination)
         case .file(let path, let autoFocus, nil):
             pendingAutoFocusPath = autoFocus ? path : nil
-            if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            if WorkspacePath.isRoot(path) {
                 onSelectHistoryTarget(.home)
             } else {
                 onSelectHistoryTarget(.note(path: path))
@@ -1160,7 +1160,7 @@ struct WorkspaceSplitView: View {
 
     private func handleEntryOpen(_ path: String) {
         #if targetEnvironment(macCatalyst)
-        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
             ? .home
             : .note(path: path)
         if handleMacModifiedOpen(target: target, sourcePaneID: nil) { return }
@@ -1202,7 +1202,7 @@ struct WorkspaceSplitView: View {
             return
         }
         guard let resolved = WorkspacePath.resolveLink(target, from: fromPath, in: store.index.pathCatalog) else { return }
-        let targetSelection: WorkspaceSidebarSelection = resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+        let targetSelection: WorkspaceSidebarSelection = WorkspacePath.isRoot(resolved)
             ? .home
             : .note(path: resolved)
         WorkspaceNavigator.execute(
@@ -1283,7 +1283,7 @@ struct WorkspaceSplitView: View {
         let _ = store.assetRevisionTick
         switch selection {
         case .home:
-            let path = WorkspacePath.rootReadme
+            let path = WorkspacePath.rootStoragePath
             let rawIcon = store.index.entry(forPath: path)?.icon
             let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
             let emoji = (img == nil && rawIcon.map { !$0.isEmpty && !WorkspacePath.isSupportedImagePath($0) } == true) ? rawIcon : nil
@@ -1344,7 +1344,7 @@ struct WorkspaceSplitView: View {
                         macLeadingToolbarView(for: activePane, controller: controller, maxWidth: maxBreadcrumbWidth)
                     )
                     .environment(\.workspaceOpenLinkInSplit) { target, disposition in
-                        let fromPath = selection?.activeNotePath ?? WorkspacePath.rootReadme
+                        let fromPath = selection?.activeNotePath ?? WorkspacePath.rootStoragePath
                         handleMacLinkOpen(
                             target: target,
                             disposition: disposition,
@@ -1505,7 +1505,7 @@ struct WorkspaceSplitView: View {
         controller: WorkspaceLayoutController
     ) -> some View {
         let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
-            let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootReadme
+            let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootStoragePath
             handleMacLinkOpen(
                 target: target,
                 disposition: disposition,
@@ -1524,7 +1524,7 @@ struct WorkspaceSplitView: View {
                     agentStore: agentStore,
                     groupName: store.groupName,
                     onOpenNote: { path in
-                        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
                             ? .home
                             : .note(path: path)
                         if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
@@ -1551,7 +1551,7 @@ struct WorkspaceSplitView: View {
                 sync: sync,
                 onNavigate: { next in
                     if case .file(let path, _, _) = next {
-                        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
                             ? .home
                             : .note(path: path)
                         if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
@@ -1711,7 +1711,7 @@ struct WorkspaceSplitView: View {
         let isMultiPane = controller.hasMultiplePanesInActiveTab
         let paneTitle = pane.displayTitle(using: store)
         let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
-            let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootReadme
+            let fromPath = pane.selection.activeNotePath ?? WorkspacePath.rootStoragePath
             handleMacLinkOpen(
                 target: target,
                 disposition: disposition,
@@ -1730,7 +1730,7 @@ struct WorkspaceSplitView: View {
                     agentStore: agentStore,
                     groupName: store.groupName,
                     onOpenNote: { path in
-                        let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
                             ? .home
                             : .note(path: path)
                         if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
@@ -1757,7 +1757,7 @@ struct WorkspaceSplitView: View {
                             return nil
                         }(),
                         onOpenNote: { path in
-                            let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                            let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
                                 ? .home
                                 : .note(path: path)
                             if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
@@ -1794,7 +1794,7 @@ struct WorkspaceSplitView: View {
                             onNavigate: { next in
                                 controller.focusPane(id: pane.id)
                                 if case .file(let path, _, _) = next {
-                                    let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                                    let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
                                         ? .home
                                         : .note(path: path)
                                     if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
@@ -1846,7 +1846,7 @@ struct WorkspaceSplitView: View {
             let route: (path: String?, draft: NewNoteDraft?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
                 switch pane.selection {
                 case .home:
-                    return (WorkspacePath.rootReadme, nil, true, pane.pendingAutoFocusPath == WorkspacePath.rootReadme, nil)
+                    return (WorkspacePath.rootStoragePath, nil, true, pane.pendingAutoFocusPath == WorkspacePath.rootStoragePath, nil)
                 case .note(let path):
                     return (path, nil, false, pane.pendingAutoFocusPath == path, nil)
                 case .newDraft(let draft):
@@ -1861,7 +1861,7 @@ struct WorkspaceSplitView: View {
                         }
                     )
                 default:
-                    return (WorkspacePath.rootReadme, nil, true, false, nil)
+                    return (WorkspacePath.rootStoragePath, nil, true, false, nil)
                 }
             }()
             WorkspaceDocumentScreen(
@@ -1876,7 +1876,7 @@ struct WorkspaceSplitView: View {
                     let modifiedTarget: WorkspaceSidebarSelection = {
                         switch destination {
                         case .file(let path, _, _):
-                            return path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                            return WorkspacePath.isRoot(path)
                                 ? .home
                                 : .note(path: path)
                         case .newDraft(let draft):
@@ -1892,7 +1892,7 @@ struct WorkspaceSplitView: View {
                         controller.updatePane(id: pane.id) { $0.detailNavPath.append(destination) }
                     case .file(let path, let autoFocus, nil):
                         controller.updatePane(id: pane.id) { $0.pendingAutoFocusPath = autoFocus ? path : nil }
-                        if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+                        if WorkspacePath.isRoot(path) {
                             controller.navigatePane(id: pane.id, to: .home)
                         } else {
                             controller.navigatePane(id: pane.id, to: .note(path: path))
@@ -1934,7 +1934,7 @@ struct WorkspaceSplitView: View {
                     controller.focusPane(id: pane.id)
                 },
                 onOpenInSplit: { targetPath, autoFocus in
-                    let target: WorkspaceSidebarSelection = targetPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                    let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(targetPath)
                         ? .home
                         : .note(path: targetPath)
                     WorkspaceNavigator.execute(
@@ -1968,7 +1968,7 @@ struct WorkspaceSplitView: View {
                 selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
                 onSelectPath: { path in
-                    let target: WorkspaceSidebarSelection = path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                    let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
                         ? .home
                         : .note(path: path)
                     if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }

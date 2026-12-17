@@ -74,7 +74,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var body: some View {
         let _ = store.revisionTick
         let tree = store.sidebarTree
-        let rootIcon = store.index.iconsByPath[WorkspacePath.rootReadme.lowercased()]
+        let rootIcon = store.rootNoteIcon
 
         GeometryReader { geo in
             let drawerWidth = min(max(geo.size.width * 0.84, 280), 330)
@@ -226,7 +226,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         for: nil
                     )
                     if let notePath = currentSelection.activeNotePath,
-                       notePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
+                       !WorkspacePath.isRoot(notePath) {
                         let ancestors = WorkspaceSidebarTree.ancestorIDs(
                             forNotePath: notePath,
                             in: tree
@@ -274,7 +274,7 @@ struct WorkspaceSidebarDrawerOverlay: View {
     }
 
     private func drawerHeader(rootIcon: String?) -> some View {
-        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootReadme.lowercased())
+        let isRootUnseen = store.unseenPaths.contains(WorkspacePath.rootStoragePath.lowercased())
         return SidebarGroupSwitcherView(
             groupTitle: groupTitle,
             rootIcon: rootIcon,

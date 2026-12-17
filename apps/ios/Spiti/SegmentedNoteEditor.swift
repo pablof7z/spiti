@@ -100,7 +100,7 @@ struct SegmentedNoteEditor: View {
         guard WorkspacePath.parentDirectory(of: previousPath) == WorkspacePath.parentDirectory(of: newPath) else {
             return false
         }
-        return WorkspacePath.fileName(for: newPath).caseInsensitiveCompare("README.md") != .orderedSame
+        return !WorkspacePath.isRoot(newPath) && !store.index.pathCatalog.isFolderReadme(forStorage: newPath)
     }
 
     private func syncSessionContext() {
@@ -231,7 +231,7 @@ struct SegmentedNoteEditor: View {
                                 roster: roster,
                                 isContact: isContact,
                                 isReadOnly: !allowsEditing,
-                                allowsArchiving: path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
+                                allowsArchiving: !WorkspacePath.isRoot(path),
                                 workspacePropertyKeys: workspacePropertyKeys,
                                 allowedPropertyValues: store.allowedPropertyValues(
                                     forNotePath: path,

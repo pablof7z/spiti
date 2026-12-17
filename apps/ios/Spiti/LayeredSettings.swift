@@ -627,8 +627,8 @@ enum LayeredSettingsResolver {
     }
 
     /// Maps a workspace note path to its canonical scope path:
-    /// - `README.md` -> `/`
-    /// - `trips/README.md` -> `/trips`
+    /// - root note -> `/`
+    /// - folder index note under `trips/` -> `/trips`
     /// - `trips/athens.md` -> `/trips/athens`
     static func scopePath(forNotePath notePath: String, in catalog: LogicalPathCatalog? = nil) -> String {
         let companion = (catalog ?? .empty).companionDirectory(forStorage: notePath)
@@ -641,7 +641,7 @@ enum LayeredSettingsResolver {
         in catalog: LogicalPathCatalog? = nil
     ) -> SettingsPathTarget {
         let scope = scopePath(forNotePath: notePath, in: catalog)
-        let isDir = scope == "/" || (catalog?.isFolderReadme(forStorage: notePath) ?? WorkspacePath.isReadme(notePath))
+        let isDir = scope == "/" || (catalog ?? .empty).isFolderReadme(forStorage: notePath)
         let label = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle: String
         if scope == "/" {
@@ -998,7 +998,7 @@ enum LayeredSettingsResolver {
     }
 
     /// Computes the directory path and next `SettingsNode?` to persist for a shared path appearance edit.
-    /// - For directory targets (`/` or `trips/README.md`), writes to `<dir>/.settings.json` root.
+    /// - For directory targets (`/` or folder index notes), writes to `<dir>/.settings.json` root.
     /// - For named-page targets (`trips/athens.md`), writes to `/trips/.settings.json` → `children["athens"]`
     ///   (unless `/trips/athens/.settings.json` already exists on disk/CRDT), avoiding phantom empty folders.
     /// - Preserves unknown/reserved keys and returns `node = nil` when the resulting directory node is empty.

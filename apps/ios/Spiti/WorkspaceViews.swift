@@ -1294,7 +1294,7 @@ struct WorkspaceRootView: View {
                 })
             }
 
-            if notePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
+            if !WorkspacePath.isRoot(notePath) {
                 actions.append(QuickOpenScopedAction(
                     descriptor: QuickOpenActionDescriptor(
                         id: "scoped-cmd.delete-note",
@@ -1372,9 +1372,9 @@ struct WorkspaceRootView: View {
         switch selection {
         case .home, .agent:
             WorkspaceDocumentScreen(
-                path: WorkspacePath.rootReadme,
+                path: WorkspacePath.rootStoragePath,
                 isRoot: true,
-                autoFocus: pendingAutoFocusPath == WorkspacePath.rootReadme,
+                autoFocus: pendingAutoFocusPath == WorkspacePath.rootStoragePath,
                 showsBackButton: false,
                 store: store,
                 sync: sync,
@@ -1409,7 +1409,7 @@ struct WorkspaceRootView: View {
         case .note(let path):
             WorkspaceDocumentScreen(
                 path: path,
-                isRoot: path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame,
+                isRoot: WorkspacePath.isRoot(path),
                 autoFocus: pendingAutoFocusPath == path,
                 showsBackButton: false,
                 store: store,
@@ -1573,7 +1573,7 @@ struct WorkspaceRootView: View {
     }
 
     private func openEntry(_ selectedPath: String) {
-        let target: WorkspaceSidebarSelection = selectedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(selectedPath)
             ? .home
             : .note(path: selectedPath)
         #if targetEnvironment(macCatalyst)
@@ -1887,7 +1887,7 @@ struct WorkspaceRootView: View {
             }
             switch sidebarSelection ?? .home {
             case .home:
-                return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
+                return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
             case .note(let path):
                 return store.exists(path) ? path : nil
             case .newDraft, .search, .agent, .web, .whatsNew, .pendingUpdates:
@@ -1913,7 +1913,7 @@ struct WorkspaceRootView: View {
 
         switch currentSelection {
         case .home:
-            return store.exists(WorkspacePath.rootReadme) ? WorkspacePath.rootReadme : nil
+            return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
         case .note(let path):
             return store.exists(path) ? path : nil
         case .newDraft, .search, .agent, .web, .whatsNew, .pendingUpdates:
@@ -2179,7 +2179,7 @@ struct WorkspaceRootView: View {
                 ))
             }
 
-            if activePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
+            if !WorkspacePath.isRoot(activePath) {
                 items.append(WorkspaceCommandItem(
                     id: "delete-note",
                     title: "Delete Note",
@@ -2274,7 +2274,7 @@ struct WorkspaceRootView: View {
         items.append(WorkspaceCommandItem(
             id: "go-home",
             title: "Go to Home",
-            subtitle: WorkspacePath.rootReadme,
+            subtitle: WorkspacePath.rootLogicalPath,
             category: .navigation,
             systemImage: "house",
             keywords: ["home", "readme", "root", "start"],
@@ -2668,7 +2668,7 @@ enum NoteArchiveMenuAction: Equatable {
         archivedAncestorPath: String?
     ) -> NoteArchiveMenuAction {
         guard hasSavedDocument,
-              path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame else {
+              !WorkspacePath.isRoot(path) else {
             return .none
         }
         if isDirectlyArchived {
@@ -3109,7 +3109,7 @@ struct WorkspaceDocumentScreen: View {
                         ))
                     },
                     onJumpToHome: {
-                        onJumpToHierarchy(.note(path: WorkspacePath.rootReadme))
+                        onJumpToHierarchy(.note(path: WorkspacePath.rootStoragePath))
                     },
                     onOpenTagSearch: onOpenTagSearch,
                     onOpenTreeSheet: onOpenTreeSheet
@@ -3307,7 +3307,7 @@ struct WorkspaceDocumentScreen: View {
                         path: effectivePath,
                         source: document.propertiesSource,
                         isContact: documentIsContact,
-                        allowsArchiving: effectivePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
+                        allowsArchiving: !WorkspacePath.isRoot(effectivePath),
                         pageIcon: document.icon,
                         pageIconImage: pageIconImage,
                         noteType: document.noteType,
@@ -3577,7 +3577,7 @@ struct WorkspaceDocumentScreen: View {
                 source: document.propertiesSource,
                 roster: store.roster,
                 isContact: documentIsContact,
-                allowsArchiving: effectivePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
+                allowsArchiving: !WorkspacePath.isRoot(effectivePath),
                 pageIcon: document.icon,
                 pageIconImage: pageIconImage,
                 workspacePropertyKeys: store.index.allPropertyKeys,

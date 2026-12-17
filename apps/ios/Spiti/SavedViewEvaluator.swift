@@ -431,25 +431,24 @@ enum SavedViewEvaluator {
     }
 
     /// Folds on-board entries into a forest by nearest matching ancestor.
-    /// - Root `README.md` (`ownerDir == ""`) never acts as a container.
-    /// - When both `foo.md` and `foo/README.md` exist, `foo.md` owns `"foo"` and `foo/README.md` nests under it
+    /// - Root note (`ownerDir == ""`) never acts as a container.
+    /// - Coexisting `<dir>.md` and legacy folder index notes are resolved via `LogicalPathCatalog`
     ///   (matching `WorkspaceSidebarTree` and `WorkspaceIndex.directoryCards`).
     /// - Only depth-1 direct children are attached when `includeDirectChildren == true`; depth 2+ are omitted.
     private static func foldKanbanHierarchy(
         _ entries: [WorkspaceEntrySummary],
         includeDirectChildren: Bool
     ) -> [(entry: WorkspaceEntrySummary, children: [WorkspaceEntrySummary])] {
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
         var ownerPathByDir: [String: String] = [:]
         for entry in entries {
-            let dir = normalizedKanbanCompanionDir(entry.path)
+            let normalized = WorkspacePath.normalize(entry.path) ?? entry.path
+            let dir = catalog.companionDirectory(forStorage: normalized)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .lowercased()
             guard !dir.isEmpty else { continue }
             let pathKey = normalizedKanbanPathKey(entry.path)
-            if let existing = ownerPathByDir[dir] {
-                // Prefer non-README (`foo.md`) over `foo/README.md` to match WorkspaceSidebarTree.
-                if WorkspacePath.isReadme(existing) && !WorkspacePath.isReadme(pathKey) {
-                    ownerPathByDir[dir] = pathKey
-                }
-            } else {
+            if ownerPathByDir[dir] == nil {
                 ownerPathByDir[dir] = pathKey
             }
         }
@@ -457,7 +456,10 @@ enum SavedViewEvaluator {
         var nearestParentByPath: [String: String] = [:]
         for entry in entries {
             let pathKey = normalizedKanbanPathKey(entry.path)
-            let ownerDir = normalizedKanbanCompanionDir(entry.path)
+            let normalized = WorkspacePath.normalize(entry.path) ?? entry.path
+            let ownerDir = catalog.companionDirectory(forStorage: normalized)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .lowercased()
             if !ownerDir.isEmpty,
                let dirOwner = ownerPathByDir[ownerDir],
                dirOwner != pathKey {

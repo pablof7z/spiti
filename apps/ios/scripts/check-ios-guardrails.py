@@ -17,6 +17,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   13. neutral-global-accent-color: keep AccentColor.colorset neutral monochrome so native chrome (dropdowns, labels, icons, carets) never inherits saturated blue; reserve Color.spitiAccent for primary actions only.
   14. no-hosting-layoutifneeded-in-sizethatfits: do not call .layoutIfNeeded() inside UIViewRepresentable.sizeThatFits in files hosting UIHostingConfiguration cells; synchronous layout re-enters _UIHostingView.layoutSubviews() inside AG::Graph::with_update and aborts in AG::Graph::value_set.
   15. no-manual-md-stripping: do not manually strip `.md` via `.hasSuffix(".md")` + `.dropLast(...)` in Swift; use `LogicalPathCatalog` (backed by Rust `LogicalPathResolver`) so literal `.md` logical paths like `/projects/workout.md` stay intact.
+  16. no-readme-outside-path-layer: keep all `README.md` special-casing inside `apps/ios/Spiti/WorkspacePath.swift`; use `LogicalPathCatalog` / logical paths (`WorkspacePath.isRoot`, `WorkspacePath.rootLogicalPath`, `WorkspacePath.rootStoragePath`, `companionDirectory`, `isFolderReadme`) everywhere else.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -99,6 +100,12 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             re.compile(r"\.\s*(?:reconcileFolder|refreshFolder)\s*\("),
             "Do not call synchronous reconcileFolder()/refreshFolder() from live UI or coordinator code; use WorkspaceStore.scheduleReconcileFolder() or reconcileFolderAsync() so folder reconciliation runs off @MainActor.",
             lambda p: p.name != "WorkspaceStore.swift",
+        ),
+        (
+            "no-readme-outside-path-layer",
+            re.compile(r"README\.md|\b(?:isReadme|rootReadme|forReadmePath)\b"),
+            "Keep README.md special-casing strictly inside apps/ios/Spiti/WorkspacePath.swift; use LogicalPathCatalog / logical paths (WorkspacePath.isRoot, WorkspacePath.rootLogicalPath, WorkspacePath.rootStoragePath, companionDirectory, isFolderReadme) instead.",
+            lambda p: p.name != "WorkspacePath.swift",
         ),
     ]
 

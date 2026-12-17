@@ -210,7 +210,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        store.edit(WorkspacePath.rootReadme, text: "# Home Landing Note\n\nWelcome home.")
+        store.edit(WorkspacePath.rootStoragePath, text: "# Home Landing Note\n\nWelcome home.")
         let workBoard = SavedView(id: "views/work-board.md", title: "Work Board", viewAs: .kanban)
         try store.saveViewNote(workBoard, at: workBoard.id)
         let needsPablo = SavedView(id: "views/needs-pablo.md", title: "Needs Pablo", viewAs: .notes)
@@ -220,7 +220,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
             NavigationStack {
                 WorkspaceDocumentScreen(
                     path: path,
-                    isRoot: path == WorkspacePath.rootReadme,
+                    isRoot: path == WorkspacePath.rootStoragePath,
                     autoFocus: false,
                     showsBackButton: false,
                     store: store,
@@ -234,7 +234,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         }
 
         let (window, host) = hostView(
-            makeScreen(path: WorkspacePath.rootReadme),
+            makeScreen(path: WorkspacePath.rootStoragePath),
             size: CGSize(width: 900, height: 700)
         )
         defer { window.isHidden = true }
@@ -262,7 +262,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         }
 
         // Navigate Work Board -> Home (regression: previously stuck on Work Board!)
-        navigate(to: WorkspacePath.rootReadme)
+        navigate(to: WorkspacePath.rootStoragePath)
         let backHomeIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(backHomeIDs.contains("note-actions"), "Expected regular Home note after switching back from Work Board, got IDs: \(backHomeIDs)")
         XCTAssertFalse(backHomeIDs.contains("saved-view-filter-button"), "SavedViewDetailView must not remain mounted after navigating back to Home")

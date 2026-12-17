@@ -95,7 +95,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let trips = tree[0]
         XCTAssertEqual(trips.title, "Trips")
         XCTAssertTrue(trips.isDirectory)
-        XCTAssertEqual(trips.notePath, "trips/README.md")
+        XCTAssertEqual(trips.notePath, "trips.md")
         XCTAssertEqual(trips.childDirectory, "trips")
         XCTAssertEqual(trips.children?.map(\.title), ["Athens", "Rome"])
     }

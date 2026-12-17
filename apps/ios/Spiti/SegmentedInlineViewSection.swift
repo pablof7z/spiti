@@ -1030,7 +1030,7 @@ private struct InlineSavedViewSheet: View {
                 calendarLayout: $calendarLayout,
                 onOpenPage: onOpenPage,
                 onOpenSubNote: onOpenSubNote,
-                onJumpToHome: { onOpenPage(WorkspacePath.rootReadme) }
+                onJumpToHome: { onOpenPage(WorkspacePath.rootStoragePath) }
             ) {
                 EmptyView()
             }

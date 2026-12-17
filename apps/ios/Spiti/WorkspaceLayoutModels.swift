@@ -241,7 +241,7 @@ struct WorkspacePaneState: Equatable, Identifiable {
     func displayTitle(using store: WorkspaceStore) -> String {
         switch selection {
         case .home:
-            return store.index.entry(forPath: WorkspacePath.rootReadme)?.title ?? "Home"
+            return store.index.entry(forPath: WorkspacePath.rootStoragePath)?.title ?? "Home"
         case .agent:
             return "Agent"
         case .search:

@@ -279,14 +279,14 @@ struct SpitiApp: App {
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_COLLABORATOR"] == "1" {
             pool.onSessionCreated = { session in
                 let coordinator = session.coordinator
-                let body = NoteDocument(coordinator.store.text(for: WorkspacePath.rootReadme)).body
+                let body = NoteDocument(coordinator.store.text(for: WorkspacePath.rootStoragePath)).body
                 let ns = body as NSString
                 let target = ns.range(of: "Flight ticket")
                 let range = target.location != NSNotFound
                     ? target.location..<NSMaxRange(target)
                     : 0..<min(6, ns.length)
                 coordinator.setReviewLivePresence(
-                    path: WorkspacePath.rootReadme,
+                    path: WorkspacePath.rootStoragePath,
                     markers: [
                         LiveCollaboratorMarker(
                             endpoint: "review-marina",
@@ -977,7 +977,7 @@ private struct WorkspaceWindowHost: View {
                 store.setReviewRoster(Self.reviewRoster)
             }
             if reviewScenario == .agentShowcase, store.paths.isEmpty {
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Household Home
 
                 - [Kitchen](projects/kitchen.md)
@@ -991,7 +991,7 @@ private struct WorkspaceWindowHost: View {
                 try? store.reload()
             }
             if reviewScenario == .wysiwygMarkdown, store.paths.isEmpty {
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Move to Platy Gialos
 
                 ## Moving day
@@ -1010,7 +1010,7 @@ private struct WorkspaceWindowHost: View {
                     Household notes for **item \(idx)** with [Ref \(idx)](projects/ref-\(idx).md), [[daily/page-\(idx).md|Page \(idx)]], and #tag\(idx % 7) in normal prose.
                     """
                 }.joined(separator: "\n\n")
-                store.edit("README.md", text: "# Household Perf Workspace\n\n" + richDoc + "\n")
+                store.edit(WorkspacePath.rootStoragePath, text: "# Household Perf Workspace\n\n" + richDoc + "\n")
                 let seedCount = Int(ProcessInfo.processInfo.environment["SPITI_PERF_SEED_NOTES"] ?? "200") ?? 200
                 let folders = ["projects", "daily", "trips", "contacts"]
                 for i in 0..<max(0, seedCount) {
@@ -1021,7 +1021,7 @@ private struct WorkspaceWindowHost: View {
                 }
             }
             if reviewScenario == .gfmShowcase, store.paths.isEmpty {
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Weekly Kitchen Plan
 
                 Check **bold**, *italic*, ***bold italic***, `inline code`, ~~old~~, [[pantry.md|Pantry List]], and #kitchen.
@@ -1048,7 +1048,7 @@ private struct WorkspaceWindowHost: View {
                 store.edit("pantry.md", text: "# Pantry List\n\nDry goods and dairy inventory.\n")
             }
             if reviewScenario == .checklistQuickAdd, store.paths.isEmpty {
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Household Home
                 [Packing list](packing.md)
                 - [ ] Check the weather
@@ -1062,7 +1062,7 @@ private struct WorkspaceWindowHost: View {
                 """)
             }
             if reviewScenario == .todoHierarchy, store.paths.isEmpty {
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Projects
                 - [ ] [Research](research.md)
                 - [ ] Another task
@@ -1080,7 +1080,7 @@ private struct WorkspaceWindowHost: View {
                 let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: now) ?? now)
                 let yesterday = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: -1, to: now) ?? now)
 
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 ---
                 icon: "🏡"
                 ---
@@ -1116,19 +1116,19 @@ private struct WorkspaceWindowHost: View {
 
                 // Distinct recency timestamps: Maria (newest) > README (middle) > Kitchen (oldest)
                 store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 48), for: "projects/kitchen.md")
-                store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 6), for: "README.md")
+                store.setReviewModifiedAt(now.addingTimeInterval(-3600 * 6), for: WorkspacePath.rootStoragePath)
                 store.setReviewModifiedAt(now.addingTimeInterval(-120), for: "contacts/maria-garcia.md")
             }
             if reviewScenario == .sidebarShowcase, store.paths.isEmpty {
                 let calendar = Calendar.current
                 let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 Household Home
                 Welcome to Spiti+ on Mac. #home
                 - [ ] Book summer ferry
                 - [ ] Review kitchen quote
                 """)
-                store.edit("projects/README.md", text: """
+                store.edit("projects.md", text: """
                 # Projects
                 Active household projects. #projects
                 """)
@@ -1189,7 +1189,7 @@ private struct WorkspaceWindowHost: View {
                 try? store.setPinned(true, path: "views/short-title.md")
             }
             if reviewScenario == .linkedNoteRendering, store.paths.isEmpty {
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Renovation
 
                 #hashtag1 #hashtag2 #hashtag1
@@ -1221,25 +1221,25 @@ private struct WorkspaceWindowHost: View {
                 if let iconData = Self.makeSampleAvatarJPEG() {
                     try? store.saveAsset(path: "projects/spiti/icon.jpg", data: iconData)
                 }
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Projects
 
                 Browse active projects, tools and infrastructure.
 
                 ## All Projects
 
-                - [[projects/spiti/README|Spiti+]]
-                - [[projects/pod0/README|Pod0]]
-                - [[projects/kalymnos/README|Kalymnos guidebook]]
-                - [[projects/cut-tracker/README|Cut Tracker]]
+                - [[projects/spiti|Spiti+]]
+                - [[projects/pod0|Pod0]]
+                - [[projects/kalymnos|Kalymnos guidebook]]
+                - [[projects/cut-tracker|Cut Tracker]]
                 - [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/)
 
                 ## Mixed Notes
 
-                - [[projects/spiti/README|Spiti+]] — stays a normal bullet when mixed
+                - [[projects/spiti|Spiti+]] — stays a normal bullet when mixed
                 - Plain bullet item without a link
                 """)
-                store.edit("projects/spiti/README.md", text: """
+                store.edit("projects/spiti.md", text: """
                 ---
                 short-description: Shared Markdown workspace for household notes and peer sync
                 ---
@@ -1247,7 +1247,7 @@ private struct WorkspaceWindowHost: View {
 
                 Shared household notes app.
                 """)
-                store.edit("projects/pod0/README.md", text: """
+                store.edit("projects/pod0.md", text: """
                 ---
                 icon: 🎙️
                 short-description: Podcast player with transcripts and conversational playback
@@ -1257,7 +1257,7 @@ private struct WorkspaceWindowHost: View {
 
                 Podcast player.
                 """)
-                store.edit("projects/kalymnos/README.md", text: """
+                store.edit("projects/kalymnos.md", text: """
                 ---
                 icon: 🧗
                 short-description: Offline climbing guide with topos, logbook and Watch timer
@@ -1266,7 +1266,7 @@ private struct WorkspaceWindowHost: View {
 
                 Climbing guide.
                 """)
-                store.edit("projects/cut-tracker/README.md", text: """
+                store.edit("projects/cut-tracker.md", text: """
                 ---
                 short-description: iPhone and Apple Watch weight tracker
                 ---
@@ -1277,7 +1277,7 @@ private struct WorkspaceWindowHost: View {
             }
             if reviewScenario == .inlinedViewsShowcase, store.paths.isEmpty {
                 store.seedDefaultViewNotesIfNeeded()
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Weekly Hub
 
                 Active household tasks stay live right inside our weekly note.
@@ -1342,7 +1342,7 @@ private struct WorkspaceWindowHost: View {
                         try? store.saveAsset(path: "assets/\(name).jpg", data: data)
                     }
                 }
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Photo review
 
                 ![Tall photo](assets/tall.jpg)
@@ -1363,7 +1363,7 @@ private struct WorkspaceWindowHost: View {
                 let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
                 let inThreeDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 3, to: Date()) ?? Date())
 
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 Household Home
                 Need to buy: #home
                 - [ ] Shampoo
@@ -1409,7 +1409,7 @@ private struct WorkspaceWindowHost: View {
                 let now = Date()
                 let inTenDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 10, to: now) ?? now)
 
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Household
                 - [Deliveries and errands](deliveries-and-errands.md) · current pickups and shopping
 
@@ -1454,7 +1454,7 @@ private struct WorkspaceWindowHost: View {
                 let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: now) ?? now)
                 let inThreeDays = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 3, to: now) ?? now)
 
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Household Home
                 Quick hub #home
                 * [Linked note](3.md)
@@ -1510,7 +1510,7 @@ private struct WorkspaceWindowHost: View {
                 let tomorrowISO = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: now) ?? now, calendar: calendar)
                 let inThreeDaysISO = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 3, to: now) ?? now, calendar: calendar)
 
-                store.edit("README.md", text: """
+                store.edit(WorkspacePath.rootStoragePath, text: """
                 # Household Home
                 """)
                 store.edit("events/family-dinner.md", text: """
@@ -1587,7 +1587,7 @@ private struct WorkspaceWindowHost: View {
                 - [ ] Confirm Maria for Thursday at 10am
                 - [ ] Pick up extra coffee beans
                 """
-                store.edit("README.md", text: v3)
+                store.edit(WorkspacePath.rootStoragePath, text: v3)
                 let alexID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
                 let caseyID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
                 store.setReviewChanges([
@@ -1633,7 +1633,7 @@ private struct WorkspaceWindowHost: View {
                         addedLines: 8,
                         removedLines: 0
                     ),
-                ], for: "README.md")
+                ], for: WorkspacePath.rootStoragePath)
             }
             return store
         }
@@ -1668,7 +1668,7 @@ private struct WorkspaceWindowHost: View {
         if let photo = Self.makeEdgeMarkedPhotoJPEG(size: CGSize(width: 320, height: 240)) {
             try? athensStore.saveAsset(path: "assets/shared-photo.jpg", data: photo)
         }
-        athensStore.edit("README.md", text: """
+        athensStore.edit(WorkspacePath.rootStoragePath, text: """
         # Athens Home Hub
         Main family workspace. #athens
         - [ ] Water balcony plants
@@ -1691,7 +1691,7 @@ private struct WorkspaceWindowHost: View {
         if let photo = Self.makeSamplePhotoJPEG() {
             try? cabinStore.saveAsset(path: "assets/shared-photo.jpg", data: photo)
         }
-        cabinStore.edit("README.md", text: """
+        cabinStore.edit(WorkspacePath.rootStoragePath, text: """
         # Island Cabin Hub
         Summer retreat notes. #cabin
         - [ ] Book ferry tickets

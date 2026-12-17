@@ -267,7 +267,7 @@ enum QuickOpenPathFormatting {
     }
 
     /// Formats a user-typed path into a valid workspace `.md` path while preserving typed uppercase
-    /// (e.g. `"projects/README"` -> `"projects/README.md"`, `"trips/Crete Plan"` -> `"trips/Crete-Plan.md"`).
+    /// (e.g. `"projects/spiti"` -> `"projects/spiti.md"`, `"trips/Crete Plan"` -> `"trips/Crete-Plan.md"`).
     static func normalizedCreatePath(from rawInput: String) -> String? {
         var text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
@@ -506,19 +506,19 @@ struct QuickOpenItem: Identifiable, Equatable {
                 let trimmed = String(logicalPath.dropFirst())
                 return isFolderReadme ? "\(trimmed)/" : trimmed
             }
-            if WorkspacePath.isReadme(path) {
-                let dir = WorkspacePath.parentDirectory(of: path)
+            let dir = LogicalPathCatalog.empty.companionDirectory(forStorage: path)
+            if LogicalPathCatalog.empty.isFolderReadme(forStorage: path) {
                 return dir.isEmpty ? "" : "\(dir)/"
             }
-            return LogicalPathCatalog.empty.companionDirectory(forStorage: path)
+            return dir
         case .folder(let path):
             return path.hasSuffix("/") ? path : path + "/"
         case .create(let path):
-            if WorkspacePath.isReadme(path) {
-                let dir = WorkspacePath.parentDirectory(of: path)
+            let dir = LogicalPathCatalog.empty.companionDirectory(forStorage: path)
+            if LogicalPathCatalog.empty.isFolderReadme(forStorage: path) {
                 return dir.isEmpty ? "" : "\(dir)/"
             }
-            return LogicalPathCatalog.empty.companionDirectory(forStorage: path)
+            return dir
         case .action(let descriptor, _):
             return descriptor.title
         }
@@ -532,20 +532,14 @@ struct QuickOpenItem: Identifiable, Equatable {
                 if logicalPath == "/" { return "/" }
                 return String(logicalPath.dropFirst())
             }
-            if WorkspacePath.isReadme(path) {
-                let dir = WorkspacePath.parentDirectory(of: path)
-                return dir.isEmpty ? "/" : dir
-            }
-            return LogicalPathCatalog.empty.companionDirectory(forStorage: path)
+            let dir = LogicalPathCatalog.empty.companionDirectory(forStorage: path)
+            return dir.isEmpty ? "/" : dir
         case .folder(let path):
             let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             return dir.isEmpty ? "/" : dir
         case .create(let path):
-            if WorkspacePath.isReadme(path) {
-                let dir = WorkspacePath.parentDirectory(of: path)
-                return dir.isEmpty ? "/" : dir
-            }
-            return LogicalPathCatalog.empty.companionDirectory(forStorage: path)
+            let dir = LogicalPathCatalog.empty.companionDirectory(forStorage: path)
+            return dir.isEmpty ? "/" : dir
         case .action(let descriptor, let typedTitle):
             if let typedTitle, !typedTitle.isEmpty {
                 return "\(descriptor.title) “\(typedTitle)”"
@@ -614,10 +608,8 @@ enum QuickOpenRanker {
             )
         case .note(let path, _, _, _, _):
             let dir: String
-            if item.isFolderReadme || WorkspacePath.isReadme(path) {
-                dir = WorkspacePath.parentDirectory(of: path)
-            } else if let logical = item.logicalPath, logical != "/" {
-                dir = String(logical.dropFirst())
+            if let logical = item.logicalPath {
+                dir = logical == "/" ? "" : String(logical.dropFirst())
             } else {
                 dir = LogicalPathCatalog.empty.companionDirectory(forStorage: path)
             }
@@ -710,7 +702,7 @@ enum QuickOpenRanker {
         scored.reserveCapacity(visibleEntries.count + 8)
 
         for entry in visibleEntries {
-            let isReadme = pathCatalog.isFolderReadme(forStorage: entry.path)
+            let isFolderIndex = pathCatalog.isFolderReadme(forStorage: entry.path)
             let parentDir = WorkspacePath.parentDirectory(of: entry.path)
             let entryLogical = pathCatalog.logicalPath(forStorage: entry.path)
             let fullDisplayPath = entryLogical == "/" ? "/" : String(entryLogical.dropFirst())
@@ -722,7 +714,7 @@ enum QuickOpenRanker {
             }()
             let foldedPath = displayPath.lowercased()
             let split = QuickOpenPathFormatting.split(notePath: entry.path, in: pathCatalog)
-            let foldedFilename = isReadme ? "" : split.filename.lowercased()
+            let foldedFilename = isFolderIndex ? "" : split.filename.lowercased()
             let foldedTitle = entry.title.lowercased()
             let leafFolderName = split.leafFolder.hasSuffix("/") ? String(split.leafFolder.dropLast()) : split.leafFolder
             let foldedLeafFolder = leafFolderName.lowercased()
@@ -731,7 +723,7 @@ enum QuickOpenRanker {
             let exactStoragePathMatch = entry.path.lowercased() == foldedQuery
                 || entry.path.lowercased() == foldedStrippedQuery
             let pathMatch = QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: displayPath)
-            let filenameMatch = isReadme ? nil : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: split.filename)
+            let filenameMatch = isFolderIndex ? nil : QuickOpenFuzzyMatcher.match(query: strippedQuery, candidate: split.filename)
             let titleMatch = entry.title.isEmpty ? nil : QuickOpenFuzzyMatcher.match(query: query, candidate: entry.title)
 
             guard exactStoragePathMatch || pathMatch != nil || filenameMatch != nil || titleMatch != nil else { continue }
@@ -749,12 +741,12 @@ enum QuickOpenRanker {
                 fuzzyScore = 9_500
                 matchedIndices = Set(0..<displayPath.count)
             } else if foldedFilename == foldedStrippedQuery
-                        || (isReadme && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery)
+                        || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery)
                         || (!foldedTitle.isEmpty && foldedTitle == foldedQuery) {
                 tier = 2
                 let filenameExact = foldedFilename == foldedStrippedQuery
-                let readmeFolderExact = isReadme && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery
-                fuzzyScore = filenameExact ? 9_200 : (readmeFolderExact ? 9_100 : 9_000)
+                let folderIndexExact = isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder == foldedStrippedQuery
+                fuzzyScore = filenameExact ? 9_200 : (folderIndexExact ? 9_100 : 9_000)
                 if filenameExact {
                     let offset = displayPath.count - split.filename.count
                     matchedIndices = Set(offset..<displayPath.count)
@@ -764,14 +756,14 @@ enum QuickOpenRanker {
                     matchedIndices = []
                 }
             } else if foldedFilename.hasPrefix(foldedStrippedQuery)
-                        || (isReadme && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery))
+                        || (isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery))
                         || (!foldedTitle.isEmpty && foldedTitle.hasPrefix(foldedQuery)) {
                 tier = 3
                 if foldedFilename.hasPrefix(foldedStrippedQuery) {
                     fuzzyScore = 8_200 - (split.filename.count - strippedQuery.count)
                     let offset = displayPath.count - split.filename.count
                     matchedIndices = Set(offset..<(offset + strippedQuery.count))
-                } else if isReadme && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery) {
+                } else if isFolderIndex && !foldedLeafFolder.isEmpty && foldedLeafFolder.hasPrefix(foldedStrippedQuery) {
                     fuzzyScore = 8_100 - (leafFolderName.count - strippedQuery.count)
                     matchedIndices = Set(pathMatch?.matchedIndices ?? [])
                 } else {
@@ -853,7 +845,7 @@ enum QuickOpenRanker {
                 matchedPathIndices: matchedIndices,
                 matchedTitleIndices: titleMatchIndices,
                 logicalPath: entryLogical,
-                isFolderReadme: isReadme,
+                isFolderReadme: isFolderIndex,
                 isHidden: entry.isHidden
             )
             scored.append(ScoredCandidate(
@@ -1366,7 +1358,7 @@ enum QuickOpenRanker {
             let readme = readmeByDir[accumulated.lowercased()]
             let rawTitle = readme?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let title = rawTitle.isEmpty
-                ? WorkspacePath.displayName(for: "\(accumulated)/README.md")
+                ? WorkspacePath.displayName(forDirectory: accumulated)
                 : rawTitle
             crumbs.append(QuickOpenBreadcrumb(
                 directoryPath: accumulated,

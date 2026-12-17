@@ -156,8 +156,8 @@ final class Spec010FeatureTests: XCTestCase {
 
         // Directory cards under README.md exclude README.md itself and contacts (and contact-only dirs like projects/),
         // while surfacing implicit directories that contain visible regular notes (like crm/).
-        let cards = index.directoryCards(forReadmePath: "README.md")
-        XCTAssertEqual(Set(cards.map(\.path)), Set(["taxes.md", "far-future.md", "crm/README.md"]))
+        let cards = index.directoryCards(forDocumentPath: "README.md")
+        XCTAssertEqual(Set(cards.map(\.path)), Set(["taxes.md", "far-future.md", "crm.md"]))
 
         // Companion directory cards under a leaf note like something.md list files inside /something/
         store.edit("something.md", text: "Something\nParent note")
@@ -165,7 +165,7 @@ final class Spec010FeatureTests: XCTestCase {
         store.edit("something/nested/README.md", text: "Nested Folder\nInside something/nested")
         let updatedIndex = store.index
         let rootCards = updatedIndex.directoryCards(forDocumentPath: "README.md")
-        XCTAssertEqual(Set(rootCards.map(\.path)), Set(["taxes.md", "far-future.md", "crm/README.md", "something.md"]))
+        XCTAssertEqual(Set(rootCards.map(\.path)), Set(["taxes.md", "far-future.md", "crm.md", "something.md"]))
         let somethingCards = updatedIndex.directoryCards(forDocumentPath: "something.md")
         XCTAssertEqual(Set(somethingCards.map(\.path)), Set(["something/child.md", "something/nested/README.md"]))
         let somethingFiltered = updatedIndex.directoryCards(
@@ -203,27 +203,27 @@ final class Spec010FeatureTests: XCTestCase {
 
         let index = store.index
 
-        // Spiti+ lists both materialized Roadmap.md and implicit Product/README.md (once), excluding People/ and spiti-extra/
+        // Spiti+ lists both materialized Roadmap.md and implicit Product.md (once), excluding People/ and spiti-extra/
         let spitiCards = index.directoryCards(forDocumentPath: "projects/spiti/README.md")
-        XCTAssertEqual(Set(spitiCards.map(\.path)), Set(["projects/spiti/Product/README.md", "projects/spiti/Roadmap.md"]))
-        XCTAssertEqual(spitiCards.first(where: { $0.path.lowercased() == "projects/spiti/product/readme.md" })?.title, "Product")
+        XCTAssertEqual(Set(spitiCards.map(\.path)), Set(["projects/spiti/Product.md", "projects/spiti/Roadmap.md"]))
+        XCTAssertEqual(spitiCards.first(where: { $0.path.lowercased() == "projects/spiti/product.md" })?.title, "Product")
 
-        // Product (no backing file) lists implicit Docs/README.md and Specs/README.md
-        let productCards = index.directoryCards(forDocumentPath: "projects/spiti/Product/README.md")
+        // Product (no backing file) lists implicit Docs.md and Specs.md
+        let productCards = index.directoryCards(forDocumentPath: "projects/spiti/Product.md")
         XCTAssertEqual(Set(productCards.map(\.path)), Set([
-            "projects/spiti/Product/Docs/README.md",
-            "projects/spiti/Product/Specs/README.md",
+            "projects/spiti/Product/Docs.md",
+            "projects/spiti/Product/Specs.md",
         ]))
         let synthesizedProduct = NoteMarkdown.synthesizedDirectoryBody(
-            forDocumentPath: "projects/spiti/Product/README.md",
+            forDocumentPath: "projects/spiti/Product.md",
             descendants: productCards
         )
         XCTAssertTrue(synthesizedProduct.hasPrefix("# Product\n\n"))
-        XCTAssertTrue(synthesizedProduct.contains("[Docs](Docs/README.md)"))
-        XCTAssertTrue(synthesizedProduct.contains("[Specs](Specs/README.md)"))
+        XCTAssertTrue(synthesizedProduct.contains("[Docs](Product/Docs.md)"))
+        XCTAssertTrue(synthesizedProduct.contains("[Specs](Product/Specs.md)"))
 
         // Docs lists CLI.md directly
-        let docsCards = index.directoryCards(forDocumentPath: "projects/spiti/Product/Docs/README.md")
+        let docsCards = index.directoryCards(forDocumentPath: "projects/spiti/Product/Docs.md")
         XCTAssertEqual(docsCards.map(\.path), ["projects/spiti/Product/Docs/CLI.md"])
 
         // Deduplication suppresses implicit Product across storage, extensionless, and wikilink forms
@@ -236,7 +236,7 @@ final class Spec010FeatureTests: XCTestCase {
         ] {
             let unlinked = index.directoryCards(forDocumentPath: "projects/spiti/README.md", excludingLinkedInBody: body)
             XCTAssertFalse(
-                unlinked.contains(where: { $0.path.lowercased() == "projects/spiti/product/readme.md" }),
+                unlinked.contains(where: { $0.path.lowercased() == "projects/spiti/product.md" }),
                 "Expected Product to be deduplicated for body: \(body)"
             )
         }

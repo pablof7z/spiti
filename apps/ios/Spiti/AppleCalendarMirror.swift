@@ -94,7 +94,7 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
     }
 
     /// Accepts either canonical opaque logical paths (`"/"`, `"/views/todos"`, `"/projects/spiti"`)
-    /// or legacy storage paths (`"README.md"`, `"views/todos.md"`), rejecting traversal and control chars.
+    /// or legacy storage paths (root note, `"views/todos.md"`), rejecting traversal and control chars.
     static func normalizePath(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

@@ -1221,7 +1221,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let stillMatchesSelection: Bool
             switch selection {
             case .home:
-                stillMatchesSelection = pinnedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                stillMatchesSelection = WorkspacePath.isRoot(pinnedPath)
             case .note(let path):
                 stillMatchesSelection = pinnedPath.caseInsensitiveCompare(path) == .orderedSame
             case .agent, .search, .newDraft, .web, .whatsNew, .pendingUpdates, .none:
@@ -1322,7 +1322,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         var toReconfigure: [RowID] = []
 
         if showsTopSection {
-            let rootKey = WorkspacePath.rootReadme.lowercased()
+            let rootKey = WorkspacePath.rootStoragePath.lowercased()
             if previousUnseenLower.contains(rootKey) != unseenPathsLower.contains(rootKey),
                snapshot.indexOfItem(.home) != nil {
                 toReconfigure.append(.home)
@@ -1354,7 +1354,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private func unseenKind(for itemID: RowID) -> SidebarUnseenKind {
         switch itemID {
         case .home:
-            return unseenPathsLower.contains(WorkspacePath.rootReadme.lowercased()) ? .direct : .none
+            return unseenPathsLower.contains(WorkspacePath.rootStoragePath.lowercased()) ? .direct : .none
         case .pinned(let path):
             if let summary = pinnedViewSummariesByPath[path.lowercased()] {
                 if summary.view.showUnreadIndicator && summary.hasUnread {
@@ -1838,7 +1838,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             title = "Home"
             systemImage = "house"
             icon = rootIcon
-            customIconImage = noteIconImage?(WorkspacePath.rootReadme, rootIcon)
+            customIconImage = noteIconImage?(WorkspacePath.rootStoragePath, rootIcon)
             accessibilityID = "sidebar-home"
             hasChildren = false
             childCount = 0
@@ -1869,7 +1869,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             customIconImage = (viewSummary != nil) ? nil : noteIconImage?(path, entry?.icon)
             if let viewSummary {
                 systemImage = viewSummary.view.systemIcon
-            } else if path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            } else if WorkspacePath.isRoot(path) {
                 systemImage = "house"
             } else if entry?.isContact == true {
                 systemImage = "person.crop.circle"
@@ -2215,7 +2215,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 listCell.accessibilityValue = parts.isEmpty ? nil : parts.joined(separator: ", ")
                 listCell.accessibilityCustomActions = nil
             } else if case .home = itemID {
-                let homeQuickActions = self.quickActionsForPath?(WorkspacePath.rootReadme) ?? []
+                let homeQuickActions = self.quickActionsForPath?(WorkspacePath.rootStoragePath) ?? []
                 listCell.clearAccessories()
                 listCell.accessibilityValue = unseenAccessibilitySuffix
                 var customActions: [UIAccessibilityCustomAction] = []
@@ -2248,7 +2248,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 if rowUnseenKind == .direct {
                     customActions.append(
                         UIAccessibilityCustomAction(name: "Mark as Seen") { [weak self] _ in
-                            self?.onMarkSeen?([WorkspacePath.rootReadme])
+                            self?.onMarkSeen?([WorkspacePath.rootStoragePath])
                             return true
                         }
                     )
@@ -2259,7 +2259,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 listCell.accessibilityValue = unseenAccessibilitySuffix
                 if rowUnseenKind == .direct {
                     let markPath: String? = switch itemID {
-                    case .home: WorkspacePath.rootReadme
+                    case .home: WorkspacePath.rootStoragePath
                     case .pinned(let path): path
                     default: nil
                     }
@@ -2481,7 +2481,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         switch selection {
         case .home:
             if let pinnedPath = lastSelectedPinnedPath,
-               pinnedPath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame,
+               WorkspacePath.isRoot(pinnedPath),
                pinnedByPath[pinnedPath] != nil {
                 return .pinned(pinnedPath)
             }
@@ -2841,7 +2841,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 return UIMenu(children: actions)
             }
         case .home:
-            let homeQuickActions = quickActionsForPath?(WorkspacePath.rootReadme) ?? []
+            let homeQuickActions = quickActionsForPath?(WorkspacePath.rootStoragePath) ?? []
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 var createActions: [UIMenuElement] = [
                     UIAction(
@@ -2888,10 +2888,10 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 if let splitActions = self?.splitMenuActions(for: .home), !splitActions.isEmpty {
                     actions.append(UIMenu(options: .displayInline, children: splitActions))
                 }
-                if self?.unseenPathsLower.contains(WorkspacePath.rootReadme.lowercased()) == true {
+                if self?.unseenPathsLower.contains(WorkspacePath.rootStoragePath.lowercased()) == true {
                     actions.append(
                         UIAction(title: "Mark as Seen", image: UIImage(systemName: "checkmark.circle")) { _ in
-                            self?.onMarkSeen?([WorkspacePath.rootReadme])
+                            self?.onMarkSeen?([WorkspacePath.rootStoragePath])
                         }
                     )
                 }

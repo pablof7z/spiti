@@ -117,8 +117,8 @@ final class WorkspaceStore: ObservableObject {
 
     private var cachedSidebarTick = -1
     private var cachedSidebarTree: [WorkspaceSidebarNode] = []
-    private var cachedRootReadmeIconTick = -1
-    private var cachedRootReadmeIcon: String?
+    private var cachedRootNoteIconTick = -1
+    private var cachedRootNoteIcon: String?
     private var cachedPinnedEntriesTick = -1
     private var cachedPinnedEntriesPaths: [String] = []
     private var cachedPinnedEntries: [WorkspaceEntrySummary] = []
@@ -624,18 +624,18 @@ final class WorkspaceStore: ObservableObject {
         guard !trimmed.isEmpty else { return nil }
 
         if trimmed.allSatisfy({ $0 == "/" })
-            || trimmed.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            || WorkspacePath.isRoot(trimmed) {
             return .home
         }
 
         if let resolved = index.pathCatalog.resolveStoragePath(forLogical: trimmed) {
-            return resolved.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+            return WorkspacePath.isRoot(resolved)
                 ? .home
                 : .note(path: resolved)
         }
 
         if let existing = paths.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            return existing.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+            return WorkspacePath.isRoot(existing)
                 ? .home
                 : .note(path: existing)
         }
@@ -655,7 +655,7 @@ final class WorkspaceStore: ObservableObject {
         }()
 
         guard let targetStoragePath = creationStoragePath else { return nil }
-        if targetStoragePath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+        if WorkspacePath.isRoot(targetStoragePath) {
             return .home
         }
         let directory = WorkspacePath.parentDirectory(of: targetStoragePath)
@@ -2058,7 +2058,7 @@ final class WorkspaceStore: ObservableObject {
                 pathMapping[existing] = "\(targetDir)/\(suffix)"
             }
             guard !pathMapping.isEmpty else { return nil }
-            primaryNewPath = pathMapping[node.notePath] ?? "\(targetDir)/README.md"
+            primaryNewPath = pathMapping[node.notePath] ?? "\(targetDir).md"
         } else {
             guard let sourcePath = notePath(node.notePath), exists(sourcePath) else { return nil }
             let pathCatalog = index.pathCatalog
@@ -2361,7 +2361,7 @@ final class WorkspaceStore: ObservableObject {
 
     func seedStarterHomeIfEmpty(groupName: String?) {
         guard paths.isEmpty else { return }
-        edit(WorkspacePath.rootReadme, text: Self.starterHomeMarkdown(groupName: groupName))
+        edit(WorkspacePath.rootStoragePath, text: Self.starterHomeMarkdown(groupName: groupName))
     }
 
     // MARK: - File-Backed Views & Personal Pinning
@@ -2417,12 +2417,12 @@ final class WorkspaceStore: ObservableObject {
         return result
     }
 
-    var rootReadmeIcon: String? {
-        if cachedRootReadmeIconTick != sidebarRevisionTick {
-            cachedRootReadmeIcon = index.iconsByPath[WorkspacePath.rootReadme.lowercased()]
-            cachedRootReadmeIconTick = sidebarRevisionTick
+    var rootNoteIcon: String? {
+        if cachedRootNoteIconTick != sidebarRevisionTick {
+            cachedRootNoteIcon = index.iconsByPath[WorkspacePath.rootStoragePath.lowercased()]
+            cachedRootNoteIconTick = sidebarRevisionTick
         }
-        return cachedRootReadmeIcon
+        return cachedRootNoteIcon
     }
 
     var pinnedEntries: [WorkspaceEntrySummary] {
@@ -2491,7 +2491,7 @@ final class WorkspaceStore: ObservableObject {
 
     func canArchive(path rawPath: String) -> Bool {
         guard let canonical = notePath(rawPath) ?? (exists(rawPath) ? rawPath : nil) else { return false }
-        if canonical.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+        if WorkspacePath.isRoot(canonical) {
             return false
         }
         return true
@@ -2499,7 +2499,7 @@ final class WorkspaceStore: ObservableObject {
 
     func setArchived(_ archived: Bool, path rawPath: String) throws {
         guard let canonical = notePath(rawPath) ?? (exists(rawPath) ? rawPath : nil) else { return }
-        if archived && canonical.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+        if archived && WorkspacePath.isRoot(canonical) {
             return
         }
         let current = text(for: canonical)

@@ -248,7 +248,7 @@ enum WorkspaceSidebarTree {
             title: title,
             icon: doc.icon,
             isContact: doc.isContact,
-            isDirectlyArchived: doc.isArchived && path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
+            isDirectlyArchived: doc.isArchived && !WorkspacePath.isRoot(path),
             leafIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: false),
             containerIconKind: resolveIconKind(metrics: metrics, isDirectory: false, hasChildren: true),
             checklistLinkedTargets: links,
@@ -274,7 +274,7 @@ enum WorkspaceSidebarTree {
                 contactPaths.insert(entry.path.lowercased())
                 continue
             }
-            if entry.path.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame { continue }
+            if catalog.isRoot(storagePath: entry.path) { continue }
 
             let parts = entry.path.split(separator: "/").map(String.init)
             guard !parts.isEmpty else { continue }
@@ -294,7 +294,7 @@ enum WorkspaceSidebarTree {
                 }
             }
 
-            if WorkspacePath.isReadme(entry.path) {
+            if catalog.isFolderReadme(forStorage: entry.path) {
                 current.readmeEntry = entry
             } else {
                 current.leafFiles.append(entry)
@@ -302,8 +302,8 @@ enum WorkspaceSidebarTree {
         }
 
         let rootChecklistLinks = checklistLinkedTargetPaths(
-            in: textForPath?(WorkspacePath.rootReadme),
-            from: WorkspacePath.rootReadme,
+            in: textForPath?(WorkspacePath.rootStoragePath),
+            from: WorkspacePath.rootStoragePath,
             companionDirectory: "",
             pathCatalog: catalog
         )
@@ -318,7 +318,7 @@ enum WorkspaceSidebarTree {
     }
 
     static func canMove(node: WorkspaceSidebarNode, toDirectory rawDestination: String) -> Bool {
-        if node.notePath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+        if WorkspacePath.isRoot(node.notePath) {
             return false
         }
         let destination = rawDestination.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -636,7 +636,7 @@ enum WorkspaceSidebarTree {
         sidebarTree: @autoclosure () -> [WorkspaceSidebarNode]? = nil
     ) -> WorkspaceNavigationHierarchy {
         if let activePath {
-            if activePath.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
+            if WorkspacePath.isRoot(activePath) {
                 return WorkspaceNavigationHierarchy(parents: [], siblings: [])
             }
             if index.isContact(path: activePath) {
@@ -681,12 +681,7 @@ enum WorkspaceSidebarTree {
 
         let fallbackDirectory: String
         if let activePath {
-            if WorkspacePath.isReadme(activePath) {
-                let dir = WorkspacePath.parentDirectory(of: activePath)
-                fallbackDirectory = WorkspacePath.parentDirectory(of: dir)
-            } else {
-                fallbackDirectory = WorkspacePath.parentDirectory(of: activePath)
-            }
+            fallbackDirectory = WorkspacePath.parentContainerDirectory(for: activePath, in: index.pathCatalog)
         } else {
             fallbackDirectory = draftDirectory ?? ""
         }
@@ -805,79 +800,6 @@ enum WorkspaceSidebarTree {
                     companionDirectory: companion.fullDirPath,
                     pathCatalog: pathCatalog
                 )
-                if let extraReadme = companion.readmeEntry {
-                    let extraCompanionDir = "\(companion.fullDirPath)/README"
-                    var extraChildren: [WorkspaceSidebarNode] = []
-                    if let nestedReadmeFolder = companion.subfolders["readme"] {
-                        let nestedLinks = checklistLinkedTargetPaths(
-                            in: textForPath?(extraReadme.path),
-                            from: extraReadme.path,
-                            companionDirectory: extraCompanionDir,
-                            pathCatalog: pathCatalog
-                        )
-                        if let nestedReadme = nestedReadmeFolder.readmeEntry {
-                            let nestedIcon = classifyIcon(
-                                forPath: nestedReadme.path,
-                                markdown: textForPath?(nestedReadme.path),
-                                isDirectory: false,
-                                hasChildren: false,
-                                contactPaths: contactPaths,
-                                pathCatalog: pathCatalog
-                            )
-                            extraChildren.append(
-                                WorkspaceSidebarNode(
-                                    id: nestedReadme.path,
-                                    title: nestedReadme.title,
-                                    notePath: nestedReadme.path,
-                                    logicalPath: pathCatalog.logicalPath(forStorage: nestedReadme.path),
-                                    childDirectory: "\(extraCompanionDir)/README",
-                                    isDirectory: false,
-                                    iconKind: nestedIcon,
-                                    icon: nestedReadme.icon,
-                                    isInsideChecklist: childInsideChecklist,
-                                    isHidden: nestedReadme.isHidden,
-                                    children: nil
-                                )
-                            )
-                        }
-                        extraChildren.append(
-                            contentsOf: buildNodes(
-                                in: nestedReadmeFolder,
-                                pathCatalog: pathCatalog,
-                                textForPath: textForPath,
-                                contactPaths: contactPaths,
-                                insideChecklist: childInsideChecklist,
-                                parentChecklistLinks: nestedLinks,
-                                isHiddenDirectory: isHiddenDirectory
-                            )
-                        )
-                        extraChildren.sort(by: sortNodes)
-                    }
-                    let extraIcon = classifyIcon(
-                        forPath: extraReadme.path,
-                        markdown: textForPath?(extraReadme.path),
-                        isDirectory: false,
-                        hasChildren: !extraChildren.isEmpty,
-                        contactPaths: contactPaths,
-                        pathCatalog: pathCatalog
-                    )
-                    childNodes.append(
-                        WorkspaceSidebarNode(
-                            id: extraReadme.path,
-                            title: extraReadme.title,
-                            notePath: extraReadme.path,
-                            logicalPath: pathCatalog.logicalPath(forStorage: extraReadme.path),
-                            childDirectory: extraCompanionDir,
-                            isDirectory: false,
-                            iconKind: extraIcon,
-                            icon: extraReadme.icon,
-                            isInsideChecklist: childInsideChecklist,
-                            isHidden: extraReadme.isHidden,
-                            children: extraChildren.isEmpty ? nil : extraChildren
-                        )
-                    )
-                    companion.subfolders.removeValue(forKey: "readme")
-                }
                 childNodes.append(
                     contentsOf: buildNodes(
                         in: companion,
@@ -917,9 +839,9 @@ enum WorkspaceSidebarTree {
         }
 
         for (key, subfolder) in bucket.subfolders where !absorbedSubfolders.contains(key) {
-            let fallbackReadmePath = "\(subfolder.fullDirPath)/README.md"
-            let notePath = subfolder.readmeEntry?.path ?? fallbackReadmePath
-            let title = subfolder.readmeEntry?.title ?? WorkspacePath.displayName(for: fallbackReadmePath)
+            let fallbackNotePath = "\(subfolder.fullDirPath).md"
+            let notePath = subfolder.readmeEntry?.path ?? fallbackNotePath
+            let title = subfolder.readmeEntry?.title ?? WorkspacePath.displayName(forDirectory: subfolder.fullDirPath)
             let nodeID = subfolder.readmeEntry?.path ?? "dir:\(subfolder.fullDirPath)"
             let readmeMarkdown = subfolder.readmeEntry.flatMap { textForPath?($0.path) }
             let hasChildren = !subfolder.leafFiles.isEmpty || !subfolder.subfolders.isEmpty
@@ -986,8 +908,8 @@ enum WorkspaceSidebarTree {
             }
             if !rawTarget.contains("/") && !companionDirectory.isEmpty {
                 if let resolved = WorkspacePath.resolveLink(
-                    rawTarget,
-                    from: "\(companionDirectory)/README.md",
+                    "\(companionDirectory)/\(rawTarget)",
+                    from: WorkspacePath.rootStoragePath,
                     in: pathCatalog
                 ) {
                     targets.insert(resolved.lowercased())

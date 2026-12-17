@@ -455,9 +455,10 @@ struct QuickOpenView: View {
 
     private func resolvedBreadcrumbs(from breadcrumbs: [QuickOpenBreadcrumb]) -> [QuickOpenResolvedBreadcrumb] {
         breadcrumbs.map { crumb in
-            let readmePath = "\(crumb.directoryPath)/README.md"
+            let ownerPath = store.index.pathCatalog.resolveStoragePath(forLogical: "/\(crumb.directoryPath)")
+                ?? "\(crumb.directoryPath).md"
             let icon: QuickOpenResolvedIcon?
-            if let image = store.noteIconImage(forPath: readmePath, frontmatterIcon: crumb.icon) {
+            if let image = store.noteIconImage(forPath: ownerPath, frontmatterIcon: crumb.icon) {
                 icon = .image(image)
             } else if let rawIcon = crumb.icon, !rawIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rawIcon) {
                 icon = .emoji(rawIcon)
@@ -489,11 +490,12 @@ struct QuickOpenView: View {
             if let image = store.folderIconImage(forDirectory: dir) {
                 return .image(image)
             }
-            let readmePath = dir.isEmpty ? WorkspacePath.rootReadme : "\(dir)/README.md"
-            if let readmeIcon = store.index.entry(forPath: readmePath)?.icon,
-               !readmeIcon.isEmpty,
-               !WorkspacePath.isSupportedImagePath(readmeIcon) {
-                return .emoji(readmeIcon)
+            let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
+            if let ownerPath = store.index.pathCatalog.resolveStoragePath(forLogical: logical),
+               let folderIcon = store.index.entry(forPath: ownerPath)?.icon,
+               !folderIcon.isEmpty,
+               !WorkspacePath.isSupportedImagePath(folderIcon) {
+                return .emoji(folderIcon)
             }
             return nil
         case .create:
@@ -508,12 +510,14 @@ struct QuickOpenView: View {
         case .note(let path, _, _, _, _):
             onOpenNote(path)
         case .folder(let path):
-            let dir = path.hasSuffix("/") ? path : path + "/"
-            let readmePath = "\(dir)README.md"
-            if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(readmePath) == .orderedSame }) {
+            let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
+            if let existing = store.index.pathCatalog.resolveStoragePath(forLogical: logical) {
                 onOpenNote(existing)
+            } else if dir.isEmpty {
+                onOpenNote(WorkspacePath.rootStoragePath)
             } else {
-                onCreateNote(readmePath)
+                onCreateNote("\(dir).md")
             }
         case .create(let path):
             onCreateNote(path)
