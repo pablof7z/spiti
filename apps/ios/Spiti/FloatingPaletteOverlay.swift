@@ -27,6 +27,14 @@ struct FloatingPaletteOverlay<Content: View>: View {
                     .accessibilityLabel("Dismiss")
                     .accessibilityAddTraits(.isButton)
 
+                Button("Dismiss", role: .cancel, action: onDismiss)
+                    .keyboardShortcut(.cancelAction)
+                    .labelsHidden()
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+
                 content()
                     .frame(width: cardWidth, height: cardHeight)
                     .background(Color(uiColor: .systemBackground))

@@ -864,6 +864,15 @@ struct QuickOpenTextField: UIViewRepresentable {
         }
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            if markedTextRange == nil,
+               presses.contains(where: { press in
+                   guard let key = press.key, key.keyCode == .keyboardEscape else { return false }
+                   return key.modifierFlags.subtracting(.shift).isEmpty
+               }) {
+                clearShiftHoldIfNeeded()
+                handlers?.cancel()
+                return
+            }
             let wasEmpty = heldShiftKeyCodes.isEmpty
             for press in presses {
                 guard let code = press.key?.keyCode else { continue }
@@ -994,6 +1003,14 @@ struct QuickOpenTextField: UIViewRepresentable {
         }
         #endif
         @objc private func handleTogglePin() { handlers?.togglePin() }
-        @objc private func handleCancel() { handlers?.cancel() }
+        @objc private func handleCancel() {
+            clearShiftHoldIfNeeded()
+            handlers?.cancel()
+        }
+        #if targetEnvironment(macCatalyst)
+        @objc func cancelOperation(_ sender: Any?) {
+            handleCancel()
+        }
+        #endif
     }
 }
