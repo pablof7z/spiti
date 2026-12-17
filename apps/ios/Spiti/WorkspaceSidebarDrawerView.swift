@@ -176,13 +176,8 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
                 }
                 .safeAreaBar(edge: .bottom, spacing: 0) {
-                    VStack(spacing: 0) {
-                        if onOpenSearch != nil || onOpenQuickOpen != nil || onOpenCommandPalette != nil {
-                            drawerGlassActionBar
-                        }
-                        profileSettingsFooter
-                    }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+                    drawerFooterBar
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
                 }
                 .frame(width: drawerWidth)
                 .frame(maxHeight: .infinity)
@@ -297,22 +292,20 @@ struct WorkspaceSidebarDrawerOverlay: View {
         )
     }
 
-    private var drawerGlassActionBar: some View {
-        HStack(spacing: 8) {
+    private var drawerFooterBar: some View {
+        HStack(spacing: 4) {
+            Spacer(minLength: 0)
+
             if let onOpenSearch {
                 Button {
                     dismissDrawer()
                     onOpenSearch()
                 } label: {
                     Image(systemName: "magnifyingglass")
-                        .font(.subheadline.weight(.medium))
+                        .font(.body)
                         .foregroundStyle(Color(.secondaryLabel))
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color(.tertiarySystemFill))
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Search")
@@ -325,14 +318,10 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     onOpenQuickOpen()
                 } label: {
                     Image(systemName: "arrow.up.right.square")
-                        .font(.subheadline.weight(.medium))
+                        .font(.body)
                         .foregroundStyle(Color(.secondaryLabel))
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color(.tertiarySystemFill))
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Quick Open")
@@ -345,60 +334,29 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     onOpenCommandPalette()
                 } label: {
                     Image(systemName: "command")
-                        .font(.subheadline.weight(.medium))
+                        .font(.body)
                         .foregroundStyle(Color(.secondaryLabel))
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color(.tertiarySystemFill))
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Command Palette")
                 .accessibilityIdentifier("sidebar-drawer-command-palette-button")
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
-    }
 
-    private var profileSettingsFooter: some View {
-        Button(action: onOpenSettings) {
-            HStack(spacing: 10) {
-                if let avatar = WorkspaceMedia.avatarImage(for: store.avatarData) {
-                    Image(uiImage: avatar)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 28, height: 28)
-                        .clipShape(Circle())
-                        .accessibilityHidden(true)
-                } else {
-                    ContactAvatarBadge(name: profileDisplayName, size: 28)
-                }
-
-                Text(profileDisplayName)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color(.label))
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
-
+            Button(action: onOpenSettings) {
                 Image(systemName: "gearshape")
                     .font(.body)
                     .foregroundStyle(Color(.secondaryLabel))
-                    .accessibilityHidden(true)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings, \(groupTitle)")
+            .accessibilityIdentifier("tree-sheet-settings-button")
         }
-        .buttonStyle(.plain)
-        .padding(.vertical, 4)
-        .accessibilityLabel("Settings, \(profileDisplayName), \(groupTitle)")
-        .accessibilityIdentifier("tree-sheet-settings-button")
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
     }
 
     private func performDrawerDelete(_ paths: [String]) {

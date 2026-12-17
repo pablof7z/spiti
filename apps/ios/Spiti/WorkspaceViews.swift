@@ -243,16 +243,6 @@ struct PullDownQuickOpenModifier: ViewModifier {
                             .font(.caption.weight(.medium))
                             .foregroundStyle(armed ? Color(.label) : Color(.secondaryLabel))
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color(.secondarySystemBackground).opacity(0.92))
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .stroke(Color(.separator).opacity(0.4), lineWidth: 0.5)
-                    )
                     .scaleEffect(0.86 + 0.14 * progress)
                     .opacity(min(1, progress * 1.4))
                     .padding(.top, min(28, max(8, (overscroll - cueStartOffset) * 0.28)))
@@ -553,6 +543,14 @@ struct WorkspaceRootView: View {
                     pendingSearchFocus: $pendingSearchFocus,
                     onShowSettings: openSettings,
                     onShowSearch: openSearch(tag:focusField:),
+                    onOpenQuickOpen: {
+                        showingCommandPalette = false
+                        showingQuickOpen = true
+                    },
+                    onOpenCommandPalette: {
+                        showingQuickOpen = false
+                        showingCommandPalette = true
+                    },
                     onOpenEntry: openEntry,
                     onCreateNote: createNewNote(inDirectory:),
                     onCreateContact: presentNewContact(inDirectory:),
@@ -3617,18 +3615,6 @@ struct WorkspaceDocumentScreen: View {
                             .buttonStyle(.glassProminent)
                             .accessibilityIdentifier("note-edit-toggle")
                         }
-                        if !usesInspectorSidebar && (activePath != nil || draft != nil) {
-                            Button {
-                                withAnimation {
-                                    setPropertiesPresented(!isPropertiesPresented)
-                                }
-                            } label: {
-                                Label("Properties", systemImage: "info.circle")
-                            }
-                            .accessibilityLabel("Properties")
-                            .accessibilityHint("Shows note properties")
-                            .accessibilityIdentifier("note-properties-toggle")
-                        }
                         if let path = activePath {
                             Menu {
                                 #if DEBUG && targetEnvironment(simulator)
@@ -3643,17 +3629,23 @@ struct WorkspaceDocumentScreen: View {
                                     }
                                     .accessibilityIdentifier("note-edit-toggle")
                                 }
-                                if usesInspectorSidebar {
-                                    Button {
+                                Button {
+                                    if usesInspectorSidebar {
                                         setPropertiesPresented(!isPropertiesPresented)
-                                    } label: {
-                                        Label(
-                                            isPropertiesPresented ? "Hide Properties" : "Show Properties",
-                                            systemImage: "sidebar.right"
-                                        )
+                                    } else {
+                                        withAnimation {
+                                            setPropertiesPresented(!isPropertiesPresented)
+                                        }
                                     }
-                                    .accessibilityIdentifier("note-properties-toggle")
+                                } label: {
+                                    Label(
+                                        usesInspectorSidebar
+                                            ? (isPropertiesPresented ? "Hide Properties" : "Show Properties")
+                                            : "Properties",
+                                        systemImage: usesInspectorSidebar ? "sidebar.right" : "info.circle"
+                                    )
                                 }
+                                .accessibilityIdentifier("note-properties-toggle")
                                 let pinned = store.isPinned(path: path)
                                 Button {
                                     performNoteAction {
@@ -3678,14 +3670,22 @@ struct WorkspaceDocumentScreen: View {
                             }
                             .accessibilityValue(isLocked ? "Locked" : "")
                             .accessibilityIdentifier("note-actions")
-                        } else if usesInspectorSidebar && draft != nil {
+                        } else if draft != nil {
                             Menu {
                                 Button {
-                                    setPropertiesPresented(!isPropertiesPresented)
+                                    if usesInspectorSidebar {
+                                        setPropertiesPresented(!isPropertiesPresented)
+                                    } else {
+                                        withAnimation {
+                                            setPropertiesPresented(!isPropertiesPresented)
+                                        }
+                                    }
                                 } label: {
                                     Label(
-                                        isPropertiesPresented ? "Hide Properties" : "Show Properties",
-                                        systemImage: "sidebar.right"
+                                        usesInspectorSidebar
+                                            ? (isPropertiesPresented ? "Hide Properties" : "Show Properties")
+                                            : "Properties",
+                                        systemImage: usesInspectorSidebar ? "sidebar.right" : "info.circle"
                                     )
                                 }
                                 .accessibilityIdentifier("note-properties-toggle")

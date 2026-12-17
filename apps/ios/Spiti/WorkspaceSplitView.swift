@@ -62,6 +62,8 @@ struct WorkspaceSplitView: View {
     @Binding var pendingSearchFocus: Bool
     let onShowSettings: () -> Void
     let onShowSearch: (String?, Bool) -> Void
+    var onOpenQuickOpen: (() -> Void)? = nil
+    var onOpenCommandPalette: (() -> Void)? = nil
     let onOpenEntry: (String) -> Void
     let onCreateNote: (String) -> Void
     var onCreateContact: ((String) -> Void)? = nil
@@ -316,42 +318,65 @@ struct WorkspaceSplitView: View {
     }
 
     private var macProfileSettingsFooter: some View {
-        Button(action: onShowSettings) {
-            HStack(spacing: 10) {
-                if let avatar = WorkspaceMedia.avatarImage(for: store.avatarData) {
-                    Image(uiImage: avatar)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 26, height: 26)
-                        .clipShape(Circle())
-                        .accessibilityHidden(true)
-                } else {
-                    ContactAvatarBadge(name: profileDisplayName, size: 26)
+        HStack(spacing: 2) {
+            Spacer(minLength: 0)
+
+            Button {
+                onShowSearch(nil, false)
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline)
+                    .foregroundStyle(Color(.secondaryLabel))
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Search")
+            .accessibilityLabel("Search")
+            .accessibilityIdentifier("sidebar-footer-search-button")
+
+            if let onOpenQuickOpen {
+                Button(action: onOpenQuickOpen) {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.subheadline)
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .help("Quick Open (⌘P)")
+                .accessibilityLabel("Quick Open")
+                .accessibilityIdentifier("sidebar-footer-quick-open-button")
+            }
 
-                Text(profileDisplayName)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color(.label))
-                    .lineLimit(1)
+            if let onOpenCommandPalette {
+                Button(action: onOpenCommandPalette) {
+                    Image(systemName: "command")
+                        .font(.subheadline)
+                        .foregroundStyle(Color(.secondaryLabel))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Command Palette (⇧⌘P)")
+                .accessibilityLabel("Command Palette")
+                .accessibilityIdentifier("sidebar-footer-command-palette-button")
+            }
 
-                Spacer(minLength: 8)
-
+            Button(action: onShowSettings) {
                 Image(systemName: "gearshape")
                     .font(.subheadline)
                     .foregroundStyle(Color(.secondaryLabel))
-                    .accessibilityHidden(true)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .hoverEffect(.highlight)
+            .buttonStyle(.plain)
+            .help("Settings (⌘,)")
+            .accessibilityLabel("Settings, \(resolvedGroupTitle)")
+            .accessibilityIdentifier("sidebar-settings-button")
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .accessibilityLabel("Settings, \(profileDisplayName), \(resolvedGroupTitle)")
-        .accessibilityIdentifier("sidebar-settings-button")
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
     }
     #endif
 
