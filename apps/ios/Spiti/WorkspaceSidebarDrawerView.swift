@@ -29,6 +29,9 @@ struct WorkspaceSidebarDrawerOverlay: View {
     var onCreateView: ((String) -> Void)? = nil
     var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)? = nil
     var onOpenAppearance: ((String, String) -> Void)? = nil
+    var onOpenSearch: (() -> Void)? = nil
+    var onOpenQuickOpen: (() -> Void)? = nil
+    var onOpenCommandPalette: (() -> Void)? = nil
     let onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -173,8 +176,13 @@ struct WorkspaceSidebarDrawerOverlay: View {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
                 }
                 .safeAreaBar(edge: .bottom, spacing: 0) {
-                    profileSettingsFooter
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+                    VStack(spacing: 0) {
+                        if onOpenSearch != nil || onOpenQuickOpen != nil || onOpenCommandPalette != nil {
+                            drawerGlassActionBar
+                        }
+                        profileSettingsFooter
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
                 }
                 .frame(width: drawerWidth)
                 .frame(maxHeight: .infinity)
@@ -287,6 +295,59 @@ struct WorkspaceSidebarDrawerOverlay: View {
             onSwitchGroup: onSwitchGroup,
             onOpenSettings: onOpenSettings
         )
+    }
+
+    private var drawerGlassActionBar: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                if let onOpenSearch {
+                    Button {
+                        dismissDrawer()
+                        onOpenSearch()
+                    } label: {
+                        Label("Search", systemImage: "magnifyingglass")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.regular)
+                    .accessibilityIdentifier("sidebar-drawer-search-button")
+                }
+
+                if let onOpenQuickOpen {
+                    Button {
+                        dismissDrawer()
+                        onOpenQuickOpen()
+                    } label: {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minWidth: 24)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.regular)
+                    .accessibilityLabel("Quick Open")
+                    .accessibilityIdentifier("sidebar-drawer-quick-open-button")
+                }
+
+                if let onOpenCommandPalette {
+                    Button {
+                        dismissDrawer()
+                        onOpenCommandPalette()
+                    } label: {
+                        Image(systemName: "command")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minWidth: 24)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.regular)
+                    .accessibilityLabel("Command Palette")
+                    .accessibilityIdentifier("sidebar-drawer-command-palette-button")
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
     }
 
     private var profileSettingsFooter: some View {

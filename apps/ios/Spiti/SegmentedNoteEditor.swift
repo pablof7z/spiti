@@ -697,6 +697,7 @@ struct SegmentedNoteEditor: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .modifier(PullDownQuickOpenModifier(isEnabled: activeField == nil))
                 .background(Color(uiColor: .systemBackground))
                 .onChange(of: path) { oldPath, newPath in
                     guard oldPath != newPath else { return }

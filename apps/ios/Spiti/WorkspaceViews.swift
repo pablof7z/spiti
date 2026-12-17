@@ -175,6 +175,41 @@ struct PendingSubNote: Hashable {
     var initialBody: String { "# \(title)\n" }
 }
 
+private struct WorkspacePullDownQuickOpenKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var workspacePullDownQuickOpen: (() -> Void)? {
+        get { self[WorkspacePullDownQuickOpenKey.self] }
+        set { self[WorkspacePullDownQuickOpenKey.self] = newValue }
+    }
+}
+
+struct PullDownQuickOpenModifier: ViewModifier {
+    let isEnabled: Bool
+    @Environment(\.workspacePullDownQuickOpen) private var onPullDownQuickOpen
+    @State private var didTrigger = false
+
+    func body(content: Content) -> some View {
+        content.onScrollGeometryChange(for: CGFloat.self) { geo in
+            max(0, -(geo.contentOffset.y + geo.contentInsets.top))
+        } action: { _, overscroll in
+            guard isEnabled, let onPullDownQuickOpen else {
+                if overscroll < 8 { didTrigger = false }
+                return
+            }
+            if overscroll >= 76 && !didTrigger {
+                didTrigger = true
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onPullDownQuickOpen()
+            } else if overscroll < 12 {
+                didTrigger = false
+            }
+        }
+    }
+}
+
 extension Notification.Name {
     static let spitiCreateNewNote = Notification.Name("app.pfer.spiti.createNewNote")
     static let spitiToggleSidebar = Notification.Name("app.pfer.spiti.toggleSidebar")
@@ -498,6 +533,14 @@ struct WorkspaceRootView: View {
                         .environment(\.workspaceRunQuickAction, { resolved in
                             executeAndOpenQuickAction(resolved)
                         })
+                        .environment(\.workspacePullDownQuickOpen, {
+                            guard !showingTreeSheet,
+                                  !showingQuickOpen,
+                                  !showingCommandPalette,
+                                  sidebarSelection != .search,
+                                  compactNavPath.last != .search else { return }
+                            showingQuickOpen = true
+                        })
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 20, coordinateSpace: .global)
                                 .onEnded { value in
@@ -544,6 +587,17 @@ struct WorkspaceRootView: View {
                         },
                         onOpenAppearance: { path, title in
                             drawerPathSettingsTarget = LayeredSettingsResolver.target(forNotePath: path, title: title)
+                        },
+                        onOpenSearch: {
+                            openSearch(tag: nil, focusField: true)
+                        },
+                        onOpenQuickOpen: {
+                            showingCommandPalette = false
+                            showingQuickOpen = true
+                        },
+                        onOpenCommandPalette: {
+                            showingQuickOpen = false
+                            showingCommandPalette = true
                         },
                         onOpenSettings: {
                             showingTreeSheet = false
@@ -1271,7 +1325,7 @@ struct WorkspaceRootView: View {
                         onJumpToHierarchy: handleJumpToHierarchy,
                         onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                         onOpenTreeSheet: { showingTreeSheet = true },
-                        onOpenSearch: { openSearch(tag: nil, focusField: true) },
+                        onOpenSearch: nil,
                         onSavedViewCreated: { created in
                             compactNavPath = []
                             navigateSidebar(to: .note(path: created.id))
@@ -1297,7 +1351,7 @@ struct WorkspaceRootView: View {
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                 onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: { openSearch(tag: nil, focusField: true) },
+                onOpenSearch: nil,
                 externalAttachedViewID: sidebarAttachedViewID,
                 onSelectAttachedView: { nextID, recordHistory in
                     setSidebarAttachedView(nextID, recordHistory: recordHistory)
@@ -1337,7 +1391,7 @@ struct WorkspaceRootView: View {
                 onJumpToHierarchy: handleJumpToHierarchy,
                 onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                 onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: { openSearch(tag: nil, focusField: true) },
+                onOpenSearch: nil,
                 externalAttachedViewID: sidebarAttachedViewID,
                 onSelectAttachedView: { nextID, recordHistory in
                     setSidebarAttachedView(nextID, recordHistory: recordHistory)
@@ -1365,7 +1419,7 @@ struct WorkspaceRootView: View {
                     navigateSidebar(to: .note(path: createdPath))
                 },
                 onOpenTreeSheet: { showingTreeSheet = true },
-                onOpenSearch: { openSearch(tag: nil, focusField: true) }
+                onOpenSearch: nil
             )
             .id("compact-draft-\(draft.id.uuidString)")
         case .web, .whatsNew, .pendingUpdates:
@@ -2872,7 +2926,22 @@ struct WorkspaceDocumentScreen: View {
 
     private func handlePropertyChange(_ change: NotePropertiesView.Change) throws {
         if let activePath {
-            try saveMetadata(change.applying(to: currentSource), at: activePath)
+            let baseSource: String
+            if !store.exists(activePath),
+               !store.didFailSave(activePath),
+               currentSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let descendants = store.index.directoryCards(
+                    forDocumentPath: activePath,
+                    excludingLinkedInBody: nil,
+                    includeHidden: store.showHiddenPaths
+                )
+                baseSource = descendants.isEmpty
+                    ? currentSource
+                    : NoteMarkdown.synthesizedDirectoryBody(forDocumentPath: activePath, descendants: descendants)
+            } else {
+                baseSource = currentSource
+            }
+            try saveMetadata(change.applying(to: baseSource), at: activePath)
         } else if draft != nil {
             draftSource = try change.applying(to: draftSource)
             hasEditedSinceLastExplicitSave = true
@@ -3203,7 +3272,11 @@ struct WorkspaceDocumentScreen: View {
                   !documentIsContact else {
                 return []
             }
-            return store.index.directoryCards(forDocumentPath: activePath, excludingLinkedInBody: nil)
+            return store.index.directoryCards(
+                forDocumentPath: activePath,
+                excludingLinkedInBody: nil,
+                includeHidden: store.showHiddenPaths
+            )
         }()
         let editorBody: String = {
             if let activePath, !unlinkedForMissingFile.isEmpty {
@@ -4147,7 +4220,13 @@ struct WorkspaceDocumentScreen: View {
             return
         }
         guard let resolved = WorkspacePath.resolveLink(target, from: effectivePath, in: store.index.pathCatalog) else { return }
-        onNavigate(.file(path: resolved, autoFocus: !store.exists(resolved)))
+        let exists = store.exists(resolved)
+        let isSynthesizedDirectory = !exists && !store.index.directoryCards(
+            forDocumentPath: resolved,
+            excludingLinkedInBody: nil,
+            includeHidden: store.showHiddenPaths
+        ).isEmpty
+        onNavigate(.file(path: resolved, autoFocus: !exists && !isSynthesizedDirectory))
     }
 
     private var saveFailureBanner: some View {

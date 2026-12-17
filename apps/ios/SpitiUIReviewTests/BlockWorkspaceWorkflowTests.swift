@@ -719,14 +719,26 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    private func openSearchScreen(in app: XCUIApplication) {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let search = app.cells["sidebar-search"]
+            XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+            search.tap()
+        } else {
+            let drawerButton = app.buttons["scope-title-button"]
+            XCTAssertTrue(drawerButton.waitForExistence(timeout: 10), app.debugDescription)
+            drawerButton.tap()
+            let search = app.buttons["sidebar-drawer-search-button"]
+            XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
+            search.tap()
+        }
+    }
+
+    @MainActor
     func testSearchFiltersStayOpenForMultipleSelections() {
         continueAfterFailure = false
         let app = launchFilterReview()
-        let search = UIDevice.current.userInterfaceIdiom == .pad
-            ? app.cells["sidebar-search"]
-            : app.buttons["open-search-button"]
-        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
-        search.tap()
+        openSearchScreen(in: app)
         let closeKeyboard = app.buttons["close"].firstMatch
         if closeKeyboard.waitForExistence(timeout: 2) {
             let keyboardIntroduction = app.buttons["Continue"]
@@ -779,11 +791,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     func testSavedDateWindowAcceptsAndReopensCustomDayCounts() {
         continueAfterFailure = false
         let app = launchFilterReview()
-        let search = UIDevice.current.userInterfaceIdiom == .pad
-            ? app.cells["sidebar-search"]
-            : app.buttons["open-search-button"]
-        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
-        search.tap()
+        openSearchScreen(in: app)
         let closeKeyboard = app.buttons["close"].firstMatch
         if closeKeyboard.waitForExistence(timeout: 2) {
             let keyboardIntroduction = app.buttons["Continue"]
@@ -1005,10 +1013,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5))
 
         drawer.tap()
-        let home = app.cells["sidebar-home"]
-        XCTAssertTrue(home.waitForExistence(timeout: 5))
-        home.tap()
-        app.buttons["open-search-button"].tap()
+        let drawerSearch = app.buttons["sidebar-drawer-search-button"]
+        XCTAssertTrue(drawerSearch.waitForExistence(timeout: 5), app.debugDescription)
+        drawerSearch.tap()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
@@ -3635,10 +3642,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         continueAfterFailure = false
         let app = launchFilterReview()
 
-        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
-        let search = isPhone ? app.buttons["open-search-button"] : app.cells["sidebar-search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
-        search.tap()
+        openSearchScreen(in: app)
         let closeKeyboard = app.buttons["close"].firstMatch
         if closeKeyboard.waitForExistence(timeout: 2) {
             let keyboardIntroduction = app.buttons["Continue"]
