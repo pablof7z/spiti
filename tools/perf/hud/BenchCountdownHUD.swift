@@ -1,7 +1,10 @@
 import AppKit
+import ApplicationServices
+import CoreGraphics
 import Foundation
 
-/// Pure-AppKit non-activating floating HUD for local benchmark countdown & ETA.
+/// Pure-AppKit non-activating floating HUD for local benchmark countdown, ETA,
+/// idle-gating, and human-yielding pause/resume (F1, Ctrl+Opt+P, or button click).
 /// Runs out-of-process (zero code inside Spiti+.app), never steals focus, and
 /// terminates immediately when stdin reaches EOF.
 final class NonActivatingPanel: NSPanel {
@@ -10,7 +13,7 @@ final class NonActivatingPanel: NSPanel {
 }
 
 struct HUDMessage: Decodable {
-    let phase: String          // "countdown" | "running" | "done"
+    let phase: String          // "idle_wait" | "countdown" | "running" | "paused" | "done"
     let title: String?
     let detail: String?
     let remaining: Int?
@@ -23,13 +26,16 @@ final class HUDController: NSObject {
     private let panel: NonActivatingPanel
     private let titleLabel: NSTextField
     private let detailLabel: NSTextField
+    private let hintLabel: NSTextField
     private let progressBar: NSProgressIndicator
+    private let pauseResumeButton: NSButton
     private let snoozeButton: NSButton
     private let cancelButton: NSButton
+    private var isPaused = false
 
     override init() {
-        let width: CGFloat = 340
-        let height: CGFloat = 112
+        let width: CGFloat = 368
+        let height: CGFloat = 128
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let origin = NSPoint(
             x: screenFrame.maxX - width - 20,
@@ -64,32 +70,44 @@ final class HUDController: NSObject {
         titleLabel = NSTextField(labelWithString: "Spiti+ Typing Benchmark")
         titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .labelColor
-        titleLabel.frame = NSRect(x: 16, y: height - 30, width: width - 32, height: 18)
+        titleLabel.frame = NSRect(x: 16, y: height - 28, width: width - 32, height: 18)
 
         detailLabel = NSTextField(labelWithString: "Preparing benchmark…")
         detailLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         detailLabel.textColor = .secondaryLabelColor
-        detailLabel.frame = NSRect(x: 16, y: height - 52, width: width - 32, height: 18)
+        detailLabel.frame = NSRect(x: 16, y: height - 50, width: width - 32, height: 18)
 
-        progressBar = NSProgressIndicator(frame: NSRect(x: 16, y: height - 66, width: width - 32, height: 6))
+        hintLabel = NSTextField(labelWithString: "F1 or ⌃⌥P to pause/resume · auto-pauses on input")
+        hintLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        hintLabel.textColor = .tertiaryLabelColor
+        hintLabel.frame = NSRect(x: 16, y: height - 68, width: width - 32, height: 15)
+
+        progressBar = NSProgressIndicator(frame: NSRect(x: 16, y: height - 82, width: width - 32, height: 6))
         progressBar.isIndeterminate = false
         progressBar.minValue = 0
         progressBar.maxValue = 1
         progressBar.doubleValue = 0
         progressBar.style = .bar
 
+        pauseResumeButton = NSButton(title: "Pause", target: nil, action: nil)
+        pauseResumeButton.bezelStyle = .rounded
+        pauseResumeButton.controlSize = .small
+        pauseResumeButton.frame = NSRect(x: 16, y: 12, width: 84, height: 24)
+
         snoozeButton = NSButton(title: "Snooze 5m", target: nil, action: nil)
         snoozeButton.bezelStyle = .rounded
         snoozeButton.controlSize = .small
-        snoozeButton.frame = NSRect(x: width - 196, y: 12, width: 92, height: 24)
+        snoozeButton.frame = NSRect(x: width - 188, y: 12, width: 92, height: 24)
 
         cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
         cancelButton.bezelStyle = .rounded
         cancelButton.controlSize = .small
-        cancelButton.frame = NSRect(x: width - 96, y: 12, width: 80, height: 24)
+        cancelButton.frame = NSRect(x: width - 88, y: 12, width: 72, height: 24)
 
         super.init()
 
+        pauseResumeButton.target = self
+        pauseResumeButton.action = #selector(handlePauseResume)
         snoozeButton.target = self
         snoozeButton.action = #selector(handleSnooze)
         cancelButton.target = self
@@ -97,7 +115,9 @@ final class HUDController: NSObject {
 
         effect.addSubview(titleLabel)
         effect.addSubview(detailLabel)
+        effect.addSubview(hintLabel)
         effect.addSubview(progressBar)
+        effect.addSubview(pauseResumeButton)
         effect.addSubview(snoozeButton)
         effect.addSubview(cancelButton)
         panel.contentView = effect
@@ -107,24 +127,45 @@ final class HUDController: NSObject {
         panel.orderFrontRegardless()
     }
 
+    func togglePauseFromHotkey() {
+        handlePauseResume()
+    }
+
     func apply(_ msg: HUDMessage) {
         if let title = msg.title, !title.isEmpty {
             titleLabel.stringValue = title
         }
         switch msg.phase {
+        case "idle_wait":
+            isPaused = false
+            detailLabel.stringValue = msg.detail ?? "Waiting for keyboard/mouse idle…"
+            progressBar.doubleValue = 0
+            pauseResumeButton.title = "Pause"
+            snoozeButton.isHidden = false
+            cancelButton.title = "Cancel"
         case "countdown":
+            isPaused = false
             let rem = msg.remaining ?? 0
             let etaStr = msg.eta.map { " · ETA ~\($0)s" } ?? ""
             detailLabel.stringValue = msg.detail ?? "Starting in \(rem)s\(etaStr)"
             progressBar.doubleValue = msg.progress ?? 0
+            pauseResumeButton.title = "Pause"
             snoozeButton.isHidden = false
             cancelButton.title = "Cancel"
         case "running":
+            isPaused = false
             let etaStr = msg.eta.map { " · ~\($0)s left" } ?? ""
             detailLabel.stringValue = (msg.detail ?? "Running typing burst") + etaStr
             progressBar.doubleValue = msg.progress ?? 0.5
+            pauseResumeButton.title = "Pause"
             snoozeButton.isHidden = true
             cancelButton.title = "Abort"
+        case "paused":
+            isPaused = true
+            detailLabel.stringValue = msg.detail ?? "Paused — press F1 or ⌃⌥P to resume"
+            pauseResumeButton.title = "Resume"
+            snoozeButton.isHidden = false
+            cancelButton.title = "Cancel"
         case "done":
             NSApp.terminate(nil)
         default:
@@ -132,6 +173,12 @@ final class HUDController: NSObject {
                 detailLabel.stringValue = d
             }
         }
+    }
+
+    @objc private func handlePauseResume() {
+        isPaused.toggle()
+        pauseResumeButton.title = isPaused ? "Resume" : "Pause"
+        emitAction(isPaused ? "pause" : "resume", seconds: nil)
     }
 
     @objc private func handleSnooze() {
@@ -158,6 +205,56 @@ final class HUDController: NSObject {
     }
 }
 
+/// Passive global hotkey listener for F1 (keycode 122) and Ctrl+Opt+P (keycode 35)
+/// ignoring our own synthetic benchmark events (`eventSourceUserData == 0x5350495449`).
+private final class PauseHotkeyTap {
+    static let syntheticMagic: Int64 = 0x5350495449 // "SPITI"
+    private var tap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private let onToggle: () -> Void
+
+    init(onToggle: @escaping () -> Void) {
+        self.onToggle = onToggle
+    }
+
+    func start() {
+        let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let callback: CGEventTapCallBack = { _, type, event, userInfo in
+            guard type == .keyDown, let userInfo else { return Unmanaged.passUnretained(event) }
+            if event.getIntegerValueField(.eventSourceUserData) == PauseHotkeyTap.syntheticMagic {
+                return Unmanaged.passUnretained(event)
+            }
+            let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+            let flags = event.flags
+            let isF1 = (keycode == 122)
+            let isCtrlOptP = (keycode == 35) && flags.contains(.maskControl) && flags.contains(.maskAlternate)
+            if isF1 || isCtrlOptP {
+                let listener = Unmanaged<PauseHotkeyTap>.fromOpaque(userInfo).takeUnretainedValue()
+                DispatchQueue.main.async {
+                    listener.onToggle()
+                }
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        guard let port = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: refcon
+        ) else {
+            return
+        }
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+        self.tap = port
+        self.runLoopSource = source
+    }
+}
+
 enum BenchCountdownHUDMain {
     static func main() {
         let app = NSApplication.shared
@@ -165,6 +262,13 @@ enum BenchCountdownHUDMain {
 
         let controller = MainActor.assumeIsolated { HUDController() }
         MainActor.assumeIsolated { controller.show() }
+
+        let hotkey = PauseHotkeyTap {
+            MainActor.assumeIsolated {
+                controller.togglePauseFromHotkey()
+            }
+        }
+        hotkey.start()
 
         // Read JSON lines from stdin; terminate immediately on EOF so no HUD can orphan.
         DispatchQueue.global(qos: .userInteractive).async {

@@ -3,13 +3,19 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-/// Out-of-process macOS preflight + open-loop CGEvent typing/hover driver.
-/// Never links against Spiti+.app.
+/// Out-of-process macOS preflight + human-yielding open-loop CGEvent typing/hover driver.
+/// - Uses `.privateState` + `eventSourceUserData` magic tag + `postToPid(pid)` so synthetic
+///   keystrokes never inherit physical modifier keys and never leak into another window.
+/// - Runs a `.listenOnly` CGEventTap during the burst: any untagged human key press or
+///   mouse move > 8px immediately yields and aborts the burst cleanly.
+let syntheticMagicTag: Int64 = 0x5350495449 // "SPITI"
+
 struct PreflightResult: Encodable {
     let ax_trusted: Bool
     let screen_locked: Bool
     let display_asleep: Bool
     let load_avg_1m: Double
+    let hid_idle_s: Double
     let ready: Bool
 }
 
@@ -27,12 +33,18 @@ func currentLoadAvg1m() -> Double {
     return count > 0 ? loads[0] : -1
 }
 
+func currentHIDIdleSeconds() -> Double {
+    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
+    return (idle * 100).rounded() / 100
+}
+
 func runPreflight() -> Int32 {
     let axTrusted = AXIsProcessTrusted()
     let session = CGSessionCopyCurrentDictionary() as? [String: Any]
     let screenLocked = (session?["CGSSessionScreenIsLocked"] as? Int ?? 0) == 1
     let displayAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
     let load1m = currentLoadAvg1m()
+    let idleS = currentHIDIdleSeconds()
     let ready = axTrusted && !screenLocked && !displayAsleep
 
     let result = PreflightResult(
@@ -40,6 +52,7 @@ func runPreflight() -> Int32 {
         screen_locked: screenLocked,
         display_asleep: displayAsleep,
         load_avg_1m: (load1m * 100).rounded() / 100,
+        hid_idle_s: idleS,
         ready: ready
     )
     if let data = try? JSONEncoder().encode(result), let str = String(data: data, encoding: .utf8) {
@@ -49,7 +62,7 @@ func runPreflight() -> Int32 {
     return ready ? 0 : 2
 }
 
-/// US ANSI keycodes for lowercase ASCII letters and space (avoids keyboard-layout ambiguity).
+/// US ANSI keycodes for lowercase ASCII letters and space.
 let asciiKeycodeMap: [Character: CGKeyCode] = [
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7,
     "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15,
@@ -81,7 +94,7 @@ func setFrontmost(pid: pid_t) {
     let axApp = AXUIElementCreateApplication(pid)
     AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     if let app = NSRunningApplication(processIdentifier: pid) {
-        app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        app.activate(options: [.activateAllWindows])
     }
 }
 
@@ -95,41 +108,123 @@ func isFrontmost(pid: pid_t) -> Bool {
     return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
 }
 
+/// Passive `.listenOnly` CGEventTap that detects untagged physical human input during a burst.
+final class HumanInputWatcher {
+    private let lock = NSLock()
+    private var interruptedReason: String?
+    private var lastHumanMousePos: CGPoint?
+    private var tap: CFMachPort?
+    private var thread: Thread?
+
+    var reason: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return interruptedReason
+    }
+
+    private func recordInterruption(_ why: String) {
+        lock.lock()
+        if interruptedReason == nil {
+            interruptedReason = why
+        }
+        lock.unlock()
+    }
+
+    func start() {
+        let t = Thread { [weak self] in
+            guard let self else { return }
+            let mask: CGEventMask =
+                (1 << CGEventType.keyDown.rawValue)
+                | (1 << CGEventType.leftMouseDown.rawValue)
+                | (1 << CGEventType.rightMouseDown.rawValue)
+                | (1 << CGEventType.mouseMoved.rawValue)
+                | (1 << CGEventType.scrollWheel.rawValue)
+            let refcon = Unmanaged.passUnretained(self).toOpaque()
+            let cb: CGEventTapCallBack = { _, type, event, userInfo in
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
+                if event.getIntegerValueField(.eventSourceUserData) == syntheticMagicTag {
+                    return Unmanaged.passUnretained(event)
+                }
+                let watcher = Unmanaged<HumanInputWatcher>.fromOpaque(userInfo).takeUnretainedValue()
+                switch type {
+                case .keyDown:
+                    let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+                    watcher.recordInterruption("human_keydown_\(keycode)")
+                case .leftMouseDown, .rightMouseDown:
+                    watcher.recordInterruption("human_mouse_click")
+                case .scrollWheel:
+                    watcher.recordInterruption("human_scroll")
+                case .mouseMoved:
+                    let loc = event.location
+                    if let prev = watcher.lastHumanMousePos {
+                        let dist = hypot(loc.x - prev.x, loc.y - prev.y)
+                        if dist > 8.0 {
+                            watcher.recordInterruption("human_mouse_move")
+                        }
+                    } else {
+                        watcher.lastHumanMousePos = loc
+                    }
+                default:
+                    break
+                }
+                return Unmanaged.passUnretained(event)
+            }
+            guard let port = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .listenOnly,
+                eventsOfInterest: mask,
+                callback: cb,
+                userInfo: refcon
+            ) else { return }
+            self.tap = port
+            let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
+            CGEvent.tapEnable(tap: port, enable: true)
+            CFRunLoopRun()
+        }
+        t.start()
+        self.thread = t
+    }
+
+    func stop() {
+        if let port = tap {
+            CGEvent.tapEnable(tap: port, enable: false)
+        }
+    }
+}
+
 func runDrive(pid: pid_t, chars: Int, cadenceMs: Double, hoverStride: Int, warmupChars: Int) -> Int32 {
     guard AXIsProcessTrusted() else {
         let res = DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "ax_not_trusted")
-        if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) {
-            print(str)
-        }
+        if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) { print(str) }
         return 2
     }
-
     guard NSRunningApplication(processIdentifier: pid) != nil else {
         let res = DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "pid_not_found")
-        if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) {
-            print(str)
-        }
+        if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) { print(str) }
         return 3
     }
 
     setFrontmost(pid: pid)
     let deadline = Date().addingTimeInterval(3.0)
     while Date() < deadline {
-        if isFrontmost(pid: pid) {
-            break
-        }
+        if isFrontmost(pid: pid) { break }
         Thread.sleep(forTimeInterval: 0.05)
         setFrontmost(pid: pid)
     }
     if !isFrontmost(pid: pid) {
         let res = DriveResult(chars_sent: 0, hover_events_sent: 0, cadence_ms: cadenceMs, duration_s: 0, aborted_reason: "failed_to_focus_target")
-        if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) {
-            print(str)
-        }
+        if let data = try? JSONEncoder().encode(res), let str = String(data: data, encoding: .utf8) { print(str) }
         return 4
     }
 
-    let source = CGEventSource(stateID: .hidSystemState)
+    let humanWatcher = HumanInputWatcher()
+    humanWatcher.start()
+    defer { humanWatcher.stop() }
+
+    // Isolated privateState prevents inheriting physical Cmd/Opt/Ctrl modifiers.
+    let source = CGEventSource(stateID: .privateState)
     let corpus = Array("the quick brown fox jumps over the lazy dog while editing household notes smoothly ")
     let totalKeys = warmupChars + chars
     let cadenceSec = cadenceMs / 1000.0
@@ -141,14 +236,16 @@ func runDrive(pid: pid_t, chars: Int, cadenceMs: Double, hoverStride: Int, warmu
 
     let startWall = CFAbsoluteTimeGetCurrent()
     for i in 0..<totalKeys {
-        // Open-loop schedule: sleep only until the scheduled wall-clock timestamp.
         let scheduled = startWall + Double(i) * cadenceSec
         let now = CFAbsoluteTimeGetCurrent()
         if scheduled > now {
             Thread.sleep(forTimeInterval: scheduled - now)
         }
 
-        // Frontmost-app guard: abort immediately if user clicks away or snoozes.
+        if let humanWhy = humanWatcher.reason {
+            aborted = humanWhy
+            break
+        }
         if !isFrontmost(pid: pid) {
             aborted = "focus_lost_at_key_\(i)"
             break
@@ -160,12 +257,14 @@ func runDrive(pid: pid_t, chars: Int, cadenceMs: Double, hoverStride: Int, warmu
            let up = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: false) {
             down.flags = []
             up.flags = []
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
+            down.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+            up.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+            // Post directly to Spiti's PID so keys can never leak into another app.
+            down.postToPid(pid)
+            up.postToPid(pid)
             sent += 1
         }
 
-        // Optional interleaved mouse-hover sweep over the editor window to stress Catalyst hit-testing.
         if hoverStride > 0, (i % hoverStride) == 0, let rect = winRect {
             let phase = Double((i / hoverStride) % 10) / 10.0
             let pt = CGPoint(
@@ -173,7 +272,8 @@ func runDrive(pid: pid_t, chars: Int, cadenceMs: Double, hoverStride: Int, warmu
                 y: rect.minY + rect.height * (0.35 + 0.3 * (1.0 - phase))
             )
             if let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) {
-                move.post(tap: .cghidEventTap)
+                move.setIntegerValueField(.eventSourceUserData, value: syntheticMagicTag)
+                move.postToPid(pid)
                 hovers += 1
             }
         }
@@ -198,6 +298,11 @@ func main() -> Int32 {
     let args = CommandLine.arguments
     if args.contains("--preflight") {
         return runPreflight()
+    }
+    if args.contains("--hid-idle") {
+        print(currentHIDIdleSeconds())
+        fflush(stdout)
+        return 0
     }
     if let idx = args.firstIndex(of: "--activate"), idx + 1 < args.count, let pid = pid_t(args[idx + 1]) {
         setFrontmost(pid: pid)
@@ -228,7 +333,7 @@ func main() -> Int32 {
         idx += 1
     }
     guard pid > 0 else {
-        fputs("Usage: TypingEventDriver --preflight | --pid <PID> [--chars 120] [--cadence-ms 65] [--hover-stride 0] [--warmup 10]\n", stderr)
+        fputs("Usage: TypingEventDriver --preflight | --hid-idle | --activate <PID> | --pid <PID> [--chars 120] [--cadence-ms 65] [--hover-stride 0] [--warmup 10]\n", stderr)
         return 1
     }
     return runDrive(pid: pid, chars: chars, cadenceMs: cadenceMs, hoverStride: hoverStride, warmupChars: warmupChars)

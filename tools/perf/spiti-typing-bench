@@ -94,6 +94,7 @@ class FloatingHUD:
         self.hud_bin = hud_bin
         self.proc: subprocess.Popen | None = None
         self.action: dict | None = None
+        self.paused: bool = False
         self._reader_thread: threading.Thread | None = None
 
     def start(self):
@@ -115,7 +116,14 @@ class FloatingHUD:
             if not line:
                 continue
             try:
-                self.action = json.loads(line)
+                parsed = json.loads(line)
+                act = parsed.get("action")
+                if act == "pause":
+                    self.paused = True
+                elif act == "resume":
+                    self.paused = False
+                else:
+                    self.action = parsed
             except Exception:
                 pass
 
@@ -316,7 +324,7 @@ def main() -> int:
 
     # 2. Compile out-of-process helpers
     driver_bin = compile_helper(DRIVER_SRC, BIN_CACHE / "TypingEventDriver", ("AppKit", "ApplicationServices", "CoreGraphics"))
-    hud_bin = None if args.no_hud else compile_helper(HUD_SRC, BIN_CACHE / "BenchCountdownHUD", ("AppKit",))
+    hud_bin = None if args.no_hud else compile_helper(HUD_SRC, BIN_CACHE / "BenchCountdownHUD", ("AppKit", "ApplicationServices", "CoreGraphics"))
 
     # 3. Local preflight
     pre = local_preflight(driver_bin)
@@ -339,13 +347,38 @@ def main() -> int:
     sample_path = out_dir / "sample.txt"
     est_run_secs = int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 8
 
-    # 5. Pre-run floating countdown HUD (snoozeable, non-activating)
+    # 5. Pre-run floating countdown HUD (idle-gated + F1/Ctrl+Opt+P pause/resume + snooze)
     hud = FloatingHUD(hud_bin) if hud_bin else None
     if hud:
         hud.start()
-        for rem in range(args.countdown, 0, -1):
+        rem = args.countdown
+        while rem > 0:
             if hud.action:
                 break
+            if hud.paused:
+                hud.send({
+                    "phase": "paused",
+                    "title": f"Spiti+ Typing Benchmark ({args.label})",
+                    "detail": "Paused — press F1 or ⌃⌥P to resume",
+                })
+                time.sleep(0.25)
+                continue
+            # Check HID idle time: if user is actively typing/moving mouse, hold countdown.
+            idle_r = subprocess.run([str(driver_bin), "--hid-idle"], capture_output=True, text=True)
+            try:
+                idle_s = float(idle_r.stdout.strip())
+            except Exception:
+                idle_s = 10.0
+            if idle_s < 2.0:
+                rem = args.countdown
+                hud.send({
+                    "phase": "idle_wait",
+                    "title": f"Spiti+ Typing Benchmark ({args.label})",
+                    "detail": "Waiting for you to pause typing/mouse…",
+                    "progress": 0,
+                })
+                time.sleep(0.5)
+                continue
             hud.send({
                 "phase": "countdown",
                 "title": f"Spiti+ Typing Benchmark ({args.label})",
@@ -354,6 +387,7 @@ def main() -> int:
                 "progress": (args.countdown - rem) / max(1, args.countdown),
             })
             time.sleep(1.0)
+            rem -= 1
         if hud.action:
             act = hud.action.get("action")
             hud.close()
