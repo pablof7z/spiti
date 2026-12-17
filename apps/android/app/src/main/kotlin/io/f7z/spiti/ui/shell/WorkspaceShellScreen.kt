@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
@@ -66,7 +65,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.markdown.NoteDocument
-import io.f7z.spiti.domain.views.AttachedViewSpec
 import io.f7z.spiti.domain.views.CommandSearchItem
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.PathQuickActions
@@ -97,9 +95,7 @@ import io.f7z.spiti.ui.editor.PendingSubNote
 import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.LocalLinkRowArchive
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
-import io.f7z.spiti.ui.views.BrokenSavedViewContent
 import io.f7z.spiti.ui.views.ContactDetailScreen
-import io.f7z.spiti.ui.views.PageViewsSettingsSheet
 import io.f7z.spiti.ui.views.SavedViewScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -373,9 +369,6 @@ private fun ShellMainContent(
     val persistedMarkdown = activeNotePath?.let { state.notesMap[it] }
         ?: draftDestination?.draft?.initialMarkdown.orEmpty()
     val parsedDoc = remember(persistedMarkdown) { NoteDocument(persistedMarkdown) }
-    val attachments = remember(persistedMarkdown) { SavedViewDocument.attachedViews(persistedMarkdown) }
-    val selectedAttachmentId = (state.destination as? WorkspaceDestination.Note)?.attachedViewId
-    val selectedAttachment = attachments.firstOrNull { it.id == selectedAttachmentId }
 
     val groupId = state.activeGroupId
     val scopePath = activeNotePath?.let(LayeredSettingsResolver::scopePath) ?: "/"
@@ -397,21 +390,17 @@ private fun ShellMainContent(
             onCommandPaletteHandled()
         }
     }
-    val activeView = remember(state.destination, state.allSavedViews) {
-        val viewId = (state.destination as? WorkspaceDestination.SavedViewDest)?.viewId
-        if (viewId != null) {
-            state.allSavedViews.firstOrNull { it.id == viewId }
-                ?: SavedView.defaultHouseholdViews.firstOrNull { it.id == viewId }
-        } else {
+    val activeView = remember(draftDestination, activeNotePath, persistedMarkdown, state.fileViews) {
+        if (draftDestination != null || activeNotePath == null || !parsedDoc.isView) {
             null
+        } else {
+            state.viewDefinition(activeNotePath) ?: SavedViewDocument.parse(activeNotePath, persistedMarkdown)
         }
     }
 
     var overflowExpanded by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showPageSettings by remember { mutableStateOf(false) }
-    var showAttachedViews by remember { mutableStateOf(false) }
-    var viewPickerOpen by remember { mutableStateOf(false) }
     var showPropertiesSheet by remember { mutableStateOf(false) }
     var showChangesScreen by remember { mutableStateOf(false) }
     var loadedChanges by remember { mutableStateOf<List<NoteChangeEntry>>(emptyList()) }
@@ -426,8 +415,6 @@ private fun ShellMainContent(
     LaunchedEffect(state.activeGroupId, activeNotePath) {
         pendingSubNote = null
         showPageSettings = false
-        showAttachedViews = false
-        viewPickerOpen = false
         showPropertiesSheet = false
         showChangesScreen = false
         loadedChanges = emptyList()
@@ -466,11 +453,14 @@ private fun ShellMainContent(
             WorkspaceDestination.Home -> state.resolvedGroupTitle
             is WorkspaceDestination.Draft -> parsedDoc.title?.takeIf(String::isNotBlank) ?: dest.draft.displayTitle
             WorkspaceDestination.Agent -> "Agent"
-            is WorkspaceDestination.SavedViewDest -> activeView?.title ?: "View"
             is WorkspaceDestination.Note -> {
-                val title = parsedDoc.title?.takeIf { it.isNotBlank() }
-                    ?: WorkspacePath.displayName(dest.path)
-                if (parsedDoc.icon != null) "${parsedDoc.icon} $title" else title
+                if (activeView != null) {
+                    activeView.title
+                } else {
+                    val title = parsedDoc.title?.takeIf { it.isNotBlank() }
+                        ?: WorkspacePath.displayName(dest.path)
+                    if (parsedDoc.icon != null) "${parsedDoc.icon} $title" else title
+                }
             }
         }
     }
@@ -545,36 +535,6 @@ private fun ShellMainContent(
                                 onClick = { store.setEditingMode(false) { editingContact = false } },
                                 modifier = Modifier.testTag("contact-editor-done"),
                             ) { Text("Done") }
-                        }
-                        if (attachments.isNotEmpty()) {
-                            Box {
-                                IconButton(onClick = { viewPickerOpen = true }, modifier = Modifier.testTag("page-view-switcher")) {
-                                    Icon(Icons.Default.ViewList, contentDescription = "Switch page view")
-                                }
-                                DropdownMenu(expanded = viewPickerOpen, onDismissRequest = { viewPickerOpen = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text("Page") },
-                                        onClick = {
-                                            viewPickerOpen = false
-                                            store.selectAttachedView(activeNotePath, null)
-                                        },
-                                    )
-                                    attachments.forEach { attachment ->
-                                        val title = if (attachment is AttachedViewSpec.ViewNote) {
-                                            state.viewDefinition(attachment.path)?.title ?: attachment.displayName
-                                        } else {
-                                            attachment.displayName
-                                        }
-                                        DropdownMenuItem(
-                                            text = { Text(title) },
-                                            onClick = {
-                                                viewPickerOpen = false
-                                                store.selectAttachedView(activeNotePath, attachment.id)
-                                            },
-                                        )
-                                    }
-                                }
-                            }
                         }
                         Box {
                             IconButton(
@@ -742,88 +702,14 @@ private fun ShellMainContent(
                     val isUnwritten = draftDestination != null && draftDestination.persistedPath == null
                     val editorIdentity = draftDestination?.draft?.id ?: currentPath
                     val activePending = pendingSubNote
-                    if (selectedAttachmentId != null) {
-                        val resolution = selectedAttachment?.let {
-                            SavedViewDocument.resolve(it, currentPath, state::viewDefinition)
-                        }
-                        val resolved = resolution?.resolvedView
-                        if (selectedAttachment == null) {
-                            BrokenSavedViewContent(null, emptyList(), canRepair = false, onReplaceBase = {})
-                        } else if (resolved == null) {
-                            BrokenSavedViewContent(
-                                resolution = resolution,
-                                candidates = state.baseViewCandidates((selectedAttachment as? AttachedViewSpec.ViewNote)?.path),
-                                canRepair = state.canMutateGroupSettings,
-                                onReplaceBase = { path ->
-                                    val replacement = when (selectedAttachment) {
-                                        is AttachedViewSpec.ViewNote -> path?.let { AttachedViewSpec.ViewNote(it) }
-                                        is AttachedViewSpec.Overlay -> AttachedViewSpec.Overlay(
-                                            selectedAttachment.overlay.copy(extendsPath = path),
-                                        )
-                                    }
-                                    store.updateAttachedViews(
-                                        currentPath,
-                                        persistedMarkdown,
-                                        attachments.mapNotNull { if (it.id == selectedAttachment.id) replacement else it },
-                                    )
-                                    if (replacement?.id != selectedAttachment.id) store.selectAttachedView(currentPath, null)
-                                },
-                            )
-                        } else {
-                            val overlay = (selectedAttachment as? AttachedViewSpec.Overlay)?.overlay
-                            val definition = when (selectedAttachment) {
-                                is AttachedViewSpec.ViewNote ->
-                                    state.viewDefinition(SavedViewDocument.normalizedViewPath(selectedAttachment.path)) ?: resolved
-                                is AttachedViewSpec.Overlay -> resolved.copy(filter = selectedAttachment.overlay.filter)
-                            }
-                            fun updateAttachment(draft: SavedView): AttachedViewSpec {
-                                checkNotNull(overlay)
-                                return AttachedViewSpec.Overlay(overlay.copy(
-                                    name = draft.title,
-                                    filter = draft.filter,
-                                    icon = if (draft.icon == resolved.icon) overlay.icon else draft.icon,
-                                    archived = if (draft.archived == resolved.archived) overlay.archived else draft.archived,
-                                    sort = if (draft.sort == resolved.sort) overlay.sort else draft.sort,
-                                    viewAs = if (draft.viewAs == resolved.viewAs) overlay.viewAs else draft.viewAs,
-                                    notesLayout = if (draft.notesLayout == resolved.notesLayout) overlay.notesLayout else draft.notesLayout,
-                                    todoLayout = if (draft.todoLayout == resolved.todoLayout) overlay.todoLayout else draft.todoLayout,
-                                    calendarLayout = if (draft.calendarLayout == resolved.calendarLayout) overlay.calendarLayout else draft.calendarLayout,
-                                    kanbanConfig = if (draft.kanbanConfig == resolved.kanbanConfig) overlay.kanbanConfig else draft.kanbanConfig,
-                                    showMatchingCount = if (draft.showMatchingCount == resolved.showMatchingCount) overlay.showMatchingCount else draft.showMatchingCount,
-                                    showUnreadIndicator = if (draft.showUnreadIndicator == resolved.showUnreadIndicator) overlay.showUnreadIndicator else draft.showUnreadIndicator,
-                                ))
-                            }
-                            WorkspaceViewContent(
-                                definition = definition,
-                                state = state,
-                                store = store,
-                                canPin = overlay == null,
-                                onOpenTag = onOpenSearchTag,
-                                sourceMarkdown = if (overlay == null) state.notesMap[definition.id] else persistedMarkdown,
-                                onSave = { draft, baseline, expectedSource ->
-                                    if (overlay == null) {
-                                        store.saveSavedView(state.activeGroupId, draft, baseline, expectedSource)
-                                    } else if (baseline != definition) {
-                                        "This view changed. Your draft is still open."
-                                    } else {
-                                        val updated = updateAttachment(draft)
-                                        store.saveAttachedViews(
-                                            state.activeGroupId,
-                                            currentPath,
-                                            expectedSource,
-                                            attachments.map { if (it.id == updated.id) updated else it },
-                                        )
-                                    }
-                                },
-                                resolve = { draft ->
-                                    if (overlay == null) {
-                                        SavedViewDocument.resolve(draft, state::viewDefinition)
-                                    } else {
-                                        SavedViewDocument.resolve(updateAttachment(draft), currentPath, state::viewDefinition)
-                                    }
-                                },
-                            )
-                        }
+                    if (activeView != null) {
+                        WorkspaceViewContent(
+                            definition = activeView,
+                            state = state,
+                            store = store,
+                            onOpenTag = onOpenSearchTag,
+                            onDelete = store::deleteSavedView,
+                        )
                     } else if (activePending != null) {
                         BackHandler { pendingSubNote = null }
                         PendingSubNoteEditorScreen(
@@ -896,24 +782,6 @@ private fun ShellMainContent(
                         onOpenSettings = onOpenSettings,
                     )
                 }
-                is WorkspaceDestination.SavedViewDest -> {
-                    if (activeView != null) {
-                        WorkspaceViewContent(
-                            definition = activeView,
-                            state = state,
-                            store = store,
-                            onOpenTag = onOpenSearchTag,
-                            onDelete = store::deleteSavedView,
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("View not found", style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                }
             }
         }
     }
@@ -958,7 +826,7 @@ private fun ShellMainContent(
             addCommand("open-home", "Home", "Navigation") { store.selectDestination(WorkspaceDestination.Home) }
             addCommand("open-agent", "Agent", "Navigation") { store.selectDestination(WorkspaceDestination.Agent) }
             for (view in state.allSavedViews) {
-                addCommand("view:${view.id}", view.title, "Views") { store.selectDestination(WorkspaceDestination.SavedViewDest(view.id)) }
+                addCommand("view:${view.id}", view.title, "Views") { store.selectDestination(WorkspaceDestination.Note(view.id)) }
             }
             for (group in state.joinedGroups) {
                 addCommand("group:${group.id}", group.name, "Groups") { store.switchGroup(group.id) }
@@ -981,21 +849,6 @@ private fun ShellMainContent(
                 onConfigureQuickActions(LayeredSettingsResolver.target(activeNotePath, noteTitle))
             },
             onDismiss = { showPageSettings = false },
-            onOpenViews = { showAttachedViews = true },
-        )
-    }
-
-    if (showAttachedViews && activeNotePath != null) {
-        PageViewsSettingsSheet(
-            attachments = attachments,
-            availableViews = state.fileViews.values.toList(),
-            canEdit = state.canMutateGroupSettings,
-            onOpen = {
-                showAttachedViews = false
-                store.selectAttachedView(activeNotePath, it.id)
-            },
-            onChange = { next -> store.updateAttachedViews(activeNotePath, persistedMarkdown, next) },
-            onDismiss = { showAttachedViews = false },
         )
     }
 

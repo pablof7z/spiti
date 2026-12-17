@@ -60,7 +60,6 @@ class LocalStorageLayout(private val context: Context) {
         File(groupDir(relativeDir), "workspace.sqlite").absolutePath
 
     fun seenVersionsFile(relativeDir: String): File = File(groupDir(relativeDir), "seen-versions.json")
-    fun personalViewsFile(relativeDir: String): File = File(groupDir(relativeDir), "personal-views.json")
     fun recentSearchesFile(relativeDir: String): File = File(groupDir(relativeDir), "recent-searches.json")
 
     fun loadOrCreateDeviceIdentity(): DeviceIdentity {

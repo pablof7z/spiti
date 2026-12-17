@@ -31,7 +31,6 @@ import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.LocalSettingsDocument
 import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.NotesViewLayout
-import io.f7z.spiti.domain.views.PersonalViewsStore
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
 import io.f7z.spiti.domain.views.QuickOpenItem
 import io.f7z.spiti.domain.views.QuickOpenRanker
@@ -41,7 +40,6 @@ import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewEvaluator
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewRuleFormatter
-import io.f7z.spiti.domain.views.SavedViewScope
 import io.f7z.spiti.domain.views.SavedViewSort
 import io.f7z.spiti.domain.views.SavedViewSortDirection
 import io.f7z.spiti.domain.views.SavedViewSortField
@@ -198,7 +196,6 @@ class WorkspaceViewsAgentParityTests {
         assertEquals(FontSetting.Serif, parsed!!.appearanceFont)
         assertEquals(FontSizeSetting.LARGE, parsed.appearanceFontSize)
         assertEquals(HeadingFontSetting.Font(FontSetting.Custom("Georgia")), parsed.appearanceHeadingFont)
-        assertTrue(parsed.savedViewsSeeded)
 
         val athensChild = parsed.child("Athens")
         assertNotNull(athensChild)
@@ -211,19 +208,6 @@ class WorkspaceViewsAgentParityTests {
             athensChild.raw["custom_child_flag"]!!.jsonPrimitive.boolean
         )
 
-        val viewsMap = parsed.savedViewsMap
-        assertNotNull(viewsMap)
-        assertEquals(2, viewsMap!!.size)
-        val complex = viewsMap["custom-complex"]
-        assertNotNull(complex)
-        assertEquals("🚚", complex!!.emojiIcon)
-        assertEquals(TodoViewLayout.LIST, complex.todoLayout)
-        assertEquals(NotesViewLayout.CARDS, complex.notesLayout)
-        assertEquals(CalendarViewLayout.WEEK, complex.calendarLayout)
-        assertEquals(SavedViewSort(SavedViewSortField.DUE, SavedViewSortDirection.DESCENDING), complex.sort)
-        assertTrue(complex.showUnreadIndicator)
-        assertEquals(7, complex.filter.children.size)
-
         // Reject unsupported `"todoLayout": "flat"` matching Swift TodoViewLayout
         val flatJson = """{"id":"v-flat","title":"Flat","todoLayout":"flat"}"""
         val flatFailure = runCatching {
@@ -231,12 +215,8 @@ class WorkspaceViewsAgentParityTests {
         }
         assertTrue(flatFailure.isFailure)
 
-        // Update saved views through LayeredSettingsResolver and verify unknown keys + children survive intact
-        val sharedMap = mapOf("/" to parsed)
-        val resolvedViews = LayeredSettingsResolver.resolvedHouseholdSavedViews(sharedMap)
-        assertEquals(listOf("default-todos", "custom-complex"), resolvedViews.map { it.id })
-
-        val (_, updatedRoot) = LayeredSettingsResolver.updatedRootNodeForSavedViews(resolvedViews, shared = sharedMap)
+        // Update root settings and verify unknown keys + children survive intact
+        val updatedRoot = parsed.withDefaultViewsSeeded(true)
         val updatedReparsed = SettingsNode.fromJson(updatedRoot.toJsonString()!!)!!
         for (keyElem in fixture["expectedPreservedKeys"]!!.jsonArray) {
             val k = keyElem.jsonPrimitive.content
@@ -245,13 +225,6 @@ class WorkspaceViewsAgentParityTests {
         assertEquals(rootObj["custom_meta"], updatedReparsed.raw["custom_meta"])
         assertEquals(rootObj["members"], updatedReparsed.raw["members"])
         assertEquals(FontSetting.Mono, updatedReparsed.child("athens")!!.appearanceFont)
-
-        // Summary formatter smoke check on complex filter
-        val summary = SavedViewRuleFormatter.englishSummary(
-            group = complex.filter,
-            roster = HouseholdRoster(currentMemberId = null, members = emptyList())
-        )
-        assertTrue(summary.isNotEmpty())
     }
 
     @Test
@@ -1028,10 +1001,6 @@ class WorkspaceViewsAgentParityTests {
                 )
             )
             assertEquals(1, RecentSearchesStore(tmpDir).entries.size)
-
-            val personal = PersonalViewsStore(tmpDir)
-            personal.upsert(SavedView(id = "my-v", title = "My Trips", icon = "🧭", scope = SavedViewScope.PERSONAL))
-            assertEquals(listOf("my-v"), PersonalViewsStore(tmpDir).views.map { it.id })
         } finally {
             tmpDir.deleteRecursively()
         }

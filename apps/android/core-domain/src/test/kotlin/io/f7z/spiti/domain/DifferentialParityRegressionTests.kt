@@ -280,42 +280,31 @@ class DifferentialParityRegressionTests {
     }
 
     @Test
-    fun `layered settings decodes explicit null SavedView fields, rejects flat todoLayout, and SavedViewEvaluator treats empty hashtag query as no match`() {
-        val rawNodeJson = """
+    fun `saved view decodes explicit null fields, rejects flat todoLayout, and SavedViewEvaluator treats empty hashtag query as no match`() {
+        val withNullsJson = """
             {
-              "saved_views": {
-                "with-nulls": {
-                  "id": "with-nulls",
-                  "title": "Explicit Nulls",
-                  "icon": null,
-                  "scope": null,
-                  "isPinned": null,
-                  "filter": null,
-                  "sort": null,
-                  "viewAs": null,
-                  "notesLayout": null,
-                  "todoLayout": null,
-                  "calendarLayout": null,
-                  "showMatchingCount": null,
-                  "showUnreadIndicator": null,
-                  "order": null
-                },
-                "bad-flat": {
-                  "id": "bad-flat",
-                  "title": "Unsupported Flat",
-                  "todoLayout": "flat"
-                }
-              }
+              "id": "views/with-nulls.md",
+              "title": "Explicit Nulls",
+              "icon": null,
+              "isPinned": null,
+              "filter": null,
+              "sort": null,
+              "viewAs": null,
+              "notesLayout": null,
+              "todoLayout": null,
+              "calendarLayout": null,
+              "showMatchingCount": null,
+              "showUnreadIndicator": null,
+              "order": null
             }
         """.trimIndent()
-
-        val node = SettingsNode.fromJson(rawNodeJson)!!
-        val views = node.savedViewsMap!!
-        assertEquals(setOf("with-nulls"), views.keys)
-        val decoded = views["with-nulls"]!!
+        val decoded = SettingsNode.settingsJson.decodeFromString<SavedView>(withNullsJson)
         assertEquals("Explicit Nulls", decoded.title)
         assertNull(decoded.icon)
         assertEquals(SavedViewPresentation.NOTES, decoded.viewAs)
+
+        val badFlatJson = """{"id":"views/bad-flat.md","title":"Unsupported Flat","todoLayout":"flat"}"""
+        assertTrue(runCatching { SettingsNode.settingsJson.decodeFromString<SavedView>(badFlatJson) }.isFailure)
 
         // SavedViewEvaluator query "#" must return empty results
         val notes = mapOf(

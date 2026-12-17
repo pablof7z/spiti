@@ -32,11 +32,10 @@ import io.f7z.spiti.domain.views.FontSizeSetting
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.LocalSettingsDocument
 import io.f7z.spiti.domain.views.LocalSettingsStore
-import io.f7z.spiti.domain.views.PersonalViewsStore
 import io.f7z.spiti.domain.views.RecentSearchesStore
 import io.f7z.spiti.domain.views.SavedView
+import io.f7z.spiti.domain.views.SavedViewDocument
 import io.f7z.spiti.domain.views.SavedViewPresentation
-import io.f7z.spiti.domain.views.SavedViewScope
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdMember
@@ -49,7 +48,6 @@ import io.f7z.spiti.ui.theme.SpitiTheme
 import io.f7z.spiti.ui.views.ContactsScreen
 import io.f7z.spiti.ui.views.SavedViewScreen
 import io.f7z.spiti.ui.views.TodosScreen
-import io.f7z.spiti.ui.views.upsertSavedViewToStores
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
@@ -86,17 +84,14 @@ class ViewsAndSearchUiTest {
     )
 
     @Test
-    fun savedViewFilterCurrentUserAndShareWritesSettingsJson() {
-        val tempDir = Files.createTempDirectory("spiti-saved-views-test").toFile()
-        val personalStore = PersonalViewsStore(tempDir)
+    fun savedViewFilterCurrentUserAndSaveWritesViewNote() {
         val pabloRef = testRoster().currentMember!!.reference
+        val starterTodos = SavedViewDocument.starterViews.first()
         val notes = mutableMapOf(
             "README.md" to "# Home\n",
+            starterTodos.id to SavedViewDocument.serialize(starterTodos),
             "tasks/mine.md" to "---\n\"Assigned to\": \"$pabloRef\"\n---\n# My Chores\n\n- [ ] Pay electric bill\n",
             "tasks/unassigned.md" to "# Open Repairs\n\n- [ ] Fix hinge\n",
-        )
-        var sharedSettings = mapOf(
-            "/" to SettingsNode(mapOf("custom_extension" to JsonPrimitive("preserved")))
         )
         var savedViewCaptured: SavedView? = null
 
@@ -105,7 +100,7 @@ class ViewsAndSearchUiTest {
                 WorkspaceIndex.build(notes.keys.sorted(), { notes[it].orEmpty() })
             }
             var activeView by remember {
-                mutableStateOf(SavedView.defaultHouseholdViews.first())
+                mutableStateOf(starterTodos)
             }
             SpitiTheme {
                 SavedViewScreen(
@@ -114,14 +109,8 @@ class ViewsAndSearchUiTest {
                     notesMap = notes,
                     roster = testRoster(),
                     onSaveView = { updated, _, _ ->
-                        activeView = upsertSavedViewToStores(
-                            view = updated,
-                            currentSharedSettings = sharedSettings,
-                            personalViewsStore = personalStore,
-                            onWriteSharedRootSettings = { key, rootNode ->
-                                sharedSettings = sharedSettings + (key to rootNode)
-                            },
-                        )
+                        notes[updated.id] = SavedViewDocument.serialize(updated, notes[updated.id])
+                        activeView = checkNotNull(SavedViewDocument.parse(updated.id, notes[updated.id]!!))
                         savedViewCaptured = activeView
                         null
                     },
@@ -149,15 +138,13 @@ class ViewsAndSearchUiTest {
         }
         composeRule.onNodeWithText("Pay electric bill").assertIsDisplayed()
 
-        // Save the modified shared SavedView
+        // Save the modified file-backed SavedView
         composeRule.onNodeWithTag("saved-view-save-button").performClick()
         composeRule.waitForIdle()
 
-        val persistedRoot = sharedSettings["/"]!!
-        assertEquals(JsonPrimitive("preserved"), persistedRoot.raw["custom_extension"])
-        assertEquals(SavedViewScope.HOUSEHOLD, savedViewCaptured?.scope)
-        val decodedViews = persistedRoot.savedViewsMap
-        assertTrue(decodedViews != null && "default-todos" in decodedViews)
+        val reparsed = SavedViewDocument.parse(starterTodos.id, notes[starterTodos.id].orEmpty())
+        assertEquals(starterTodos.id, savedViewCaptured?.id)
+        assertTrue(reparsed != null && reparsed.filter.ruleCount >= 3)
     }
 
     @Test
@@ -364,7 +351,6 @@ class ViewsAndSearchUiTest {
     fun quickOpenRecentSearchesAndSaveView() {
         val tempDir = Files.createTempDirectory("spiti-quickopen-test").toFile()
         val recentStore = RecentSearchesStore(tempDir)
-        val personalViews = PersonalViewsStore(tempDir)
 
         val notes = mutableMapOf(
             "README.md" to "# Home\n",
@@ -372,9 +358,7 @@ class ViewsAndSearchUiTest {
             "trips/packing.md" to "# Packing List\n\nBring sunblock #travel\n",
         )
         var openedPath: String? = null
-        var sharedSettings = mapOf(
-            "/" to SettingsNode(mapOf("custom_flag" to JsonPrimitive(true)))
-        )
+        val savedViewNotes = mutableMapOf<String, String>()
 
         composeRule.setContent {
             val index = remember {
@@ -389,14 +373,8 @@ class ViewsAndSearchUiTest {
                     onOpenNote = { openedPath = it },
                     onCreateNote = {},
                     onSaveView = { view ->
-                        upsertSavedViewToStores(
-                            view = view,
-                            currentSharedSettings = sharedSettings,
-                            personalViewsStore = personalViews,
-                            onWriteSharedRootSettings = { k, n ->
-                                sharedSettings = sharedSettings + (k to n)
-                            },
-                        )
+                        val path = "views/${view.title.lowercase().replace(' ', '-')}.md"
+                        savedViewNotes[path] = SavedViewDocument.serialize(view.copy(id = path))
                     },
                     onDismiss = {},
                 )
@@ -408,15 +386,15 @@ class ViewsAndSearchUiTest {
         composeRule.onNodeWithTag("quick-open-note-trips/packing.md").assertIsDisplayed()
         composeRule.onNodeWithText("Travel Plans").assertIsDisplayed()
 
-        // Save search as a group view and keep the personal sidebar pin.
+        // Save search as a file-backed view note.
         composeRule.onNodeWithTag("search-save-view-button").performClick()
         composeRule.onNodeWithTag("save-view-title-input").performTextReplacement("Packing Search")
         composeRule.onNodeWithTag("save-view-confirm-button").performScrollTo().performClick()
 
-        // Verify persisted in .settings.json with unknown key preserved & recent search recorded
-        val rootAfterViewSave = sharedSettings["/"]!!
-        assertEquals(JsonPrimitive(true), rootAfterViewSave.raw["custom_flag"])
-        assertTrue(rootAfterViewSave.savedViewsMap!!.values.any { it.title == "Packing Search" })
+        // Verify persisted as a file-backed view note & recent search recorded
+        val savedPath = "views/packing-search.md"
+        val parsedSavedView = savedViewNotes[savedPath]?.let { SavedViewDocument.parse(savedPath, it) }
+        assertEquals("Packing Search", parsedSavedView?.title)
         assertTrue(recentStore.entries.isNotEmpty())
 
         // Tapping Quick Open result opens it

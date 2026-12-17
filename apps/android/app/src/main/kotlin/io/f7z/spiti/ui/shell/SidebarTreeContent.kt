@@ -204,7 +204,7 @@ fun SidebarTreeContent(
                     key = { "view-${it.id}" },
                 ) { summary ->
                     val view = summary.view
-                    val selected = (state.destination as? WorkspaceDestination.SavedViewDest)?.viewId == view.id
+                    val selected = activePath?.equals(view.id, ignoreCase = true) == true
                     val countBadge = if (view.showMatchingCount && summary.matchingCount > 0) {
                         summary.matchingCount.toString()
                     } else {
@@ -236,7 +236,7 @@ fun SidebarTreeContent(
                             }
                         },
                         onClick = {
-                            onSelectDestination(WorkspaceDestination.SavedViewDest(view.id))
+                            onSelectDestination(WorkspaceDestination.Note(view.id))
                         },
                         modifier = Modifier.testTag("sidebar-view-${view.id}"),
                     )

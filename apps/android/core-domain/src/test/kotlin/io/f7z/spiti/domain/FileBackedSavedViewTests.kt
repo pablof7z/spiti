@@ -2,7 +2,6 @@ package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.ArchiveFilterMode
-import io.f7z.spiti.domain.views.AttachedViewSpec
 import io.f7z.spiti.domain.views.DateWindowDirection
 import io.f7z.spiti.domain.views.FilterDateValue
 import io.f7z.spiti.domain.views.FilterField
@@ -64,13 +63,7 @@ class FileBackedSavedViewTests {
     }
 
     @Test
-    fun `host attachments read Yams sequences and preserve adjacent source when replacing a view`() {
-        val host = fixture("attached-views.md")
-        val entries = SavedViewDocument.attachedViews(host)
-        assertEquals(listOf("note:views/base.md", "overlay:next"), entries.map { it.id })
-        val overlay = (entries[1] as AttachedViewSpec.Overlay).overlay
-        assertEquals("views/base.md", overlay.extendsPath)
-        assertEquals(SavedViewPresentation.CALENDAR, overlay.viewAs)
+    fun `file views resolve single-level base extension and reject missing or chained bases`() {
         val base = SavedViewDocument.parse("views/base.md", """
             ---
             type: view
@@ -80,25 +73,25 @@ class FileBackedSavedViewTests {
             {"where":{"any":[["path","under","north"],["path","under","south"]]},"showMatchingCount":false}
             ```
         """.trimIndent())!!
-        val result = SavedViewDocument.resolve(entries[1], "project.md") { base }
+        val child = SavedViewDocument.parse("views/child.md", """
+            ---
+            type: view
+            ---
+            # Child
+            ```spiti-view
+            {"extends":"views/base.md","where":["status","=","open"],"archived":"include"}
+            ```
+        """.trimIndent())!!
+        val result = SavedViewDocument.resolve(child) { if (it == "views/base.md") base else null }
         val view = checkNotNull(result.resolvedView)
-        assertEquals("project.md#view:next", view.id)
-        assertEquals(5, view.filter.ruleCount)
+        assertEquals("views/child.md", view.id)
+        assertEquals(3, view.filter.ruleCount)
         assertEquals(ArchiveFilterMode.INCLUDE, view.archived)
-        assertFalse(view.showMatchingCount)
-        assertEquals(SavedViewResolution.UnresolvedBase("views/base.md"), SavedViewDocument.resolve(entries.first(), "project.md") { null })
+        assertEquals(SavedViewResolution.UnresolvedBase("views/base.md"), SavedViewDocument.resolve(child) { null })
         assertEquals(
             SavedViewResolution.ChainedExtensionNotAllowed("views/base.md"),
-            SavedViewDocument.resolve(entries[1], "project.md") { base.copy(extendsPath = "views/other.md") },
+            SavedViewDocument.resolve(child) { base.copy(extendsPath = "views/other.md") },
         )
-
-        val updated = SavedViewDocument.settingAttachedViews(host, entries.reversed())
-        assertEquals(entries.map { it.id }.reversed(), SavedViewDocument.attachedViews(updated).map { it.id })
-        assertEquals(overlay.extraFields, (SavedViewDocument.attachedViews(updated).first() as AttachedViewSpec.Overlay).overlay.extraFields)
-        assertEquals("blue", NoteDocument(updated).propertyValue("color"))
-        assertEquals("North", NoteDocument(updated).propertyValue("project"))
-        assertEquals("# Host", NoteDocument(updated).body)
-        assertTrue(SavedViewDocument.attachedViews(SavedViewDocument.settingAttachedViews(updated, emptyList())).isEmpty())
     }
 
     @Test

@@ -14,45 +14,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
-import org.yaml.snakeyaml.LoaderOptions
-import org.yaml.snakeyaml.Yaml
-import org.yaml.snakeyaml.constructor.SafeConstructor
-import java.util.Locale
-
-data class SavedViewOverlay(
-    val id: String,
-    val name: String,
-    val icon: String? = null,
-    val extendsPath: String? = null,
-    val filter: FilterGroup = FilterGroup(id = "where"),
-    val archived: ArchiveFilterMode? = null,
-    val sort: SavedViewSort? = null,
-    val viewAs: SavedViewPresentation? = null,
-    val notesLayout: NotesViewLayout? = null,
-    val todoLayout: TodoViewLayout? = null,
-    val calendarLayout: CalendarViewLayout? = null,
-    val kanbanConfig: KanbanBoardConfig? = null,
-    val showMatchingCount: Boolean? = null,
-    val showUnreadIndicator: Boolean? = null,
-    val extraFields: Map<String, JsonElement> = emptyMap(),
-)
-
-sealed interface AttachedViewSpec {
-    val id: String
-    val displayName: String
-
-    data class ViewNote(val path: String) : AttachedViewSpec {
-        override val id: String get() = "note:${path.lowercase(Locale.ROOT)}"
-        override val displayName: String get() = WorkspacePath.displayName(path)
-    }
-
-    data class Overlay(val overlay: SavedViewOverlay) : AttachedViewSpec {
-        override val id: String get() = "overlay:${overlay.id}"
-        override val displayName: String get() = overlay.name.trim().ifEmpty {
-            overlay.extendsPath?.let(WorkspacePath::displayName) ?: "View"
-        }
-    }
-}
 
 sealed interface SavedViewResolution {
     val resolvedView: SavedView? get() = (this as? Resolved)?.view
@@ -63,15 +24,100 @@ sealed interface SavedViewResolution {
 }
 
 object SavedViewDocument {
-    const val DEFAULT_TODOS_PATH = "views/todos.md"
-    const val DEFAULT_CALENDAR_PATH = "views/calendar.md"
-    const val DEFAULT_CONTACTS_PATH = "views/contacts.md"
-    val defaultViewPaths = listOf(DEFAULT_TODOS_PATH, DEFAULT_CALENDAR_PATH, DEFAULT_CONTACTS_PATH)
-
-    val defaultViews: List<SavedView>
-        get() = defaultViewPaths.zip(SavedView.defaultHouseholdViews) { path, view ->
-            view.copy(id = path, isPinned = false)
-        }
+    val starterViews: List<SavedView> = listOf(
+        SavedView(
+            id = "views/todos.md",
+            title = "Todos",
+            icon = "checklist",
+            isPinned = false,
+            filter = FilterGroup(
+                id = "default-todos-root",
+                match = FilterMatchMode.ALL,
+                children = listOf(
+                    FilterNode.Rule(
+                        FilterRule(
+                            id = "default-todos-type",
+                            field = FilterField.Type,
+                            op = FilterOperator.EQUALS,
+                            value = FilterValue.Str("todo")
+                        )
+                    ),
+                    FilterNode.Rule(
+                        FilterRule(
+                            id = "default-todos-status",
+                            field = FilterField.Status,
+                            op = FilterOperator.NOT_EQUALS,
+                            value = FilterValue.Str("done")
+                        )
+                    )
+                )
+            ),
+            sort = SavedViewSort.DEFAULT_RECENT,
+            viewAs = SavedViewPresentation.TODOS,
+            notesLayout = NotesViewLayout.LIST,
+            todoLayout = TodoViewLayout.NESTED,
+            calendarLayout = CalendarViewLayout.MONTH,
+            showMatchingCount = true,
+            showUnreadIndicator = false,
+            order = 0,
+        ),
+        SavedView(
+            id = "views/calendar.md",
+            title = "Calendar",
+            icon = "calendar",
+            isPinned = false,
+            filter = FilterGroup(
+                id = "default-calendar-root",
+                match = FilterMatchMode.ALL,
+                children = listOf(
+                    FilterNode.Rule(
+                        FilterRule(
+                            id = "default-calendar-type",
+                            field = FilterField.Type,
+                            op = FilterOperator.EQUALS,
+                            value = FilterValue.Str("calendar")
+                        )
+                    )
+                )
+            ),
+            sort = SavedViewSort.DEFAULT_DUE_ASCENDING,
+            viewAs = SavedViewPresentation.CALENDAR,
+            notesLayout = NotesViewLayout.LIST,
+            todoLayout = TodoViewLayout.NESTED,
+            calendarLayout = CalendarViewLayout.MONTH,
+            showMatchingCount = false,
+            showUnreadIndicator = false,
+            order = 1,
+        ),
+        SavedView(
+            id = "views/contacts.md",
+            title = "Contacts",
+            icon = "person.crop.circle",
+            isPinned = false,
+            filter = FilterGroup(
+                id = "default-contacts-root",
+                match = FilterMatchMode.ALL,
+                children = listOf(
+                    FilterNode.Rule(
+                        FilterRule(
+                            id = "default-contacts-type",
+                            field = FilterField.Type,
+                            op = FilterOperator.EQUALS,
+                            value = FilterValue.Str("contact")
+                        )
+                    )
+                )
+            ),
+            sort = SavedViewSort.DEFAULT_TITLE,
+            viewAs = SavedViewPresentation.CONTACTS,
+            notesLayout = NotesViewLayout.LIST,
+            todoLayout = TodoViewLayout.NESTED,
+            calendarLayout = CalendarViewLayout.MONTH,
+            showMatchingCount = false,
+            showUnreadIndicator = true,
+            order = 2,
+        ),
+    )
 
     private val wireJson = Json(SettingsNode.settingsJson) {
         prettyPrint = true
@@ -179,131 +225,6 @@ object SavedViewDocument {
         ), basePath)
     }
 
-    fun resolve(attached: AttachedViewSpec, hostPath: String, lookupView: (String) -> SavedView?): SavedViewResolution {
-        if (attached is AttachedViewSpec.ViewNote) {
-            val target = normalizedViewPath(attached.path)
-            val view = lookupView(target) ?: return SavedViewResolution.UnresolvedBase(target)
-            return resolve(view, lookupView)
-        }
-        val overlay = (attached as AttachedViewSpec.Overlay).overlay
-        val basePath = overlay.extendsPath?.takeUnless { it.isBlank() }?.let(::normalizedViewPath)
-        val base = if (basePath == null) SavedView(title = "View") else
-            lookupView(basePath) ?: return SavedViewResolution.UnresolvedBase(basePath)
-        if (basePath != null && !base.extendsPath.isNullOrBlank()) {
-            return SavedViewResolution.ChainedExtensionNotAllowed(basePath)
-        }
-        return SavedViewResolution.Resolved(base.copy(
-            id = "$hostPath#view:${overlay.id}",
-            title = overlay.name.ifEmpty { base.title },
-            icon = overlay.icon ?: base.icon,
-            extendsPath = basePath,
-            isPinned = false,
-            filter = conjoin(base.filter, overlay.filter),
-            archived = overlay.archived ?: base.archived,
-            sort = overlay.sort ?: base.sort,
-            viewAs = overlay.viewAs ?: base.viewAs,
-            notesLayout = overlay.notesLayout ?: base.notesLayout,
-            todoLayout = overlay.todoLayout ?: base.todoLayout,
-            calendarLayout = overlay.calendarLayout ?: base.calendarLayout,
-            kanbanConfig = overlay.kanbanConfig ?: base.kanbanConfig,
-            showMatchingCount = overlay.showMatchingCount ?: base.showMatchingCount,
-            showUnreadIndicator = overlay.showUnreadIndicator ?: base.showUnreadIndicator,
-        ), basePath)
-    }
-
-    fun attachedViews(markdown: String): List<AttachedViewSpec> {
-        val yaml = NoteDocument(markdown).attachedViewsYaml() ?: return emptyList()
-        return runCatching {
-            val options = LoaderOptions().apply {
-                setAllowDuplicateKeys(false)
-                setMaxAliasesForCollections(0)
-                setNestingDepthLimit(32)
-            }
-            val decoded = Yaml(SafeConstructor(options)).load<Any?>(yaml) as? Map<*, *> ?: return emptyList()
-            val list = decoded["views"] as? List<*> ?: return emptyList()
-            list.mapIndexedNotNull { index, item -> parseAttachment(toJson(item), index) }
-        }.getOrDefault(emptyList())
-    }
-
-    fun settingAttachedViews(markdown: String, views: List<AttachedViewSpec>): String {
-        // JSON arrays are valid YAML flow sequences. This keeps edits local to the row.
-        val encoded = views.takeUnless { it.isEmpty() }?.let {
-            JsonArray(it.map(::encodeAttachment)).toString()
-        }
-        return NoteDocument(markdown).settingAttachedViewsYamlInline(encoded)
-    }
-
-    private fun parseAttachment(value: JsonElement, index: Int): AttachedViewSpec? {
-        if (value is JsonPrimitive && value.isString) {
-            return normalizedViewPath(value.content).takeUnless { it.isEmpty() }?.let { AttachedViewSpec.ViewNote(it) }
-        }
-        val wire = value as? JsonObject ?: return null
-        val name = (wire.string("name") ?: wire.string("title")).orEmpty().trim()
-        return AttachedViewSpec.Overlay(SavedViewOverlay(
-            id = wire.string("id")?.trim() ?: name.lowercase(Locale.ROOT).replace(' ', '-').ifEmpty { "view-$index" },
-            name = name,
-            icon = wire.string("icon")?.trim()?.ifEmpty { null },
-            extendsPath = wire.string("extends")?.let(::normalizedViewPath)?.ifEmpty { null },
-            filter = decodeAttachmentFilter(wire["where"] ?: wire["filters"]),
-            archived = wire.string("archived")?.lowercase(Locale.ROOT)?.let { raw ->
-                ArchiveFilterMode.entries.firstOrNull { it.name.lowercase(Locale.ROOT) == raw }
-            },
-            sort = wire["sort"]?.takeUnless { it == JsonNull }?.let { runCatching { SavedViewQueryWire.decodeSort(it) }.getOrNull() },
-            viewAs = wire.decode<SavedViewPresentation>("viewAs"),
-            notesLayout = wire.decode<NotesViewLayout>("notesLayout"),
-            todoLayout = wire.decode<TodoViewLayout>("todoLayout"),
-            calendarLayout = wire.decode<CalendarViewLayout>("calendarLayout"),
-            kanbanConfig = wire.decodeKanban(),
-            showMatchingCount = wire.decode<Boolean>("showMatchingCount"),
-            showUnreadIndicator = wire.decode<Boolean>("showUnreadIndicator"),
-            extraFields = wire.filterKeys { it !in wireKeys && it !in setOf("id", "name", "title", "filters", "icon") },
-        ))
-    }
-
-    private fun decodeAttachmentFilter(where: JsonElement?): FilterGroup {
-        runCatching { SavedViewQueryWire.decodeFilter(where) }.getOrNull()?.let { return it }
-        val shorthand = where as? JsonObject ?: return FilterGroup(id = "where")
-        val rules = shorthand.entries.sortedBy { it.key }.mapNotNull { (key, element) ->
-            val value = (element as? JsonPrimitive)?.content?.trim().orEmpty()
-            if (value.isEmpty() || element == JsonNull) return@mapNotNull null
-            val field = when (key.lowercase(Locale.ROOT)) {
-                "path" -> FilterField.Path
-                "type" -> FilterField.Type
-                "tags", "tag" -> FilterField.Tags
-                else -> FilterField.Property(key)
-            }
-            val op = when (field) {
-                FilterField.Path -> FilterOperator.STARTS_WITH
-                FilterField.Tags -> FilterOperator.IN_LIST
-                else -> FilterOperator.EQUALS
-            }
-            val filterValue = if (field == FilterField.Tags) FilterValue.StringList(listOf(value)) else FilterValue.Str(value)
-            FilterNode.Rule(FilterRule(id = "shorthand-$key", field = field, op = op, value = filterValue))
-        }
-        return FilterGroup(id = "where", children = rules)
-    }
-
-    private fun encodeAttachment(spec: AttachedViewSpec): JsonElement {
-        if (spec is AttachedViewSpec.ViewNote) return JsonPrimitive(spec.path)
-        val overlay = (spec as AttachedViewSpec.Overlay).overlay
-        val fields = overlay.extraFields.toMutableMap()
-        fields["id"] = JsonPrimitive(overlay.id)
-        fields["name"] = JsonPrimitive(overlay.name)
-        overlay.icon?.let { fields["icon"] = JsonPrimitive(it) }
-        overlay.extendsPath?.let { fields["extends"] = JsonPrimitive(it) }
-        if (!overlay.filter.isEmpty) fields["where"] = SavedViewQueryWire.encodeFilter(overlay.filter)
-        overlay.archived?.let { fields["archived"] = wireJson.encodeToJsonElement(it) }
-        overlay.sort?.let { fields["sort"] = SavedViewQueryWire.encodeSort(it) }
-        overlay.viewAs?.let { fields["viewAs"] = wireJson.encodeToJsonElement(it) }
-        overlay.notesLayout?.let { fields["notesLayout"] = wireJson.encodeToJsonElement(it) }
-        overlay.todoLayout?.let { fields["todoLayout"] = wireJson.encodeToJsonElement(it) }
-        overlay.calendarLayout?.let { fields["calendarLayout"] = wireJson.encodeToJsonElement(it) }
-        overlay.kanbanConfig?.let { fields["kanbanConfig"] = encodeKanban(it) }
-        overlay.showMatchingCount?.let { fields["showMatchingCount"] = JsonPrimitive(it) }
-        overlay.showUnreadIndicator?.let { fields["showUnreadIndicator"] = JsonPrimitive(it) }
-        return SettingsNode.canonicalizeObject(JsonObject(fields))
-    }
-
     private fun JsonObject.decodeKanban(): KanbanBoardConfig? {
         val data = this["kanbanConfig"]?.takeUnless { it == JsonNull } as? JsonObject ?: return null
         val rawColumns = data["columns"] as? JsonArray ?: throw SerializationException("Expected Kanban columns")
@@ -356,16 +277,4 @@ object SavedViewDocument {
 
     private fun JsonObject.string(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-    private fun toJson(value: Any?): JsonElement = when (value) {
-        null -> JsonNull
-        is String -> JsonPrimitive(value)
-        is Boolean -> JsonPrimitive(value)
-        is Number -> JsonPrimitive(value)
-        is List<*> -> JsonArray(value.map(::toJson))
-        is Map<*, *> -> JsonObject(value.entries.mapNotNull { (key, child) ->
-            (key as? String)?.let { it to toJson(child) }
-        }.toMap())
-        else -> JsonPrimitive(value.toString())
-    }
 }

@@ -28,21 +28,6 @@ import java.util.Locale
 import java.util.UUID
 
 @Serializable
-enum class SavedViewScope {
-    @SerialName("household")
-    HOUSEHOLD,
-
-    @SerialName("personal")
-    PERSONAL;
-
-    val label: String
-        get() = when (this) {
-            HOUSEHOLD -> "Household"
-            PERSONAL -> "Personal"
-        }
-}
-
-@Serializable
 enum class SavedViewPresentation(val rawValue: String, val label: String, val defaultIcon: String) {
     @SerialName("notes")
     NOTES("notes", "Notes", "doc.text.magnifyingglass"),
@@ -705,7 +690,6 @@ data class SavedView(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
     val icon: String? = null,
-    val scope: SavedViewScope = SavedViewScope.HOUSEHOLD,
     val isPinned: Boolean = true,
     val filter: FilterGroup = FilterGroup(),
     val sort: SavedViewSort = SavedViewSort.DEFAULT_RECENT,
@@ -733,110 +717,6 @@ data class SavedView(
             }
             return trimmed
         }
-
-    companion object {
-        const val DEFAULT_TODOS_ID = "default-todos"
-        const val DEFAULT_CALENDAR_ID = "default-calendar"
-        const val DEFAULT_CONTACTS_ID = "default-contacts"
-
-        val defaultHouseholdViews: List<SavedView> = listOf(
-            SavedView(
-                id = DEFAULT_TODOS_ID,
-                title = "Todos",
-                icon = "checklist",
-                scope = SavedViewScope.HOUSEHOLD,
-                isPinned = true,
-                filter = FilterGroup(
-                    id = "default-todos-root",
-                    match = FilterMatchMode.ALL,
-                    children = listOf(
-                        FilterNode.Rule(
-                            FilterRule(
-                                id = "default-todos-type",
-                                field = FilterField.Type,
-                                op = FilterOperator.EQUALS,
-                                value = FilterValue.Str("todo")
-                            )
-                        ),
-                        FilterNode.Rule(
-                            FilterRule(
-                                id = "default-todos-status",
-                                field = FilterField.Status,
-                                op = FilterOperator.NOT_EQUALS,
-                                value = FilterValue.Str("done")
-                            )
-                        )
-                    )
-                ),
-                sort = SavedViewSort.DEFAULT_RECENT,
-                viewAs = SavedViewPresentation.TODOS,
-                notesLayout = NotesViewLayout.LIST,
-                todoLayout = TodoViewLayout.NESTED,
-                calendarLayout = CalendarViewLayout.MONTH,
-                showMatchingCount = true,
-                showUnreadIndicator = false,
-                order = 0
-            ),
-            SavedView(
-                id = DEFAULT_CALENDAR_ID,
-                title = "Calendar",
-                icon = "calendar",
-                scope = SavedViewScope.HOUSEHOLD,
-                isPinned = true,
-                filter = FilterGroup(
-                    id = "default-calendar-root",
-                    match = FilterMatchMode.ALL,
-                    children = listOf(
-                        FilterNode.Rule(
-                            FilterRule(
-                                id = "default-calendar-type",
-                                field = FilterField.Type,
-                                op = FilterOperator.EQUALS,
-                                value = FilterValue.Str("calendar")
-                            )
-                        )
-                    )
-                ),
-                sort = SavedViewSort.DEFAULT_DUE_ASCENDING,
-                viewAs = SavedViewPresentation.CALENDAR,
-                notesLayout = NotesViewLayout.LIST,
-                todoLayout = TodoViewLayout.NESTED,
-                calendarLayout = CalendarViewLayout.MONTH,
-                showMatchingCount = false,
-                showUnreadIndicator = false,
-                order = 1
-            ),
-            SavedView(
-                id = DEFAULT_CONTACTS_ID,
-                title = "Contacts",
-                icon = "person.crop.circle",
-                scope = SavedViewScope.HOUSEHOLD,
-                isPinned = true,
-                filter = FilterGroup(
-                    id = "default-contacts-root",
-                    match = FilterMatchMode.ALL,
-                    children = listOf(
-                        FilterNode.Rule(
-                            FilterRule(
-                                id = "default-contacts-type",
-                                field = FilterField.Type,
-                                op = FilterOperator.EQUALS,
-                                value = FilterValue.Str("contact")
-                            )
-                        )
-                    )
-                ),
-                sort = SavedViewSort.DEFAULT_TITLE,
-                viewAs = SavedViewPresentation.CONTACTS,
-                notesLayout = NotesViewLayout.LIST,
-                todoLayout = TodoViewLayout.NESTED,
-                calendarLayout = CalendarViewLayout.MONTH,
-                showMatchingCount = false,
-                showUnreadIndicator = true,
-                order = 2
-            )
-        )
-    }
 }
 
 data class SavedViewSidebarSummary(

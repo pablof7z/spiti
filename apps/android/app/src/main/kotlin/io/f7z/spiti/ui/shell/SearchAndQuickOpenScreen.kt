@@ -82,7 +82,6 @@ import io.f7z.spiti.domain.views.SavedViewEvaluationResult
 import io.f7z.spiti.domain.views.SavedViewEvaluator
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewRuleFormatter
-import io.f7z.spiti.domain.views.SavedViewScope
 import io.f7z.spiti.domain.views.SavedViewSort
 import io.f7z.spiti.domain.views.SavedViewStickyRetention
 import io.f7z.spiti.domain.views.TodoViewLayout
@@ -596,7 +595,6 @@ fun SearchAndQuickOpenScreen(
             initialTitle = defaultSummary,
             initialIcon = null,
             initialPinned = true,
-            isShared = true,
             onConfirm = { title, icon, pinToSidebar, showCount, showUnread ->
                 val finalFilter = composeScopedFilterGroup(
                     filterGroup = filterGroup,
@@ -606,7 +604,6 @@ fun SearchAndQuickOpenScreen(
                 val newView = SavedView(
                     title = title,
                     icon = icon,
-                    scope = SavedViewScope.HOUSEHOLD,
                     isPinned = pinToSidebar,
                     filter = finalFilter,
                     sort = sort,

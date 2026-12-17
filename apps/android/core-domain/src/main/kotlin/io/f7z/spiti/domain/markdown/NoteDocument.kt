@@ -794,22 +794,6 @@ class NoteDocument(val source: String) {
         return changingProperty(key = previous ?: "icon", value = icon, replacingKey = previous)
     }
 
-    internal fun attachedViewsYaml(): String? = rows.firstOrNull { it.id == "views" }?.line?.source
-
-    internal fun settingAttachedViewsYamlInline(json: String?): String {
-        val frontmatter = editableFrontmatterOrCreate()
-        val index = frontmatter.rows.indexOfFirst { it.id == "views" }
-        if (json == null) {
-            if (index < 0) return source
-            frontmatter.rows.removeAt(index)
-            if (frontmatter.rows.isEmpty() && !startsWithFence(body)) return body
-        } else {
-            val row = Row(Line("views: $json", frontmatter.opening.ending), "views", null)
-            if (index < 0) frontmatter.rows.add(row) else frontmatter.rows[index] = row
-        }
-        return frontmatter.document(body)
-    }
-
     fun settingPinned(pinned: Boolean): String {
         val previous = rows.firstOrNull { it.id == "pinned" }?.key
         return changingRawScalarProperty(

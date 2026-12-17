@@ -211,38 +211,6 @@ data class SettingsNode(
         return SettingsNode(raw + ("pinned_by_person" to updated))
     }
 
-    val savedViewsSeeded: Boolean
-        get() = (raw["saved_views_seeded"] as? JsonPrimitive)?.booleanOrNull == true
-
-    fun withSavedViewsSeeded(seeded: Boolean): SettingsNode =
-        SettingsNode(raw + ("saved_views_seeded" to JsonPrimitive(seeded)))
-
-    val savedViewsMap: Map<String, SavedView>?
-        get() {
-            val dict = raw["saved_views"] as? JsonObject ?: return null
-            val decoded = linkedMapOf<String, SavedView>()
-            for ((id, elem) in dict) {
-                val view = runCatching { settingsJson.decodeFromJsonElement<SavedView>(elem) }.getOrNull()
-                    ?: continue
-                decoded[id] = view.copy(scope = SavedViewScope.HOUSEHOLD)
-            }
-            return decoded
-        }
-
-    fun withSavedViewsMap(views: Map<String, SavedView>?): SettingsNode {
-        val nextRaw = raw.toMutableMap()
-        if (views == null) {
-            nextRaw.remove("saved_views")
-        } else {
-            val dict = linkedMapOf<String, JsonElement>()
-            for ((id, view) in views) {
-                dict[id] = settingsJson.encodeToJsonElement(view.copy(scope = SavedViewScope.HOUSEHOLD))
-            }
-            nextRaw["saved_views"] = JsonObject(dict)
-        }
-        return SettingsNode(nextRaw)
-    }
-
     val childrenMap: Map<String, SettingsNode>
         get() {
             val children = raw["children"] as? JsonObject ?: return emptyMap()
@@ -833,36 +801,5 @@ object LayeredSettingsResolver {
             shared[existingKey]?.let { return existingKey to it }
         }
         return "/" to SettingsNode()
-    }
-
-    fun resolvedHouseholdSavedViews(shared: Map<String, SettingsNode>): List<SavedView> {
-        val root = rootSharedNode(shared).second
-        root.savedViewsMap?.let { map ->
-            return map.values.sortedWith { lhs, rhs ->
-                if (lhs.order != rhs.order) {
-                    lhs.order.compareTo(rhs.order)
-                } else {
-                    DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
-                }
-            }
-        }
-        if (root.savedViewsSeeded) return emptyList()
-        return SavedView.defaultHouseholdViews
-    }
-
-    fun updatedRootNodeForSavedViews(
-        views: List<SavedView>,
-        shared: Map<String, SettingsNode>
-    ): Pair<String, SettingsNode> {
-        val (key, existing) = rootSharedNode(shared)
-        val map = linkedMapOf<String, SavedView>()
-        views.forEachIndexed { index, item ->
-            val copy = item.copy(scope = SavedViewScope.HOUSEHOLD, order = index)
-            map[copy.id] = copy
-        }
-        val updated = existing
-            .withSavedViewsSeeded(true)
-            .withSavedViewsMap(map)
-        return key to updated
     }
 }

@@ -128,21 +128,17 @@ import io.f7z.spiti.domain.views.FilterNode
 import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
-import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.NotesViewLayout
-import io.f7z.spiti.domain.views.PersonalViewsStore
 import io.f7z.spiti.domain.views.SavedView
 import io.f7z.spiti.domain.views.SavedViewAssigneeToken
 import io.f7z.spiti.domain.views.SavedViewEvaluator
 import io.f7z.spiti.domain.views.SavedViewPresentation
 import io.f7z.spiti.domain.views.SavedViewResolution
 import io.f7z.spiti.domain.views.SavedViewRuleFormatter
-import io.f7z.spiti.domain.views.SavedViewScope
 import io.f7z.spiti.domain.views.SavedViewSort
 import io.f7z.spiti.domain.views.SavedViewSortDirection
 import io.f7z.spiti.domain.views.SavedViewSortField
 import io.f7z.spiti.domain.views.SavedViewStickyRetention
-import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
@@ -266,47 +262,6 @@ object HashtagPalette {
     }
 }
 
-/**
- * Helper to persist a SavedView into either PersonalViewsStore (`personal-views.json`) or
- * shared `.settings.json` (`saved_views` map) via LayeredSettingsResolver preserving unknown keys.
- */
-fun upsertSavedViewToStores(
-    view: SavedView,
-    currentSharedSettings: Map<String, SettingsNode>,
-    personalViewsStore: PersonalViewsStore,
-    onWriteSharedRootSettings: (rootKey: String, updatedNode: SettingsNode) -> Unit,
-): SavedView {
-    if (view.scope == SavedViewScope.HOUSEHOLD) {
-        personalViewsStore.delete(view.id)
-        val currentShared = LayeredSettingsResolver.resolvedHouseholdSavedViews(currentSharedSettings).toMutableList()
-        val idx = currentShared.indexOfFirst { it.id == view.id }
-        val normalized = view.copy(scope = SavedViewScope.HOUSEHOLD)
-        if (idx >= 0) {
-            currentShared[idx] = normalized
-        } else {
-            currentShared.add(normalized.copy(order = currentShared.size))
-        }
-        val (rootKey, rootNode) = LayeredSettingsResolver.updatedRootNodeForSavedViews(
-            views = currentShared,
-            shared = currentSharedSettings,
-        )
-        onWriteSharedRootSettings(rootKey, rootNode)
-        return normalized
-    }
-    val currentShared = LayeredSettingsResolver.resolvedHouseholdSavedViews(currentSharedSettings)
-    if (currentShared.any { it.id == view.id }) {
-        val remainingShared = currentShared.filterNot { it.id == view.id }
-        val (rootKey, rootNode) = LayeredSettingsResolver.updatedRootNodeForSavedViews(
-            views = remainingShared,
-            shared = currentSharedSettings,
-        )
-        onWriteSharedRootSettings(rootKey, rootNode)
-    }
-    val personal = view.copy(scope = SavedViewScope.PERSONAL)
-    personalViewsStore.upsert(personal)
-    return personal
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BrokenSavedViewContent(
@@ -409,7 +364,6 @@ internal fun SavedViewScreen(
 
     var draftTitle by remember(groupId, view.id) { mutableStateOf(view.title) }
     var draftIcon by remember(groupId, view.id) { mutableStateOf(view.icon) }
-    var draftScope by remember(groupId, view.id) { mutableStateOf(view.scope) }
     var draftFilter by remember(groupId, view.id) { mutableStateOf(view.filter) }
     var draftSort by remember(groupId, view.id) { mutableStateOf(view.sort) }
     var draftViewAs by remember(groupId, view.id) { mutableStateOf(view.viewAs) }
@@ -446,7 +400,6 @@ internal fun SavedViewScreen(
         draftPinned,
         draftTitle,
         draftIcon,
-        draftScope,
         draftFilter,
         draftSort,
         draftViewAs,
@@ -462,7 +415,6 @@ internal fun SavedViewScreen(
             extendsPath = draftExtendsPath,
             isPinned = draftPinned,
             icon = draftIcon,
-            scope = draftScope,
             filter = draftFilter,
             sort = draftSort,
             viewAs = draftViewAs,
@@ -477,14 +429,13 @@ internal fun SavedViewScreen(
 
     val isDirty = liveDraftView != baseline
     val hasConflict = isDirty && (view != baseline || sourceMarkdown != baselineSource)
-    val canWrite = !isReadOnly && (view.scope == SavedViewScope.PERSONAL || canMutateHouseholdViews)
+    val canWrite = !isReadOnly && canMutateHouseholdViews
 
     fun loadLatest() {
         baseline = view
         baselineSource = sourceMarkdown
         draftTitle = view.title
         draftIcon = view.icon
-        draftScope = view.scope
         draftFilter = view.filter
         draftSort = view.sort
         draftViewAs = view.viewAs
@@ -609,10 +560,6 @@ internal fun SavedViewScreen(
         )
     }
 
-    val isDefaultView = view.id == SavedView.DEFAULT_TODOS_ID ||
-        view.id == SavedView.DEFAULT_CALENDAR_ID ||
-        view.id == SavedView.DEFAULT_CONTACTS_ID
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -705,7 +652,7 @@ internal fun SavedViewScreen(
                             }
                         }
                         Text(
-                            text = if (draftScope == SavedViewScope.HOUSEHOLD) "Shared with group" else "Personal view",
+                            text = "Shared with group",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("saved-view-scope-label"),
@@ -775,7 +722,7 @@ internal fun SavedViewScreen(
                         } else {
                             null
                         },
-                        onDeleteView = if (!isDefaultView && onDeleteView != null && !isReadOnly) {
+                        onDeleteView = if (onDeleteView != null && !isReadOnly) {
                             { onDeleteView(view) }
                         } else {
                             null
@@ -993,7 +940,6 @@ internal fun SavedViewScreen(
             initialPinned = draftPinned,
             initialShowCount = draftShowCount,
             initialShowUnread = draftShowUnread,
-            isShared = view.scope == SavedViewScope.HOUSEHOLD,
             showPin = canPin,
             canSave = canWrite && !saving && !hasConflict,
             confirmLabel = "Apply",
@@ -2319,7 +2265,6 @@ fun SaveSavedViewSheet(
     initialPinned: Boolean = true,
     initialShowCount: Boolean = true,
     initialShowUnread: Boolean = false,
-    isShared: Boolean = true,
     showPin: Boolean = true,
     canSave: Boolean = true,
     confirmLabel: String = "Save View",
@@ -2407,11 +2352,7 @@ fun SaveSavedViewSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Pin to my sidebar", style = MaterialTheme.typography.bodyLarge)
                                 Text(
-                                    text = if (isShared) {
-                                        "The view is available to this group."
-                                    } else {
-                                        "This view stays on this device."
-                                    },
+                                    text = "The view is available to this group.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

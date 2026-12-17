@@ -164,29 +164,11 @@ class DeviceCalendarMirror(
         }
     }
 
-    private fun definition(key: CalendarMirrorKey, state: WorkspaceUiState): SavedView? {
-        val overlay = attachment(key, state)
-        if (overlay != null) {
-            val inherited = SavedViewDocument.resolve(overlay, key.viewId.substringBeforeLast("#view:"), state::viewDefinition)
-            return inherited.resolvedView ?: SavedView(id = key.viewId, title = overlay.displayName, viewAs = SavedViewPresentation.CALENDAR)
-        }
-        return state.allSavedViews.firstOrNull { it.id == key.viewId }
-    }
+    private fun definition(key: CalendarMirrorKey, state: WorkspaceUiState): SavedView? =
+        state.viewDefinition(key.viewId) ?: state.allSavedViews.firstOrNull { it.id == key.viewId }
 
-    private fun resolve(key: CalendarMirrorKey, state: WorkspaceUiState, definition: SavedView): SavedView? {
-        val overlay = attachment(key, state)
-        return if (overlay != null) {
-            SavedViewDocument.resolve(overlay, key.viewId.substringBeforeLast("#view:"), state::viewDefinition).resolvedView
-        } else {
-            SavedViewDocument.resolve(definition, state::viewDefinition).resolvedView
-        }
-    }
-
-    private fun attachment(key: CalendarMirrorKey, state: WorkspaceUiState) =
-        key.viewId.substringBeforeLast("#view:", "").takeIf { it.isNotBlank() }
-            ?.let(state.notesMap::get)
-            ?.let(SavedViewDocument::attachedViews)
-            ?.firstOrNull { it.id == key.viewId.substringAfterLast("#view:").let { id -> "overlay:$id" } }
+    private fun resolve(key: CalendarMirrorKey, state: WorkspaceUiState, definition: SavedView): SavedView? =
+        SavedViewDocument.resolve(definition, state::viewDefinition).resolvedView
 
     private fun removePending(key: CalendarMirrorKey) {
         if (!hasPermissions()) {
@@ -227,7 +209,6 @@ class DeviceCalendarMirror(
             previous.joinedGroups == next.joinedGroups &&
             previous.syncStatus == next.syncStatus &&
             previous.fileViews == next.fileViews &&
-            previous.personalViews == next.personalViews &&
             previous.sharedPathSettings == next.sharedPathSettings &&
             previous.roster == next.roster &&
             previous.notesMap == next.notesMap

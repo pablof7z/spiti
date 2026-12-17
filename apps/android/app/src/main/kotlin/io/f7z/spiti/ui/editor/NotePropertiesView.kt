@@ -1125,7 +1125,6 @@ fun PageSettingsSheet(
     onOpenChanges: () -> Unit,
     onOpenQuickActions: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    onOpenViews: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1165,17 +1164,6 @@ fun PageSettingsSheet(
                     }
                     .testTag("page-settings-properties"),
             )
-
-            if (onOpenViews != null) {
-                ListItem(
-                    headlineContent = { Text("Views") },
-                    trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        onDismiss()
-                        onOpenViews()
-                    }.testTag("page-settings-views"),
-                )
-            }
 
             if (onOpenQuickActions != null) {
                 ListItem(
