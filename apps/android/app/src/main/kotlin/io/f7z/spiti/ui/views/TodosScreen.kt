@@ -198,10 +198,6 @@ fun TodosScreen(
         }
         val source = notesMap[item.pagePath] ?: return@toggle
         val doc = NoteDocument(source)
-        if (doc.isLocked) {
-            showMessage("This note is locked.")
-            return@toggle
-        }
         val result = MarkdownBlocks.toggleAndSortChecklist(doc.body, item.lineLocation)
             ?: return@toggle
         val newId = "${item.pagePath}#${result.movedToLine}"
@@ -220,10 +216,6 @@ fun TodosScreen(
         }
         val source = notesMap[item.pagePath] ?: return@delete
         val doc = NoteDocument(source)
-        if (doc.isLocked) {
-            showMessage("This note is locked.")
-            return@delete
-        }
         val blocks = MarkdownBlocks.parse(doc.body)
         val fromIdx = blocks.indexOfFirst { it.rawRange.start == item.lineLocation && it.isChecklist }
         if (fromIdx < 0) {
@@ -256,10 +248,6 @@ fun TodosScreen(
         if (isReadOnly || delta == 0) return@move
         val source = notesMap[item.pagePath] ?: return@move
         val doc = NoteDocument(source)
-        if (doc.isLocked) {
-            showMessage("This note is locked.")
-            return@move
-        }
         val blocks = MarkdownBlocks.parse(doc.body)
         val fromIdx = blocks.indexOfFirst { it.rawRange.start == item.lineLocation && it.isChecklist }
         if (fromIdx < 0) return@move
@@ -284,10 +272,6 @@ fun TodosScreen(
         if (trimmed.isEmpty()) return@quickAdd
         val source = notesMap[pagePath] ?: return@quickAdd
         val doc = NoteDocument(source)
-        if (doc.isLocked) {
-            showMessage("This note is locked.")
-            return@quickAdd
-        }
         val updatedBody = SegmentedDocumentCodec.appendChecklistItem(
             inBody = doc.body,
             title = trimmed,
@@ -305,25 +289,23 @@ fun TodosScreen(
         val source = notesMap[row.item.pagePath]
         if (source != null) {
             val doc = NoteDocument(source)
-            if (!doc.isLocked) {
-                val block = MarkdownBlocks.parse(doc.body)
-                    .firstOrNull { it.rawRange.start == row.item.lineLocation && it.isChecklist }
-                if (block != null) {
-                    val pending = PendingSubNote(parentPath = row.item.pagePath, block = block)
-                    val targetPath = ChecklistSubNotePromoter.proposedChildPath(pending, notesMap.keys)
-                    val promoted = ChecklistSubNotePromoter.promote(
-                        parentSource = source,
-                        pending = pending,
-                        childPath = targetPath,
-                        initialBody = pending.initialBody,
-                        roster = roster,
-                    )
-                    if (promoted != null) {
-                        onSaveNote(promoted.childPath, promoted.childMarkdown)
-                        onSaveNote(promoted.parentPath, promoted.parentMarkdown)
-                        onOpenPage(promoted.childPath)
-                        return@open
-                    }
+            val block = MarkdownBlocks.parse(doc.body)
+                .firstOrNull { it.rawRange.start == row.item.lineLocation && it.isChecklist }
+            if (block != null) {
+                val pending = PendingSubNote(parentPath = row.item.pagePath, block = block)
+                val targetPath = ChecklistSubNotePromoter.proposedChildPath(pending, notesMap.keys)
+                val promoted = ChecklistSubNotePromoter.promote(
+                    parentSource = source,
+                    pending = pending,
+                    childPath = targetPath,
+                    initialBody = pending.initialBody,
+                    roster = roster,
+                )
+                if (promoted != null) {
+                    onSaveNote(promoted.childPath, promoted.childMarkdown)
+                    onSaveNote(promoted.parentPath, promoted.parentMarkdown)
+                    onOpenPage(promoted.childPath)
+                    return@open
                 }
             }
         }
@@ -615,8 +597,7 @@ fun TodosScreen(
                             items = outline.sections,
                             key = { "todo-section-${it.id}" },
                         ) { section ->
-                            val pageLocked = NoteDocument(notesMap[section.page.pagePath].orEmpty()).isLocked
-                            val sectionEditable = !isReadOnly && !pageLocked
+                            val sectionEditable = !isReadOnly
                             val breadcrumb = scope.relativeBreadcrumb(section.page.pagePath, index)
                             val dueLabel = section.page.dueLabel()
 
@@ -709,8 +690,7 @@ fun TodosScreen(
 
                                     val allSectionRows = section.rows + section.recentlyCompletedRows
                                     allSectionRows.forEach { row ->
-                                        val isRowEditable = !isReadOnly &&
-                                            !NoteDocument(notesMap[row.item.pagePath].orEmpty()).isLocked
+                                        val isRowEditable = !isReadOnly
                                         val indent = if (todoLayout == TodoViewLayout.NESTED) row.depth else 0
                                         val blocksForFile = remember(notesMap[row.item.pagePath]) {
                                             val b = NoteDocument(notesMap[row.item.pagePath].orEmpty()).body
@@ -833,8 +813,7 @@ fun TodosScreen(
                                 items = outline.hiddenCompletedRows,
                                 key = { "hidden-completed-${it.id}" },
                             ) { row ->
-                                val rowEditable = !isReadOnly &&
-                                    !NoteDocument(notesMap[row.item.pagePath].orEmpty()).isLocked
+                                val rowEditable = !isReadOnly
                                 TodoItemSwipeRow(
                                     row = row,
                                     indentDepth = 0,

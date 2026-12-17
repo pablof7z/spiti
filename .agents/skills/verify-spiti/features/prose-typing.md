@@ -13,7 +13,7 @@ Fast-burst prose typing lets a household member write smoothly in long Markdown 
 
 ## How to get to it (user POV)
 
-- Open any unlocked note on iPhone, iPad, or Mac Catalyst, tap `[...]` (`note-actions`) → `Edit` (`note-edit-toggle`), or double-tap the document body to enter `.editing`, then type continuously inside a prose paragraph.
+- Open any note on iPhone, iPad, or Mac Catalyst and tap or click directly inside a prose paragraph to type continuously.
 - Create a brand-new note from the toolbar (starts directly in `.editing`) and type a multi-sentence paragraph.
 - Tap `Done` immediately after a fast typing burst to verify the final characters are flushed to disk before returning to `.reading`.
 

@@ -26,7 +26,6 @@ struct KanbanCardView: View {
     let entry: WorkspaceEntrySummary
     let currentColumnID: String
     let moveTargets: [KanbanColumn]
-    let isLocked: Bool
     let assigneeLabel: String?
     let onOpen: () -> Void
     let onMove: (KanbanColumn) -> Void
@@ -52,12 +51,6 @@ struct KanbanCardView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-                    if isLocked {
-                        Image(systemName: "lock.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("Locked")
-                    }
                 }
 
                 if let snippet = entry.shortDescription ?? entry.preview, !snippet.isEmpty {

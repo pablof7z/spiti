@@ -217,7 +217,7 @@ fun ContactDetailScreen(
                     if (subtitle.isNotBlank()) {
                         Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
-                    if (!document.isLocked && state.canMutateGroupSettings) {
+                    if (state.canMutateGroupSettings) {
                         TextButton(onClick = onEdit, modifier = Modifier.testTag("contact-detail-edit")) {
                             Text("Edit")
                         }

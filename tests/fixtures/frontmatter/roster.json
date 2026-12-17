@@ -1,0 +1,57 @@
+{
+  "roster": {
+    "currentMemberId": "11111111-1111-1111-1111-111111111111",
+    "members": [
+      {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "name": "Pablo",
+        "detail": null,
+        "active": true
+      },
+      {
+        "id": "22222222-2222-2222-2222-222222222222",
+        "name": "Eleni",
+        "detail": null,
+        "active": true
+      },
+      {
+        "id": "5f922f49-763b-4b9b-99d5-3eb404136e84",
+        "name": "Marina",
+        "detail": null,
+        "active": true
+      },
+      {
+        "id": "33333333-3333-3333-3333-333333333333",
+        "name": "Alex",
+        "detail": "Kitchen",
+        "active": true
+      },
+      {
+        "id": "44444444-4444-4444-4444-444444444444",
+        "name": "Alex",
+        "detail": "Garage",
+        "active": true
+      },
+      {
+        "id": "66666666-6666-6666-6666-666666666666",
+        "name": "Casey",
+        "detail": null,
+        "active": false
+      }
+    ]
+  },
+  "referenceFormattingCases": [
+    {
+      "memberId": "11111111-1111-1111-1111-111111111111",
+      "expectedReference": "[@Pablo](household-member:11111111-1111-1111-1111-111111111111)"
+    },
+    {
+      "memberId": "33333333-3333-3333-3333-333333333333",
+      "expectedReference": "[@Alex (Kitchen)](household-member:33333333-3333-3333-3333-333333333333)"
+    },
+    {
+      "memberId": "44444444-4444-4444-4444-444444444444",
+      "expectedReference": "[@Alex (Garage)](household-member:44444444-4444-4444-4444-444444444444)"
+    }
+  ]
+}

@@ -430,13 +430,6 @@ struct WorkspaceSearchView: View {
                     case .movedButMatchedEarlierColumn(let actualColumnTitle):
                         kanbanAlertTitle = "Note Updated"
                         kanbanAlertMessage = "The note's properties were updated for \"\(targetColumn.trimmedTitle)\", but it still matches the earlier column \"\(actualColumnTitle)\" first."
-                    case .blockedLocked(let lockedBy):
-                        kanbanAlertTitle = "Note Is Locked"
-                        if let lockedBy, !lockedBy.isEmpty {
-                            kanbanAlertMessage = "This note is locked by \(lockedBy) and can't be moved until it is unlocked."
-                        } else {
-                            kanbanAlertMessage = "This note is locked and can't be moved until it is unlocked."
-                        }
                     case .missingCurrentUser:
                         kanbanAlertTitle = "Can't Assign to Current User"
                         kanbanAlertMessage = "Set your profile name or join a household group to use \"Current user\" column rules."

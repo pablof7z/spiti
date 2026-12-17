@@ -305,7 +305,6 @@ struct ContactDetailView: View {
     let path: String
     let document: NoteDocument
     let appearance: AppearanceSettings
-    let isLocked: Bool
     let pageIconImage: UIImage?
     let liveMarkers: [LiveCollaboratorMarker]
     let liveHighlights: [AuthoredRange]
@@ -496,7 +495,7 @@ struct ContactDetailView: View {
         .background(Color(.systemBackground))
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
-            if !isLocked { onRequestEdit() }
+            onRequestEdit()
         }
         .accessibilityIdentifier("contact-detail-view")
     }
@@ -761,7 +760,7 @@ struct ContactDetailView: View {
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
             .onTapGesture(count: 2) {
-                if !isLocked { onRequestEdit() }
+                onRequestEdit()
             }
         }
     }

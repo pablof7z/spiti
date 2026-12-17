@@ -48,7 +48,7 @@ sealed interface KanbanCreation {
 
 object KanbanBoard {
     private const val BRANCH_LIMIT = 64
-    private val reservedKeys = setOf("lock", "locked by", "created at", "created by", "pinned", "icon", "views")
+    private val reservedKeys = setOf("created at", "created by", "pinned", "icon", "views")
 
     fun bucket(
         entries: List<WorkspaceEntrySummary>,
@@ -220,8 +220,6 @@ object KanbanBoard {
             return KanbanMove.Rejected("Choose a column with property rules.")
         }
         columnIssue(target)?.let { return KanbanMove.Rejected(it) }
-        val original = NoteDocument(markdown)
-        if (original.isLocked) return KanbanMove.Rejected("Unlock this note before moving it.")
         if (target.rules.any { it.target.kind == KanbanRuleKind.CURRENT_USER } && identity.reference.isNullOrBlank()) {
             return KanbanMove.Rejected("Set your profile name to use a current-user rule.")
         }

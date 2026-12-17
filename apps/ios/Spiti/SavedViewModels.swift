@@ -151,7 +151,7 @@ struct KanbanPropertyRule: Codable, Equatable, Hashable, Identifiable, Sendable 
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "-", with: " ")
         switch normalized {
-        case "lock", "locked by", "created at", "created by", "pinned", "icon":
+        case "created at", "created by", "pinned", "icon":
             return true
         default:
             return false

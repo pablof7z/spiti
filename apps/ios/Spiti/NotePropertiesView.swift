@@ -122,9 +122,6 @@ enum NotePropertiesView {
             hidden.contains(key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
         }
         var items: [String] = []
-        if document.isLocked, let lockedBy = document.lockedBy {
-            items.append("Locked by: \(personLabel(lockedBy, roster: roster))")
-        }
         if !isHidden("created by"), let createdBy = document.createdBy {
             items.append("Created by: \(personLabel(createdBy, roster: roster))")
         }
@@ -316,7 +313,6 @@ struct InlinePropertiesPanel: View {
     }
 
     private enum DisplayRow: Identifiable {
-        case lockedBy(String)
         case archived
         case due
         case date
@@ -326,7 +322,6 @@ struct InlinePropertiesPanel: View {
 
         var id: String {
             switch self {
-            case .lockedBy: return "builtin-locked-by"
             case .archived: return "builtin-archived"
             case .due: return "builtin-due"
             case .date: return "builtin-date"
@@ -397,9 +392,6 @@ struct InlinePropertiesPanel: View {
 
     private func orderedRows(for document: NoteDocument) -> [DisplayRow] {
         var result: [DisplayRow] = []
-        if document.isLocked, let lockedBy = document.lockedBy {
-            result.append(.lockedBy(lockedBy))
-        }
         let custom = document.customProperties
 
         if isContact {
@@ -461,19 +453,6 @@ struct InlinePropertiesPanel: View {
     @ViewBuilder
     private func rowView(for row: DisplayRow, document: NoteDocument) -> some View {
         switch row {
-        case .lockedBy(let memberReference):
-            let label = NotePropertiesView.personLabel(memberReference, roster: roster)
-            propertyRowLayout(
-                key: propertyKeyLabel(title: "Locked by"),
-                value: Text(label)
-                    .font(.subheadline)
-                    .foregroundStyle(Color(.label))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading),
-                trailing: nil
-            )
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("property-locked-by")
         case .archived:
             propertyRowLayout(
                 key: propertyKeyLabel(title: "Archived"),

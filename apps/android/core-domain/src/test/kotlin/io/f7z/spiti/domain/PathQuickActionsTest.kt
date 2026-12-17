@@ -74,10 +74,10 @@ class PathQuickActionsTest {
             bodyTemplate = "Inline fallback",
             properties = listOf(
                 QuickActionProperty("status", "Open", listOf("Open", "Closed")),
-                QuickActionProperty("lock", "true"),
+                QuickActionProperty("archived", "true"),
             ),
         )
-        val template = "---\ntype: bug\nlock: true\nstatus: Pending\nlong: |\n  paragraph\n---\n# Old title\n\nReport by {{user}}.\n"
+        val template = "---\ntype: bug\narchived: true\nstatus: Pending\nlong: |\n  paragraph\n---\n# Old title\n\nReport by {{user}}.\n"
         val result = PathQuickActions.render(action, template, PathQuickActions.RenderContext(
             "Spiti", "spiti", "Ada", null, Instant.parse("2026-12-16T00:01:00Z"), ZoneId.of("America/New_York"),
         ))
@@ -85,7 +85,7 @@ class PathQuickActionsTest {
         assertEquals("Spiti: 2026-12-15", doc.title)
         assertEquals("bug", doc.noteType)
         assertEquals("Open", doc.propertyValue("status"))
-        assertFalse(doc.isLocked)
+        assertFalse(doc.isArchived)
         assertTrue(doc.body.contains("Report by Ada."))
         assertFalse(doc.body.contains("Inline fallback"))
     }

@@ -17,8 +17,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
@@ -449,7 +447,7 @@ private fun ShellMainContent(
         BackHandler { showChangesScreen = false }
         NoteChangesScreen(
             noteTitle = noteTitle,
-            isLocked = parsedDoc.isLocked || !state.canMutateGroupSettings,
+            isReadOnly = !state.canMutateGroupSettings,
             changes = loadedChanges,
             roster = state.roster,
             localAvatarBytes = state.avatarBytes,
@@ -614,7 +612,7 @@ private fun ShellMainContent(
                                         showChangesScreen = true
                                     },
                                 )
-                                if (!parsedDoc.isLocked && state.canMutateGroupSettings) {
+                                if (state.canMutateGroupSettings) {
                                     DropdownMenuItem(
                                         text = { Text(if (state.isPinned(activeNotePath)) "Unpin" else "Pin") },
                                         leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null) },
@@ -643,26 +641,6 @@ private fun ShellMainContent(
                                         )
                                     }
                                 }
-                                val rosterLookup = remember(state.roster) {
-                                    state.roster?.asRosterLookup()
-                                }
-                                if (state.canMutateGroupSettings &&
-                                    (!parsedDoc.isLocked || parsedDoc.canBeUnlocked(rosterLookup, state.resolvedDisplayName))
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (parsedDoc.isLocked) "Unlock Note" else "Lock Note") },
-                                        leadingIcon = {
-                                            Icon(
-                                                if (parsedDoc.isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                                                contentDescription = null,
-                                            )
-                                        },
-                                        onClick = {
-                                            overflowExpanded = false
-                                            store.toggleLock(activeNotePath)
-                                        },
-                                    )
-                                }
                                 val noteDeepLink = state.activeGroupId?.let { gid ->
                                     NotesInviteLinkParser.buildNoteDeepLinkUrl(groupId = gid, path = activeNotePath)
                                 }
@@ -677,7 +655,7 @@ private fun ShellMainContent(
                                     )
                                 }
                                 if (!activeNotePath.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
-                                    !parsedDoc.isLocked && state.canMutateGroupSettings
+                                    state.canMutateGroupSettings
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("Delete Note", color = MaterialTheme.colorScheme.error) },
@@ -775,7 +753,7 @@ private fun ShellMainContent(
                             BrokenSavedViewContent(
                                 resolution = resolution,
                                 candidates = state.baseViewCandidates((selectedAttachment as? AttachedViewSpec.ViewNote)?.path),
-                                canRepair = !parsedDoc.isLocked && state.canMutateGroupSettings,
+                                canRepair = state.canMutateGroupSettings,
                                 onReplaceBase = { path ->
                                     val replacement = when (selectedAttachment) {
                                         is AttachedViewSpec.ViewNote -> path?.let { AttachedViewSpec.ViewNote(it) }
@@ -819,7 +797,6 @@ private fun ShellMainContent(
                                 definition = definition,
                                 state = state,
                                 store = store,
-                                readOnly = parsedDoc.isLocked,
                                 canPin = overlay == null,
                                 onOpenTag = onOpenSearchTag,
                                 sourceMarkdown = if (overlay == null) state.notesMap[definition.id] else persistedMarkdown,
@@ -863,7 +840,7 @@ private fun ShellMainContent(
                             },
                             onCancel = { pendingSubNote = null },
                         )
-                    } else if (!isUnwritten && draftDestination == null && parsedDoc.isContact && (!editingContact || parsedDoc.isLocked || !state.canMutateGroupSettings)) {
+                    } else if (!isUnwritten && draftDestination == null && parsedDoc.isContact && (!editingContact || !state.canMutateGroupSettings)) {
                         ContactDetailScreen(
                             notePath = currentPath,
                             state = state,
@@ -925,7 +902,6 @@ private fun ShellMainContent(
                             definition = activeView,
                             state = state,
                             store = store,
-                            readOnly = state.notesMap[activeView.id]?.let { NoteDocument(it).isLocked } == true,
                             onOpenTag = onOpenSearchTag,
                             onDelete = store::deleteSavedView,
                         )
@@ -958,18 +934,13 @@ private fun ShellMainContent(
                 }
             }
             if (activeNotePath != null && activeNotePath in state.notesMap) {
-                if (state.canMutateGroupSettings && !parsedDoc.isLocked) {
+                if (state.canMutateGroupSettings) {
                     addCommand("save-note", "Save note", "Note") { store.setEditingMode(false) }
                     addCommand("pin-note", if (state.isPinned(activeNotePath)) "Unpin note" else "Pin note", "Note") {
                         store.togglePin(activeNotePath)
                     }
                     if (activeNotePath != WorkspacePath.ROOT_README) {
                         addCommand("delete-note", "Delete note", "Note") { showDeleteConfirm = true }
-                    }
-                }
-                if (state.canMutateGroupSettings && parsedDoc.canBeUnlocked(state.roster?.asRosterLookup(), state.resolvedDisplayName)) {
-                    addCommand("lock-note", if (parsedDoc.isLocked) "Unlock note" else "Lock note", "Note") {
-                        store.toggleLock(activeNotePath)
                     }
                 }
                 addCommand("note-settings", "Page Settings", "Note") { showPageSettings = true }
@@ -1003,11 +974,7 @@ private fun ShellMainContent(
         PageSettingsSheet(
             notePath = activeNotePath,
             noteTitle = noteTitle,
-            document = parsedDoc,
-            roster = state.roster,
-            displayName = state.resolvedDisplayName,
             canViewChanges = true,
-            onToggleLock = { store.toggleLock(activeNotePath) },
             onOpenProperties = { showPropertiesSheet = true },
             onOpenChanges = { showChangesScreen = true },
             onOpenQuickActions = {
@@ -1022,7 +989,7 @@ private fun ShellMainContent(
         PageViewsSettingsSheet(
             attachments = attachments,
             availableViews = state.fileViews.values.toList(),
-            canEdit = !parsedDoc.isLocked && state.canMutateGroupSettings,
+            canEdit = state.canMutateGroupSettings,
             onOpen = {
                 showAttachedViews = false
                 store.selectAttachedView(activeNotePath, it.id)
@@ -1037,10 +1004,10 @@ private fun ShellMainContent(
             NotePropertiesSheet(
                 document = parsedDoc,
                 roster = state.roster,
-                isReadOnly = parsedDoc.isLocked || !state.canMutateGroupSettings,
+                isReadOnly = !state.canMutateGroupSettings,
                 workspacePropertyKeys = state.index.allPropertyKeys,
                 onPropertyChange = { change ->
-                    if (!parsedDoc.isLocked && state.canMutateGroupSettings) {
+                    if (state.canMutateGroupSettings) {
                         val updated = change.applyTo(persistedMarkdown)
                         if (updated != persistedMarkdown) {
                             store.saveNote(activeNotePath, updated)
@@ -1081,7 +1048,6 @@ private fun WorkspaceViewContent(
     definition: SavedView,
     state: WorkspaceUiState,
     store: WorkspaceStore,
-    readOnly: Boolean,
     canPin: Boolean = true,
     onOpenTag: (String) -> Unit,
     onDelete: ((SavedView) -> Unit)? = null,
@@ -1101,8 +1067,8 @@ private fun WorkspaceViewContent(
         unseenPaths = state.unseenPaths,
         sidebarNodes = state.sidebarTree,
         groupId = state.activeGroupId,
-        canMutateHouseholdViews = !readOnly && state.canMutateGroupSettings,
-        isReadOnly = readOnly || state.syncStatus == SyncStatus.APPROVAL_REQUIRED,
+        canMutateHouseholdViews = state.canMutateGroupSettings,
+        isReadOnly = state.syncStatus == SyncStatus.APPROVAL_REQUIRED,
         onSaveView = onSave,
         sourceMarkdown = sourceMarkdown,
         onDeleteView = onDelete,

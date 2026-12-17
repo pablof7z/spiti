@@ -78,7 +78,7 @@ object PathQuickActions {
         "default_title", "open_mode", "open_in_edit_mode", "properties", "order",
     )
     private val systemProperties = setOf(
-        "created_at", "created by", "pinned", "archived", "lock", "locked_by", "locked by", "views",
+        "created_at", "created by", "pinned", "archived", "views",
     )
     private val ordering = compareBy<PathQuickAction> { it.order }
         .thenBy { it.name.lowercase(Locale.ROOT) }

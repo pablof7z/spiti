@@ -457,70 +457,29 @@ class MarkdownParityTests {
         )
     }
 
-    @Serializable
-    private data class LockAndRosterFixture(
-        val roster: RosterDto,
-        val referenceFormattingCases: List<RefFormatCase>,
-        val lockCases: List<LockCase>,
-        val unlockAuthCases: List<UnlockAuthCase>,
-    )
-
-    @Serializable
-    private data class RefFormatCase(
-        val memberId: String,
-        val expectedReference: String,
-    )
-
-    @Serializable
-    private data class LockCase(
-        val name: String,
-        val initialSource: String,
-        val lock: Boolean,
-        val by: String? = null,
-        val expectedOutput: String,
-        val expectedLocked: Boolean,
-        val expectedLockedBy: String? = null,
-        val expectedHasUnsupported: Boolean,
-    )
-
-    @Serializable
-    private data class UnlockAuthCase(
-        val name: String,
-        val source: String,
-        val currentMemberId: String? = null,
-        val displayName: String? = null,
-        val expectedCanUnlock: Boolean,
-    )
-
     @Test
-    fun `lock, locked_by, and household-member roster fixtures match iOS parity`() {
-        val fixture = loadFixture<LockAndRosterFixture>("frontmatter/lock-and-roster.json")
-        val roster = fixture.roster.toLookup()
-
-        for (case in fixture.referenceFormattingCases) {
-            val member = roster.memberById(case.memberId)!!
+    fun `household-member roster reference formatting matches iOS parity`() {
+        val roster = RosterLookup(
+            currentMemberId = "11111111-1111-1111-1111-111111111111",
+            members = listOf(
+                RosterMember("11111111-1111-1111-1111-111111111111", "Pablo", null, true),
+                RosterMember("22222222-2222-2222-2222-222222222222", "Eleni", null, true),
+                RosterMember("5f922f49-763b-4b9b-99d5-3eb404136e84", "Marina", null, true),
+                RosterMember("33333333-3333-3333-3333-333333333333", "Alex", "Kitchen", true),
+                RosterMember("44444444-4444-4444-4444-444444444444", "Alex", "Garage", true),
+                RosterMember("66666666-6666-6666-6666-666666666666", "Casey", null, false),
+            ),
+        )
+        val cases = listOf(
+            "11111111-1111-1111-1111-111111111111" to "[@Pablo](household-member:11111111-1111-1111-1111-111111111111)",
+            "33333333-3333-3333-3333-333333333333" to "[@Alex (Kitchen)](household-member:33333333-3333-3333-3333-333333333333)",
+            "44444444-4444-4444-4444-444444444444" to "[@Alex (Garage)](household-member:44444444-4444-4444-4444-444444444444)",
+        )
+        for ((memberId, expectedReference) in cases) {
+            val member = roster.memberById(memberId)!!
             val formatted = member.reference(roster)
-            assertEquals(case.expectedReference, formatted)
-            assertEquals(case.memberId.lowercase(), MemberReference.id(formatted))
-        }
-
-        for (case in fixture.lockCases) {
-            val updated = NoteDocument(case.initialSource).settingLocked(case.lock, by = case.by)
-            assertEquals(case.name, case.expectedOutput, updated)
-            val doc = NoteDocument(updated)
-            assertEquals(case.name, case.expectedLocked, doc.isLocked)
-            assertEquals(case.name, case.expectedLockedBy, doc.lockedBy)
-            assertEquals(case.name, case.expectedHasUnsupported, doc.hasUnsupportedProperties)
-        }
-
-        for (case in fixture.unlockAuthCases) {
-            val doc = NoteDocument(case.source)
-            val caseRoster = if (case.currentMemberId != null) {
-                fixture.roster.toLookup(overrideCurrentId = case.currentMemberId)
-            } else {
-                null
-            }
-            assertEquals(case.name, case.expectedCanUnlock, doc.canBeUnlocked(caseRoster, case.displayName))
+            assertEquals(expectedReference, formatted)
+            assertEquals(memberId.lowercase(), MemberReference.id(formatted))
         }
     }
 

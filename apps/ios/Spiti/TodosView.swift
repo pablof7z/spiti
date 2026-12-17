@@ -71,14 +71,13 @@ struct TodosView: View {
     }
 
     fileprivate enum FlatRow: Identifiable {
-        case sectionHeader(sectionIndex: Int, section: WorkspaceTodoOutline.Section, isLocked: Bool)
+        case sectionHeader(sectionIndex: Int, section: WorkspaceTodoOutline.Section)
         case todo(
             row: WorkspaceTodoOutline.Row,
             sectionIndex: Int,
             sectionTitle: String,
             sectionPagePath: String,
             isRecentlyCompleted: Bool,
-            isLocked: Bool,
             neighbors: RowNeighbors
         )
         case quickAddButton(section: WorkspaceTodoOutline.Section)
@@ -86,9 +85,9 @@ struct TodosView: View {
 
         var id: String {
             switch self {
-            case .sectionHeader(_, let section, _):
+            case .sectionHeader(_, let section):
                 return "header::\(section.id)"
-            case .todo(let row, _, _, _, let isRecent, _, _):
+            case .todo(let row, _, _, _, let isRecent, _):
                 return isRecent ? "recent::\(row.id)" : "todo::\(row.id)"
             case .quickAddButton(let section):
                 return "quick-add-btn::\(section.id)"
@@ -99,7 +98,7 @@ struct TodosView: View {
 
         var rowInsets: EdgeInsets {
             switch self {
-            case .sectionHeader(let sectionIndex, _, _):
+            case .sectionHeader(let sectionIndex, _):
                 return EdgeInsets(top: sectionIndex == 0 ? 8 : 20, leading: 20, bottom: 4, trailing: 20)
             case .todo, .quickAddButton:
                 return EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
@@ -110,8 +109,8 @@ struct TodosView: View {
 
         func isMoveDisabled(folderUnavailable: Bool, hasFailedSaves: Bool, didFailSave: (String) -> Bool) -> Bool {
             switch self {
-            case .todo(let row, _, _, _, let isRecent, let isLocked, let neighbors):
-                if isRecent || folderUnavailable || isLocked || !neighbors.canMove {
+            case .todo(let row, _, _, _, let isRecent, let neighbors):
+                if isRecent || folderUnavailable || !neighbors.canMove {
                     return true
                 }
                 return hasFailedSaves && didFailSave(row.item.pagePath)
@@ -125,23 +124,12 @@ struct TodosView: View {
         let outline: WorkspaceTodoOutline
         let baseFlatRows: [FlatRow]
         let sectionEndIndexByPath: [String: Int]
-        let lockedByPath: [String: Bool]
         let sectionByPath: [String: WorkspaceTodoOutline.Section]
     }
 
     private final class PreparedCache {
         var key: PreparedCacheKey?
         var model: PreparedModel?
-    }
-
-    private static func isPageLocked(_ text: String) -> Bool {
-        guard text == "---" || text.utf8.starts(with: "---\n".utf8) || text.utf8.starts(with: "---\r\n".utf8) else {
-            return false
-        }
-        guard text.localizedCaseInsensitiveContains("lock") else {
-            return false
-        }
-        return NoteDocument(text).isLocked
     }
 
     private func cachedPreparedModel() -> PreparedModel {
@@ -170,16 +158,6 @@ struct TodosView: View {
             includeMatchedCompletedInSections: includeMatchedCompletedInSections
         )
 
-        var lockedByPath: [String: Bool] = [:]
-        func isLocked(_ path: String) -> Bool {
-            if let cached = lockedByPath[path] {
-                return cached
-            }
-            let locked = Self.isPageLocked(store.text(for: path))
-            lockedByPath[path] = locked
-            return locked
-        }
-
         var baseFlatRows: [FlatRow] = []
         var sectionEndIndexByPath: [String: Int] = [:]
         var sectionByPath: [String: WorkspaceTodoOutline.Section] = [:]
@@ -198,11 +176,9 @@ struct TodosView: View {
             for (sectionIndex, section) in outline.sections.enumerated() {
                 let sectionPath = section.page.pagePath
                 sectionByPath[sectionPath] = section
-                let sectionLocked = isLocked(sectionPath)
                 baseFlatRows.append(.sectionHeader(
                     sectionIndex: sectionIndex,
-                    section: section,
-                    isLocked: sectionLocked
+                    section: section
                 ))
 
                 // Compute sibling reorder neighbors in O(R) instead of O(R^2).
@@ -226,7 +202,6 @@ struct TodosView: View {
                         sectionTitle: section.page.title,
                         sectionPagePath: sectionPath,
                         isRecentlyCompleted: false,
-                        isLocked: isLocked(row.item.pagePath),
                         neighbors: neighbors
                     ))
                 }
@@ -239,7 +214,6 @@ struct TodosView: View {
                         sectionTitle: section.page.title,
                         sectionPagePath: sectionPath,
                         isRecentlyCompleted: true,
-                        isLocked: isLocked(row.item.pagePath),
                         neighbors: noNeighbors
                     ))
                 }
@@ -252,7 +226,6 @@ struct TodosView: View {
             outline: outline,
             baseFlatRows: baseFlatRows,
             sectionEndIndexByPath: sectionEndIndexByPath,
-            lockedByPath: lockedByPath,
             sectionByPath: sectionByPath
         )
         preparedCache.key = key
@@ -266,7 +239,6 @@ struct TodosView: View {
               let insertIndex = model.sectionEndIndexByPath[targetPath],
               let section = model.sectionByPath[targetPath],
               !store.folderUnavailable,
-              !(model.lockedByPath[targetPath] ?? false),
               !store.didFailSave(targetPath) else {
             return model.baseFlatRows
         }
@@ -640,7 +612,6 @@ struct TodosView: View {
         if let linkedPath = store.index.checklistLinkedNote(item.linkTarget, from: item.pagePath)?.path,
            store.exists(linkedPath) {
             let childSource = store.text(for: linkedPath)
-            guard !NoteDocument(childSource).isLocked else { return }
             let updatedChild = SegmentedDocumentCodec.updatingLeadingTitle(in: childSource, to: trimmed)
             store.edit(linkedPath, text: updatedChild)
             return
@@ -654,7 +625,6 @@ struct TodosView: View {
         if let linked = row.linkedNote {
             let current = store.text(for: linked.path)
             let childDoc = NoteDocument(current)
-            guard !childDoc.isLocked else { return }
             if let updated = try? childDoc.settingDueDate(iso) {
                 store.edit(linked.path, text: updated)
             }
@@ -685,7 +655,6 @@ struct TodosView: View {
     private func hiddenCompletedRow(_ row: WorkspaceTodoOutline.Row) -> some View {
         let item = row.item
         let editable = !store.folderUnavailable
-            && !Self.isPageLocked(store.text(for: item.pagePath))
             && !store.didFailSave(item.pagePath)
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.displayTitle ?? WorkspacePath.displayName(for: item.pagePath)
         let rowID = "completed-\(item.occurrenceIndex)"
@@ -761,8 +730,8 @@ struct TodosView: View {
         guard offsets.count == 1, let start = offsets.first else { return }
         let targetIndex = start < destination ? destination - 1 : destination
         guard flatRows.indices.contains(start), flatRows.indices.contains(targetIndex) else { return }
-        guard case .todo(let startRow, let startSectionIndex, _, _, false, _, _) = flatRows[start],
-              case .todo(var target, let targetSectionIndex, _, _, false, _, _) = flatRows[targetIndex],
+        guard case .todo(let startRow, let startSectionIndex, _, _, false, _) = flatRows[start],
+              case .todo(var target, let targetSectionIndex, _, _, false, _) = flatRows[targetIndex],
               startSectionIndex == targetSectionIndex,
               outline.sections.indices.contains(startSectionIndex) else {
             return
@@ -989,16 +958,15 @@ private struct TodoListRowCell: View {
 
     var body: some View {
         switch flatRow {
-        case .sectionHeader(_, let section, _):
+        case .sectionHeader(_, let section):
             TodoSectionHeaderRow(
                 section: section,
                 activeScope: context.activeScope,
                 index: context.store.index,
                 onOpenPage: context.onOpenPage
             )
-        case .todo(let row, _, let sectionTitle, let sectionPagePath, let isRecent, let isLocked, let neighbors):
+        case .todo(let row, _, let sectionTitle, let sectionPagePath, let isRecent, let neighbors):
             let editable = !context.store.folderUnavailable
-                && !isLocked
                 && (!context.hasFailedSaves || !context.store.didFailSave(row.item.pagePath))
             let isFocused = context.focusedRowID == row.id && !isRecent
             if isFocused {

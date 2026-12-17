@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -274,9 +273,8 @@ private fun LazyListScope.bucketContent(
     if (!column.startsFolded) {
         items(bucket.cards, key = { "card:${column.id}:${it.entry.path}" }) { card ->
             val path = card.entry.path
-            val locked = remember(notesMap[path]) { NoteDocument(notesMap[path].orEmpty()).isLocked }
             KanbanCard(
-                card, locked, if (locked || readOnly) emptyList() else moveTargets.filter { it.id != column.id },
+                card, if (readOnly) emptyList() else moveTargets.filter { it.id != column.id },
                 dragSurface?.let { BoardDrag(it, path, column.id) },
                 path in expandedCards, { onToggleChildren(path) }, onOpenPage, onMove,
             )
@@ -341,7 +339,6 @@ private fun KanbanColumnHeader(
 @Composable
 private fun KanbanCard(
     card: KanbanCardItem,
-    locked: Boolean,
     moveTargets: List<KanbanColumn>,
     drag: BoardDrag?,
     expanded: Boolean,
@@ -384,9 +381,6 @@ private fun KanbanCard(
                     KanbanBoard.assigneeLabel(entry)?.let {
                         Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                }
-                if (locked) {
-                    Icon(Icons.Default.Lock, contentDescription = "Locked", modifier = Modifier.padding(12.dp).size(18.dp))
                 }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

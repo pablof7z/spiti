@@ -79,29 +79,6 @@
       "expectedError": "RESERVED_KEY"
     },
     {
-      "name": "reserved_lock",
-      "input": "---\nlock: true\n---\n# House Rules\n",
-      "action": "set",
-      "key": "lock",
-      "value": "true",
-      "expectedError": "RESERVED_KEY"
-    },
-    {
-      "name": "reserved_locked_by_space",
-      "input": "---\nlock: true\nlocked_by: Pablo\n---\n# House Rules\n",
-      "action": "set",
-      "key": "locked by",
-      "value": "Other",
-      "expectedError": "RESERVED_KEY"
-    },
-    {
-      "name": "reserved_remove_locked_by",
-      "input": "---\nlock: true\nlocked_by: Pablo\n---\n# House Rules\n",
-      "action": "remove",
-      "key": "Locked_By",
-      "expectedError": "RESERVED_KEY"
-    },
-    {
       "name": "invalid_blank_key",
       "input": "Packing",
       "action": "set",

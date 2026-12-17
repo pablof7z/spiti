@@ -1915,8 +1915,7 @@ class WorkspaceStore(
         val previousPath = previous.activeNotePath
         val path = dest.activeNotePath
         val editing = (dest as? WorkspaceDestination.Note)?.startInEditing == true
-        editingForPresence = editing && path != null && _uiState.value.canMutateGroupSettings &&
-            !NoteDocument(_uiState.value.notesMap[path].orEmpty()).isLocked
+        editingForPresence = editing && path != null && _uiState.value.canMutateGroupSettings
         _uiState.update { it.copy(destination = dest, isEditingNote = dest is WorkspaceDestination.Draft || editingForPresence) }
         didLeave(previous)
         if (path != null) {
@@ -1976,8 +1975,7 @@ class WorkspaceStore(
     private fun setEditorModeLocked(editing: Boolean) {
         val path = _uiState.value.destination.activeNotePath
         openPathForPresence = path
-        editingForPresence = editing && path != null && _uiState.value.canMutateGroupSettings &&
-            !NoteDocument(_uiState.value.notesMap[path].orEmpty()).isLocked
+        editingForPresence = editing && path != null && _uiState.value.canMutateGroupSettings
         _uiState.update { it.copy(isEditingNote = (editing && it.destination is WorkspaceDestination.Draft) || editingForPresence) }
     }
 
@@ -2026,7 +2024,7 @@ class WorkspaceStore(
                         editorDraft = null
                         continue
                     }
-                    if (!state.canMutateGroupSettings || NoteDocument(draft.base).isLocked) {
+                    if (!state.canMutateGroupSettings) {
                         showEditorSaveIssue(draft, "This note is read-only. You can copy your draft before leaving.")
                         return false
                     }
@@ -2060,7 +2058,7 @@ class WorkspaceStore(
                 }
                 if (path != null && leaving && (explicit || editedSinceSave == note) &&
                     state.syncStatus != SyncStatus.APPROVAL_REQUIRED &&
-                    state.notesMap[path]?.let { !NoteDocument(it).isLocked } == true
+                    state.notesMap.containsKey(path)
                 ) {
                     withContext(Dispatchers.IO) {
                         peer.markNoteSaved(path)
@@ -2225,20 +2223,12 @@ class WorkspaceStore(
         val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
         val existing = _uiState.value.notesMap[path]
         if (existing == markdown) return
-        if (existing != null && NoteDocument(existing).isLocked) {
-            setError("This note is locked. Unlock it before editing.")
-            return
-        }
         scope.launch {
             try {
                 storeMutex.withLock {
                     if (_uiState.value.activeGroupId != sourceGroupId) return@withLock
                     val latestExisting = _uiState.value.notesMap[path]
                     if (latestExisting == markdown) return@withLock
-                    if (latestExisting != null && NoteDocument(latestExisting).isLocked) {
-                        setError("This note is locked. Unlock it before editing.")
-                        return@withLock
-                    }
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
                     withContext(Dispatchers.IO) {
@@ -2280,10 +2270,6 @@ class WorkspaceStore(
         val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
         val currentText = _uiState.value.notesMap[path] ?: return
         val doc = NoteDocument(currentText)
-        if (doc.isLocked) {
-            setError("This note is locked.")
-            return
-        }
         val segmented = persistedDocument ?: SegmentedDocumentCodec.parse(doc.body)
         val updatedBody = SegmentedDocumentCodec.toggleAndSortChecklist(
             inBody = doc.body,
@@ -2328,7 +2314,6 @@ class WorkspaceStore(
                     val latest = _uiState.value
                     val source = latest.notesMap[path] ?: return@withLock
                     val doc = NoteDocument(source)
-                    if (doc.isLocked) return@withLock
                     val updated = doc.settingArchived(archived)
                     if (updated == source) return@withLock
                     val notes = activeNotes ?: return@withLock
@@ -2350,52 +2335,12 @@ class WorkspaceStore(
         }
     }
 
-    fun toggleLock(rawPath: String) {
-        val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
-        val currentText = _uiState.value.notesMap[path] ?: return
-        val doc = NoteDocument(currentText)
-        val roster = _uiState.value.roster
-        val lookup = roster?.asRosterLookup()
-        if (doc.isLocked && !doc.canBeUnlocked(lookup, _uiState.value.resolvedDisplayName)) {
-            setError("Only the member who locked this note can unlock it.")
-            return
-        }
-        val nextLocked = !doc.isLocked
-        val byRef = if (nextLocked) {
-            val currentMember = roster?.currentMember
-            if (currentMember != null) currentMember.reference(roster) else _uiState.value.resolvedDisplayName
-        } else {
-            null
-        }
-        val updated = runCatching { doc.settingLocked(nextLocked, by = byRef) }.getOrNull() ?: return
-        scope.launch {
-            try {
-                storeMutex.withLock {
-                    val notes = activeNotes ?: return@withLock
-                    val gid = _uiState.value.activeGroupId ?: return@withLock
-                    withContext(Dispatchers.IO) {
-                        notes.saveNote(path, updated)
-                        notes.nudgeSync()
-                    }
-                    if (nextLocked) {
-                        _uiState.update { it.copy(isEditingNote = false) }
-                        editingForPresence = false
-                        updatePresenceLocked()
-                    }
-                    reloadActiveStateLocked(notes, gid, _uiState.value.activeGroupName)
-                }
-            } catch (_: Throwable) {
-                setError("Couldn't update lock state.")
-            }
-        }
-    }
-
     fun deleteNotes(rawPaths: List<String>) {
         val normalizedPaths = rawPaths.mapNotNull { normalizeNotePath(it) ?: WorkspacePath.normalize(it) }
             .distinct()
         val initialDeletable = normalizedPaths.filter { path ->
             !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
-                _uiState.value.notesMap[path]?.let { !NoteDocument(it).isLocked } == true
+                _uiState.value.notesMap.containsKey(path)
         }
         if (initialDeletable.isEmpty()) return
 
@@ -2405,7 +2350,7 @@ class WorkspaceStore(
                     val currentNotesMap = _uiState.value.notesMap
                     val deletable = initialDeletable.filter { path ->
                         !path.equals(WorkspacePath.ROOT_README, ignoreCase = true) &&
-                            currentNotesMap[path]?.let { !NoteDocument(it).isLocked } == true
+                            currentNotesMap.containsKey(path)
                     }
                     if (deletable.isEmpty()) return@withLock
                     val notes = activeNotes ?: return@withLock
@@ -2599,7 +2544,7 @@ class WorkspaceStore(
         val note = activeEditorNote() ?: return@withLock false
         val state = _uiState.value
         if (note.groupId != groupId || _uiState.value.destination.activeNotePath != parentPath || !state.canMutateGroupSettings ||
-            NoteDocument(expectedParent).isLocked || !flushEditorLocked()
+            !flushEditorLocked()
         ) return@withLock false
         val latest = _uiState.value
         if (latest.notesMap[parentPath] != expectedParent) return@withLock false
@@ -2639,7 +2584,7 @@ class WorkspaceStore(
                     val notes = activeNotes ?: return@withLock false
                     val expected = result.expectedParentMarkdown
                     if (state.activeGroupId != groupId || !state.canMutateGroupSettings ||
-                        NoteDocument(expected).isLocked || !flushEditorLocked()
+                        !flushEditorLocked()
                     ) return@withLock false
                     val created = withContext(Dispatchers.IO) {
                         notes.createLinkedNoteIfUnchanged(
@@ -2721,19 +2666,9 @@ class WorkspaceStore(
 
     fun restoreNoteVersion(rawPath: String, markdown: String) {
         val path = normalizeNotePath(rawPath) ?: WorkspacePath.normalize(rawPath) ?: return
-        val existing = _uiState.value.notesMap[path]
-        if (existing != null && NoteDocument(existing).isLocked) {
-            setError("This note is locked. Unlock it before restoring.")
-            return
-        }
         scope.launch {
             try {
                 storeMutex.withLock {
-                    val latestExisting = _uiState.value.notesMap[path]
-                    if (latestExisting != null && NoteDocument(latestExisting).isLocked) {
-                        setError("This note is locked. Unlock it before restoring.")
-                        return@withLock
-                    }
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
                     withContext(Dispatchers.IO) {
@@ -2785,7 +2720,6 @@ class WorkspaceStore(
                     val markdown = SavedViewDocument.serialize(view.copy(id = path), expectedSource)
                     val accepted = when {
                         expectedSource == null -> notes.createNoteIfAbsent(path, markdown)
-                        NoteDocument(expectedSource).isLocked -> false
                         expectedSource == markdown -> true
                         else -> notes.saveNoteIfUnchanged(path, expectedSource, markdown)
                     }
@@ -2817,7 +2751,7 @@ class WorkspaceStore(
             if (groupId == null || state.activeGroupId != groupId || notes == null || !state.canMutateGroupSettings) {
                 return@withLock "This household is read-only."
             }
-            if (expectedSource == null || state.notesMap[hostPath] != expectedSource || NoteDocument(expectedSource).isLocked) {
+            if (expectedSource == null || state.notesMap[hostPath] != expectedSource) {
                 return@withLock "This page changed. Your view draft is still open."
             }
             val markdown = SavedViewDocument.settingAttachedViews(expectedSource, attachments)
@@ -2856,7 +2790,6 @@ class WorkspaceStore(
                     val deleted = withContext(Dispatchers.IO) {
                         if (expectedSource != null) {
                             if (state.fileViews[view.id.lowercase(Locale.ROOT)]?.id != view.id ||
-                                NoteDocument(expectedSource).isLocked ||
                                 !notes.deleteNoteIfUnchanged(view.id, expectedSource)
                             ) return@withContext false
                             if (state.isPinned(view.id)) notes.setNotePinned(view.id, false, state.pinnedPaths)
@@ -3003,7 +2936,7 @@ class WorkspaceStore(
 
     fun saveNoteIfUnchanged(path: String, expected: String, markdown: String) {
         val groupId = _uiState.value.activeGroupId ?: return
-        if (NoteDocument(expected).isLocked || expected == markdown) return
+        if (expected == markdown) return
         scope.launch {
             try {
                 storeMutex.withLock {

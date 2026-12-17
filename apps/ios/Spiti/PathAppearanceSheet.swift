@@ -357,14 +357,13 @@ struct PathAdvancedContentView: View {
 }
 
 /// System-Settings-style Page Settings modal matching App Settings (`SettingsView`),
-/// with General (Lock switch + Changes), Appearance, and Views CRUD.
+/// with General (Changes), Appearance, and Views CRUD.
 struct PageSettingsSheet: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let path: String
     let title: String
     let currentDirectory: String
-    let onToggleLock: () -> Void
     let onSaveAttachedViews: ([AttachedViewSpec]) throws -> Void
     let onRestoredVersion: () -> Void
 
@@ -621,35 +620,7 @@ struct PageSettingsSheet: View {
     }
 
     private var generalDetail: some View {
-        let doc = document
-        let canToggleLock = doc.canBeUnlocked(by: store.roster, displayName: store.displayName)
-        return Form {
-            Section {
-                Toggle(isOn: Binding(
-                    get: { doc.isLocked },
-                    set: { newValue in
-                        guard newValue != doc.isLocked else { return }
-                        onToggleLock()
-                    }
-                )) {
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemImage: doc.isLocked ? "lock.fill" : "lock.open.fill", color: .orange, size: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Lock Page")
-                                .foregroundStyle(.primary)
-                            if doc.isLocked, let lockedBy = doc.lockedBy, !lockedBy.isEmpty {
-                                Text("Locked by \(NotePropertiesView.personLabel(lockedBy, roster: store.roster))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                .toggleStyle(.switch)
-                .disabled(!canToggleLock)
-                .accessibilityIdentifier("note-lock-toggle")
-            }
-
+        Form {
             if store.exists(path) && store.supportsChangeHistory {
                 Section {
                     NavigationLink {
@@ -687,7 +658,6 @@ struct PageSettingsSheet: View {
             store: store,
             attachedViews: document.attachedViews,
             defaultScopeDirectory: currentDirectory,
-            isLocked: document.isLocked,
             onSave: { updated in
                 do {
                     try onSaveAttachedViews(updated)
@@ -719,7 +689,6 @@ private struct PageAttachedViewsManagerView: View {
     @ObservedObject var store: WorkspaceStore
     let attachedViews: [AttachedViewSpec]
     let defaultScopeDirectory: String
-    let isLocked: Bool
     let onSave: ([AttachedViewSpec]) -> Void
 
     @State private var editingTarget: EditingTarget?
@@ -744,22 +713,18 @@ private struct PageAttachedViewsManagerView: View {
                 } description: {
                     Text("Attach a view to switch between this note and a scoped board, todo list, or calendar from the toolbar.")
                 } actions: {
-                    if !isLocked {
-                        Button("Add View") {
-                            editingTarget = .create
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color.spitiAccent)
+                    Button("Add View") {
+                        editingTarget = .create
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
                 }
                 .listRowBackground(Color.clear)
             } else {
                 Section {
                     ForEach(attachedViews) { spec in
                         Button {
-                            if !isLocked {
-                                editingTarget = .edit(spec)
-                            }
+                            editingTarget = .edit(spec)
                         } label: {
                             HStack(spacing: 12) {
                                 SettingsIconBadge(systemImage: "rectangle.stack", color: .indigo, size: 24)
@@ -774,23 +739,19 @@ private struct PageAttachedViewsManagerView: View {
                                     }
                                 }
                                 Spacer()
-                                if !isLocked {
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
                         }
                         .buttonStyle(.plain)
                     }
                     .onDelete { offsets in
-                        guard !isLocked else { return }
                         var updated = attachedViews
                         updated.remove(atOffsets: offsets)
                         onSave(updated)
                     }
                     .onMove { from, to in
-                        guard !isLocked else { return }
                         var updated = attachedViews
                         updated.move(fromOffsets: from, toOffset: to)
                         onSave(updated)
@@ -802,15 +763,13 @@ private struct PageAttachedViewsManagerView: View {
         .navigationTitle("Views")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !isLocked {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        editingTarget = .create
-                    } label: {
-                        Label("Add View", systemImage: "plus")
-                    }
-                    .accessibilityIdentifier("page-settings-add-view-button")
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    editingTarget = .create
+                } label: {
+                    Label("Add View", systemImage: "plus")
                 }
+                .accessibilityIdentifier("page-settings-add-view-button")
             }
         }
         .sheet(item: $editingTarget) { target in

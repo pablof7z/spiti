@@ -11,7 +11,6 @@ struct KanbanBoardView<FilterBar: View>: View {
     let editableTitle: SavedViewInlineTitle?
     let showsFilterBar: Bool
     let hasActiveFilters: Bool
-    let isNoteLocked: (String) -> Bool
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
@@ -40,7 +39,6 @@ struct KanbanBoardView<FilterBar: View>: View {
                 explicitColumns: explicitColumns,
                 editableTitle: editableTitle,
                 showsFilterBar: showsFilterBar,
-                isNoteLocked: isNoteLocked,
                 assigneeLabel: assigneeLabel,
                 onOpenPage: onOpenPage,
                 onMoveCard: onMoveCard,
@@ -56,7 +54,6 @@ struct KanbanBoardView<FilterBar: View>: View {
                 explicitColumns: explicitColumns,
                 editableTitle: editableTitle,
                 showsFilterBar: showsFilterBar,
-                isNoteLocked: isNoteLocked,
                 assigneeLabel: assigneeLabel,
                 onOpenPage: onOpenPage,
                 onMoveCard: onMoveCard,
@@ -131,7 +128,6 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     let explicitColumns: [KanbanColumn]
     let editableTitle: SavedViewInlineTitle?
     let showsFilterBar: Bool
-    let isNoteLocked: (String) -> Bool
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
@@ -262,7 +258,6 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                                     entry: card.entry,
                                     currentColumnID: bucket.id,
                                     moveTargets: explicitColumns,
-                                    isLocked: isNoteLocked(card.entry.path),
                                     assigneeLabel: assigneeLabel(card.entry),
                                     onOpen: { onOpenPage(card.entry.path) },
                                     onMove: { target in onMoveCard(card.entry.path, target) }
@@ -357,7 +352,6 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     let explicitColumns: [KanbanColumn]
     let editableTitle: SavedViewInlineTitle?
     let showsFilterBar: Bool
-    let isNoteLocked: (String) -> Bool
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
@@ -625,7 +619,6 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                                 entry: card.entry,
                                 currentColumnID: bucket.id,
                                 moveTargets: explicitColumns,
-                                isLocked: isNoteLocked(card.entry.path),
                                 assigneeLabel: assigneeLabel(card.entry),
                                 onOpen: { onOpenPage(card.entry.path) },
                                 onMove: { target in onMoveCard(card.entry.path, target) }

@@ -1076,7 +1076,6 @@ final class WorkspaceStore: ObservableObject {
     private struct TodoFrontmatterSignature: Equatable {
         let due: String?
         let assignedTo: String?
-        let isLocked: Bool
         let isArchived: Bool
     }
 
@@ -1085,10 +1084,10 @@ final class WorkspaceStore: ObservableObject {
               markdown == "---"
                 || markdown.utf8.starts(with: "---\n".utf8)
                 || markdown.utf8.starts(with: "---\r\n".utf8) else {
-            return TodoFrontmatterSignature(due: nil, assignedTo: nil, isLocked: false, isArchived: false)
+            return TodoFrontmatterSignature(due: nil, assignedTo: nil, isArchived: false)
         }
         let doc = NoteDocument(markdown)
-        return TodoFrontmatterSignature(due: doc.dueDateString, assignedTo: doc.assignedTo, isLocked: doc.isLocked, isArchived: doc.isArchived)
+        return TodoFrontmatterSignature(due: doc.dueDateString, assignedTo: doc.assignedTo, isArchived: doc.isArchived)
     }
 
     var currentMemberReference: String? {
@@ -1861,7 +1860,6 @@ final class WorkspaceStore: ObservableObject {
     func pendingSubNote(for item: WorkspaceTodoItem) -> PendingSubNote? {
         guard let path = notePath(item.pagePath), exists(path) else { return nil }
         let doc = NoteDocument(text(for: path))
-        guard !doc.isLocked else { return nil }
         let blocks = MarkdownBlocks.parse(doc.body)
         let matched = blocks.first(where: {
             $0.isChecklist && $0.rawRange.location == item.lineLocation && $0.rawText == item.rawLineText
@@ -1888,7 +1886,6 @@ final class WorkspaceStore: ObservableObject {
         }
         let source = self.text(for: path)
         let doc = NoteDocument(source)
-        guard !doc.isLocked else { return false }
 
         let blocks = MarkdownBlocks.parse(doc.body)
         let newLine = "- [ ] \(trimmed)"
@@ -1936,7 +1933,7 @@ final class WorkspaceStore: ObservableObject {
         }
         let matchingBlock = candidates.first(where: { $0.rawRange == block.rawRange })
             ?? (candidates.count == 1 ? candidates.first : nil)
-        guard !parentDoc.isLocked, let matchingBlock else {
+        guard let matchingBlock else {
             failedLinkSaves.removeValue(forKey: targetPath)
             edit(targetPath, text: childContent)
             return
@@ -2183,7 +2180,6 @@ final class WorkspaceStore: ObservableObject {
         guard exists(path), !folderUnavailable, !didFailSave(path),
               text(for: path).utf16.elementsEqual(expectedSource.utf16) else { return nil }
         let doc = NoteDocument(expectedSource)
-        guard !doc.isLocked else { return nil }
         let blocks = MarkdownBlocks.parse(doc.body)
         func locate(_ item: WorkspaceTodoItem) -> Int? {
             guard item.pagePath == path else { return nil }
@@ -2237,7 +2233,6 @@ final class WorkspaceStore: ObservableObject {
         guard let path = notePath(rawPath), exists(path) || failedDrafts[path] != nil else { return nil }
         let source = text(for: path)
         let doc = NoteDocument(source)
-        guard !doc.isLocked else { return nil }
         let blocks = MarkdownBlocks.parse(doc.body)
         let expectedCurrentChecked = !targetChecked
 
@@ -2436,7 +2431,7 @@ final class WorkspaceStore: ObservableObject {
         if canonical.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame {
             return false
         }
-        return !NoteDocument(text(for: canonical)).isLocked
+        return true
     }
 
     func setArchived(_ archived: Bool, path rawPath: String) throws {
@@ -2446,7 +2441,6 @@ final class WorkspaceStore: ObservableObject {
         }
         let current = text(for: canonical)
         let doc = NoteDocument(current)
-        guard !doc.isLocked else { return }
         let updated = try doc.settingArchived(archived)
         guard updated != current else { return }
         try beforeSave?(updated)
@@ -2559,7 +2553,6 @@ final class WorkspaceStore: ObservableObject {
     enum KanbanMoveOutcome: Equatable {
         case moved
         case movedButMatchedEarlierColumn(actualColumnTitle: String)
-        case blockedLocked(lockedBy: String?)
         case missingCurrentUser
         case invalidColumn
         case failed(String)
@@ -2635,10 +2628,6 @@ final class WorkspaceStore: ObservableObject {
             return .invalidColumn
         }
         let originalText = text(for: path)
-        let initialDoc = NoteDocument(originalText)
-        if initialDoc.isLocked {
-            return .blockedLocked(lockedBy: initialDoc.lockedBy)
-        }
 
         var workingText = originalText
         for rule in targetColumn.rules {
@@ -2748,7 +2737,7 @@ final class WorkspaceStore: ObservableObject {
         guard let path = notePath(rawPath), exists(path) else { return false }
         let original = text(for: path)
         let doc = NoteDocument(original)
-        guard !doc.isLocked, doc.canEditProperties else { return false }
+        guard doc.canEditProperties else { return false }
 
         let normalized = (value ?? "")
             .replacingOccurrences(of: "\r\n", with: " ")

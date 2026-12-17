@@ -233,7 +233,6 @@ struct WorkspaceSplitView: View {
                 source: target.source,
                 roster: store.roster,
                 isContact: target.isContact,
-                isReadOnly: target.isReadOnly,
                 allowsArchiving: target.allowsArchiving,
                 pageIcon: target.pageIcon,
                 pageIconImage: target.pageIconImage,
@@ -2186,7 +2185,6 @@ struct WorkspacePropertiesInspectorSyncKey: Equatable {
     let path: String
     let source: String
     let icon: String?
-    let isLocked: Bool
     let isContact: Bool
     let noteType: String?
 }
@@ -2199,7 +2197,6 @@ final class WorkspacePropertiesInspectorController {
         let path: String
         let source: String
         let isContact: Bool
-        let isReadOnly: Bool
         let allowsArchiving: Bool
         let pageIcon: String?
         let pageIconImage: UIImage?

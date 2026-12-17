@@ -226,10 +226,6 @@ final class WorkspaceScopeTests: XCTestCase {
         XCTAssertFalse(store.appendChecklistItem(toPage: "errands.md", text: "   "))
         XCTAssertFalse(store.appendChecklistItem(toPage: "missing.md", text: "Nope"))
 
-        store.edit("locked.md", text: "---\nlock: true\n---\n# Locked\n- [ ] Frozen")
-        XCTAssertFalse(store.appendChecklistItem(toPage: "locked.md", text: "Should fail"))
-        XCTAssertEqual(store.text(for: "locked.md"), "---\nlock: true\n---\n# Locked\n- [ ] Frozen")
-
         store.edit("plain.md", text: "# Plain Note\nJust prose")
         XCTAssertTrue(store.appendChecklistItem(toPage: "plain.md", text: "First task"))
         XCTAssertEqual(store.text(for: "plain.md"), "# Plain Note\nJust prose\n- [ ] First task")
@@ -264,9 +260,5 @@ final class WorkspaceScopeTests: XCTestCase {
         )
         XCTAssertTrue(store.exists(proposed))
         XCTAssertTrue(store.text(for: "house.md").contains("- [ ] [Get roof quote](house/get-roof-quote.md)"))
-
-        store.edit("locked.md", text: "---\nlock: true\n---\n# Locked\n- [ ] Cannot branch")
-        let lockedItem = try XCTUnwrap(store.index.todos.groups.first(where: { $0.pagePath == "locked.md" })?.items.first)
-        XCTAssertNil(store.pendingSubNote(for: lockedItem))
     }
 }

@@ -32,5 +32,5 @@ Preconditions:
 ## Gotchas
 
 - Never open `~/Library/Containers/app.pfer.spiti/` directly with `sqlite3` in read-write mode or launch a test app against it; WAL files can corrupt or lock the user's live household workspace. Always use `verify-spiti.sh snapshot-db`.
-- Existing unlocked notes always open in `.reading` mode first; do not expect a text caret until the user enters `.editing` via `[...]` → `Edit` or double-tapping the body.
+- Notes open directly editable in always-live mode; tapping a prose paragraph places the caret immediately.
 - Synchronous `reconcileFolder()` / `refreshFolder()` calls from live UI paths are forbidden by `check-ios-guardrails.py` (`no-sync-reconcile-on-main`); if view switching regresses, check `guardrails.log` first.

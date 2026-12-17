@@ -13,7 +13,7 @@ Spec 046 lets household members mark any non-root note `archived: true` in YAML 
 ## How to get to it (user POV)
 
 - Swipe left on any workspace link row in a note's read-view link list (such as `Projects`) and tap `Archive`.
-- Open any non-root unlocked note, tap `...` (`note-actions`), and choose `Archive`, `Unarchive`, or `Open Archived Parent`.
+- Open any non-root note, tap `...` (`note-actions`), and choose `Archive`, `Unarchive`, or `Open Archived Parent`.
 - Open inline Properties on an archived note to toggle `Archived`.
 - Open Search or any Saved View → tap the `Filters` button → set `Archived` to `Include` or `Only`.
 - Run `spiti --group <GROUP> search --view -` with `{"archived":"include"}` or `{"archived":"only"}`.

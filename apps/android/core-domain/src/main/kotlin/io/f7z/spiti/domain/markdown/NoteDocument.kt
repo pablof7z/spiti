@@ -399,9 +399,6 @@ class NoteDocument(val source: String) {
             "created_at",
             "icon",
             "pinned",
-            "lock",
-            "locked_by",
-            "locked by",
         )
 
         fun isDueKey(key: String): Boolean = normalizedKey(key) == "due"
@@ -609,9 +606,8 @@ class NoteDocument(val source: String) {
                 "due" -> dueDateString ?: row.value ?: extractRawValue(row.line.text) ?: ""
                 "date" -> calendarDateString ?: row.value ?: extractRawValue(row.line.text) ?: ""
                 "date-range" -> dateRangeString ?: row.value ?: extractRawValue(row.line.text) ?: ""
-                "locked_by", "locked by" -> lockedBy ?: ""
                 "created_at" -> createdAtString ?: ""
-                "pinned", "lock" -> row.value ?: extractRawValue(row.line.text) ?: ""
+                "pinned" -> row.value ?: extractRawValue(row.line.text) ?: ""
                 else -> row.value ?: extractRawValue(row.line.text) ?: ""
             }
             FrontmatterProperty(key = key, value = resolved)
@@ -638,8 +634,7 @@ class NoteDocument(val source: String) {
         get() = rows.any { row ->
             if (row.key == null || row.value != null) return@any false
             when (row.id) {
-                "due", "pinned", "lock" -> false
-                "locked_by", "locked by" -> lockedBy == null
+                "due", "pinned" -> false
                 "date" -> calendarDateString == null
                 "date-range" -> dateRange == null
                 else -> true
@@ -675,46 +670,6 @@ class NoteDocument(val source: String) {
             rawValue = if (archived) "true" else null,
             replacingKey = previous,
         )
-    }
-
-    val isLocked: Boolean
-        get() {
-            val row = rows.firstOrNull { it.id == "lock" } ?: return false
-            val raw = row.value ?: extractRawValue(row.line.text)
-            return raw?.lowercase(Locale.ROOT) == "true"
-        }
-
-    val lockedBy: String?
-        get() {
-            val row = rows.firstOrNull { it.id == "locked_by" || it.id == "locked by" } ?: return null
-            if (row.value != null) {
-                return row.value.trim().ifEmpty { null }
-            }
-            val raw = extractRawValue(row.line.text) ?: return null
-            return stripSingleOrDoubleQuotes(raw).trim().ifEmpty { null }
-        }
-
-    fun canBeUnlocked(roster: RosterLookup?, displayName: String? = null): Boolean {
-        if (!isLocked) return true
-        val owner = lockedBy ?: return true
-        val trimmedDisplayName = displayName?.trim() ?: ""
-        val lockerId = MemberReference.id(owner)
-        if (lockerId != null) {
-            val currentId = roster?.normalizedCurrentMemberId
-            if (currentId != null) {
-                return lockerId == currentId
-            }
-            if (trimmedDisplayName.isEmpty()) return false
-            return MemberReference.fallbackName(owner).equals(trimmedDisplayName, ignoreCase = true)
-        }
-        val currentName = roster?.currentMember?.name?.trim()
-        if (!currentName.isNullOrEmpty() && owner.equals(currentName, ignoreCase = true)) {
-            return true
-        }
-        if (trimmedDisplayName.isNotEmpty() && owner.equals(trimmedDisplayName, ignoreCase = true)) {
-            return true
-        }
-        return false
     }
 
     val noteType: String?
@@ -887,49 +842,6 @@ class NoteDocument(val source: String) {
             rawValue = if (pinned) "true" else null,
             replacingKey = previous,
         )
-    }
-
-    fun settingLocked(locked: Boolean, by: String? = null): String {
-        val previousLockKey = rows.firstOrNull { it.id == "lock" }?.key
-        val afterLock = changingRawScalarProperty(
-            key = previousLockKey ?: "lock",
-            rawValue = if (locked) "true" else "false",
-            replacingKey = previousLockKey,
-        )
-        val doc = NoteDocument(afterLock)
-        val previousLockedBy = doc.rows.firstOrNull { it.id == "locked_by" || it.id == "locked by" }
-        val previousLockedByKey = previousLockedBy?.key
-        if (!locked) {
-            if (previousLockedByKey == null) return afterLock
-            return doc.changingRawScalarProperty(
-                key = previousLockedByKey,
-                rawValue = null,
-                replacingKey = previousLockedByKey,
-            )
-        }
-        val trimmedRef = by?.trim()
-        if (trimmedRef.isNullOrEmpty()) return afterLock
-        val targetKey = if (previousLockedBy?.id == "locked_by" && previousLockedBy.key != null) {
-            previousLockedBy.key
-        } else {
-            "locked_by"
-        }
-        if (parseValue(trimmedRef) == trimmedRef) {
-            return doc.changingRawScalarProperty(
-                key = targetKey,
-                rawValue = trimmedRef,
-                replacingKey = previousLockedByKey,
-            )
-        }
-        if (previousLockedBy != null && previousLockedBy.value == null) {
-            val cleared = doc.changingRawScalarProperty(
-                key = targetKey,
-                rawValue = null,
-                replacingKey = previousLockedByKey,
-            )
-            return NoteDocument(cleared).changingProperty(key = targetKey, value = trimmedRef, replacingKey = null)
-        }
-        return doc.changingProperty(key = targetKey, value = trimmedRef, replacingKey = previousLockedByKey)
     }
 
     fun settingCreatedAt(instant: Instant?): String {

@@ -836,9 +836,6 @@ struct WorkspaceRootView: View {
                     path: path,
                     title: title,
                     currentDirectory: directory,
-                    onToggleLock: {
-                        toggleLockFromCommandPalette(at: path)
-                    },
                     onSaveAttachedViews: { updatedSpecs in
                         let updated = try NoteDocument(store.text(for: path)).settingAttachedViews(updatedSpecs)
                         store.edit(path, text: updated)
@@ -1292,7 +1289,6 @@ struct WorkspaceRootView: View {
             })
 
             let isArchived = store.isDirectlyArchived(path: notePath)
-            let isLocked = NoteDocument(store.text(for: notePath)).isLocked
             if store.canArchive(path: notePath) {
                 actions.append(QuickOpenScopedAction(
                     descriptor: QuickOpenActionDescriptor(
@@ -1317,7 +1313,7 @@ struct WorkspaceRootView: View {
                 })
             }
 
-            if !isLocked && notePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
+            if notePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
                 actions.append(QuickOpenScopedAction(
                     descriptor: QuickOpenActionDescriptor(
                         id: "scoped-cmd.delete-note",
@@ -2008,24 +2004,6 @@ struct WorkspaceRootView: View {
         }
     }
 
-    private func toggleLockFromCommandPalette(at path: String) {
-        let document = NoteDocument(store.text(for: path))
-        guard document.canBeUnlocked(by: store.roster, displayName: store.displayName) else { return }
-        let nextLocked = !document.isLocked
-        let locker = nextLocked ? store.currentMemberReference : nil
-        do {
-            let updated = try document.settingLocked(nextLocked, by: locker)
-            store.edit(path, text: updated)
-            if store.didFailSave(path) {
-                commandPaletteAlertMessage = WorkspaceError.Save.localizedDescription
-            } else {
-                showCommandPaletteToast(nextLocked ? "Note locked" : "Note unlocked")
-            }
-        } catch {
-            commandPaletteAlertMessage = error.localizedDescription
-        }
-    }
-
     private func executeAndOpenQuickAction(
         _ resolved: ResolvedPathQuickAction,
         initialTitle: String? = nil,
@@ -2092,9 +2070,6 @@ struct WorkspaceRootView: View {
             let wikilink = CommandPalettePathFormatter.wikilink(for: activePath)
             let spitiLink = CommandPalettePathFormatter.spitiLink(for: activePath, groupID: store.groupID)
             let pinned = store.isPinned(path: activePath)
-            let document = NoteDocument(store.text(for: activePath))
-            let isLocked = document.isLocked
-            let canUnlock = document.canBeUnlocked(by: store.roster, displayName: store.displayName)
 
             items.append(WorkspaceCommandItem(
                 id: "note.save",
@@ -2190,20 +2165,6 @@ struct WorkspaceRootView: View {
                 }
             ))
 
-            if !isLocked || canUnlock {
-                items.append(WorkspaceCommandItem(
-                    id: "toggle-lock-note",
-                    title: isLocked ? "Unlock Note" : "Lock Note",
-                    subtitle: relativePath,
-                    category: .note,
-                    systemImage: isLocked ? "lock.open" : "lock",
-                    keywords: ["lock", "unlock", "protect", "readonly"],
-                    perform: {
-                        toggleLockFromCommandPalette(at: activePath)
-                    }
-                ))
-            }
-
             items.append(WorkspaceCommandItem(
                 id: "page-settings",
                 title: "Page Settings",
@@ -2236,7 +2197,7 @@ struct WorkspaceRootView: View {
                 ))
             }
 
-            if !isLocked && activePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
+            if activePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame {
                 items.append(WorkspaceCommandItem(
                     id: "delete-note",
                     title: "Delete Note",
@@ -2722,12 +2683,10 @@ enum NoteArchiveMenuAction: Equatable {
     static func resolve(
         path: String,
         hasSavedDocument: Bool,
-        isLocked: Bool,
         isDirectlyArchived: Bool,
         archivedAncestorPath: String?
     ) -> NoteArchiveMenuAction {
         guard hasSavedDocument,
-              !isLocked,
               path.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame else {
             return .none
         }
@@ -2835,8 +2794,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var selectedAttachedViewID: String? = nil
     @State private var confirmsDelete = false
     @State private var noteActionIssue: String?
-    @State private var pageLockIssue: String?
-    @State private var lockToggleTrigger = 0
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
 
@@ -2938,7 +2895,7 @@ struct WorkspaceDocumentScreen: View {
             } else {
                 return false
             }
-            guard !doc.isLocked, !doc.isView else { return false }
+            guard !doc.isView else { return false }
             let allowed = store.allowedPropertyValues(forNotePath: probePath, noteType: doc.noteType)
             guard !allowed.isEmpty else { return false }
             return doc.customProperties.contains { prop in
@@ -3257,11 +3214,10 @@ struct WorkspaceDocumentScreen: View {
             }
             return nil
         }()
-        let nextIsLocked = nextDocument?.isLocked ?? false
         let nextIsView = nextDocument?.isView ?? false
-        let nextIsEditing = !nextIsLocked && !nextIsView && (autoFocus || initialPath == nil || isUnwrittenSubNote)
+        let nextIsEditing = !nextIsView && (autoFocus || initialPath == nil || isUnwrittenSubNote)
         let shouldAutoExpandProperties: Bool = {
-            guard autoFocus, !nextIsLocked, !nextIsView, let nextDocument else { return false }
+            guard autoFocus, !nextIsView, let nextDocument else { return false }
             let probePath: String
             if let nextActivePath {
                 probePath = nextActivePath
@@ -3284,10 +3240,10 @@ struct WorkspaceDocumentScreen: View {
             setPropertiesPresented(true)
         }
         hasEditedSinceLastExplicitSave = false
-        if let nextActivePath, isActivePane, !nextIsLocked, !nextIsView {
+        if let nextActivePath, isActivePane, !nextIsView {
             sync.showNote(nextActivePath, editing: false)
         }
-        if autoFocus && !nextIsLocked && !nextIsView {
+        if autoFocus && !nextIsView {
             if let nextActivePath {
                 focusEditorTrigger += 1
                 consumeAutoFocus?(nextActivePath)
@@ -3323,7 +3279,6 @@ struct WorkspaceDocumentScreen: View {
             guard let activePath, !isDraft, activeAttachedSpec == nil else { return [] }
             return store.resolvedQuickActions(forNotePath: activePath, surface: .pageHeader)
         }()
-        let isLocked = document.isLocked
         let documentIsContact = activePath != nil && document.isContact
         let summary = NoteSummary(text: document.body, pending: false, blocked: false, showsApproval: false)
         let titleText = navTitle(for: summary, isContact: documentIsContact)
@@ -3352,7 +3307,6 @@ struct WorkspaceDocumentScreen: View {
             return document.body
         }()
         let showsContactRenderer = documentIsContact && !isEditing && !isDraft && activeAttachedSpec == nil
-        let allowsEditing = !isLocked
         let usesNativeLargeTitle = false
         let scopeHeader = documentScopeHeader(for: summary)
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
@@ -3391,7 +3345,6 @@ struct WorkspaceDocumentScreen: View {
             path: effectivePath,
             source: document.propertiesSource,
             icon: document.icon,
-            isLocked: isLocked,
             isContact: documentIsContact,
             noteType: document.noteType
         )
@@ -3404,7 +3357,6 @@ struct WorkspaceDocumentScreen: View {
                         path: effectivePath,
                         source: document.propertiesSource,
                         isContact: documentIsContact,
-                        isReadOnly: isLocked,
                         allowsArchiving: effectivePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
                         pageIcon: document.icon,
                         pageIconImage: pageIconImage,
@@ -3451,21 +3403,19 @@ struct WorkspaceDocumentScreen: View {
                     path: effectivePath,
                     document: document,
                     appearance: resolvedAppearance,
-                    isLocked: isLocked,
                     pageIconImage: pageIconImage,
-                    liveMarkers: isLocked ? [] : sync.liveMarkers,
-                    liveHighlights: isLocked ? [] : sync.liveHighlights,
+                    liveMarkers: sync.liveMarkers,
+                    liveHighlights: sync.liveHighlights,
                     onOpenLinkedTarget: handleOpenLinkedTarget,
                     onOpenTag: onOpenTagSearch,
                     onRequestEdit: {
-                        guard !isLocked else { return }
                         isEditing = true
                         focusEditorTrigger += 1
                     }
                 )
             } else {
                 segmentedEditor(
-                    body: editorBody, allowsEditing: allowsEditing, document: document,
+                    body: editorBody, document: document,
                     hasSavedDocument: hasSavedDocument, hasSyntheticBody: !unlinkedForMissingFile.isEmpty,
                     showsDocumentTitle: !usesNativeLargeTitle
                 )
@@ -3502,7 +3452,7 @@ struct WorkspaceDocumentScreen: View {
                     ArchivedNoteStatusBar(
                         isDirectlyArchived: isDirect,
                         ancestorTitle: ancestorTitle,
-                        canUnarchive: !isLocked,
+                        canUnarchive: true,
                         onUnarchive: {
                             performNoteAction {
                                 try sync.setArchived(false, path: path)
@@ -3603,7 +3553,7 @@ struct WorkspaceDocumentScreen: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if activeAttachedSpec == nil {
-                        if !isDraft && !isLocked && !sync.collaborators.isEmpty {
+                        if !isDraft && !sync.collaborators.isEmpty {
                             peopleMenu
                         }
                         if let onOpenSearch, !isEditorFocused, !isDraft {
@@ -3612,7 +3562,7 @@ struct WorkspaceDocumentScreen: View {
                             }
                             .accessibilityIdentifier("open-search-button")
                         }
-                        if !isLocked && !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
+                        if !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
                             Button("Done") {
                                 editorFlushHandle.flush?()
                                 if let activePath {
@@ -3629,7 +3579,7 @@ struct WorkspaceDocumentScreen: View {
                                 #if DEBUG && targetEnvironment(simulator)
                                 let _ = IdleRenderReview.record("note-actions")
                                 #endif
-                                if documentIsContact && !isLocked && !isDraft && !isEditing {
+                                if documentIsContact && !isDraft && !isEditing {
                                     Button {
                                         isEditing = true
                                         focusEditorTrigger += 1
@@ -3663,12 +3613,12 @@ struct WorkspaceDocumentScreen: View {
                                 } label: {
                                     Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
                                 }
-                                archiveMenuItem(for: path, isLocked: isLocked, hasSavedDocument: hasSavedDocument)
+                                archiveMenuItem(for: path, hasSavedDocument: hasSavedDocument)
                                 Button { showsPageSettings = true } label: {
                                     Label("Settings", systemImage: "gearshape")
                                 }
                                 .accessibilityIdentifier("note-settings-action")
-                                if hasSavedDocument && !isLocked {
+                                if hasSavedDocument {
                                     Divider()
                                     Button(role: .destructive) { confirmsDelete = true } label: {
                                         Label("Delete", systemImage: "trash")
@@ -3677,7 +3627,6 @@ struct WorkspaceDocumentScreen: View {
                             } label: {
                                 Label("Note Actions", systemImage: "ellipsis")
                             }
-                            .accessibilityValue(isLocked ? "Locked" : "")
                             .accessibilityIdentifier("note-actions")
                         } else if draft != nil {
                             Menu {
@@ -3712,7 +3661,6 @@ struct WorkspaceDocumentScreen: View {
                 source: document.propertiesSource,
                 roster: store.roster,
                 isContact: documentIsContact,
-                isReadOnly: isLocked,
                 allowsArchiving: effectivePath.caseInsensitiveCompare(WorkspacePath.rootReadme) != .orderedSame,
                 pageIcon: document.icon,
                 pageIconImage: pageIconImage,
@@ -3812,7 +3760,7 @@ struct WorkspaceDocumentScreen: View {
             }
             if let activePath {
                 scheduleBeginViewing(path: activePath)
-                if isActivePane && !isLocked {
+                if isActivePane {
                     sync.showNote(activePath, editing: isEditorFocused)
                 }
                 if autoFocus, let consumeAutoFocus {
@@ -3825,7 +3773,7 @@ struct WorkspaceDocumentScreen: View {
         }
         .onChange(of: isActivePane) { _, active in
             if active {
-                if let activePath, !isLocked {
+                if let activePath {
                     sync.showNote(activePath, editing: isEditorFocused)
                 }
             } else {
@@ -3851,19 +3799,8 @@ struct WorkspaceDocumentScreen: View {
             }
             reconcileUnlinkedDescendants(for: newPath)
         }
-        .onChange(of: isLocked) { _, locked in
-            if locked {
-                isEditing = false
-            }
-            guard let activePath else { return }
-            if locked {
-                sync.hideNote(activePath)
-            } else if isActivePane {
-                sync.showNote(activePath, editing: isEditorFocused)
-            }
-        }
         .onChange(of: autoFocus) { _, shouldFocus in
-            if shouldFocus && !isLocked {
+            if shouldFocus {
                 isEditing = true
                 focusEditorTrigger += 1
             }
@@ -3891,7 +3828,7 @@ struct WorkspaceDocumentScreen: View {
         .onChange(of: SavedDocumentPresence(activePath: activePath, hasSavedDocument: hasSavedDocument)) { previous, current in
             switch SavedDocumentPresence.transition(from: previous, to: current) {
             case .created(let path):
-                if pendingSubNote != nil, !isLocked {
+                if pendingSubNote != nil {
                     sync.showNote(path, editing: isEditorFocused)
                 }
             case .deleted(let path):
@@ -3901,7 +3838,6 @@ struct WorkspaceDocumentScreen: View {
                 break
             }
         }
-        .sensoryFeedback(.selection, trigger: lockToggleTrigger)
         .sensoryFeedback(.error, trigger: saveErrorTrigger)
         .sensoryFeedback(.success, trigger: saveRecoveredTrigger)
     }
@@ -3916,11 +3852,10 @@ struct WorkspaceDocumentScreen: View {
     }
 
     @ViewBuilder
-    private func archiveMenuItem(for path: String, isLocked: Bool, hasSavedDocument: Bool) -> some View {
+    private func archiveMenuItem(for path: String, hasSavedDocument: Bool) -> some View {
         let action = NoteArchiveMenuAction.resolve(
             path: path,
             hasSavedDocument: hasSavedDocument,
-            isLocked: isLocked,
             isDirectlyArchived: store.isDirectlyArchived(path: path),
             archivedAncestorPath: store.archivedAncestorPath(for: path)
         )
@@ -3957,13 +3892,11 @@ struct WorkspaceDocumentScreen: View {
 
     private func segmentedEditor(
         body editorBody: String,
-        allowsEditing: Bool,
         document: NoteDocument,
         hasSavedDocument: Bool,
         hasSyntheticBody: Bool,
         showsDocumentTitle: Bool = true
     ) -> some View {
-        let isLocked = document.isLocked
         let isArchivedNote = activePath.map { store.isArchived(path: $0) } ?? false
         let supportsProperties = activePath != nil || draft != nil
         let showsInlineProperties = supportsProperties && document.isContact
@@ -3972,12 +3905,12 @@ struct WorkspaceDocumentScreen: View {
             sync: sync,
             path: effectivePath,
             bodyText: editorBody,
-            allowsEditing: allowsEditing,
-            autoFocus: autoFocus && !isLocked,
+            allowsEditing: true,
+            autoFocus: autoFocus,
             focusTitleTrigger: focusTitleTrigger,
             focusEditorTrigger: focusEditorTrigger,
-            liveMarkers: (isDraft || isLocked) ? [] : sync.liveMarkers,
-            liveHighlights: (isDraft || isLocked) ? [] : sync.liveHighlights,
+            liveMarkers: isDraft ? [] : sync.liveMarkers,
+            liveHighlights: isDraft ? [] : sync.liveHighlights,
             pendingInsertToken: pendingInsertToken,
             pendingInsertText: pendingInsertText,
             flushHandle: editorFlushHandle,
@@ -3994,7 +3927,7 @@ struct WorkspaceDocumentScreen: View {
             showsDocumentTitle: showsDocumentTitle,
             isArchived: isArchivedNote,
             onTapIcon: {
-                if !isLocked { showsIconEditor = true }
+                showsIconEditor = true
             },
             onShowProperties: {
                 withAnimation {
@@ -4006,7 +3939,7 @@ struct WorkspaceDocumentScreen: View {
             imageProvider: { store.image(for: $0, relativeTo: effectivePath) },
             onEdit: { original, body in
                 let latest = NoteDocument(currentSource)
-                guard !latest.isLocked, !hasSavedDocument || store.exists(effectivePath) else { return false }
+                guard !hasSavedDocument || store.exists(effectivePath) else { return false }
                 guard latest.body.utf16.elementsEqual(original.utf16) ||
                     (!hasSavedDocument && hasSyntheticBody && editorBody.utf16.elementsEqual(original.utf16)) else {
                     noteActionIssue = "This note changed during editing. Please try that edit again."
@@ -4042,7 +3975,6 @@ struct WorkspaceDocumentScreen: View {
                 lightboxItem = PhotoLightboxItem(assetPath: resolved, alt: alt)
             },
             onInsertPhoto: {
-                guard !isLocked else { return }
                 commitDraftIfReady(force: true)
                 if canCapturePhotoWithCamera {
                     showingPhotoOptions = true
@@ -4063,12 +3995,12 @@ struct WorkspaceDocumentScreen: View {
                 if !focused && isDraft {
                     commitDraftIfReady(force: true)
                 }
-                if let activePath, isActivePane, !isLocked {
+                if let activePath, isActivePane {
                     sync.showNote(activePath, editing: focused)
                 }
             },
             onSelectionChange: { selection in
-                if let activePath, !isLocked {
+                if let activePath {
                     sync.updateLocalSelection(selection, for: activePath)
                 }
             }
@@ -4084,7 +4016,7 @@ struct WorkspaceDocumentScreen: View {
             return
         }
         let doc = NoteDocument(store.text(for: targetPath))
-        guard !doc.isLocked, !doc.isContact else { return }
+        guard !doc.isContact else { return }
 
         reconciledUnlinkedPath = targetPath
         let unlinked = store.index.directoryCards(forDocumentPath: targetPath, excludingLinkedInBody: doc.body)
@@ -4105,9 +4037,6 @@ struct WorkspaceDocumentScreen: View {
             path: path,
             title: title,
             currentDirectory: currentDirectory,
-            onToggleLock: {
-                togglePageLock(at: path)
-            },
             onSaveAttachedViews: { updatedSpecs in
                 editorFlushHandle.flush?()
                 let updated = try NoteDocument(metadataBaseSource(for: path)).settingAttachedViews(updatedSpecs)
@@ -4121,31 +4050,6 @@ struct WorkspaceDocumentScreen: View {
                 showsPageSettings = false
             }
         )
-        .alert("Couldn’t change note", isPresented: Binding(
-            get: { pageLockIssue != nil },
-            set: { if !$0 { pageLockIssue = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(pageLockIssue ?? "")
-        }
-    }
-
-    private func togglePageLock(at path: String) {
-        editorFlushHandle.flush?()
-        let document = NoteDocument(metadataBaseSource(for: path))
-        guard document.canBeUnlocked(by: store.roster, displayName: store.displayName) else { return }
-        let nextLocked = !document.isLocked
-        let locker = nextLocked ? store.currentMemberReference : nil
-        do {
-            try saveMetadata(document.settingLocked(nextLocked, by: locker), at: path)
-            if nextLocked {
-                isEditing = false
-            }
-            lockToggleTrigger += 1
-        } catch {
-            pageLockIssue = error.localizedDescription
-        }
     }
 
     private func saveMetadata(_ source: String, at path: String) throws {
@@ -4269,7 +4173,7 @@ struct WorkspaceDocumentScreen: View {
 
     private func handleCreateOrOpenSubNote(_ block: MarkdownBlock) {
         if isDraft { commitDraftIfReady(force: true) }
-        guard let activePath, !NoteDocument(currentSource).isLocked else { return }
+        guard let activePath else { return }
         let draft = PendingSubNote(parentPath: activePath, block: block)
         guard !draft.title.isEmpty else { return }
         onNavigate(.file(path: store.proposedSubNotePath(for: draft), autoFocus: true, pendingSubNote: draft))

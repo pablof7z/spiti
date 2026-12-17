@@ -218,7 +218,6 @@ struct SegmentedInlineViewSection: View {
         let outline: WorkspaceTodoOutline?
         let includesCompleted: Bool
         let dependsOnBodyOrUpdatedAt: Bool
-        let lockedByPath: [String: Bool]
     }
 
     private final class EvaluationCache {
@@ -252,7 +251,6 @@ struct SegmentedInlineViewSection: View {
         var outline: WorkspaceTodoOutline?
         var includesCompleted = false
         var dependsOnBodyOrUpdatedAt = false
-        var lockedByPath: [String: Bool] = [:]
 
         if case .resolved(let view, _, _, _) = resolution, view.viewAs == .todos {
             dependsOnBodyOrUpdatedAt = view.filter.dependsOnBodyOrUpdatedAt
@@ -271,18 +269,6 @@ struct SegmentedInlineViewSection: View {
                 includeMatchedCompletedInSections: includesCompleted
             )
             outline = computed
-            for section in computed.sections {
-                let pagePath = section.page.pagePath
-                if lockedByPath[pagePath] == nil {
-                    lockedByPath[pagePath] = NoteDocument(store.text(for: pagePath)).isLocked
-                }
-                for row in section.rows + section.recentlyCompletedRows {
-                    let rowPath = row.item.pagePath
-                    if lockedByPath[rowPath] == nil {
-                        lockedByPath[rowPath] = NoteDocument(store.text(for: rowPath)).isLocked
-                    }
-                }
-            }
         }
 
         let prepared = PreparedState(
@@ -290,8 +276,7 @@ struct SegmentedInlineViewSection: View {
             resolution: resolution,
             outline: outline,
             includesCompleted: includesCompleted,
-            dependsOnBodyOrUpdatedAt: dependsOnBodyOrUpdatedAt,
-            lockedByPath: lockedByPath
+            dependsOnBodyOrUpdatedAt: dependsOnBodyOrUpdatedAt
         )
         let storedKey = CacheKey(
             todosRevisionTick: key.todosRevisionTick,
@@ -341,7 +326,6 @@ struct SegmentedInlineViewSection: View {
                         todoBody(
                             view: view,
                             slice: slice,
-                            lockedByPath: prepared.lockedByPath,
                             limit: limit
                         )
                     } else {
@@ -607,7 +591,6 @@ struct SegmentedInlineViewSection: View {
     private func todoBody(
         view: SavedView,
         slice: InlineTodoViewSlice,
-        lockedByPath: [String: Bool],
         limit: Int
     ) -> some View {
         if slice.sections.isEmpty {
@@ -655,8 +638,7 @@ struct SegmentedInlineViewSection: View {
                             inlineTodoRow(
                                 row: row,
                                 sectionTitle: sectionSlice.section.page.title,
-                                todoLayout: view.todoLayout,
-                                isLocked: lockedByPath[row.item.pagePath] ?? false
+                                todoLayout: view.todoLayout
                             )
                         }
 
@@ -664,8 +646,7 @@ struct SegmentedInlineViewSection: View {
                             inlineTodoRow(
                                 row: row,
                                 sectionTitle: sectionSlice.section.page.title,
-                                todoLayout: view.todoLayout,
-                                isLocked: lockedByPath[row.item.pagePath] ?? false
+                                todoLayout: view.todoLayout
                             )
                         }
                     }
@@ -759,11 +740,10 @@ struct SegmentedInlineViewSection: View {
     private func inlineTodoRow(
         row: WorkspaceTodoOutline.Row,
         sectionTitle: String,
-        todoLayout: TodoViewLayout,
-        isLocked: Bool
+        todoLayout: TodoViewLayout
     ) -> some View {
         let item = row.item
-        let editable = !store.folderUnavailable && !isLocked && !store.didFailSave(item.pagePath)
+        let editable = !store.folderUnavailable && !store.didFailSave(item.pagePath)
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: row.displayTitle)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle

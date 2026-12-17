@@ -78,7 +78,6 @@ struct NoteChangesView: View {
                 change: change,
                 authorAvatarData: avatar,
                 noteTitle: noteTitle,
-                isLocked: NoteDocument(store.text(for: path)).isLocked,
                 onRestore: onRestore
             )
         } label: {
@@ -270,7 +269,6 @@ struct NoteChangeDetailView: View {
     let change: NoteChangeEntry
     var authorAvatarData: Data? = nil
     let noteTitle: String
-    let isLocked: Bool
     let onRestore: (String) throws -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -283,13 +281,11 @@ struct NoteChangeDetailView: View {
         change: NoteChangeEntry,
         authorAvatarData: Data? = nil,
         noteTitle: String,
-        isLocked: Bool,
         onRestore: @escaping (String) throws -> Void
     ) {
         self.change = change
         self.authorAvatarData = authorAvatarData
         self.noteTitle = noteTitle
-        self.isLocked = isLocked
         self.onRestore = onRestore
         _displayMode = State(initialValue: change.isInitialCreation ? .full : .diff)
     }
@@ -579,12 +575,6 @@ struct NoteChangeDetailView: View {
         if doc.isPinned {
             items.append(NoteDocument.Property(key: "Pinned", value: "Yes"))
         }
-        if doc.isLocked {
-            items.append(NoteDocument.Property(key: "Locked", value: "Yes"))
-            if let lockedBy = doc.lockedBy {
-                items.append(NoteDocument.Property(key: "Locked by", value: HouseholdMember.fallbackName(for: lockedBy)))
-            }
-        }
         items.append(contentsOf: doc.customProperties)
         return items
     }
@@ -601,24 +591,16 @@ struct NoteChangeDetailView: View {
 
     @ViewBuilder
     private var restoreControl: some View {
-        if isLocked {
-            Label("Unlock this note to restore a previous version", systemImage: "lock.fill")
-                .font(.subheadline)
-                .foregroundStyle(HighContrastTint.secondaryText)
+        Button {
+            confirmsRestore = true
+        } label: {
+            Label("Restore This Version", systemImage: "arrow.uturn.backward")
+                .font(.body.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .multilineTextAlignment(.center)
-        } else {
-            Button {
-                confirmsRestore = true
-            } label: {
-                Label("Restore This Version", systemImage: "arrow.uturn.backward")
-                    .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Color.spitiAccent)
-            .accessibilityIdentifier("restore-version-button")
         }
+        .buttonStyle(.borderedProminent)
+        .tint(Color.spitiAccent)
+        .accessibilityIdentifier("restore-version-button")
     }
 
     private func performRestore() {

@@ -12,7 +12,7 @@ Fenced code-block editing (Spec 043) lets a user type, indent, and auto-close fe
 
 ## How to get to it (user POV)
 
-- Open an unlocked note in `.editing` mode and type three backticks (```` ``` ````) or tildes (`~~~`) plus a language identifier (e.g. ```` ```swift ````) to auto-close a fenced code block.
+- Open a note and type three backticks (```` ``` ````) or tildes (`~~~`) plus a language identifier (e.g. ```` ```swift ````) to auto-close a fenced code block.
 - Tap or move the caret inside an existing fenced code block in `.editing` mode to expand its fences and type code, press Return/Tab/Shift-Tab, or undo/redo.
 - Tap `Done` to return to `.reading` mode and inspect the syntax-highlighted read-mode code card.
 

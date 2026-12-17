@@ -204,27 +204,23 @@ final class ArchiveItemsTests: XCTestCase {
 
     func testNoteArchiveMenuActionResolution() {
         XCTAssertEqual(
-            NoteArchiveMenuAction.resolve(path: "README.md", hasSavedDocument: true, isLocked: false, isDirectlyArchived: false, archivedAncestorPath: nil),
+            NoteArchiveMenuAction.resolve(path: "README.md", hasSavedDocument: true, isDirectlyArchived: false, archivedAncestorPath: nil),
             .none
         )
         XCTAssertEqual(
-            NoteArchiveMenuAction.resolve(path: "projects/gym.md", hasSavedDocument: false, isLocked: false, isDirectlyArchived: false, archivedAncestorPath: nil),
+            NoteArchiveMenuAction.resolve(path: "projects/gym.md", hasSavedDocument: false, isDirectlyArchived: false, archivedAncestorPath: nil),
             .none
         )
         XCTAssertEqual(
-            NoteArchiveMenuAction.resolve(path: "projects/gym.md", hasSavedDocument: true, isLocked: true, isDirectlyArchived: false, archivedAncestorPath: nil),
-            .none
-        )
-        XCTAssertEqual(
-            NoteArchiveMenuAction.resolve(path: "projects/gym.md", hasSavedDocument: true, isLocked: false, isDirectlyArchived: false, archivedAncestorPath: nil),
+            NoteArchiveMenuAction.resolve(path: "projects/gym.md", hasSavedDocument: true, isDirectlyArchived: false, archivedAncestorPath: nil),
             .archive
         )
         XCTAssertEqual(
-            NoteArchiveMenuAction.resolve(path: "projects/gym.md", hasSavedDocument: true, isLocked: false, isDirectlyArchived: true, archivedAncestorPath: nil),
+            NoteArchiveMenuAction.resolve(path: "projects/gym.md", hasSavedDocument: true, isDirectlyArchived: true, archivedAncestorPath: nil),
             .unarchive
         )
         XCTAssertEqual(
-            NoteArchiveMenuAction.resolve(path: "projects/gym/budget.md", hasSavedDocument: true, isLocked: false, isDirectlyArchived: false, archivedAncestorPath: "projects/gym/README.md"),
+            NoteArchiveMenuAction.resolve(path: "projects/gym/budget.md", hasSavedDocument: true, isDirectlyArchived: false, archivedAncestorPath: "projects/gym/README.md"),
             .openArchivedParent("projects/gym/README.md")
         )
     }
@@ -379,7 +375,6 @@ final class ArchiveItemsTests: XCTestCase {
             path: "a.md",
             source: "---\nstatus: planning\n---\n# A\n",
             isContact: false,
-            isReadOnly: false,
             allowsArchiving: true,
             pageIcon: nil,
             pageIconImage: nil,
@@ -395,7 +390,6 @@ final class ArchiveItemsTests: XCTestCase {
             path: "b.md",
             source: "---\nstatus: done\n---\n# B\n",
             isContact: false,
-            isReadOnly: false,
             allowsArchiving: true,
             pageIcon: nil,
             pageIconImage: nil,

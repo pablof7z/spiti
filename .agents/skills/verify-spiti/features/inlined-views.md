@@ -12,7 +12,7 @@ Notes can embed live, interactive Todo Saved Views directly inside Markdown page
 
 ## How to get to it (user POV)
 
-- Open any unlocked note containing a `` ```spiti-view `` fenced block (for example `README.md` in the `inlined-views-showcase` scenario), or tap `...` → **Insert Todo View…** to insert one into any note.
+- Open any note containing a `` ```spiti-view `` fenced block (for example `README.md` in the `inlined-views-showcase` scenario), or tap `...` → **Insert Todo View…** to insert one into any note.
 - Tap checkboxes directly inside the embedded card to complete/reopen todos, tap **Show N more** to expand beyond `limit`, tap **Full View ↗** to open the full Saved View, or tap `•••` on the card to switch layouts or open **Edit View…**.
 
 ## Driving it with verify-spiti.sh

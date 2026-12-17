@@ -410,7 +410,7 @@ fun SidebarTreeContent(
                                         },
                                     )
                                 }
-                                if (state.notesMap[node.notePath]?.let { !NoteDocument(it).isLocked } == true) {
+                                if (node.notePath in state.notesMap) {
                                     DropdownMenuItem(
                                         text = { Text("Archive") },
                                         onClick = {

@@ -315,7 +315,7 @@ fun AgentChatScreen(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = "Ask it to research options, summarize notes, or update unlocked Spiti+ documents live.",
+                            text = "Ask it to research options, summarize notes, or update Spiti+ documents live.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,

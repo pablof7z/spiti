@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -125,7 +124,7 @@ fun mapPeerNoteChanges(
 @Composable
 fun NoteChangesScreen(
     noteTitle: String,
-    isLocked: Boolean,
+    isReadOnly: Boolean,
     changes: List<NoteChangeEntry>,
     roster: HouseholdRoster?,
     localAvatarBytes: ByteArray?,
@@ -160,7 +159,7 @@ fun NoteChangesScreen(
             change = selectedChange,
             authorAvatarBytes = avatar,
             noteTitle = noteTitle,
-            isLocked = isLocked,
+            isReadOnly = isReadOnly,
             onBack = { selectedChangeId = null },
             onRestoreVersion = { restoredMarkdown ->
                 onRestoreVersion(restoredMarkdown)
@@ -513,7 +512,7 @@ fun NoteChangeDetailScreen(
     change: NoteChangeEntry,
     authorAvatarBytes: ByteArray?,
     noteTitle: String,
-    isLocked: Boolean,
+    isReadOnly: Boolean,
     onBack: () -> Unit,
     onRestoreVersion: (markdown: String) -> Unit,
     modifier: Modifier = Modifier,
@@ -578,28 +577,9 @@ fun NoteChangeDetailScreen(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (isLocked) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.testTag("changes-locked-notice"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "Unlock this note to restore an earlier version.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
                         Button(
                             onClick = { confirmsRestore = true },
-                            enabled = !isLocked,
+                            enabled = !isReadOnly,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("restore-version-button"),

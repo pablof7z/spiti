@@ -44,14 +44,6 @@ class ContactDetailUiTest {
     }
 
     @Test
-    fun lockedContactOffersReadActionsWithoutEditing() {
-        showContact(contactMarkdown.replace("type: contact", "type: contact\nlock: true"))
-        composeRule.onNodeWithTag("contact-detail-edit").assertDoesNotExist()
-        composeRule.onNodeWithTag("contact-action-email").assertIsDisplayed()
-        composeRule.onNodeWithText("Rhea Example").assertIsDisplayed()
-    }
-
-    @Test
     fun contactActionsUseDraftIntentsAndRejectUnexpectedTargets() {
         val phone = "+1 (202) 555-0101"
         val call = requireNotNull(ContactAction.Call.intent(phone))

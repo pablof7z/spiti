@@ -204,7 +204,6 @@ enum class EditorInteractionMode(
     val allowsChecklistEditing: Boolean,
     val allowsMetadataEditing: Boolean,
 ) {
-    Locked(allowsDocumentEditing = false, allowsChecklistEditing = false, allowsMetadataEditing = false),
     Reading(allowsDocumentEditing = false, allowsChecklistEditing = true, allowsMetadataEditing = false),
     Editing(allowsDocumentEditing = true, allowsChecklistEditing = true, allowsMetadataEditing = true),
 }
@@ -275,13 +274,11 @@ data class SegmentedDocument(
 data class SegmentedEditorState(
     val document: SegmentedDocument,
     val mode: EditorMode = EditorMode.Reading,
-    val isLocked: Boolean = false,
 ) {
     val interactionMode: EditorInteractionMode
-        get() = when {
-            isLocked -> EditorInteractionMode.Locked
-            mode == EditorMode.Editing -> EditorInteractionMode.Editing
-            else -> EditorInteractionMode.Reading
+        get() = when (mode) {
+            EditorMode.Editing -> EditorInteractionMode.Editing
+            EditorMode.Reading -> EditorInteractionMode.Reading
         }
 }
 

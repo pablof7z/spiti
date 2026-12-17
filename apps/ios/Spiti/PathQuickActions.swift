@@ -110,9 +110,6 @@ struct QuickActionPropertySpec: Codable, Equatable, Hashable, Identifiable, Send
         "created by",
         "pinned",
         "archived",
-        "lock",
-        "locked_by",
-        "locked by",
         "views",
     ]
 
@@ -955,7 +952,7 @@ enum PathQuickActionResolver {
             working = withCreator
         }
 
-        // 4. Copy template note properties (excluding lock, archived, pinned, created_at, created by, views).
+        // 4. Copy template note properties (excluding archived, pinned, created_at, created by, views).
         if let templateDoc, templateDoc.canEditProperties {
             if let typeVal = templateDoc.noteType, !typeVal.isEmpty {
                 let substituted = substitutePlaceholders(typeVal, context: context)

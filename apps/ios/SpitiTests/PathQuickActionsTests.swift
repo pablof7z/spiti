@@ -278,8 +278,6 @@ final class PathQuickActionsTests: XCTestCase {
         ---
         type: generic
         status: triage
-        lock: true
-        locked_by: someone
         archived: true
         ---
         # 
@@ -310,8 +308,7 @@ final class PathQuickActionsTests: XCTestCase {
         XCTAssertEqual(doc.customProperties.first(where: { $0.id == "status" })?.value, "triage")
         // `severity` with empty default + allowedValues is written so the picker row is immediately shown.
         XCTAssertEqual(doc.customProperties.first(where: { $0.id == "severity" })?.value, "")
-        // Template lock/archived flags are NOT copied onto newly created notes.
-        XCTAssertFalse(doc.isLocked)
+        // Template archived flag is NOT copied onto newly created notes.
         XCTAssertFalse(doc.isArchived)
         XCTAssertEqual(doc.createdBy, "pablo")
         XCTAssertTrue(doc.body.contains("## Steps to reproduce (Spiti+)"))
@@ -555,7 +552,6 @@ final class PathQuickActionsTests: XCTestCase {
         tags:
           - backend
           - p1
-        lock: true
         ---
         # 
 
@@ -577,7 +573,6 @@ final class PathQuickActionsTests: XCTestCase {
         XCTAssertFalse(doc.body.contains("---"), "Raw YAML frontmatter must never leak into created note body")
         XCTAssertEqual(doc.noteType, "bug")
         XCTAssertEqual(doc.customProperties.first(where: { $0.id == "status" })?.value, "triage")
-        XCTAssertFalse(doc.isLocked)
         XCTAssertTrue(doc.body.contains("## Details"))
     }
 
@@ -689,7 +684,6 @@ final class PathQuickActionsTests: XCTestCase {
         let doc = NoteDocument(rendered.markdown)
         XCTAssertEqual(doc.customProperties.first(where: { $0.id == "type" })?.value, "")
         XCTAssertEqual(doc.assignedTo, roster.members[0].reference(in: roster))
-        XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("lock"))
         XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("views"))
         XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("severity"))
         XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("type"))

@@ -170,21 +170,6 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(afterMove2.propertyValue(forKey: "status"), "research")
     }
 
-    func testLockedNoteMoveIsBlocked() throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let store = try WorkspaceStore(rootDirectory: dir)
-        let original = "---\nlock: true\nlocked_by: Eleni\nstatus: not-now\n---\n# Locked Card\n"
-        store.edit("locked.md", text: original)
-
-        let view = SavedView(title: "Board", viewAs: .kanban)
-        let doneCol = try XCTUnwrap(view.effectiveKanbanConfig.columns.first(where: { $0.id == "done" }))
-        let outcome = store.applyKanbanMove(path: "locked.md", to: doneCol, in: view)
-        XCTAssertEqual(outcome, .blockedLocked(lockedBy: "Eleni"))
-        XCTAssertEqual(store.text(for: "locked.md"), original)
-    }
-
     func testEarlierColumnFirstMatchOverlapDetectedOnMove() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -535,7 +520,6 @@ final class KanbanTests: XCTestCase {
             explicitColumns: columns,
             editableTitle: nil,
             showsFilterBar: false,
-            isNoteLocked: { _ in false },
             assigneeLabel: { _ in nil },
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
@@ -658,7 +642,6 @@ final class KanbanTests: XCTestCase {
 
         // Invalid / non-writable reserved keys fail validation.
         XCTAssertFalse(KanbanPropertyRule(key: "bad:key", target: .value("x")).isValid)
-        XCTAssertFalse(KanbanPropertyRule(key: "lock", target: .value("false")).isValid)
         XCTAssertFalse(KanbanPropertyRule(key: "pinned", target: .empty).isValid)
 
         // Canonical saved query decoding rejects unknown KanbanRuleTarget.kind.
@@ -818,7 +801,6 @@ final class KanbanTests: XCTestCase {
             explicitColumns: columns,
             editableTitle: nil,
             showsFilterBar: false,
-            isNoteLocked: { _ in false },
             assigneeLabel: { _ in nil },
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
@@ -840,7 +822,6 @@ final class KanbanTests: XCTestCase {
             explicitColumns: columns,
             editableTitle: nil,
             showsFilterBar: false,
-            isNoteLocked: { _ in false },
             assigneeLabel: { _ in nil },
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
@@ -903,7 +884,6 @@ final class KanbanTests: XCTestCase {
             editableTitle: editableTitle,
             showsFilterBar: true,
             hasActiveFilters: false,
-            isNoteLocked: { _ in false },
             assigneeLabel: { _ in nil },
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
@@ -927,7 +907,6 @@ final class KanbanTests: XCTestCase {
             editableTitle: editableTitle,
             showsFilterBar: true,
             hasActiveFilters: true,
-            isNoteLocked: { _ in false },
             assigneeLabel: { _ in nil },
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
@@ -1316,7 +1295,6 @@ final class KanbanTests: XCTestCase {
             editableTitle: nil,
             showsFilterBar: false,
             hasActiveFilters: false,
-            isNoteLocked: { _ in false },
             assigneeLabel: { _ in nil },
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },

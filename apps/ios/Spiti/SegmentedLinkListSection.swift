@@ -443,7 +443,7 @@ final class SegmentedLinkListController {
         let resolved = isExternal ? nil : store?.index.checklistLinkedNote(item.target, from: parentPath)
         if let resolved, let store {
             let doc = NoteDocument(store.text(for: resolved.path))
-            if !doc.isLocked && doc.canEditProperties {
+            if doc.canEditProperties {
                 let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
                 let initialSubtitle = descriptions.short ?? descriptions.long ?? ""
                 editShortDescriptionDraft = initialSubtitle
@@ -535,7 +535,7 @@ final class SegmentedLinkListController {
             == Self.normalizedShortDescription(editShortDescriptionInitial)
         if unchanged, let store {
             let doc = NoteDocument(store.text(for: entry.path))
-            if !doc.isLocked && doc.canEditProperties {
+            if doc.canEditProperties {
                 let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
                 let seeded = descriptions.short ?? descriptions.long ?? ""
                 editShortDescriptionDraft = seeded

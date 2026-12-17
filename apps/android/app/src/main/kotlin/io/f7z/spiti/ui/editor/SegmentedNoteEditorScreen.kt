@@ -38,7 +38,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -254,15 +253,14 @@ fun SegmentedNoteEditorScreen(
     }
     val displayedSource = pending ?: markdown
     val doc = remember(displayedSource) { NoteDocument(displayedSource) }
-    val isLocked = isReadOnly || remember(markdown) { NoteDocument(markdown).isLocked }
 
     fun edit(source: String) {
-        if (isLocked || source == (pending ?: markdown)) return
+        if (isReadOnly || source == (pending ?: markdown)) return
         pending = source
         onDraftChange(notePath, markdown, source)
     }
 
-    val effectiveCollaborators = if (isLocked) emptyList() else collaborators
+    val effectiveCollaborators = if (isReadOnly) emptyList() else collaborators
 
     val typography = remember(appearance) { buildSpitiTypography(appearance) }
 
@@ -304,7 +302,7 @@ fun SegmentedNoteEditorScreen(
                     if (source == doc.source) doc else NoteDocument(source)
                 },
                 requestInitialFocus = isEditing,
-                isLocked = isLocked,
+                isReadOnly = isReadOnly,
                 isPendingSync = isPendingSync,
                 roster = roster,
                 collaborators = effectiveCollaborators,
@@ -314,7 +312,7 @@ fun SegmentedNoteEditorScreen(
                 assetRevision = assetRevision,
                 propertiesExpanded = propertiesExpanded || doc.isContact,
                 onExpandProperties = {
-                    if (!isLocked) {
+                    if (!isReadOnly) {
                         propertiesExpanded = true
                         showPropertiesSheet = true
                     }
@@ -348,7 +346,7 @@ fun SegmentedNoteEditorScreen(
         }
     }
 
-    if (showIconPicker && !isLocked) {
+    if (showIconPicker && !isReadOnly) {
         NoteEmojiIconPickerDialog(
             currentIcon = doc.icon,
             onSelectIcon = { icon ->
@@ -359,11 +357,11 @@ fun SegmentedNoteEditorScreen(
         )
     }
 
-    if (showPropertiesSheet && !isLocked) {
+    if (showPropertiesSheet && !isReadOnly) {
         NotePropertiesSheet(
             document = doc,
             roster = roster,
-            isReadOnly = isLocked,
+            isReadOnly = isReadOnly,
             workspacePropertyKeys = workspaceIndex.allPropertyKeys,
             onPropertyChange = ::applyPropertyChange,
             onDismiss = { showPropertiesSheet = false },
@@ -463,7 +461,7 @@ private fun LiveDocumentContent(
     doc: NoteDocument,
     readCurrentDocument: () -> NoteDocument,
     requestInitialFocus: Boolean,
-    isLocked: Boolean,
+    isReadOnly: Boolean,
     isPendingSync: Boolean,
     roster: HouseholdRoster?,
     collaborators: List<PresenceInput>,
@@ -503,7 +501,7 @@ private fun LiveDocumentContent(
     var widgetFocused by remember(editorIdentity) { mutableStateOf(false) }
     var requestedWidget by remember(editorIdentity) { mutableStateOf<Pair<Int, Int>?>(null) }
     var titleDraft by remember(editorIdentity) { mutableStateOf("") }
-    val activeProse = editingProse?.takeIf { !isLocked && it.range.endExclusive <= doc.body.length }
+    val activeProse = editingProse?.takeIf { !isReadOnly && it.range.endExclusive <= doc.body.length }
     val segmentCache = remember(editorIdentity) { arrayOfNulls<SegmentedDocument>(1) }
     val segmented = remember(doc.body, activeProse) {
         val parsed = SegmentedDocumentCodec.parse(
@@ -514,8 +512,8 @@ private fun LiveDocumentContent(
         segmentCache[0] = parsed
         parsed
     }
-    val visibleSegments = remember(segmented, activeProse, isLocked) {
-        segmented.editorSegments(activeProse?.id, gaps = !isLocked)
+    val visibleSegments = remember(segmented, activeProse, isReadOnly) {
+        segmented.editorSegments(activeProse?.id, gaps = !isReadOnly)
     }
     val displayTitle = segmented.title.ifBlank { WorkspacePath.displayName(notePath) }
     val titleFocus = remember(editorIdentity) { FocusRequester() }
@@ -524,12 +522,12 @@ private fun LiveDocumentContent(
     var needsInitialTitleFocus by remember(editorIdentity) { mutableStateOf(requestInitialFocus) }
 
     val latestDocumentReader by rememberUpdatedState(readCurrentDocument)
-    val latestLock by rememberUpdatedState(isLocked)
+    val latestReadOnly by rememberUpdatedState(isReadOnly)
 
     fun blurProse(): Utf16Range? {
         val prose = editingProse ?: return null
         editingProse = null
-        if (latestLock || !fieldValue.text.isBlank() || prose.range.isEmpty) return null
+        if (latestReadOnly || !fieldValue.text.isBlank() || prose.range.isEmpty) return null
         val before = latestDocumentReader()
         if (prose.range.endExclusive > before.body.length ||
             prose.range.substring(before.body) != fieldValue.text
@@ -539,7 +537,7 @@ private fun LiveDocumentContent(
     }
 
     fun focusProse(id: String, range: Utf16Range, atEnd: Boolean = true, offset: Int? = null) {
-        if (isLocked) return
+        if (isReadOnly) return
         val removed = blurProse()
         val adjusted = range.afterRemoval(removed)
         val before = latestDocumentReader()
@@ -629,7 +627,7 @@ private fun LiveDocumentContent(
     fun editProse(next: TextFieldValue) {
         val prose = editingProse ?: return
         val before = latestDocumentReader()
-        if (latestLock || prose.range.endExclusive > before.body.length) return
+        if (latestReadOnly || prose.range.endExclusive > before.body.length) return
         val oldValue = fieldValue
         fieldValue = next
         if (oldValue.text == next.text) return
@@ -682,12 +680,12 @@ private fun LiveDocumentContent(
         notePath = notePath,
         onPhotoReady = { assetPath, jpegBytes, markdownSnippet ->
             scope.launch {
-                if (latestLock) return@launch
+                if (latestReadOnly) return@launch
                 if (!onSaveAsset(assetPath, jpegBytes)) {
                     onMediaError("Couldn't save photo attachment.")
                     return@launch
                 }
-                if (!latestLock) {
+                if (!latestReadOnly) {
                     if (editingProse != null) {
                         editProse(MarkdownFormattingActions.insertSnippet(fieldValue, "\n\n$markdownSnippet\n"))
                         focusManager.clearFocus()
@@ -734,11 +732,11 @@ private fun LiveDocumentContent(
                     ) {
                         PageIconButton(
                             icon = doc.icon,
-                            allowsEditing = !isLocked,
+                            allowsEditing = !isReadOnly,
                             showPlaceholderWhenUnset = false,
                             onClick = onOpenIconPicker,
                         )
-                        if (isLocked) {
+                        if (isReadOnly) {
                             Text(
                                 text = displayTitle,
                                 style = MaterialTheme.typography.headlineMedium,
@@ -791,44 +789,20 @@ private fun LiveDocumentContent(
                         }
                     }
 
-                    if (isLocked || isPendingSync) {
+                    if (isPendingSync) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            if (isLocked) {
-                                val lockerLabel = doc.lockedBy?.let {
-                                    NotePropertiesHelper.personLabel(it, roster)
-                                }
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.testTag("note-locked-badge"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Text(
-                                            text = if (lockerLabel != null) "Locked by $lockerLabel" else "Locked",
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                    }
-                                }
-                            }
-                            if (isPendingSync) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    shape = RoundedCornerShape(999.dp),
-                                ) {
-                                    Text(
-                                        text = "Pending sync",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(
+                                    text = "Pending sync",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
                             }
                         }
                     }
@@ -837,11 +811,11 @@ private fun LiveDocumentContent(
 
             if (doc.hasDisplayableProperties || doc.isContact || propertiesExpanded) {
                 item(key = "note-properties") {
-                    if (doc.isContact || (propertiesExpanded && !isLocked)) {
+                    if (doc.isContact || (propertiesExpanded && !isReadOnly)) {
                         InlinePropertiesPanel(
                             document = doc,
                             roster = roster,
-                            isReadOnly = isLocked,
+                            isReadOnly = isReadOnly,
                             workspacePropertyKeys = workspaceIndex.allPropertyKeys,
                             onPropertyChange = onPropertyChange,
                             onCollapse = if (doc.isContact) null else onCollapseProperties,
@@ -851,17 +825,17 @@ private fun LiveDocumentContent(
                             document = doc,
                             roster = roster,
                             autoHideKeys = autoHidePropertyKeys,
-                            isReadOnly = isLocked,
+                            isReadOnly = isReadOnly,
                             onExpand = onExpandProperties,
                         )
                     }
                 }
             }
 
-            if (segmented.segments.isEmpty() && isLocked) {
+            if (segmented.segments.isEmpty() && isReadOnly) {
                 item(key = "note-empty") {
                     Text(
-                        text = "This locked note has no body content.",
+                        text = "This note has no body content.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -998,18 +972,18 @@ private fun LiveDocumentContent(
                                     onOpenNote = onOpenNote,
                                     onOpenTag = onOpenTag,
                                     collaborators = segmentCollaborators,
-                                    onEdit = if (!isLocked && visible.isEditableProse) {
+                                    onEdit = if (!isReadOnly && visible.isEditableProse) {
                                         { focusProse(segment.id, segmentRange) }
                                     } else {
                                         null
                                     },
-                                    onEditAt = if (!isLocked && visible.isEditableProse) {
+                                    onEditAt = if (!isReadOnly && visible.isEditableProse) {
                                         { offset -> focusProse(segment.id, segmentRange, offset = offset) }
                                     } else {
                                         null
                                     },
                                     isArchivedNote = { path -> workspaceIndex.entry(path)?.isArchived == true },
-                                    onReplaceBlock = if (!isLocked) {
+                                    onReplaceBlock = if (!isReadOnly) {
                                         { tableRange, replacement ->
                                             val start = segmentRange.start + tableRange.start
                                             val end = segmentRange.start + tableRange.endExclusive
@@ -1018,7 +992,7 @@ private fun LiveDocumentContent(
                                     } else {
                                         null
                                     },
-                                    onCreateCompanion = if (!isLocked && segmentRange != null) {
+                                    onCreateCompanion = if (!isReadOnly && segmentRange != null) {
                                         onCreateCompanion?.let { create ->
                                             { range, title, writeLink ->
                                                 val start = segmentRange.start + range.start
@@ -1033,7 +1007,7 @@ private fun LiveDocumentContent(
                                         visible.widget != null && it.first == segmentRange.start
                                     }?.second,
                                     onWidgetFocusConsumed = { requestedWidget = null },
-                                    onMoveOutsideWidget = if (isLocked) null else { direction -> moveFocus(index, direction) },
+                                    onMoveOutsideWidget = if (isReadOnly) null else { direction -> moveFocus(index, direction) },
                                     onWidgetFocus = { focused ->
                                         widgetFocused = focused
                                         if (focused) {
@@ -1051,7 +1025,7 @@ private fun LiveDocumentContent(
                                 parentPath = notePath,
                                 parentDocument = doc,
                                 persistedDocument = segmented,
-                                isLocked = isLocked,
+                                isReadOnly = isReadOnly,
                                 notesMap = notesMap,
                                 workspaceIndex = workspaceIndex,
                                 roster = roster,
@@ -1085,7 +1059,7 @@ private fun LiveDocumentContent(
                 }
             }
 
-            if (!isLocked && visibleSegments.lastOrNull()?.isEditableProse != true) {
+            if (!isReadOnly && visibleSegments.lastOrNull()?.isEditableProse != true) {
                 item(key = "trailing-prose") {
                     Text(
                         text = "Write here",
@@ -1144,7 +1118,7 @@ private fun LiveDocumentContent(
                 onInsertPhoto = { photoPicker.openPicker() },
                 onDone = ::finish,
             )
-        } else if (!isLocked && (titleFocused || widgetFocused || focusedItemId != null)) {
+        } else if (!isReadOnly && (titleFocused || widgetFocused || focusedItemId != null)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = ::finish, modifier = Modifier.testTag("toolbar-done")) {
                     Text("Done")

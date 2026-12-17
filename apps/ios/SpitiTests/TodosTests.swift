@@ -200,17 +200,13 @@ final class TodosTests: XCTestCase {
     }
 
     @MainActor
-    func testLockedTodoBranchAndSwipeRemovalLeaveLinkedNoteIntact() throws {
+    func testTodoBranchAndSwipeRemovalLeaveLinkedNoteIntact() throws {
         let store = try makeTempStore()
-        let locked = "---\nlock: true\n---\n# List\n- [ ] [Child](child.md)"
-        let unlocked = "# List\n- [ ] [Child](child.md)"
+        let source = "# List\n- [ ] [Child](child.md)"
         store.edit("child.md", text: "# Child\nKeep this text.")
-        store.edit("list.md", text: locked)
-        let lockedItem = try XCTUnwrap(store.index.todos.groups.first?.items.first)
-        XCTAssertNil(store.editTodoBranch(lockedItem, expectedSource: locked))
-        store.edit("list.md", text: unlocked)
+        store.edit("list.md", text: source)
         let item = try XCTUnwrap(store.index.todos.groups.first?.items.first)
-        XCTAssertNotNil(store.editTodoBranch(item, expectedSource: unlocked))
+        XCTAssertNotNil(store.editTodoBranch(item, expectedSource: source))
         XCTAssertEqual(store.text(for: "child.md"), "# Child\nKeep this text.")
     }
 

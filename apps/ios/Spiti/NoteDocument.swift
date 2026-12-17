@@ -245,7 +245,7 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "archived", "lock", "locked_by", "locked by", "views"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || ["due", "date", "date-range", "created_at", "icon", "pinned", "archived", "views"].contains(NoteDocument.normalizedKey(key))
         }
     }
 
@@ -438,7 +438,7 @@ struct NoteDocument {
         rows.compactMap { row in
             guard let key = row.key else { return nil }
             let normalizedID = row.id
-            if normalizedID == "lock" || normalizedID == "locked_by" || normalizedID == "locked by" || normalizedID == "views" {
+            if normalizedID == "views" {
                 return nil
             }
             if let value = row.value {
@@ -472,10 +472,8 @@ struct NoteDocument {
         rows.contains { row in
             guard row.key != nil && row.value == nil else { return false }
             switch row.id {
-            case "due", "pinned", "archived", "lock", "views":
+            case "due", "pinned", "archived", "views":
                 return false
-            case "locked_by", "locked by":
-                return lockedBy == nil
             case "date":
                 return calendarDateString == nil
             case "date-range":
@@ -508,52 +506,6 @@ struct NoteDocument {
     var isArchived: Bool {
         guard let row = rows.first(where: { $0.id == "archived" }) else { return false }
         return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
-    }
-
-    var isLocked: Bool {
-        guard let row = rows.first(where: { $0.id == "lock" }) else { return false }
-        return (row.value ?? Self.extractRawValue(from: row.line.text))?.lowercased() == "true"
-    }
-
-    var lockedBy: String? {
-        guard let row = rows.first(where: { $0.id == "locked_by" || $0.id == "locked by" }) else { return nil }
-        if let value = row.value {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        guard let raw = Self.extractRawValue(from: row.line.text) else { return nil }
-        let unquoted: String
-        if raw.count >= 2 && ((raw.first == "\"" && raw.last == "\"") || (raw.first == "'" && raw.last == "'")) {
-            unquoted = String(raw.dropFirst().dropLast())
-        } else {
-            unquoted = raw
-        }
-        let trimmed = unquoted.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    func canBeUnlocked(by roster: HouseholdRoster?, displayName: String? = nil) -> Bool {
-        guard isLocked else { return true }
-        guard let lockedBy else { return true }
-        let trimmedDisplayName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if let lockerID = HouseholdMember.id(for: lockedBy) {
-            if let currentID = roster?.currentMemberID {
-                return lockerID == currentID
-            }
-            guard !trimmedDisplayName.isEmpty else { return false }
-            return HouseholdMember.fallbackName(for: lockedBy)
-                .caseInsensitiveCompare(trimmedDisplayName) == .orderedSame
-        }
-        if let currentName = roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines),
-           !currentName.isEmpty,
-           lockedBy.caseInsensitiveCompare(currentName) == .orderedSame {
-            return true
-        }
-        if !trimmedDisplayName.isEmpty,
-           lockedBy.caseInsensitiveCompare(trimmedDisplayName) == .orderedSame {
-            return true
-        }
-        return false
     }
 
     var noteType: String? {
@@ -800,40 +752,6 @@ struct NoteDocument {
         let previous = rows.first { $0.id == "archived" }?.key
         return try changingRawScalarProperty(key: previous ?? "archived", rawValue: archived ? "true" : nil,
                                              replacingKey: previous)
-    }
-
-    func settingLocked(_ locked: Bool, by memberReference: String? = nil) throws -> String {
-        let previousLockKey = rows.first { $0.id == "lock" }?.key
-        let afterLock = try changingRawScalarProperty(
-            key: previousLockKey ?? "lock",
-            rawValue: locked ? "true" : "false",
-            replacingKey: previousLockKey
-        )
-        let doc = NoteDocument(afterLock)
-        let previousLockedBy = doc.rows.first { $0.id == "locked_by" || $0.id == "locked by" }
-        let previousLockedByKey = previousLockedBy?.key
-        guard locked else {
-            guard let previousLockedByKey else { return afterLock }
-            return try doc.changingRawScalarProperty(key: previousLockedByKey, rawValue: nil, replacingKey: previousLockedByKey)
-        }
-        guard let trimmedRef = memberReference?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmedRef.isEmpty else {
-            return afterLock
-        }
-        let targetKey: String
-        if let previousLockedBy, previousLockedBy.id == "locked_by", let key = previousLockedBy.key {
-            targetKey = key
-        } else {
-            targetKey = "locked_by"
-        }
-        if Self.parseValue(trimmedRef) == trimmedRef {
-            return try doc.changingRawScalarProperty(key: targetKey, rawValue: trimmedRef, replacingKey: previousLockedByKey)
-        }
-        if let previousLockedBy, previousLockedBy.value == nil {
-            let cleared = try doc.changingRawScalarProperty(key: targetKey, rawValue: nil, replacingKey: previousLockedByKey)
-            return try NoteDocument(cleared).changingProperty(key: targetKey, value: trimmedRef, replacingKey: nil)
-        }
-        return try doc.changingProperty(key: targetKey, value: trimmedRef, replacingKey: previousLockedByKey)
     }
 
     /// Frontmatter `created_at:` (supports ISO-8601 date-time or `YYYY-MM-DD`, quoted or unquoted).

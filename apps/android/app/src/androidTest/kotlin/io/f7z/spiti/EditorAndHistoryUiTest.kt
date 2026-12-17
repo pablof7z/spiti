@@ -51,7 +51,6 @@ import io.f7z.spiti.domain.workspace.PresenceInput
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.ui.editor.MarkdownReadContent
 import io.f7z.spiti.ui.editor.NoteChangesScreen
-import io.f7z.spiti.ui.editor.PageSettingsSheet
 import io.f7z.spiti.ui.editor.PendingSubNote
 import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.PromotedSubNoteResult
@@ -587,113 +586,7 @@ class EditorAndHistoryUiTest {
     }
 
     @Test
-    fun lockedNoteEnforcesReadOnlyAndUuidUnlockGate() {
-        val lockedMarkdown = """
-            |---
-            |lock: true
-            |locked_by: "[@Alice](household-member:$aliceId)"
-            |---
-            |# Secret House Plan
-            |
-            |- [ ] Keep safe
-        """.trimMargin()
-
-        var modeChangeCount = 0
-        var unlockCount = 0
-        val index = WorkspaceIndex.build(
-            paths = listOf("secret.md"),
-            textForPath = { lockedMarkdown },
-        )
-
-        composeRule.setContent {
-            SpitiTheme {
-                var viewerId by remember { mutableStateOf(bobId) }
-                var viewerName by remember { mutableStateOf("Bob") }
-                var showSettings by remember { mutableStateOf(false) }
-
-                Column {
-                    TextButton(
-                        onClick = { showSettings = true },
-                        modifier = Modifier.testTag("test-open-settings"),
-                    ) {
-                        Text("Settings")
-                    }
-                    TextButton(
-                        onClick = {
-                            viewerId = aliceId
-                            viewerName = "Alice"
-                        },
-                        modifier = Modifier.testTag("test-switch-alice"),
-                    ) {
-                        Text("Switch Alice")
-                    }
-
-                    SegmentedNoteEditorScreen(
-                        notePath = "secret.md",
-                        markdown = lockedMarkdown,
-                        isEditing = false,
-                        isPendingSync = false,
-                        roster = testRoster(currentMemberId = viewerId),
-                        collaborators = listOf(PresenceInput(endpoint = bobId, name = "Bob", editing = true)),
-                        autoHidePropertyKeys = emptyList(),
-                        workspaceIndex = index,
-                        notesMap = mapOf("secret.md" to lockedMarkdown),
-                        onSaveNote = { _, _ -> },
-                        onSaveLinkedNote = {},
-                        onSaveAsset = { _, _ -> true },
-                        readAssetBytes = { null },
-                        onEditingModeChange = { modeChangeCount += 1 },
-                        onOpenNote = {},
-                        onOpenTag = {},
-                    )
-                }
-
-                if (showSettings) {
-                    PageSettingsSheet(
-                        notePath = "secret.md",
-                        noteTitle = "Secret House Plan",
-                        document = NoteDocument(lockedMarkdown),
-                        roster = testRoster(currentMemberId = viewerId),
-                        displayName = viewerName,
-                        canViewChanges = true,
-                        onToggleLock = { unlockCount += 1 },
-                        onOpenProperties = {},
-                        onOpenChanges = {},
-                        onDismiss = { showSettings = false },
-                    )
-                }
-            }
-        }
-
-        // Locked badge visible; presence hidden when locked; checklist disabled; quick-add absent; double-tap blocked.
-        composeRule.onNodeWithTag("note-locked-badge").assertIsDisplayed()
-        composeRule.onNodeWithTag("live-presence-banner").assertDoesNotExist()
-        composeRule.onAllNodes(isToggleable()).onFirst().assertIsNotEnabled()
-        composeRule.onAllNodesWithTag("checklist-quick-add-1").apply {
-            assertEquals(0, fetchSemanticsNodes().size)
-        }
-        composeRule.onNodeWithTag("note-reading-title").performTouchInput { doubleClick() }
-        composeRule.waitForIdle()
-        assertEquals(0, modeChangeCount)
-        assertFalse(
-            composeRule.onAllNodesWithTag("note-editor-field").fetchSemanticsNodes().isNotEmpty(),
-        )
-
-        // Bob cannot unlock (different member UUID).
-        composeRule.onNodeWithTag("test-open-settings").performClick()
-        composeRule.onNodeWithTag("page-settings-locked-info").assertIsDisplayed()
-        composeRule.onNodeWithTag("page-settings-lock-toggle").assertDoesNotExist()
-
-        // Dismiss sheet by pressing Back or tapping Properties which calls onDismiss, then switch to Alice.
-        composeRule.onNodeWithTag("page-settings-properties").performClick()
-        composeRule.onNodeWithTag("test-switch-alice").performClick()
-        composeRule.onNodeWithTag("test-open-settings").performClick()
-        composeRule.onNodeWithTag("page-settings-lock-toggle").assertIsDisplayed().performClick()
-        assertEquals(1, unlockCount)
-    }
-
-    @Test
-    fun noteChangesDayGroupingAgentBadgeDiffToggleAndLockedRestoreGate() {
+    fun noteChangesDayGroupingAgentBadgeDiffToggleAndReadOnlyRestoreGate() {
         val now = Instant.now()
         val v1 = "# Groceries\n\n- [ ] Milk\n"
         val v2 = "# Groceries\n\n- [ ] Milk\n- [ ] Bread\n"
@@ -752,18 +645,18 @@ class EditorAndHistoryUiTest {
 
         composeRule.setContent {
             SpitiTheme {
-                var locked by remember { mutableStateOf(false) }
+                var isReadOnly by remember { mutableStateOf(false) }
 
                 NoteChangesScreen(
                     noteTitle = "Groceries",
-                    isLocked = locked,
+                    isReadOnly = isReadOnly,
                     changes = changes,
                     roster = testRoster(),
                     localAvatarBytes = null,
                     onBack = {},
                     onRestoreVersion = { restored ->
                         restoredMarkdown = restored
-                        locked = true
+                        isReadOnly = true
                     },
                 )
             }
@@ -788,9 +681,8 @@ class EditorAndHistoryUiTest {
         composeRule.onNodeWithTag("confirm-restore-button").performClick()
         assertEquals(v2, restoredMarkdown)
 
-        // Restore pops back to the changes list; re-open row 1 to verify locked detail disables Restore with notice.
+        // Restore pops back to the changes list; re-open row 1 to verify read-only detail disables Restore.
         composeRule.onNodeWithTag("change-row-1").performClick()
-        composeRule.onNodeWithTag("changes-locked-notice").assertIsDisplayed()
         composeRule.onNodeWithTag("restore-version-button").assertIsNotEnabled()
     }
 }

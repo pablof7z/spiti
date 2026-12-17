@@ -126,9 +126,8 @@ class KanbanParityTests {
         assertEquals("High", updated.propertyValue("Priority"))
         assertNull(updated.dueDate)
         assertEquals("# Task\n\nBody", updated.body)
-        assertTrue(KanbanBoard.move(original.replace("extra: keep", "lock: true"), target, config, alice) is KanbanMove.Rejected)
         assertTrue(KanbanBoard.move(null, target, config, alice) is KanbanMove.Rejected)
-        assertNotNull(KanbanBoard.columnIssue(column("reserved", rule("locked_by", "me"))))
+        assertNotNull(KanbanBoard.columnIssue(column("reserved", rule("created_by", "me"))))
         assertNotNull(KanbanBoard.columnIssue(column("conflict", rule("status", "done"), clear("STATUS"))))
     }
 

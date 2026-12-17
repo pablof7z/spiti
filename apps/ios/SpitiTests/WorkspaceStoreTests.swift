@@ -128,7 +128,6 @@ final class WorkspaceStoreTests: XCTestCase {
             Created by: Alex
             Assigned to: Casey
             due: 2026-12-12
-            locked by: Alex
             status: Open
             ---
             # Task

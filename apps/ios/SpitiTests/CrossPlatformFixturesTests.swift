@@ -28,7 +28,7 @@ final class CrossPlatformFixturesTests: XCTestCase {
         let required = [
             "frontmatter/yaml-roundtrip.json",
             "frontmatter/dates-and-ranges.json",
-            "frontmatter/lock-and-roster.json",
+            "frontmatter/roster.json",
             "frontmatter/inline-promotion.json",
             "markdown/hashtags.json",
             "markdown/segmented-codec.json",
@@ -120,24 +120,6 @@ final class CrossPlatformFixturesTests: XCTestCase {
             guard let text = item["text"] as? String,
                   let expectedTags = item["expectedExtracted"] as? [String] else { continue }
             XCTAssertEqual(WorkspaceHashtags.extract(from: text), expectedTags, "Mismatch for hashtag case: \(item["name"] ?? "")")
-        }
-    }
-
-    func testLockAndRosterFixturesMatchNoteDocument() throws {
-        let obj = try loadJSONObject("frontmatter/lock-and-roster.json")
-        guard let cases = obj["lockCases"] as? [[String: Any]] else {
-            XCTFail("Expected lockCases array in frontmatter/lock-and-roster.json")
-            return
-        }
-        XCTAssertFalse(cases.isEmpty)
-        for item in cases {
-            guard let expectedOutput = item["expectedOutput"] as? String,
-                  let expectedLocked = item["expectedLocked"] as? Bool else { continue }
-            let doc = NoteDocument(expectedOutput)
-            XCTAssertEqual(doc.isLocked, expectedLocked, "Lock mismatch for case: \(item["name"] ?? "")")
-            if let expectedLockedBy = item["expectedLockedBy"] as? String {
-                XCTAssertEqual(doc.lockedBy, expectedLockedBy, "lockedBy mismatch for case: \(item["name"] ?? "")")
-            }
         }
     }
 }

@@ -300,7 +300,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
         if valid_header && let Some(body_start) = closed_at {
             for (k, raw_v) in raw_rows {
                 let canon = canonical_property_key(&k);
-                if matches!(canon.as_str(), "lock" | "locked_by" | "locked by" | "views") {
+                if canon == "views" {
                     continue;
                 }
                 if let Some(val) = unquote_scalar(&raw_v) {

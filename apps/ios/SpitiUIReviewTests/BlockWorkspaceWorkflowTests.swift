@@ -486,7 +486,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testReadOnlyDefaultChecklistEditingAndLockedByMetadata() throws {
+    func testAlwaysLiveChecklistEditing() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
@@ -529,43 +529,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
             editToggle.tap()
         }
         capture("Always-live note after editing checklist", in: app)
-
-        // 4. Locking records Locked by: Alex in summary bar, blocks editing, and disables checklist fields
-        let menu = app.buttons["note-actions"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5), app.debugDescription)
-        openPageSettings(app, from: menu)
-        setPageLock(app, locked: true)
-
-        XCTAssertEqual(menu.value as? String, "Locked")
-        XCTAssertFalse(editToggle.exists)
-        XCTAssertFalse(app.buttons["new-note-button"].exists)
-        let bodyCanvas = app.otherElements["note-body-canvas"].firstMatch
-        XCTAssertTrue(bodyCanvas.waitForExistence(timeout: 5), app.debugDescription)
-        bodyCanvas.doubleTap()
-        XCTAssertFalse(editToggle.waitForExistence(timeout: 1))
-        let umbrellasField = app.textFields.matching(NSPredicate(format: "value == %@", "Buy umbrellas")).firstMatch
-        XCTAssertTrue(umbrellasField.waitForExistence(timeout: 5))
-        XCTAssertFalse(umbrellasField.isEnabled)
-        let propertiesButton = app.buttons["note-properties-toggle"].firstMatch
-        XCTAssertTrue(propertiesButton.waitForExistence(timeout: 5), app.debugDescription)
-        propertiesButton.tap()
-        XCTAssertTrue(app.staticTexts["Locked by"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["Alex"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Locked note showing Locked by in Properties", in: app)
-        let closeProperties = app.buttons["note-properties-close"].firstMatch
-        XCTAssertTrue(closeProperties.waitForExistence(timeout: 5), app.debugDescription)
-        closeProperties.tap()
-        XCTAssertTrue(closeProperties.waitForNonExistence(timeout: 5))
-
-        // 5. Unlocking removes Locked by and restores live editing and editable checklists
-        openPageSettings(app, from: menu)
-        setPageLock(app, locked: false)
-        XCTAssertNotEqual(menu.value as? String, "Locked")
-        XCTAssertTrue(umbrellasField.isEnabled)
-        proseEditor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertTrue(editToggle.waitForExistence(timeout: 5))
-        editToggle.tap()
-        XCTAssertTrue(editToggle.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
@@ -617,10 +580,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         }
         XCTAssertTrue(addItem.waitForExistence(timeout: 5))
         XCTAssertTrue((editor.value as? String)?.contains("\n- [ ] Pack a raincoat") == true)
-
-        openPageSettings(app, from: app.buttons["note-actions"])
-        setPageLock(app, locked: true)
-        XCTAssertFalse(addItem.exists)
     }
 
     @MainActor
@@ -1735,12 +1694,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let iconNav = app.navigationBars["Icon"]
         XCTAssertTrue(iconNav.waitForExistence(timeout: 5), app.debugDescription)
         iconNav.buttons["Cancel"].firstMatch.tap()
-
-        // Locking disables page icon editing
-        openPageSettings(app, from: menu)
-        setPageLock(app, locked: true)
-        XCTAssertTrue(changeIcon.waitForNonExistence(timeout: 5), app.debugDescription)
-        capture("Page icon when locked", in: app)
     }
 
     @MainActor
@@ -2858,116 +2811,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testLockAndUnlockNoteReadOnlyFlow() throws {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "unified-home-showcase"
-        app.launch()
-
-        let link = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "link-list-row-")).firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 10), app.debugDescription)
-        link.tap()
-
-        let menu = app.buttons["note-actions"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        XCTAssertNotEqual(menu.value as? String, "Locked")
-        openPageSettings(app, from: menu)
-        capture("Lock flow - Page Settings", in: app)
-        try audit(app, types: [.contrast, .hitRegion, .sufficientElementDescription])
-        setPageLock(app, locked: true)
-
-        XCTAssertEqual(menu.value as? String, "Locked")
-        let bodyCanvas = app.otherElements["note-body-canvas"].firstMatch
-        XCTAssertTrue(bodyCanvas.waitForExistence(timeout: 5), app.debugDescription)
-        bodyCanvas.doubleTap()
-        XCTAssertFalse(app.buttons["note-edit-toggle"].exists)
-        XCTAssertFalse(app.keyboards.firstMatch.exists)
-        capture("Lock flow - Locked note", in: app)
-
-        // Leaving and reopening the note retains its lock.
-        app.buttons["nav-back-button"].tap()
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
-        link.tap()
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        XCTAssertEqual(menu.value as? String, "Locked")
-
-        menu.tap()
-        XCTAssertTrue(app.buttons["Pin"].firstMatch.exists)
-        XCTAssertFalse(app.buttons["Edit"].firstMatch.exists)
-        XCTAssertFalse(app.buttons["Delete"].firstMatch.exists)
-        openPageSettings(app, from: menu, menuIsOpen: true)
-        capture("Lock flow - Settings on locked note", in: app)
-        setPageLock(app, locked: false)
-
-        XCTAssertNotEqual(menu.value as? String, "Locked")
-        menu.tap()
-        XCTAssertTrue(app.buttons["Delete"].firstMatch.waitForExistence(timeout: 5))
-    }
-
-    @MainActor
     private func openPageSettings(_ app: XCUIApplication, from menu: XCUIElement, menuIsOpen: Bool = false) {
         if !menuIsOpen { menu.tap() }
         let settings = app.buttons["note-settings-action"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(app.switches["note-lock-toggle"].exists)
         settings.tap()
         let generalRow = app.buttons["page-settings-general-row"].firstMatch
         if generalRow.waitForExistence(timeout: 5) {
             generalRow.tap()
-        } else {
-            XCTAssertTrue(app.switches["note-lock-toggle"].waitForExistence(timeout: 5), app.debugDescription)
         }
-    }
-
-    @MainActor
-    private func setPageLock(_ app: XCUIApplication, locked: Bool) {
-        let lockSwitch = app.switches["note-lock-toggle"].firstMatch
-        XCTAssertTrue(lockSwitch.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(lockSwitch.value as? String, locked ? "0" : "1", app.debugDescription)
-        lockSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        let updatedValue = NSPredicate(format: "value == %@", locked ? "1" : "0")
-        let valueChange = XCTNSPredicateExpectation(predicate: updatedValue, object: lockSwitch)
-        XCTAssertEqual(XCTWaiter.wait(for: [valueChange], timeout: 5), .completed, app.debugDescription)
-        let close = app.buttons["path-settings-close"].firstMatch
-        if !close.exists {
-            let backButton = app.navigationBars["General"].buttons.firstMatch
-            if backButton.exists {
-                backButton.tap()
-            }
-        }
-        XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
-        close.tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
-    }
-
-    @MainActor
-    func testLockedNoteHidesPresenceIndicator() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
-        app.launchEnvironment["SPITI_UI_REVIEW_COLLABORATOR"] = "1"
-        app.launch()
-
-        let peopleButton = app.buttons["People in this note"]
-        let menu = app.buttons["note-actions"]
-        XCTAssertTrue(peopleButton.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        capture("Unlocked README showing presence indicator", in: app)
-
-        openPageSettings(app, from: menu)
-        setPageLock(app, locked: true)
-
-        XCTAssertEqual(menu.value as? String, "Locked")
-        XCTAssertTrue(peopleButton.waitForNonExistence(timeout: 5))
-        capture("Locked README hiding presence indicator", in: app)
-
-        openPageSettings(app, from: menu)
-        setPageLock(app, locked: false)
-
-        XCTAssertNotEqual(menu.value as? String, "Locked")
-        XCTAssertTrue(peopleButton.waitForExistence(timeout: 5))
     }
 
     @MainActor

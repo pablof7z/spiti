@@ -384,8 +384,7 @@ final class SegmentedEditorSession {
         ), store.exists(childPath) else { return }
         let source = store.text(for: childPath)
         let document = NoteDocument(source)
-        guard !document.isLocked,
-              let updated = try? document.settingPerson(.assignedTo, reference: reference),
+        guard let updated = try? document.settingPerson(.assignedTo, reference: reference),
               updated != source else { return }
         store.edit(childPath, text: updated)
     }
@@ -471,7 +470,7 @@ final class SegmentedEditorSession {
         guard initialNote != nil || dueISODate != nil || assignedToReference != nil,
               let block = sourceChecklistBlock(for: itemID), block.linkTarget == nil else { return nil }
         let parent = NoteDocument(store.text(for: path))
-        guard !parent.isLocked, parent.body.utf16.elementsEqual(persistedBody.utf16) else { return nil }
+        guard parent.body.utf16.elementsEqual(persistedBody.utf16) else { return nil }
         let draft = PendingSubNote(parentPath: path, block: block)
         guard !draft.title.isEmpty else { return nil }
         let childPath = store.proposedSubNotePath(for: draft)
@@ -514,7 +513,6 @@ final class SegmentedEditorSession {
 
         let currentSource = store.text(for: childPath)
         let childDoc = NoteDocument(currentSource)
-        guard !childDoc.isLocked else { return }
         if let updated = try? childDoc.settingPerson(.assignedTo, reference: ref),
            updated != currentSource {
             store.edit(childPath, text: updated)
@@ -545,7 +543,6 @@ final class SegmentedEditorSession {
 
         if let childPath, store.exists(childPath) {
             let currentSource = store.text(for: childPath)
-            guard !NoteDocument(currentSource).isLocked else { return }
             switch SegmentedDocumentCodec.leadNoteEdit(
                 in: currentSource,
                 baseline: baseline.text,
@@ -1225,7 +1222,6 @@ final class SegmentedEditorSession {
 
         if let store, let childPath = resolvedChildPath(for: items[idx]), store.exists(childPath) {
             let currentSource = store.text(for: childPath)
-            guard !NoteDocument(currentSource).isLocked else { return }
             let updatedSource = SegmentedDocumentCodec.updatingLeadingTitle(in: currentSource, to: newTitle)
             store.edit(childPath, text: updatedSource)
             items[idx].title = newTitle
@@ -1291,7 +1287,6 @@ final class SegmentedEditorSession {
 
         let currentSource = store.text(for: childPath)
         let childDoc = NoteDocument(currentSource)
-        guard !childDoc.isLocked else { return }
         if let updated = try? childDoc.settingDueDate(iso) {
             store.edit(childPath, text: updated)
         }

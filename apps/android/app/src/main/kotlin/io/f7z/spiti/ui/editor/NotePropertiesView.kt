@@ -32,8 +32,6 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
@@ -266,9 +264,6 @@ object NotePropertiesHelper {
         fun isHidden(key: String): Boolean = key.trim().lowercase(Locale.ROOT) in hidden
 
         val items = mutableListOf<String>()
-        if (document.isLocked && document.lockedBy != null) {
-            items.add("Locked by: ${personLabel(document.lockedBy!!, roster)}")
-        }
         if (!isHidden("created by") && document.createdBy != null) {
             items.add("Created by: ${personLabel(document.createdBy!!, roster)}")
         }
@@ -576,14 +571,6 @@ fun InlinePropertiesPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                if (document.isLocked && document.lockedBy != null) {
-                    PropertyDisplayRow(
-                        label = "Locked by",
-                        value = NotePropertiesHelper.personLabel(document.lockedBy!!, roster),
-                        modifier = Modifier.testTag("property-locked-by"),
-                    )
-                }
-
                 val orderedCustom = remember(document.customProperties, document.isContact) {
                     if (!document.isContact) {
                         document.customProperties
@@ -1155,21 +1142,13 @@ fun NotePropertiesSheet(
 fun PageSettingsSheet(
     notePath: String,
     noteTitle: String,
-    document: NoteDocument,
-    roster: HouseholdRoster?,
-    displayName: String,
     canViewChanges: Boolean,
-    onToggleLock: () -> Unit,
     onOpenProperties: () -> Unit,
     onOpenChanges: () -> Unit,
     onOpenQuickActions: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onOpenViews: (() -> Unit)? = null,
 ) {
-    val canUnlockOrLock = remember(document.propertiesSource, roster, displayName) {
-        document.canBeUnlocked(roster?.asRosterLookup(), displayName)
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("page-settings-sheet"),
@@ -1245,77 +1224,7 @@ fun PageSettingsSheet(
                         .testTag("page-settings-changes"),
                 )
             }
-
-            if (canUnlockOrLock) {
-                ListItem(
-                    headlineContent = { Text(if (document.isLocked) "Unlock" else "Lock") },
-                    supportingContent = {
-                        Text(
-                            if (document.isLocked) {
-                                "Allow edits and checklist changes again"
-                            } else {
-                                "Make this page read-only for everyone else"
-                            }
-                        )
-                    },
-                    leadingContent = {
-                        Icon(
-                            imageVector = if (document.isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                            contentDescription = null,
-                        )
-                    },
-                    modifier = Modifier
-                        .clickable {
-                            onToggleLock()
-                            onDismiss()
-                        }
-                        .testTag("page-settings-lock-toggle"),
-                )
-            } else if (document.isLocked) {
-                val locker = document.lockedBy?.let { NotePropertiesHelper.personLabel(it, roster) }
-                ListItem(
-                    headlineContent = { Text("Locked") },
-                    supportingContent = {
-                        Text(
-                            if (locker != null) {
-                                "Locked by $locker. Only they can unlock it."
-                            } else {
-                                "Only the member who locked this note can unlock it."
-                            }
-                        )
-                    },
-                    leadingContent = { Icon(Icons.Default.Lock, contentDescription = null) },
-                    modifier = Modifier.testTag("page-settings-locked-info"),
-                )
-            }
         }
-    }
-}
-
-@Composable
-private fun PropertyDisplayRow(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.widthIn(min = 96.dp, max = 128.dp),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-        )
     }
 }
 

@@ -438,7 +438,7 @@ internal fun LinkedNoteRows(
                                     canMoveDown = position < visibleRows.lastIndex,
                                     edit = { switchTo(index) },
                                     move = { delta -> visibleIndices.getOrNull(position + delta)?.let { moveRow(index, it) } },
-                                    archive = if (archiveLink != null && linkedPath != null && linked?.isLocked == false) {
+                                    archive = if (archiveLink != null && linkedPath != null && linked != null) {
                                         { archiveLink(linkedPath) }
                                     } else null,
                                     remove = { removing = index to row },

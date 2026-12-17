@@ -130,7 +130,6 @@ object ChecklistSubNotePromoter {
         assignedReference: String? = null,
     ): PromotedSubNoteResult? {
         val parentDoc = NoteDocument(parentSource)
-        if (parentDoc.isLocked) return null
 
         val blocks = MarkdownBlocks.parse(parentDoc.body)
         val candidates = blocks.filter {
@@ -191,7 +190,7 @@ fun ChecklistSection(
     parentPath: String,
     parentDocument: NoteDocument,
     persistedDocument: SegmentedDocument,
-    isLocked: Boolean,
+    isReadOnly: Boolean,
     notesMap: Map<String, String>,
     workspaceIndex: WorkspaceIndex,
     roster: HouseholdRoster?,
@@ -228,7 +227,7 @@ fun ChecklistSection(
         assignedReference: String? = null,
         initialQuickNote: String? = null,
     ): String? {
-        if (isLocked) return null
+        if (isReadOnly) return null
         val existingTarget = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
         if (existingTarget != null && existingTarget in notesMap) {
             return existingTarget
@@ -273,17 +272,15 @@ fun ChecklistSection(
     }
 
     fun updateDueDate(item: ChecklistItem, date: LocalDate?, titleOverride: String? = null) {
-        if (isLocked) return
+        if (isReadOnly) return
         val iso = date?.let { NoteDocument.formatISODate(it) }
         val existingPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (existingPath != null) {
             val childText = notesMap[existingPath].orEmpty()
             val childDoc = NoteDocument(childText)
-            if (!childDoc.isLocked) {
-                runCatching { childDoc.settingDueDate(iso) }.getOrNull()?.let { updated ->
-                    if (updated != childText) onSaveNote(existingPath, updated)
-                }
+            runCatching { childDoc.settingDueDate(iso) }.getOrNull()?.let { updated ->
+                if (updated != childText) onSaveNote(existingPath, updated)
             }
         } else if (iso != null) {
             ensureChildNote(item = item, titleOverride = titleOverride, dueIsoDate = iso)
@@ -291,19 +288,17 @@ fun ChecklistSection(
     }
 
     fun updateAssignee(item: ChecklistItem, member: HouseholdMember?, titleOverride: String? = null) {
-        if (isLocked) return
+        if (isReadOnly) return
         val ref = if (member != null && roster != null) member.reference(roster) else null
         val existingPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (existingPath != null) {
             val childText = notesMap[existingPath].orEmpty()
             val childDoc = NoteDocument(childText)
-            if (!childDoc.isLocked) {
-                runCatching {
-                    childDoc.settingPerson(NoteDocument.PersonField.ASSIGNED_TO, ref)
-                }.getOrNull()?.let { updated ->
-                    if (updated != childText) onSaveNote(existingPath, updated)
-                }
+            runCatching {
+                childDoc.settingPerson(NoteDocument.PersonField.ASSIGNED_TO, ref)
+            }.getOrNull()?.let { updated ->
+                if (updated != childText) onSaveNote(existingPath, updated)
             }
         } else if (ref != null) {
             ensureChildNote(item = item, titleOverride = titleOverride, assignedReference = ref)
@@ -311,7 +306,7 @@ fun ChecklistSection(
     }
 
     fun moveItem(itemId: String, delta: Int) {
-        if (isLocked) return
+        if (isReadOnly) return
         val block = SegmentedDocumentCodec.sourceChecklistBlock(
             inBody = persistedBody,
             persistedDocument = persistedDocument,
@@ -329,13 +324,12 @@ fun ChecklistSection(
     }
 
     fun commitTitle(item: ChecklistItem, newTitle: String) {
-        if (isLocked) return
+        if (isReadOnly) return
         val sanitized = newTitle.replace("\r\n", " ").replace('\n', ' ')
         val childPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (childPath != null) {
             val childText = notesMap[childPath].orEmpty()
-            if (NoteDocument(childText).isLocked) return
             val updatedChild = SegmentedDocumentCodec.updatingLeadingTitle(childText, sanitized)
             if (updatedChild != childText) {
                 onSaveNote(childPath, updatedChild)
@@ -353,15 +347,13 @@ fun ChecklistSection(
     }
 
     fun applyMention(item: ChecklistItem, member: HouseholdMember, strippedTitle: String) {
-        if (isLocked) return
+        if (isReadOnly) return
         val sanitized = strippedTitle.replace("\r\n", " ").replace('\n', ' ')
         val ref = roster?.let { member.reference(it) }
         val existingPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (existingPath != null) {
             val childText = notesMap[existingPath].orEmpty()
-            val childDoc = NoteDocument(childText)
-            if (childDoc.isLocked) return
             var updatedChild = SegmentedDocumentCodec.updatingLeadingTitle(childText, sanitized)
             if (sanitized.isNotBlank() && ref != null) {
                 updatedChild = runCatching {
@@ -395,14 +387,13 @@ fun ChecklistSection(
     }
 
     fun commitQuickNote(item: ChecklistItem, baseline: String, draft: String) {
-        if (isLocked) return
+        if (isReadOnly) return
         val trimmed = draft.trim()
         if (trimmed == baseline) return
         val existingPath = item.linkTarget?.let { workspaceIndex.notePaths.existingLink(it, parentPath) }
             ?.takeIf { it in notesMap }
         if (existingPath != null) {
             val childText = notesMap[existingPath].orEmpty()
-            if (NoteDocument(childText).isLocked) return
             val edit = SegmentedDocumentCodec.leadNoteEdit(
                 inSource = childText,
                 baseline = baseline,
@@ -423,7 +414,7 @@ fun ChecklistSection(
             onOpenNote(targetPath)
             return
         }
-        if (isLocked) return
+        if (isReadOnly) return
         val effectiveBody = effectiveBodyWithTitle(item, titleOverride)
         val effectiveDoc = if (effectiveBody === persistedBody) {
             persistedDocument
@@ -461,7 +452,7 @@ fun ChecklistSection(
             val preview = remember(linkedEntry, displayTitle) {
                 checklistPreview(linkedEntry, displayTitle)
             }
-            val isFocused = !isLocked && focusedItemId == item.id
+            val isFocused = !isReadOnly && focusedItemId == item.id
 
             ChecklistItemRow(
                 item = item,
@@ -473,13 +464,13 @@ fun ChecklistSection(
                     childSource?.let { SegmentedDocumentCodec.extractLeadNoteText(it) } ?: ""
                 },
                 roster = roster,
-                isLocked = isLocked,
+                isReadOnly = isReadOnly,
                 isFocused = isFocused,
                 canMoveUp = itemIdx > 0,
                 canMoveDown = itemIdx < segment.items.lastIndex,
                 hasLinkedTarget = resolvedChildPath != null && resolvedChildPath in notesMap,
                 onToggle = {
-                    if (!isLocked) {
+                    if (!isReadOnly) {
                         val updated = SegmentedDocumentCodec.toggleAndSortChecklist(
                             inBody = persistedBody,
                             persistedDocument = persistedDocument,
@@ -491,7 +482,7 @@ fun ChecklistSection(
                     }
                 },
                 onFocus = {
-                    if (!isLocked) {
+                    if (!isReadOnly) {
                         onFocusItem(item.id)
                     }
                 },
@@ -508,7 +499,7 @@ fun ChecklistSection(
                     }
                 },
                 onEnterPressed = { currentTitle ->
-                    if (!isLocked) {
+                    if (!isReadOnly) {
                         val effectiveBody = effectiveBodyWithTitle(item, currentTitle)
                         val effectiveDoc = if (effectiveBody === persistedBody) {
                             persistedDocument
@@ -539,7 +530,7 @@ fun ChecklistSection(
                 onSetQuickDue = { quickDate, currentTitle -> updateDueDate(item, quickDate, titleOverride = currentTitle) },
                 onCommitQuickNote = { baseline, draft -> commitQuickNote(item, baseline, draft) },
                 onIndent = { delta ->
-                    if (!isLocked) {
+                    if (!isReadOnly) {
                         SegmentedDocumentCodec.indentChecklistItem(
                             inBody = persistedBody,
                             persistedDocument = persistedDocument,
@@ -551,7 +542,7 @@ fun ChecklistSection(
                 onMoveUp = { moveItem(item.id, -1) },
                 onMoveDown = { moveItem(item.id, +1) },
                 onDelete = {
-                    if (!isLocked) {
+                    if (!isReadOnly) {
                         SegmentedDocumentCodec.deleteChecklistItem(
                             inBody = persistedBody,
                             persistedDocument = persistedDocument,
@@ -564,7 +555,7 @@ fun ChecklistSection(
             )
         }
 
-        if (!isLocked) {
+        if (!isReadOnly) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -638,7 +629,7 @@ private fun ChecklistItemRow(
     preview: String?,
     childLeadNote: String,
     roster: HouseholdRoster?,
-    isLocked: Boolean,
+    isReadOnly: Boolean,
     isFocused: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
@@ -674,7 +665,7 @@ private fun ChecklistItemRow(
     var dueMenuExpanded by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 
-    val latestIsLocked by rememberUpdatedState(isLocked)
+    val latestIsReadOnly by rememberUpdatedState(isReadOnly)
     val latestDisplayTitle by rememberUpdatedState(displayTitle)
     val latestChildLeadNote by rememberUpdatedState(childLeadNote)
     val latestDraftTitle by rememberUpdatedState(draftTitle)
@@ -684,7 +675,7 @@ private fun ChecklistItemRow(
 
     DisposableEffect(item.id) {
         onDispose {
-            if (!latestIsLocked && !isDeleted) {
+            if (!latestIsReadOnly && !isDeleted) {
                 if (hasLinkedTarget && latestDraftTitle != latestDisplayTitle) {
                     latestOnCommitTitle(latestDraftTitle)
                 }
@@ -696,7 +687,7 @@ private fun ChecklistItemRow(
     }
 
     LaunchedEffect(isFocused) {
-        if (isFocused && !isLocked) {
+        if (isFocused && !isReadOnly) {
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -744,8 +735,8 @@ private fun ChecklistItemRow(
         ) {
             Checkbox(
                 checked = item.isChecked,
-                onCheckedChange = { if (!isLocked) onToggle() },
-                enabled = !isLocked,
+                onCheckedChange = { if (!isReadOnly) onToggle() },
+                enabled = !isReadOnly,
                 modifier = Modifier.testTag("checklist-checkbox-${item.id}"),
             )
 
@@ -755,7 +746,7 @@ private fun ChecklistItemRow(
                     .padding(top = 10.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (isLocked || (hasLinkedTarget && !isFocused)) {
+                if (isReadOnly || (hasLinkedTarget && !isFocused)) {
                     Text(
                         text = displayTitle.ifBlank { "To-do" },
                         style = MaterialTheme.typography.bodyLarge.copy(
@@ -896,7 +887,7 @@ private fun ChecklistItemRow(
                     }
                 }
 
-                if (isFocused && !isLocked) {
+                if (isFocused && !isReadOnly) {
                     if (mentionCandidates.isNotEmpty() && mentionTrigger != null) {
                         Row(
                             modifier = Modifier
@@ -1125,7 +1116,7 @@ private fun ChecklistItemRow(
                 }
             }
 
-            if (!isLocked) {
+            if (!isReadOnly) {
                 Box(modifier = Modifier.padding(top = 4.dp)) {
                     IconButton(
                         onClick = { menuExpanded = true },
