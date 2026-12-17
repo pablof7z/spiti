@@ -28,10 +28,13 @@ pub struct NoteMetadata {
 }
 
 pub fn note_updated_at_ms(doc: &LoroDoc) -> i64 {
-    match doc.get_map("note").get("updated_at_ms") {
-        Some(ValueOrContainer::Value(LoroValue::I64(ts))) if ts > 0 => ts,
-        _ => 0,
+    if let Some(ValueOrContainer::Value(LoroValue::I64(ts))) =
+        doc.get_map("note").get("updated_at_ms")
+        && ts > 0
+    {
+        return ts;
     }
+    extract_note_metadata(doc, 0, None, None).updated_at_ms
 }
 
 pub fn note_created_at_ms(doc: &LoroDoc) -> i64 {
@@ -41,21 +44,7 @@ pub fn note_created_at_ms(doc: &LoroDoc) -> i64 {
     {
         return ts;
     }
-    let tips: Vec<ID> = doc.oplog_frontiers().iter().collect();
-    let mut earliest_ts_ms: Option<i64> = None;
-    if !tips.is_empty() {
-        let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
-            if meta.timestamp > 0 {
-                let ts_ms = meta.timestamp.saturating_mul(1000);
-                earliest_ts_ms = Some(match earliest_ts_ms {
-                    Some(prev) => prev.min(ts_ms),
-                    None => ts_ms,
-                });
-            }
-            ControlFlow::Continue(())
-        });
-    }
-    earliest_ts_ms.unwrap_or_else(|| note_updated_at_ms(doc))
+    extract_note_metadata(doc, 0, None, None).created_at_ms
 }
 
 pub fn extract_note_metadata(
@@ -64,7 +53,10 @@ pub fn extract_note_metadata(
     local_endpoint: Option<EndpointId>,
     people: Option<&People>,
 ) -> NoteMetadata {
-    let map_updated_at_ms = note_updated_at_ms(doc);
+    let map_updated_at_ms = match doc.get_map("note").get("updated_at_ms") {
+        Some(ValueOrContainer::Value(LoroValue::I64(ts))) if ts > 0 => ts,
+        _ => 0,
+    };
     let map_created_at_ms = match doc.get_map("note").get("created_at_ms") {
         Some(ValueOrContainer::Value(LoroValue::I64(ts))) if ts > 0 => Some(ts),
         _ => None,
@@ -74,20 +66,34 @@ pub fn extract_note_metadata(
     let mut first_commit: Option<(u32, u64, i64)> = None;
     let mut last_content_commit: Option<(u32, u64, i64)> = None;
     let mut last_any_commit: Option<(u32, u64, i64)> = None;
+    let mut earliest_ts_ms: Option<i64> = None;
 
     if !tips.is_empty() {
         let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
-            let entry = (meta.lamport, meta.id.peer, meta.timestamp);
-            if first_commit.is_none_or(|prev| (entry.0, entry.1) < (prev.0, prev.1)) {
-                first_commit = Some(entry);
+            let start_entry = (meta.lamport, meta.id.peer, meta.timestamp);
+            let end_lamport = meta
+                .lamport
+                .saturating_add(meta.len as u32)
+                .saturating_sub(1);
+            let end_entry = (end_lamport, meta.id.peer, meta.timestamp);
+            if meta.timestamp > 0 {
+                let ts_ms = meta.timestamp.saturating_mul(1000);
+                earliest_ts_ms = Some(match earliest_ts_ms {
+                    Some(prev) => prev.min(ts_ms),
+                    None => ts_ms,
+                });
             }
-            if last_any_commit.is_none_or(|prev| (entry.0, entry.1) > (prev.0, prev.1)) {
-                last_any_commit = Some(entry);
+            if first_commit.is_none_or(|prev| (start_entry.0, start_entry.1) < (prev.0, prev.1)) {
+                first_commit = Some(start_entry);
+            }
+            if last_any_commit.is_none_or(|prev| (end_entry.0, end_entry.1) > (prev.0, prev.1)) {
+                last_any_commit = Some(end_entry);
             }
             if meta.message.as_deref() != Some(USER_SAVE_COMMIT_MESSAGE)
-                && last_content_commit.is_none_or(|prev| (entry.0, entry.1) > (prev.0, prev.1))
+                && last_content_commit
+                    .is_none_or(|prev| (end_entry.0, end_entry.1) > (prev.0, prev.1))
             {
-                last_content_commit = Some(entry);
+                last_content_commit = Some(end_entry);
             }
             ControlFlow::Continue(())
         });
@@ -103,11 +109,7 @@ pub fn extract_note_metadata(
             .unwrap_or(0)
     };
     let created_at_ms = map_created_at_ms
-        .or_else(|| {
-            first_commit
-                .filter(|(_, _, ts)| *ts > 0)
-                .map(|(_, _, ts)| ts.saturating_mul(1000))
-        })
+        .or(earliest_ts_ms)
         .unwrap_or(updated_at_ms);
 
     let (created_by_id, created_by_name) = match first_commit {
@@ -702,5 +704,59 @@ mod tests {
         assert!(created > 0);
         // Legacy doc without `created_at_ms` derives from oplog commit timestamp (seconds * 1000).
         assert_eq!(created % 1000, 0);
+        let meta = extract_note_metadata(&doc, 77, None, None);
+        assert_eq!(created, meta.created_at_ms);
+        assert_eq!(note_updated_at_ms(&doc), meta.updated_at_ms);
+    }
+
+    #[test]
+    fn extract_note_metadata_ranks_concurrent_multi_op_commits_by_end_lamport() {
+        let alice_id = Uuid::new_v4();
+        let bob_id = Uuid::new_v4();
+        let people = test_people(alice_id, 101, bob_id, 202);
+
+        let base = LoroDoc::new();
+        base.set_peer_id(101).unwrap();
+        base.set_record_timestamp(true);
+        base.get_map("note").insert("created", true).unwrap();
+        base.get_text("content").insert(0, "a").unwrap();
+        base.commit();
+
+        // Alice makes a multi-op commit (starts at low lamport, ends at higher lamport).
+        let doc_a = LoroDoc::new();
+        doc_a.set_peer_id(101).unwrap();
+        doc_a.set_record_timestamp(true);
+        doc_a
+            .import(&base.export(ExportMode::Snapshot).unwrap())
+            .unwrap();
+        doc_a.get_text("content").insert(1, "1234567890").unwrap();
+        doc_a
+            .get_map("note")
+            .insert("updated_at_ms", 1_700_000_050_000i64)
+            .unwrap();
+        doc_a.commit();
+
+        // Bob makes a concurrent single-op commit after a small bump, ending at a lower lamport than Alice's end.
+        let doc_b = LoroDoc::new();
+        doc_b.set_peer_id(202).unwrap();
+        doc_b.set_record_timestamp(true);
+        doc_b
+            .import(&base.export(ExportMode::Snapshot).unwrap())
+            .unwrap();
+        doc_b.get_text("content").insert(1, "b").unwrap();
+        doc_b.commit();
+        doc_b
+            .get_map("note")
+            .insert("updated_at_ms", 1_700_000_010_000i64)
+            .unwrap();
+        doc_b.commit();
+
+        doc_a
+            .import(&doc_b.export(ExportMode::Snapshot).unwrap())
+            .unwrap();
+
+        let meta = extract_note_metadata(&doc_a, 101, None, Some(&people));
+        assert_eq!(meta.updated_at_ms, 1_700_000_050_000);
+        assert_eq!(meta.updated_by_name.as_deref(), Some("Alice"));
     }
 }

@@ -243,7 +243,10 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || ["due", "date", "date-range", "icon", "pinned", "archived", "views"].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key) || [
+                "due", "date", "date-range", "icon", "pinned", "archived", "views",
+                "created_at", "created_by", "created by", "updated_at", "updated_by", "updated by",
+            ].contains(NoteDocument.normalizedKey(key))
         }
     }
 

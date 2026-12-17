@@ -76,6 +76,7 @@ pub(crate) fn create_tables(db: &Connection) -> Result<()> {
             "ALTER TABLE search_note ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
+        db.execute("DELETE FROM search_note", [])?;
     }
     Ok(())
 }
@@ -84,6 +85,8 @@ pub fn canonical_property_key(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     match trimmed.as_str() {
         "assigned_to" | "assigned-to" | "assigned to" => "assigned to".to_owned(),
+        "created_by" | "created-by" | "created by" => "created by".to_owned(),
+        "created_at" | "created-at" | "created at" => "created_at".to_owned(),
         "date_range" | "date range" | "date-range" => "date-range".to_owned(),
         _ => trimmed,
     }

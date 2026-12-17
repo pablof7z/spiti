@@ -1935,15 +1935,18 @@ final class WorkspaceStore: ObservableObject {
             let existingLoro = pathMetadata.fields(for: path).filter { $0.source == .loro }
             let existingCreator = existingLoro.first(where: { $0.key == "created_by" })
             let currentMember = roster?.currentMember
-            let currentName = currentMember?.name ?? (displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : displayName)
+            let currentName = currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let createdByID: UUID?
             let createdByName: String?
-            if !isNewPath, case .person(let id, let name)? = existingCreator?.value {
+            if isNewPath {
+                createdByID = currentMember?.id
+                createdByName = currentName?.isEmpty == false ? currentName : nil
+            } else if case .person(let id, let name)? = existingCreator?.value {
                 createdByID = id
                 createdByName = name
             } else {
-                createdByID = currentMember?.id
-                createdByName = currentName
+                createdByID = nil
+                createdByName = nil
             }
             pathMetadata.update(
                 path: path,
@@ -1954,7 +1957,7 @@ final class WorkspaceStore: ObservableObject {
                     createdByName: createdByName,
                     updatedAt: now,
                     updatedByID: currentMember?.id,
-                    updatedByName: currentName
+                    updatedByName: currentName?.isEmpty == false ? currentName : nil
                 )
             )
             failedDrafts.removeValue(forKey: path)
@@ -2266,6 +2269,17 @@ final class WorkspaceStore: ObservableObject {
         }
 
         let now = Date()
+        var preservedCreatedAtByNewPath: [String: Date] = [:]
+        var preservedLoroByNewPath: [String: [PathMetadataField]] = [:]
+        for (oldPath, newPath) in pathMapping {
+            if let oldCreated = createdAtByPath[oldPath] {
+                preservedCreatedAtByNewPath[newPath] = oldCreated
+            }
+            let oldLoro = pathMetadata.fields(for: oldPath).filter { $0.source == .loro }
+            if !oldLoro.isEmpty {
+                preservedLoroByNewPath[newPath] = oldLoro
+            }
+        }
         for oldPath in deletes {
             markdown.removeValue(forKey: oldPath)
             createdAtByPath.removeValue(forKey: oldPath)
@@ -2278,10 +2292,38 @@ final class WorkspaceStore: ObservableObject {
         }
         for (path, content) in writes {
             markdown[path] = resolvedSavedText(for: path, fallback: content)
-            if createdAtByPath[path] == nil {
+            if let preserved = preservedCreatedAtByNewPath[path] {
+                createdAtByPath[path] = preserved
+            } else if createdAtByPath[path] == nil {
                 createdAtByPath[path] = now
             }
             modifiedAtByPath[path] = now
+            if let oldLoro = preservedLoroByNewPath[path] {
+                let creator = oldLoro.first(where: { $0.key == "created_by" })
+                let createdByID: UUID?
+                let createdByName: String?
+                if case .person(let id, let name)? = creator?.value {
+                    createdByID = id
+                    createdByName = name
+                } else {
+                    createdByID = nil
+                    createdByName = nil
+                }
+                let currentMember = roster?.currentMember
+                let currentName = currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                pathMetadata.update(
+                    path: path,
+                    source: .loro,
+                    fields: PathMetadataStore.loroFields(
+                        createdAt: createdAtByPath[path],
+                        createdByID: createdByID,
+                        createdByName: createdByName,
+                        updatedAt: now,
+                        updatedByID: currentMember?.id,
+                        updatedByName: currentName?.isEmpty == false ? currentName : nil
+                    )
+                )
+            }
             sidebarSignatureByPath.removeValue(forKey: path)
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
@@ -2289,6 +2331,30 @@ final class WorkspaceStore: ObservableObject {
         }
         paths = markdown.keys.sorted()
         if let savedAfter = try? notes.notes() {
+            for note in savedAfter where writes[note.path] != nil {
+                let resolvedCreatedAt: Date? = note.createdAtMs > 0
+                    ? Date(timeIntervalSince1970: TimeInterval(note.createdAtMs) / 1000.0)
+                    : createdAtByPath[note.path]
+                if let resolvedCreatedAt {
+                    createdAtByPath[note.path] = resolvedCreatedAt
+                }
+                let resolvedUpdatedAt: Date = note.updatedAtMs > 0
+                    ? Date(timeIntervalSince1970: TimeInterval(note.updatedAtMs) / 1000.0)
+                    : now
+                modifiedAtByPath[note.path] = resolvedUpdatedAt
+                pathMetadata.update(
+                    path: note.path,
+                    source: .loro,
+                    fields: PathMetadataStore.loroFields(
+                        createdAt: resolvedCreatedAt,
+                        createdByID: note.createdById.flatMap(UUID.init(uuidString:)),
+                        createdByName: note.createdByName,
+                        updatedAt: resolvedUpdatedAt,
+                        updatedByID: note.updatedById.flatMap(UUID.init(uuidString:)),
+                        updatedByName: note.updatedByName
+                    )
+                )
+            }
             let fingerprintsAfter = savedAfter.map {
                 SeenNoteFingerprint(
                     noteID: $0.noteId,

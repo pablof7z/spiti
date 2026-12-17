@@ -82,5 +82,47 @@ final class PathMetadataTests: XCTestCase {
         let reloadedFields = store.readOnlyMetadataFields(for: path)
         XCTAssertTrue(reloadedFields.contains(where: { $0.key == "created_at" && $0.source == .loro }))
         XCTAssertTrue(reloadedFields.contains(where: { $0.key == "updated_at" && $0.source == .loro }))
+        // Local workspace without roster stays consistent across didWrite and reload.
+        XCTAssertEqual(
+            initialFields.first(where: { $0.key == "created_by" }),
+            reloadedFields.first(where: { $0.key == "created_by" })
+        )
+    }
+
+    @MainActor
+    func testMoveNodePreservesReadOnlyMetadata() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("notes/original.md", text: "# Original\n")
+        XCTAssertFalse(store.readOnlyMetadataFields(for: "notes/original.md").isEmpty)
+
+        let node = WorkspaceSidebarNode(
+            id: "notes/original.md",
+            title: "Original",
+            notePath: "notes/original.md",
+            logicalPath: "notes/original",
+            childDirectory: "notes/original",
+            isDirectory: false,
+            iconKind: .document,
+            icon: nil,
+            children: nil
+        )
+        let moved = try XCTUnwrap(store.moveNode(node, toDirectory: "archive"))
+        let fieldsAfterMove = store.readOnlyMetadataFields(for: moved.primaryNewPath)
+        XCTAssertTrue(fieldsAfterMove.contains(where: { $0.key == "created_at" && $0.source == .loro }))
+        XCTAssertTrue(fieldsAfterMove.contains(where: { $0.key == "updated_at" && $0.source == .loro }))
+    }
+
+    func testFilesystemMetadataKeysAreReservedInNoteDocument() {
+        let legacy = NoteDocument(
+            "---\nCreated by: \"[@Pablo](household-member:11111111-1111-4111-8111-111111111111)\"\ncreated_at: 2026-12-01\nstatus: open\n---\n# Body\n"
+        )
+        XCTAssertEqual(legacy.customProperties.map(\.key), ["status"])
+        for key in ["created_at", "Created by", "created_by", "updated_at", "updated_by"] {
+            XCTAssertThrowsError(try NoteDocument("# Body\n").settingProperty(key: key, value: "x"))
+        }
     }
 }

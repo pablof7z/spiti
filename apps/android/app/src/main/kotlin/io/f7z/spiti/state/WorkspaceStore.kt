@@ -2147,17 +2147,23 @@ class WorkspaceStore(
 
     private fun optimisticLoroMetadata(state: WorkspaceUiState, path: String): PathMetadataStore {
         val nowMs = System.currentTimeMillis()
+        val isNewPath = !state.notesMap.containsKey(path)
         val existing = state.pathMetadata.fields(path).associateBy { it.key }
         val createdAtMs = (existing["created_at"]?.value as? PathMetadataValue.Date)?.epochMs
             ?: state.createdAtByPath[path]?.takeIf { it > 0L }
             ?: nowMs
         val existingCreator = existing["created_by"]?.value as? PathMetadataValue.Person
         val currentMember = state.roster?.currentMember
-        val currentName = state.resolvedDisplayName.takeIf { it.isNotBlank() }
+        val currentName = currentMember?.name?.trim()?.takeIf { it.isNotEmpty() }
+        val (createdById, createdByName) = when {
+            isNewPath -> currentMember?.id to currentName
+            existingCreator != null -> existingCreator.id to existingCreator.name
+            else -> null to null
+        }
         val fields = PathMetadataStore.loroFields(
             createdAtMs = createdAtMs,
-            createdById = existingCreator?.id ?: currentMember?.id,
-            createdByName = existingCreator?.name ?: currentName,
+            createdById = createdById,
+            createdByName = createdByName,
             updatedAtMs = nowMs,
             updatedById = currentMember?.id,
             updatedByName = currentName,

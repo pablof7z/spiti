@@ -1649,16 +1649,42 @@ impl LocalNotes {
         let catalog_version = catalog_doc.document.oplog_vv();
         let mut claims = catalog.claims();
         let mut deleted_entries = Vec::new();
+        let mut deleted_created_by_key: HashMap<String, i64> = HashMap::new();
+        let mut deleted_created_by_hash: HashMap<String, Vec<i64>> = HashMap::new();
+        let mut all_deleted_created: Vec<i64> = Vec::new();
         for path in &parsed_deletes {
             let key = path.comparison_key();
             if let Some(matches) = claims.remove(&key) {
                 for entry in matches {
+                    let old_room = format!("note/{}", entry.document);
+                    if let Ok(cp) = store.load(&old_room) {
+                        let created = crate::history::note_created_at_ms(&cp.document);
+                        if created > 0 {
+                            deleted_created_by_key.entry(key.clone()).or_insert(created);
+                            let text = cp.document.get_text("content").to_string();
+                            let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+                            deleted_created_by_hash
+                                .entry(hash)
+                                .or_default()
+                                .push(created);
+                            all_deleted_created.push(created);
+                        }
+                    }
                     catalog.delete(&catalog_doc.document, entry.document)?;
                     catalog.record_delete(entry.document);
-                    deleted_entries.push((format!("note/{}", entry.document), entry.path));
+                    deleted_entries.push((old_room, entry.path));
                 }
             }
         }
+        let new_write_count = parsed_notes
+            .iter()
+            .filter(|(path, _)| !claims.contains_key(&path.comparison_key()))
+            .count();
+        let single_move_created_at_ms = if all_deleted_created.len() == 1 && new_write_count == 1 {
+            all_deleted_created.first().copied()
+        } else {
+            None
+        };
         let mut changed = Vec::with_capacity(parsed_notes.len());
         let now_ms = unix_timestamp_ms();
         for (path, markdown) in parsed_notes {
@@ -1692,6 +1718,15 @@ impl LocalNotes {
                     (id, preserved)
                 }
             } else {
+                let content_hash = blake3::hash(markdown.as_bytes()).to_hex().to_string();
+                let preserved = deleted_created_by_key
+                    .remove(&key)
+                    .or_else(|| {
+                        deleted_created_by_hash
+                            .get_mut(&content_hash)
+                            .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
+                    })
+                    .or(single_move_created_at_ms);
                 let id = Uuid::new_v4();
                 catalog.insert(&catalog_doc.document, id, &path)?;
                 catalog.record_insert(id, path.clone());
@@ -1699,7 +1734,7 @@ impl LocalNotes {
                     document: id,
                     path: path.clone(),
                 });
-                (id, None)
+                (id, preserved)
             };
             let room = format!("note/{id}");
             let checkpoint = store.load(&room)?;

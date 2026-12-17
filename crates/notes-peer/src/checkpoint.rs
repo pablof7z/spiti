@@ -244,7 +244,7 @@ impl<'a> CheckpointReadTx<'a> {
             let created_at_ms = row.get::<_, Option<i64>>(2)?;
             let updated_at_ms = row.get::<_, Option<i64>>(3)?;
             let timestamps = match (created_at_ms, updated_at_ms) {
-                (Some(c), Some(u)) => Some((c, u)),
+                (Some(c), Some(u)) if c > 0 => Some((c, u)),
                 _ => None,
             };
             Ok((

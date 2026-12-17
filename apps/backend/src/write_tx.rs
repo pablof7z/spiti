@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
@@ -188,18 +188,35 @@ pub(crate) fn commit_staged_writes(
     let mut results: Vec<CommittedWrite> = Vec::new();
     let mut disk_deletes: Vec<(WorkspacePath, Option<blake3::Hash>)> = Vec::new();
     let mut tombstoned_docs: HashSet<Uuid> = HashSet::new();
+    let mut deleted_created_by_key: HashMap<String, i64> = HashMap::new();
+    let mut deleted_created_by_hash: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut all_deleted_created: Vec<i64> = Vec::new();
 
     // Process deletes before creates/updates so case-only renames (same comparison_key,
     // different casing) tombstone the old UUID before inserting the new UUID.
     for write in writes.iter().filter(|w| w.current.is_none()) {
+        let key = write.path.comparison_key();
         let existing_doc_id = claims
-            .get(&write.path.comparison_key())
+            .get(&key)
             .and_then(|entries| entries.first())
             .map(|e| e.document);
         if let Some(doc_id) = existing_doc_id {
+            let room = format!("note/{doc_id}");
+            if let Ok(cp) = store.load(&room) {
+                let created = notes_peer::note_created_at_ms(&cp.document);
+                if created > 0 {
+                    deleted_created_by_key.entry(key).or_insert(created);
+                    let text = cp.document.get_text("content").to_string();
+                    let hash = sha256_hex(&text);
+                    deleted_created_by_hash
+                        .entry(hash)
+                        .or_default()
+                        .push(created);
+                    all_deleted_created.push(created);
+                }
+            }
             catalog.delete(&catalog_doc.document, doc_id)?;
             tombstoned_docs.insert(doc_id);
-            let room = format!("note/{doc_id}");
             let prev_expected = store
                 .projection(&room)?
                 .and_then(|p| p.expected)
@@ -222,21 +239,44 @@ pub(crate) fn commit_staged_writes(
         }
     }
 
+    let new_write_count = writes
+        .iter()
+        .filter(|w| w.current.is_some())
+        .filter(|w| {
+            claims
+                .get(&w.path.comparison_key())
+                .and_then(|entries| entries.first())
+                .filter(|e| !tombstoned_docs.contains(&e.document))
+                .is_none()
+        })
+        .count();
+    let single_move_created_at_ms = if all_deleted_created.len() == 1 && new_write_count == 1 {
+        all_deleted_created.first().copied()
+    } else {
+        None
+    };
+
     for write in writes.iter().filter(|w| w.current.is_some()) {
         let new_text = write.current.expect("filtered to Some");
+        let key = write.path.comparison_key();
         let existing_entry = claims
-            .get(&write.path.comparison_key())
+            .get(&key)
             .and_then(|entries| entries.first())
             .filter(|e| !tombstoned_docs.contains(&e.document));
 
-        let (doc_id, is_create) = match existing_entry {
-            Some(entry) if entry.path == *write.path => (entry.document, false),
+        let (doc_id, is_create, preserved_created_at_ms) = match existing_entry {
+            Some(entry) if entry.path == *write.path => (entry.document, false, None),
             Some(entry) => {
                 // Case-only path change without an explicit delete entry: tombstone old UUID
                 // so Catalog::validate_successor is preserved.
+                let old_room = format!("note/{}", entry.document);
+                let preserved = store
+                    .load(&old_room)
+                    .ok()
+                    .map(|cp| notes_peer::note_created_at_ms(&cp.document))
+                    .filter(|c| *c > 0);
                 catalog.delete(&catalog_doc.document, entry.document)?;
                 tombstoned_docs.insert(entry.document);
-                let old_room = format!("note/{}", entry.document);
                 let old_expected = store
                     .projection(&old_room)?
                     .and_then(|p| p.expected)
@@ -252,12 +292,21 @@ pub(crate) fn commit_staged_writes(
                 disk_deletes.push((entry.path.clone(), old_expected));
                 let id = Uuid::new_v4();
                 catalog.insert(&catalog_doc.document, id, write.path)?;
-                (id, true)
+                (id, true, preserved)
             }
             None => {
+                let content_hash = sha256_hex(new_text);
+                let preserved = deleted_created_by_key
+                    .remove(&key)
+                    .or_else(|| {
+                        deleted_created_by_hash
+                            .get_mut(&content_hash)
+                            .and_then(|list| (!list.is_empty()).then(|| list.remove(0)))
+                    })
+                    .or(single_move_created_at_ms);
                 let id = Uuid::new_v4();
                 catalog.insert(&catalog_doc.document, id, write.path)?;
-                (id, true)
+                (id, true, preserved)
             }
         };
         let room = format!("note/{doc_id}");
@@ -267,15 +316,19 @@ pub(crate) fn commit_staged_writes(
             "earlier Markdown projection must recover before accepting another write"
         );
         let note_cp = store.load(&room)?;
+        let is_empty_doc = note_cp.document.oplog_vv().is_empty();
         let text_container = note_cp.document.get_text("content");
         let existing_text = text_container.to_string();
         if existing_text != new_text {
             text_container.update(new_text, Default::default())?;
         }
         let meta = note_cp.document.get_map("note");
-        if note_cp.document.oplog_vv().is_empty() {
+        if is_empty_doc {
             meta.insert("created", true)?;
-            meta.insert("created_at_ms", LoroValue::I64(ts))?;
+            meta.insert(
+                "created_at_ms",
+                LoroValue::I64(preserved_created_at_ms.unwrap_or(ts)),
+            )?;
         }
         meta.insert("updated_at_ms", LoroValue::I64(ts))?;
         if let Some(msg) = commit_message {

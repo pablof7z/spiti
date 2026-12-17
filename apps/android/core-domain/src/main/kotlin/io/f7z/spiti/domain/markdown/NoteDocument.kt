@@ -394,6 +394,12 @@ class NoteDocument(val source: String) {
             "date-range",
             "icon",
             "pinned",
+            "created_at",
+            "created_by",
+            "created by",
+            "updated_at",
+            "updated_by",
+            "updated by",
         )
 
         fun isDueKey(key: String): Boolean = normalizedKey(key) == "due"

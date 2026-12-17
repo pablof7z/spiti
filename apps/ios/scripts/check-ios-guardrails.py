@@ -128,10 +128,17 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             re.compile(
                 r"\b(?:settingCreatedAt|createdAtString|formatCreatedAtISO)\b"
                 r"|\bcase\s+createdBy\b|\b\.createdBy\b"
-                r"|\"(?:created-by-picker|Created by)\""
+                r"|\"created-by-picker\""
+                r"|settingProperty\s*\(\s*key:\s*\"(?:created_at|created_by|Created by|created by|updated_at|updated_by|Updated by|updated by)\""
                 r"|(?:created_at|Created by|created_by|updated_at|updated_by):\s"
             ),
             "Filesystem-like note metadata (created_at, created_by, updated_at, updated_by) is owned exclusively by Loro (1f5471e, d4a7667); never stamp or edit it in YAML frontmatter. Read PeerNote.createdAtMs / updatedAtMs / createdBy* / updatedBy* from crates/notes-peer/src/history.rs::extract_note_metadata instead.",
+            lambda p: True,
+        ),
+        (
+            "no-frontmatter-filesystem-metadata",
+            re.compile(r"\"Created by\""),
+            "Filesystem-like note metadata (created_at, created_by, updated_at, updated_by) is owned exclusively by Loro (1f5471e, d4a7667); keep the 'Created by' label strictly inside PathMetadata.swift.",
             lambda p: p.name != "PathMetadata.swift",
         ),
         (
@@ -158,10 +165,12 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
         rel = swift_file.relative_to(root)
         lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
         for lineno, line in enumerate(lines, start=1):
+            code = strip_line_comment(line)
             for rule, regex, guidance, predicate in patterns:
                 if not predicate(swift_file):
                     continue
-                if regex.search(line):
+                target = code if rule == "no-frontmatter-filesystem-metadata" else line
+                if regex.search(target):
                     allowed, allow_err = is_allowed(line, rule, today)
                     if allow_err:
                         errors.append(f"{rel}:{lineno}: [{rule}] {allow_err}")

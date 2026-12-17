@@ -696,6 +696,7 @@ fn build_search_engine_payload(
     let mut notes = vec![serde_json::json!({
         "path": ctx.path,
         "text": ctx.body.as_deref().unwrap_or(""),
+        "createdAtMs": ctx.timestamp_ms,
         "updatedAtMs": ctx.timestamp_ms,
     })];
     // If ctx.path is a coexisting `<dir>/README.md` (logical path `/<dir>/README`), include a
@@ -733,6 +734,7 @@ fn build_search_engine_payload(
         notes.push(serde_json::json!({
             "path": extra.path,
             "text": extra.text,
+            "createdAtMs": extra.updated_at_ms,
             "updatedAtMs": extra.updated_at_ms,
         }));
     }
