@@ -33,6 +33,21 @@
       },
       "registered_skills": [],
       "installed_at": "2026-12-14T09:56:44.272368+00:00"
+    },
+    "architecture-audit": {
+      "version": "1.0.0",
+      "source": "local",
+      "manifest_hash": "sha256:63c8b7ba09d112c459c744840629bbd61e507be15393d3ba3c3c38e6770cf0ea",
+      "enabled": true,
+      "priority": 5,
+      "registered_commands": {
+        "codex": [
+          "speckit.architecture-audit.plan",
+          "speckit.architecture-audit.review"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-17T11:30:00.000000+00:00"
     }
   }
 }

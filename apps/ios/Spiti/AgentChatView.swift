@@ -76,7 +76,7 @@ struct AgentChatView: View {
                                     .foregroundStyle(HighContrastTint.secondaryText)
                                 Text("Start a Household Agent Session")
                                     .font(.headline)
-                                Text("Ask it to research options, summarize notes, or update unlocked Spiti+ documents live.")
+                                Text("Ask it to research options, summarize notes, or update Spiti+ documents live.")
                                     .font(.subheadline)
                                     .foregroundStyle(HighContrastTint.secondaryText)
                                     .multilineTextAlignment(.center)

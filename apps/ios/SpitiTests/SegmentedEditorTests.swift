@@ -582,10 +582,10 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(accepted, item)
     }
 
-    // MARK: - Locked Mode
+    // MARK: - Read-Only Mode
 
-    func testLockedModeBlocksAllChecklistAndDocumentMutations() throws {
-        let initialBody = "# Locked List\n\n- [ ] Task A\n- [ ] Task B\n"
+    func testReadOnlyModeBlocksAllChecklistAndDocumentMutations() throws {
+        let initialBody = "# Read-Only List\n\n- [ ] Task A\n- [ ] Task B\n"
         let session = SegmentedEditorSession()
         var currentBody = initialBody
         var editCount = 0

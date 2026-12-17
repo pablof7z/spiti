@@ -174,8 +174,68 @@ struct ExtractedMetadata {
     has_done_todo: bool,
 }
 
+fn strip_yaml_inline_comment(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_double {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if b == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+        } else if b == b'"' {
+            in_double = true;
+        } else if b == b'\'' {
+            in_single = true;
+        } else if b == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
+            return &raw[..i];
+        }
+        i += 1;
+    }
+    raw
+}
+
+fn is_yaml_block_scalar_indicator(val: &str) -> bool {
+    let mut chars = val.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first != '|' && first != '>' {
+        return false;
+    }
+    chars.all(|c| matches!(c, '-' | '+' | '1'..='9'))
+}
+
+fn starts_multiline_yaml_value(raw_v: &str) -> (bool, Option<char>) {
+    let val = strip_yaml_inline_comment(raw_v).trim();
+    if val.is_empty() || is_yaml_block_scalar_indicator(val) {
+        return (true, None);
+    }
+    if val.starts_with('[') && !val.ends_with(']') {
+        return (true, Some(']'));
+    }
+    if val.starts_with('{') && !val.ends_with('}') {
+        return (true, Some('}'));
+    }
+    (false, None)
+}
+
 fn unquote_scalar(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let trimmed = strip_yaml_inline_comment(raw).trim();
     if trimmed.is_empty() || trimmed.starts_with('[') || trimmed.starts_with('{') {
         return None;
     }
@@ -185,16 +245,7 @@ fn unquote_scalar(raw: &str) -> Option<String> {
     {
         &trimmed[1..trimmed.len() - 1]
     } else {
-        // Strip inline `# comment` preceded by whitespace
-        let mut end = trimmed.len();
-        let bytes = trimmed.as_bytes();
-        for i in 1..bytes.len() {
-            if bytes[i] == b'#' && (bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
-                end = i;
-                break;
-            }
-        }
-        trimmed[..end].trim()
+        trimmed
     };
     let clean = unquoted.trim();
     if clean.is_empty() {
@@ -272,6 +323,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
         let mut raw_rows: Vec<(String, String)> = Vec::new();
         let mut valid_header = true;
         let mut in_multiline_block = false;
+        let mut flow_close: Option<char> = None;
         for line in rest.split_inclusive('\n') {
             let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
             if trimmed == "---" {
@@ -279,6 +331,14 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                 break;
             }
             if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
+                cursor += line.len();
+                continue;
+            }
+            if let Some(close) = flow_close {
+                if strip_yaml_inline_comment(trimmed).trim().ends_with(close) {
+                    flow_close = None;
+                    in_multiline_block = false;
+                }
                 cursor += line.len();
                 continue;
             }
@@ -298,13 +358,20 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
             }
             if let Some((raw_k, raw_v)) = trimmed.split_once(':') {
                 let k = raw_k.trim().trim_matches('"').trim();
-                if !k.is_empty() {
-                    if raw_v.trim().is_empty() {
-                        in_multiline_block = true;
-                    } else {
-                        raw_rows.push((k.to_owned(), raw_v.to_owned()));
-                    }
+                if k.is_empty() {
+                    valid_header = false;
+                    break;
                 }
+                let (is_multiline, close) = starts_multiline_yaml_value(raw_v);
+                if is_multiline {
+                    in_multiline_block = true;
+                    flow_close = close;
+                } else {
+                    raw_rows.push((k.to_owned(), raw_v.to_owned()));
+                }
+            } else {
+                valid_header = false;
+                break;
             }
             cursor += line.len();
         }
@@ -1166,5 +1233,75 @@ short-description: Host note with attached views
             scalar_meta.properties.get("custom-key").map(String::as_str),
             Some("hello")
         );
+    }
+
+    #[test]
+    fn extract_metadata_handles_block_scalars_inline_comments_flow_arrays_and_invalid_headers() {
+        // Block scalar (`|-`) + archived + `#notatag` inside frontmatter
+        let block_scalar_md = "\
+---
+description: |-
+  Line one with #notatag
+  Line two
+status: in-progress
+archived: true
+---
+# Body
+#realtag
+";
+        let bs = super::extract_metadata("projects/app/task.md", block_scalar_md);
+        assert_eq!(
+            bs.properties.get("status").map(String::as_str),
+            Some("in-progress")
+        );
+        assert!(bs.is_directly_archived);
+        assert!(bs.tags.contains("realtag"));
+        assert!(!bs.tags.contains("notatag"));
+
+        // Empty key with inline comment (`views: # comment`)
+        let commented_key_md = "\
+---
+views: # attached views
+  - name: Board
+status: in-progress
+---
+# Host
+";
+        let ck = super::extract_metadata("projects/host.md", commented_key_md);
+        assert_eq!(
+            ck.properties.get("status").map(String::as_str),
+            Some("in-progress")
+        );
+
+        // Multi-line flow sequence
+        let flow_md = "\
+---
+tags: [
+  \"alpha\",
+  \"beta\"
+]
+status: in-progress
+---
+# Flow
+";
+        let fm = super::extract_metadata("projects/flow.md", flow_md);
+        assert_eq!(
+            fm.properties.get("status").map(String::as_str),
+            Some("in-progress")
+        );
+
+        // Quoted scalar with trailing inline comment
+        let quoted_comment_md = "---\nstatus: \"in-progress\" # active\n---\n# Quoted\n";
+        let qc = super::extract_metadata("projects/quoted.md", quoted_comment_md);
+        assert_eq!(
+            qc.properties.get("status").map(String::as_str),
+            Some("in-progress")
+        );
+
+        // Invalid header with unindented non-KV line must be treated as opaque
+        let invalid_md = "---\nthis is not valid yaml at all\nstatus: in-progress\n#bodytag\n---\n";
+        let inv = super::extract_metadata("notes/invalid.md", invalid_md);
+        assert!(inv.properties.is_empty());
+        assert!(inv.tags.contains("bodytag"));
     }
 }

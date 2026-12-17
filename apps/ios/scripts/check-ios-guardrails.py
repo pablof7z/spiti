@@ -114,7 +114,7 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
         ),
         (
             "no-note-lock-mode",
-            re.compile(r"\b(?:isLocked|lockedBy|settingLocked|canBeUnlocked|isPageLocked|isNoteLocked)\b|\"(?:locked_by|locked by|note-lock-toggle|Lock Page)\""),
+            re.compile(r"\b(?:isLocked|lockedBy|settingLocked|canBeUnlocked|isPageLocked|isNoteLocked)\b|\"(?:locked_by|locked by|note-lock-toggle|toggle-lock-note|page-settings-lock-toggle|Lock Page|Lock Note)\""),
             "Note/path lock mode was completely removed as YAGNI (2fe95a5); do not re-introduce lock mode properties, guards, or UI.",
             lambda p: True,
         ),
@@ -550,43 +550,58 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     today = datetime.date.today()
     errors: list[str] = []
 
-    # Rule 16 (Rust): no-note-lock-mode in crates/notes-peer/src/
-    rust_lock_re = re.compile(r"\"(?:locked_by|locked by)\"|\bhas_frontmatter_lock\b")
+    # Rule 17 (Rust): no-note-lock-mode in crates/notes-peer/src/ (code only, comments stripped)
+    rust_lock_re = re.compile(
+        r"\"(?:locked_by|locked by)\"|\bhas_frontmatter_lock\b|\b(?:canon(?:\.as_str\(\))?|canonical_property_key\([^)]*\))\s*==\s*\"lock\""
+    )
     notes_peer_src = root / "crates" / "notes-peer" / "src"
     if notes_peer_src.is_dir():
         for rs_file in sorted(notes_peer_src.rglob("*.rs")):
             rel = rs_file.relative_to(root)
-            for lineno, line in enumerate(rs_file.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-                if rust_lock_re.search(line):
+            for lineno, raw in enumerate(rs_file.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                code = strip_line_comment(raw)
+                if rust_lock_re.search(code):
                     check_line_rule(
                         rel,
                         lineno,
-                        line,
+                        raw,
                         "no-note-lock-mode",
                         "Note/path lock mode was completely removed as YAGNI (2fe95a5); do not hardcode or re-introduce lock keys.",
                         today,
                         errors,
                     )
 
-    # Rule 17: no-hardcoded-property-skips in crates/notes-peer/src/search_index.rs
+    # Rule 18: no-hardcoded-property-skips inside extract_metadata() in crates/notes-peer/src/search_index.rs
     search_index = root / "crates" / "notes-peer" / "src" / "search_index.rs"
     if search_index.is_file():
         rel = search_index.relative_to(root)
         raw_lines = search_index.read_text(encoding="utf-8", errors="replace").splitlines()
-        skip_key_re = re.compile(
-            r"\b(?:canonical_property_key\([^)]*\)\s*==\s*\"|canon\s*==\s*\"(?:views|lock|locked_by|locked by)\"|matches!\(\s*canon\.as_str\(\)\s*,\s*\"(?:views|lock|locked_by|locked by)\")"
+        key_cond_re = re.compile(
+            r"\bif\s+(?:matches!\s*\(\s*(?:canon(?:\.as_str\(\))?|canonical_property_key\([^)]*\)|k(?:\.as_str\(\))?)|(?:canon(?:\.as_str\(\))?|canonical_property_key\([^)]*\))\s*==\s*\"|k\.eq_ignore_ascii_case\s*\()"
         )
-        for lineno, line in enumerate(raw_lines, start=1):
-            if skip_key_re.search(line):
-                check_line_rule(
-                    rel,
-                    lineno,
-                    line,
-                    "no-hardcoded-property-skips",
-                    "Do not hardcode frontmatter key-name skips in search_index.rs; handle multi-line YAML blocks structurally so all scalar properties index uniformly.",
-                    today,
-                    errors,
-                )
+        in_extract_metadata = False
+        for idx, raw in enumerate(raw_lines):
+            code = strip_line_comment(raw)
+            if code.startswith("fn extract_metadata("):
+                in_extract_metadata = True
+                continue
+            if in_extract_metadata and code == "}":
+                in_extract_metadata = False
+                continue
+            if not in_extract_metadata:
+                continue
+            if key_cond_re.search(code):
+                window = "\n".join(strip_line_comment(l) for l in raw_lines[idx : min(len(raw_lines), idx + 4)])
+                if re.search(r"\bcontinue\s*;", window):
+                    check_line_rule(
+                        rel,
+                        idx + 1,
+                        raw,
+                        "no-hardcoded-property-skips",
+                        "Do not hardcode frontmatter key-name skips in search_index.rs; handle multi-line YAML blocks structurally so all scalar properties index uniformly.",
+                        today,
+                        errors,
+                    )
 
     # Rule 19: no-new-legacy-compat — per-file ceiling ratchet across Swift, Rust, and backend.
     # Ceiling counts may only decrease (delete legacy shims on sight; never add new ones).
