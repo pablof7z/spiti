@@ -1,7 +1,8 @@
 use std::{
+    collections::HashMap,
     path::Path,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -17,7 +18,7 @@ use crate::{
     history::{self, RESTORE_COMMIT_MESSAGE, USER_SAVE_COMMIT_MESSAGE},
     logical_path::{LogicalPath, PathResolver},
     markdown::{MAX_ASSET_BYTES, MarkdownRoot},
-    presence::PeerPresence,
+    presence::{PeerPresence, PresenceActivity, Presentity},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
         SettingsCatalog, SettingsEntry, apply_settings_json, merge_settings_json,
@@ -25,6 +26,16 @@ use crate::{
     },
     workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PeerNotePresence {
+    pub path: String,
+    pub active: Vec<PeerPresence>,
+    pub last_seen_ms: u64,
+    pub last_endpoint: String,
+    pub last_presentity: Presentity,
+    pub last_name: String,
+}
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum WorkspaceError {
@@ -772,6 +783,70 @@ impl LocalNotes {
         self.peer.presence.visible()
     }
 
+    pub async fn wait_for_group_presence_change(&self, after: u64) -> u64 {
+        self.peer.presence.group_changed(after).await
+    }
+
+    pub fn group_presence(&self) -> Result<Vec<PeerNotePresence>, WorkspaceError> {
+        let summaries = self.peer.presence.group_summaries();
+        if summaries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let room_to_path = self.room_to_path_map().map_err(|_| WorkspaceError::Read)?;
+        Ok(summaries
+            .into_iter()
+            .filter_map(|summary| {
+                let path = room_to_path.get(&summary.room)?.clone();
+                Some(PeerNotePresence {
+                    path,
+                    active: summary.active,
+                    last_seen_ms: summary.last_seen_ms,
+                    last_endpoint: summary.last_endpoint,
+                    last_presentity: summary.last_presentity,
+                    last_name: summary.last_name,
+                })
+            })
+            .collect())
+    }
+
+    pub fn publish_external_presence(
+        &self,
+        path: String,
+        system: String,
+        id: String,
+        name: String,
+        activity: PresenceActivity,
+        ttl_secs: u64,
+    ) -> Result<(), WorkspaceError> {
+        let room = self
+            .note_room(&path)
+            .map_err(|_| WorkspaceError::Read)?
+            .ok_or(WorkspaceError::Read)?;
+        self.peer
+            .presence
+            .publish_external(
+                room,
+                system,
+                id,
+                name,
+                activity,
+                Duration::from_secs(ttl_secs.max(1)),
+            )
+            .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn clear_external_presence(
+        &self,
+        path: String,
+        system: String,
+        id: String,
+    ) -> Result<bool, WorkspaceError> {
+        let Some(room) = self.note_room(&path).map_err(|_| WorkspaceError::Read)? else {
+            return Ok(false);
+        };
+        Ok(self.peer.presence.clear_external(&room, &system, &id))
+    }
+
     pub fn notes(&self) -> Result<Vec<PeerNote>, WorkspaceError> {
         self.read_notes().map_err(|_| WorkspaceError::Read)
     }
@@ -1133,6 +1208,26 @@ impl LocalNotes {
             .entries()
             .find(|entry| entry.path.as_str() == path)
             .map(|entry| format!("note/{}", entry.document)))
+    }
+
+    fn room_to_path_map(&self) -> Result<HashMap<String, String>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("could not read notes"))?;
+        if !store.contains(CATALOG_ROOM)? {
+            return Ok(HashMap::new());
+        }
+        let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+        Ok(catalog
+            .entries()
+            .map(|entry| {
+                (
+                    format!("note/{}", entry.document),
+                    entry.path.as_str().to_string(),
+                )
+            })
+            .collect())
     }
 
     fn read_notes(&self) -> Result<Vec<PeerNote>> {

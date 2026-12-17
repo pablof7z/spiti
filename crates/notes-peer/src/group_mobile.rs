@@ -340,11 +340,13 @@ impl GroupMobile {
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("invalid endpoint key"))?,
         );
+        let presence = Arc::new(Presence::default());
+        presence.set_own_endpoint(key.public());
         Ok(Self {
             key: RwLock::new(key),
             operation: tokio::sync::Mutex::new(()),
             active: tokio::sync::Mutex::default(),
-            presence: Arc::new(Presence::default()),
+            presence,
             sync: Arc::new(SyncHub::default()),
         })
     }
@@ -510,6 +512,7 @@ impl GroupMobile {
         }
         store.save(PEOPLE_ROOM, &checkpoint)?;
         *self.key.write().expect("endpoint key lock") = key.clone();
+        self.presence.set_own_endpoint(key.public());
         let _ = group::register_peer_author(store, key.public());
         let _ = group::register_device_metadata(
             store,
@@ -557,6 +560,7 @@ impl GroupMobile {
                 return Err(error);
             }
             *self.key.write().expect("endpoint key lock") = key.clone();
+            self.presence.set_own_endpoint(key.public());
             {
                 let mut storage = lock(store)?;
                 let _ = group::register_peer_author(&mut storage, key.public());
@@ -718,7 +722,7 @@ impl GroupMobile {
         let peer = {
             let mut active = self.active.lock().await;
             active.generation = active.generation.wrapping_add(1);
-            self.presence.edit(None, "", false, None, None);
+            self.presence.clear_all_local();
             self.sync.reset();
             active.peer.take()
         };
@@ -1299,8 +1303,16 @@ async fn publish_presence(
                 (address, job)
             });
         }
+        let next_expiry = presence.next_local_expiry();
         tokio::select! {
             result = changed.changed() => { if result.is_err() { break; } }
+            _ = async {
+                if let Some(deadline) = next_expiry {
+                    tokio::time::sleep_until(deadline).await;
+                }
+            }, if next_expiry.is_some() => {
+                presence.reap_expired_local();
+            }
             _ = connections.join_next(), if !connections.is_empty() => {}
         }
     }
@@ -1313,14 +1325,10 @@ async fn presence_with(
     group_id: Uuid,
     presence: Arc<Presence>,
 ) {
-    let mut local = presence.local();
+    let mut local_changes = presence.local_group_changes();
     let mut delay = Duration::from_millis(250);
     let mut warm: Option<Connection> = None;
     loop {
-        let room = match local.wait_for(Option::is_some).await {
-            Ok(current) => current.as_ref().expect("waited for active note").0.clone(),
-            Err(_) => return,
-        };
         let cached = warm
             .take()
             .filter(|connection| connection.close_reason().is_none());
@@ -1330,39 +1338,28 @@ async fn presence_with(
                 Some(connection) => connection,
                 None => dial(&endpoint, address.clone()).await?,
             };
-            // A dial may finish after the editor has switched or closed the note.
-            let room = local.borrow().as_ref().map(|(room, _)| room.clone());
-            if let Some(room) = room {
-                let allowed =
-                    || note_presence_allowed(&store, group_id, endpoint.id(), address.id, &room);
-                let access_changed = lock(&store)?.access_changes();
-                presence::request(
-                    &connection,
-                    &room,
-                    group_id.as_bytes(),
-                    &presence,
-                    access_changed,
-                    allowed,
-                )
-                .await?;
-            }
+            let allowed = || group_presence_allowed(&store, group_id, endpoint.id(), address.id);
+            let access_changed = lock(&store)?.access_changes();
+            presence::request_group(
+                &connection,
+                group_id.as_bytes(),
+                &presence,
+                access_changed,
+                allowed,
+            )
+            .await?;
             Ok::<_, anyhow::Error>(connection)
         }
         .await;
         if let Ok(connection) = result {
             warm = Some(connection);
             delay = Duration::from_millis(250);
-        } else if reused
-            || local
-                .borrow()
-                .as_ref()
-                .is_none_or(|(current, _)| current != &room)
-        {
+        } else if reused {
             delay = Duration::from_millis(250);
         } else {
             tokio::select! {
                 _ = sleep(delay) => { delay = (delay * 2).min(Duration::from_secs(2)); }
-                _ = local.wait_for(|activity| activity.as_ref().is_none_or(|(current, _)| current != &room)) => {
+                _ = local_changes.changed() => {
                     delay = Duration::from_millis(250);
                 }
             }
@@ -1433,14 +1430,37 @@ async fn serve_presence(
             "unexpected room type"
         );
         let room = join.room_id.clone();
+        let version = join.version.clone();
         let access_changed = lock(store)?.access_changes();
         let group_matches = join.auth == group_id.as_bytes();
-        presence::receive(join, remote, presence, access_changed, || {
-            group_matches && note_presence_allowed(store, group_id, own, remote, &room)
-        })
-        .await?;
+        if room == presence::GROUP_PRESENCE_ROOM && version == presence::PUSH_V2 {
+            presence::receive_group(join, remote, presence, access_changed, || {
+                group_matches && group_presence_allowed(store, group_id, own, remote)
+            })
+            .await?;
+        } else {
+            presence::receive(join, remote, presence, access_changed, || {
+                group_matches && note_presence_allowed(store, group_id, own, remote, &room)
+            })
+            .await?;
+        }
         join = accept_join(&connection).await?;
     }
+}
+
+fn group_presence_allowed(
+    store: &Mutex<CheckpointStore>,
+    group_id: Uuid,
+    own: EndpointId,
+    remote: EndpointId,
+) -> bool {
+    let Ok(storage) = lock(store) else {
+        return false;
+    };
+    let Ok(Some(people)) = GroupMobile::people(&storage) else {
+        return false;
+    };
+    people.group.id == group_id && people.is_active_peer(&own) && people.is_active_peer(&remote)
 }
 
 fn note_presence_allowed(
@@ -2070,6 +2090,95 @@ mod tests {
         })
         .await
         .context("timed out waiting for presence")
+    }
+
+    async fn wait_for_group_presence(
+        notes: &LocalNotes,
+        predicate: impl Fn(&[crate::ffi::PeerNotePresence]) -> bool,
+    ) -> Result<()> {
+        timeout(Duration::from_secs(3), async {
+            let mut revision = 0;
+            while !predicate(&notes.group_presence().unwrap_or_default()) {
+                revision = notes.wait_for_group_presence_change(revision).await;
+            }
+        })
+        .await
+        .context("timed out waiting for group presence")
+    }
+
+    #[tokio::test]
+    async fn group_presence_multiplexes_delegated_external_actors_and_expires_into_recent()
+    -> Result<()> {
+        use crate::presence::{PresenceActivity, Presentity};
+
+        let temp = tempfile::tempdir()?;
+        let a = LocalNotes::open(temp.path().join("a.sqlite").to_string_lossy().into_owned())?;
+        let b = LocalNotes::open(temp.path().join("b.sqlite").to_string_lossy().into_owned())?;
+        a.create_group("Presence".into(), "Alex".into(), true)?;
+        a.save_note("Alpha.md".into(), "# Alpha\n".into())?;
+        a.save_note("Beta.md".into(), "# Beta\n".into())?;
+        a.start_presence().await?;
+        let invite = a.issue_invite("Daemon".into())?;
+        b.enroll(invite, true).await?;
+        b.synchronize().await?;
+        b.start_presence().await?;
+
+        // Peer B publishes two external actors across two notes while Peer A has NO note open.
+        b.publish_external_presence(
+            "Alpha.md".into(),
+            "mosaico".into(),
+            "gale-agy".into(),
+            "gale-agy".into(),
+            PresenceActivity::Working {
+                status: Some("Editing".into()),
+            },
+            1,
+        )?;
+        b.publish_external_presence(
+            "Beta.md".into(),
+            "mosaico".into(),
+            "trail-agy".into(),
+            "trail-agy".into(),
+            PresenceActivity::Working { status: None },
+            10,
+        )?;
+
+        // Peer A sees BOTH notes in group_presence() without opening either note.
+        wait_for_group_presence(&a, |entries| {
+            entries
+                .iter()
+                .any(|e| e.path == "Alpha.md" && e.active.len() == 1)
+                && entries
+                    .iter()
+                    .any(|e| e.path == "Beta.md" && e.active.len() == 1)
+        })
+        .await?;
+
+        // Opening Alpha.md on Peer A surfaces @gale-agy in collaborators().
+        a.set_open_note(Some("Alpha.md".into()), "Alex".into(), false, None, None);
+        wait_for_peer(&a, |peers| {
+            peers.iter().any(|p| {
+                p.presentity
+                    == Presentity::External {
+                        system: "mosaico".into(),
+                        id: "gale-agy".into(),
+                        name: "gale-agy".into(),
+                    }
+            })
+        })
+        .await?;
+
+        // Alpha.md's 1s lease expires natively in notes-peer and transitions into recent history.
+        wait_for_group_presence(&a, |entries| {
+            entries.iter().any(|e| {
+                e.path == "Alpha.md"
+                    && e.active.is_empty()
+                    && e.last_name == "gale-agy"
+                    && e.last_seen_ms > 0
+            })
+        })
+        .await?;
+        Ok(())
     }
 
     #[tokio::test]
