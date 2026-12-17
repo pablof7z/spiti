@@ -6,7 +6,7 @@ This directory is the maintained source for verifying the user-facing behavior a
 
 - Ensure `build/notes-peer/NotesPeer/Package.swift` exists (built via `apps/ios/scripts/build-notes-peer.sh` or symlinked in a worktree).
 - Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` and confirm exit code `0`.
-- Use isolated storage (`SPITI_UI_REVIEW_ID=<UUID>` for Debug UI runs; dedicated `-derivedDataPath /tmp/verify-spiti-dd`).
+- Use isolated storage (`SPITI_UI_REVIEW_ID=<UUID>` for Debug UI runs; per-run auto-cleaned DerivedData via `tools/xcode-verify`).
 - Never read-write or target `~/Library/Containers/app.pfer.spiti/`. For large-workspace benchmarks, create an isolated read-only copy with `verify-spiti.sh snapshot-db`.
 - Never run against a shared or user-owned Spiti+ app instance.
 

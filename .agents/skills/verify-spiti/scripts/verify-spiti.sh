@@ -5,9 +5,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 PROJECT_PATH="$REPO_ROOT/apps/ios/Spiti.xcodeproj"
 GUARDRAILS_SCRIPT="$REPO_ROOT/apps/ios/scripts/check-ios-guardrails.py"
+XCODE_VERIFY="$REPO_ROOT/tools/xcode-verify"
 NOTES_PEER_PKG="$REPO_ROOT/build/notes-peer/NotesPeer/Package.swift"
 
-DERIVED_DATA_PATH="${VERIFY_SPITI_DERIVED_DATA:-/tmp/verify-spiti-dd}"
+EXPLICIT_DERIVED_DATA_PATH="${VERIFY_SPITI_DERIVED_DATA:-}"
+DERIVED_DATA_PATH="${EXPLICIT_DERIVED_DATA_PATH:-/tmp/verify-spiti-dd}"
 EVIDENCE_ROOT="${VERIFY_SPITI_EVIDENCE_ROOT:-/tmp/verify-spiti-evidence}"
 SCRATCH_GLOB="/tmp/verify-spiti-scratch-*"
 LIVE_CONTAINER="$HOME/Library/Containers/app.pfer.spiti"
@@ -506,7 +508,11 @@ cmd_drive() {
   echo "Platform:    $platform ($destination)"
   echo "Config:      $config"
   echo "Review ID:   $review_id"
-  echo "DerivedData: $DERIVED_DATA_PATH"
+  if [[ -n "$EXPLICIT_DERIVED_DATA_PATH" ]]; then
+    echo "DerivedData: $EXPLICIT_DERIVED_DATA_PATH (explicit override)"
+  else
+    echo "DerivedData: managed per-run scratch via tools/xcode-verify (auto-cleaned on exit)"
+  fi
   echo "Evidence:    $evidence_dir"
 
   local guardrails_rc=0
@@ -529,15 +535,27 @@ cmd_drive() {
   legacy_new_diff_hits="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["new_diff_hits"])' "$legacy_json")"
 
   local xcode_rc=0
-  local -a cmd=(
-    xcodebuild test
-    -project "$PROJECT_PATH"
-    -scheme Spiti
-    -configuration "$xcode_config"
-    -derivedDataPath "$DERIVED_DATA_PATH"
-    -destination "$destination"
-    "${only_testing[@]}"
-  )
+  local -a cmd
+  if [[ -n "$EXPLICIT_DERIVED_DATA_PATH" ]]; then
+    cmd=(
+      xcodebuild test
+      -project "$PROJECT_PATH"
+      -scheme Spiti
+      -configuration "$xcode_config"
+      -derivedDataPath "$EXPLICIT_DERIVED_DATA_PATH"
+      -destination "$destination"
+      "${only_testing[@]}"
+    )
+  else
+    cmd=(
+      "$XCODE_VERIFY" test
+      -project "$PROJECT_PATH"
+      -scheme Spiti
+      -configuration "$xcode_config"
+      -destination "$destination"
+      "${only_testing[@]}"
+    )
+  fi
   if [[ ${#extra_build_args[@]} -gt 0 ]]; then
     cmd+=("${extra_build_args[@]}")
   fi

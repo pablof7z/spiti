@@ -45,4 +45,4 @@ Spawn a **fresh, zero-context read-only subagent** (never the implementing agent
   1. Do **NOT** rationalize the mimic or claim it is "native-style".
   2. Replace every hand-rolled mimic with the real SwiftUI or UIKit native component and add the positive runtime hierarchy test in `SpitiTests`.
   3. If a real platform constraint genuinely blocks the native component, **STOP and report the constraint to the user** before shipping anything.
-  4. Re-run `xcodebuild test` and re-run this independent diff audit until it returns `VERDICT: PASS`.
+  4. Re-run `tools/xcode-verify test` and re-run this independent diff audit until it returns `VERDICT: PASS`.

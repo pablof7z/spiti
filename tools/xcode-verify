@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Managed disposable local Xcode verification wrapper for Spiti+.
+
+Runs `xcodebuild` with an isolated per-run DerivedData directory and ALWAYS
+removes that scratch DerivedData directory when the run finishes, fails, or is
+interrupted (SIGINT/SIGTERM/SIGHUP).
+
+Use this for disposable local builds and tests. Keep explicitly retained review
+artifacts (for example `-resultBundlePath <dir>/run.xcresult`) and release
+archives outside the managed scratch directory.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+
+LIVE_CONTAINER = (pathlib.Path.home() / "Library" / "Containers" / "app.pfer.spiti").resolve()
+
+
+def usage() -> str:
+    return (
+        "Usage: tools/xcode-verify <xcodebuild-args...>\n"
+        "\n"
+        "Runs xcodebuild with a dedicated per-run scratch -derivedDataPath and removes\n"
+        "that DerivedData directory on success, failure, or signal interruption.\n"
+        "\n"
+        "Examples:\n"
+        "  tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme Spiti \\\n"
+        "    -destination 'platform=macOS,variant=Mac Catalyst,arch=arm64' \\\n"
+        "    -only-testing:SpitiTests/MacRestartCoordinatorTests CODE_SIGNING_ALLOWED=NO\n"
+        "\n"
+        "Notes:\n"
+        "  - Do not pass -derivedDataPath (managed automatically per run).\n"
+        "  - Pass -resultBundlePath <retained-path> to keep .xcresult output outside scratch.\n"
+        "  - For release archives/exports or remote M1 simulator runs, use their dedicated workflows.\n"
+    )
+
+
+def has_derived_data_flag(args: list[str]) -> bool:
+    for arg in args:
+        if arg == "-derivedDataPath" or arg.startswith("-derivedDataPath="):
+            return True
+    return False
+
+
+def resolve_scratch_base() -> pathlib.Path:
+    raw = os.environ.get("SPITI_XCODE_VERIFY_TMPDIR", "/tmp")
+    base = pathlib.Path(raw).expanduser().resolve()
+    if base == LIVE_CONTAINER or LIVE_CONTAINER in base.parents:
+        raise ValueError(f"Refusing to place scratch DerivedData inside live container: {base}")
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def remove_tree_reliable(path: pathlib.Path) -> None:
+    if not path.exists():
+        return
+    last_err: Exception | None = None
+    for attempt in range(5):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            last_err = exc
+            time.sleep(0.1 * (attempt + 1))
+    if path.exists() and last_err is not None:
+        print(f"tools/xcode-verify: warning: failed to remove scratch DerivedData {path}: {last_err}", file=sys.stderr)
+
+
+def terminate_process_group(proc: subprocess.Popen[bytes], sig: int) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        try:
+            proc.send_signal(sig)
+        except ProcessLookupError:
+            return
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return
+        time.sleep(0.05)
+
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def main(argv: list[str]) -> int:
+    if not argv or (len(argv) == 1 and argv[0] in ("-h", "--help")):
+        print(usage(), end="")
+        return 0 if argv else 2
+
+    if has_derived_data_flag(argv):
+        print(
+            "tools/xcode-verify: do not pass -derivedDataPath; this wrapper owns an isolated per-run DerivedData directory and cleans it up on exit.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        base_dir = resolve_scratch_base()
+    except ValueError as exc:
+        print(f"tools/xcode-verify: {exc}", file=sys.stderr)
+        return 2
+
+    scratch_dd = pathlib.Path(tempfile.mkdtemp(prefix="spiti-xcode-verify-dd.", dir=str(base_dir)))
+    xcodebuild_bin = os.environ.get("SPITI_XCODEBUILD_BIN", "xcodebuild")
+    cmd = [xcodebuild_bin, *argv, "-derivedDataPath", str(scratch_dd)]
+
+    proc: subprocess.Popen[bytes] | None = None
+    received_signal: int | None = None
+
+    class _InterruptedBySignal(BaseException):
+        def __init__(self, signum: int) -> None:
+            self.signum = signum
+
+    def handle_signal(signum: int, _frame: object) -> None:
+        nonlocal received_signal
+        received_signal = signum
+        # Do not call proc.poll()/proc.wait() inside a signal handler (deadlocks
+        # on subprocess._waitpid_lock); raise out of wait() so cleanup runs cleanly.
+        raise _InterruptedBySignal(signum)
+
+    previous_handlers: dict[int, object] = {}
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        previous_handlers[sig] = signal.signal(sig, handle_signal)
+
+    try:
+        proc = subprocess.Popen(cmd, start_new_session=True)
+        try:
+            rc = proc.wait()
+        except (_InterruptedBySignal, KeyboardInterrupt) as exc:
+            sig = exc.signum if isinstance(exc, _InterruptedBySignal) else signal.SIGINT
+            received_signal = sig
+            terminate_process_group(proc, sig)
+            rc = 128 + sig
+        if received_signal is not None:
+            return 128 + received_signal
+        return rc
+    finally:
+        if proc is not None and proc.poll() is None:
+            terminate_process_group(proc, signal.SIGTERM)
+        remove_tree_reliable(scratch_dd)
+        for sig, prev in previous_handlers.items():
+            signal.signal(sig, prev)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

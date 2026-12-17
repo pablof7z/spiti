@@ -27,7 +27,7 @@ Spiti+ does not run a long-lived dev server; verification builds the app and tes
    ```sh
    .agents/skills/verify-spiti/scripts/verify-spiti.sh snapshot-db /path/to/workspace.sqlite
    ```
-4. **Ready signal:** `doctor` exits `0` (`Doctor passed: environment is ready to drive Spiti+.`), and for interactive simulator UI runs `xcodebuildmcp simulator build-and-run` / `xcodebuild test` launches the app into the seeded workspace (root `Home` or the scenario's target note).
+4. **Ready signal:** `doctor` exits `0` (`Doctor passed: environment is ready to drive Spiti+.`), and for interactive simulator UI runs `xcodebuildmcp simulator build-and-run` / `tools/xcode-verify test` launches the app into the seeded workspace (root `Home` or the scenario's target note).
 5. **Teardown:** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` after every run (pass or fail).
 
 ## Doctor
@@ -89,12 +89,12 @@ tools/perf/spiti-typing-bench --host auto --label <run-label>
 For interactive simulator UI review with screenshots and accessibility audits (see `apps/ios/DESIGN.md`):
 ```sh
 SIM_ID="<simulator-uuid>"
-xcodebuild test \
+tools/xcode-verify test \
   -project apps/ios/Spiti.xcodeproj \
   -scheme SpitiUIReview \
   -configuration Debug \
-  -derivedDataPath /tmp/verify-spiti-dd \
   -destination "platform=iOS Simulator,id=$SIM_ID" \
+  -resultBundlePath /tmp/verify-spiti-evidence/ui-review.xcresult \
   -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/<testName>
 ```
 Prefer stable accessibility identifiers (`note-edit-toggle`, `note-actions`, `settings-devices-row`, `settings-appearance-row`) and accessible button/cell labels over screen coordinates.
@@ -135,7 +135,7 @@ Rules:
 
 - [`.agents/skills/verify-spiti/scripts/verify-spiti.sh`](./scripts/verify-spiti.sh) — executable driver with four subcommands:
   - `verify-spiti.sh doctor` — read-only environment & guardrails check.
-  - `verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]` — runs guardrails + mapped `xcodebuild test` targets with `SPITI_UI_REVIEW_ID=$(uuidgen)` and writes `summary.json` + logs to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`.
+  - `verify-spiti.sh drive <feature> [--platform ios|mac] [--config Debug|Release] [--simulator-id <UUID>] [--evidence-dir <path>]` — runs guardrails + mapped `tools/xcode-verify test` targets (isolated per-run DerivedData auto-cleaned on exit) with `SPITI_UI_REVIEW_ID=$(uuidgen)` and writes `summary.json` + logs to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`.
   - `verify-spiti.sh snapshot-db <source-sqlite> [dest-dir]` — creates a read-only `sqlite3 -readonly ... .backup` copy in `/tmp/verify-spiti-scratch-*` and refuses to write inside `~/Library/Containers/app.pfer.spiti/`.
-  - `verify-spiti.sh cleanup` — deletes `/tmp/verify-spiti-dd` and `/tmp/verify-spiti-scratch-*`, leaving `/tmp/verify-spiti-evidence/` intact.
-  - Environment overrides: `VERIFY_SPITI_DERIVED_DATA` (default `/tmp/verify-spiti-dd`), `VERIFY_SPITI_EVIDENCE_ROOT` (default `/tmp/verify-spiti-evidence`).
+  - `verify-spiti.sh cleanup` — deletes any legacy `/tmp/verify-spiti-dd` and `/tmp/verify-spiti-scratch-*`, leaving `/tmp/verify-spiti-evidence/` and active `tools/xcode-verify` runs intact.
+  - Environment overrides: `VERIFY_SPITI_DERIVED_DATA` (optional explicit DerivedData path; omit to use managed per-run scratch via `tools/xcode-verify`), `VERIFY_SPITI_EVIDENCE_ROOT` (default `/tmp/verify-spiti-evidence`).

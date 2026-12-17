@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 from statistics import median
 import subprocess
@@ -247,7 +248,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True)
     fixture_executable = fixture_binary()
-    derived = output / "derived"
+    derived = Path(tempfile.mkdtemp(prefix="spiti-idle-render-dd.", dir="/tmp"))
     simulator = run("xcrun", "simctl", "create", "Spiti Idle Render Review",
                     args.device_type, args.runtime, capture=True).strip()
     try:
@@ -262,6 +263,7 @@ def main():
     finally:
         subprocess.run(["xcrun", "simctl", "shutdown", simulator], check=False)
         subprocess.run(["xcrun", "simctl", "delete", simulator], check=False)
+        shutil.rmtree(derived, ignore_errors=True)
 
 
 if __name__ == "__main__":

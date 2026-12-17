@@ -20,7 +20,7 @@ Notes can embed live, interactive Todo Saved Views directly inside Markdown page
 Preconditions: Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` and confirm exit `0`.
 
 - **Parser, resolver, codec round-trip, slicing, and session mutations (unit suite):** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive inlined-views --platform ios --config Debug` (or `--platform mac --config Debug`). Observe all `InlineViewBlockTests` cases pass (`tests_failed: 0`).
-- **End-to-end iOS Simulator UI flow (Light, Dark, Accessibility XXXL, and iPad):** Run `xcodebuild test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview -configuration Debug -derivedDataPath /tmp/verify-spiti-dd -destination "platform=iOS Simulator,id=<SIM_ID>" -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testInlinedTodoViewsShowcase`. Observe embedded `.nested` and `.list` Todo views render, `Show 2 more` expands to `Show less`, live checkbox toggling updates the open count while retaining the checked row (`Reopen ...`), and **Full View** navigates to the full `Todos` Saved View.
+- **End-to-end iOS Simulator UI flow (Light, Dark, Accessibility XXXL, and iPad):** Run `tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme SpitiUIReview -configuration Debug -destination "platform=iOS Simulator,id=<SIM_ID>" -only-testing:SpitiUIReviewTests/BlockWorkspaceWorkflowTests/testInlinedTodoViewsShowcase`. Observe embedded `.nested` and `.list` Todo views render, `Show 2 more` expands to `Show less`, live checkbox toggling updates the open count while retaining the checked row (`Reopen ...`), and **Full View** navigates to the full `Todos` Saved View.
 
 ## Gotchas
 

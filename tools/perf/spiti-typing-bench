@@ -292,7 +292,7 @@ def main() -> int:
     parser.add_argument("--hover-stride", type=int, default=5, help="Send a pointer hover move every N keys (0=off)")
     parser.add_argument("--notes", type=int, default=200, help="Number of seeded notes in synthetic workspace")
     parser.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
-    parser.add_argument("--derived-data", type=Path, default=DEFAULT_DD)
+    parser.add_argument("--derived-data", type=Path, default=None, help="Explicit DerivedData path (omit for isolated per-run scratch DerivedData that auto-cleans on exit)")
     parser.add_argument("--out", type=Path, default=None, help="Evidence output directory")
     parser.add_argument("--label", type=str, default="run", help="Run label (e.g. before, after)")
     parser.add_argument("--compare", nargs=2, metavar=("BEFORE_JSON", "AFTER_JSON"), help="Compare two report.json files")
@@ -333,9 +333,25 @@ def main() -> int:
         return 2
 
     # 4. Build app BEFORE countdown so user isn't interrupted during compilation
-    app_path = args.app if args.app else build_mac_catalyst_app(args.derived_data)
+    owned_derived_data: Path | None = None
+    if args.app:
+        app_path = args.app
+    else:
+        if args.derived_data is not None:
+            build_dd = args.derived_data
+        else:
+            owned_derived_data = Path(tempfile.mkdtemp(prefix="spiti-typing-bench-dd.", dir="/tmp"))
+            build_dd = owned_derived_data
+        try:
+            app_path = build_mac_catalyst_app(build_dd)
+        except BaseException:
+            if owned_derived_data is not None:
+                shutil.rmtree(owned_derived_data, ignore_errors=True)
+            raise
     app_exec = app_path / "Contents/MacOS/Spiti"
     if not app_exec.exists():
+        if owned_derived_data is not None:
+            shutil.rmtree(owned_derived_data, ignore_errors=True)
         raise RuntimeError(f"App executable missing: {app_exec}")
 
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -529,6 +545,8 @@ def main() -> int:
         # Clean up isolated temporary storage directory
         isolated_dir = Path(tempfile.gettempdir()) / "SpitiUIReview" / review_id
         shutil.rmtree(isolated_dir, ignore_errors=True)
+        if owned_derived_data is not None:
+            shutil.rmtree(owned_derived_data, ignore_errors=True)
 
     app_metrics = json.loads(metrics_path.read_text()) if metrics_path.exists() else {}
     sample_summary = analyze_sample(sample_path)

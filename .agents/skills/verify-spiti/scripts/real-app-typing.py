@@ -15,8 +15,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import defaultdict
@@ -176,23 +178,37 @@ def main():
     parser.add_argument("--duration", type=int, default=12, help="Autotype duration in seconds")
     parser.add_argument("--sample-seconds", type=int, default=10, help="/usr/bin/sample duration in seconds")
     parser.add_argument("--config", default="Release", choices=["Debug", "Release"])
-    parser.add_argument("--skip-build", action="store_true", help="Reuse already-built Spiti.app in derived data")
-    parser.add_argument("--derived-data", default=os.environ.get("VERIFY_SPITI_DERIVED_DATA", "/tmp/verify-spiti-dd"))
+    parser.add_argument("--skip-build", action="store_true", help="Reuse already-built Spiti.app in --derived-data")
+    parser.add_argument("--derived-data", default=os.environ.get("VERIFY_SPITI_DERIVED_DATA"), help="Explicit DerivedData path (omit for isolated per-run scratch DerivedData that auto-cleans on exit)")
     parser.add_argument("--evidence-root", default=os.environ.get("VERIFY_SPITI_EVIDENCE_ROOT", "/tmp/verify-spiti-evidence"))
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[4]
     run_id = uuid.uuid4().hex[:12]
     scratch_dir = Path(f"/tmp/verify-spiti-scratch-{run_id}")
+    owned_derived_data: Path | None = None
+    if args.derived_data:
+        derived_data_dir = Path(args.derived_data)
+    else:
+        if args.skip_build:
+            print("Error: --skip-build requires --derived-data (or VERIFY_SPITI_DERIVED_DATA).", file=sys.stderr)
+            sys.exit(2)
+        owned_derived_data = Path(tempfile.mkdtemp(prefix="spiti-real-app-typing-dd.", dir="/tmp"))
+        derived_data_dir = owned_derived_data
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     evidence_dir = Path(args.evidence_root) / f"{ts}-real-app-typing"
     evidence_dir.mkdir(parents=True, exist_ok=True)
 
-    app_binary = Path(args.derived_data) / "Build" / "Products" / f"{args.config}-maccatalyst" / "Spiti+.app" / "Contents" / "MacOS" / "Spiti"
+    app_binary = derived_data_dir / "Build" / "Products" / f"{args.config}-maccatalyst" / "Spiti+.app" / "Contents" / "MacOS" / "Spiti"
     if not app_binary.exists():
-        alt = Path(args.derived_data) / "Build" / "Products" / f"{args.config}-maccatalyst" / "Spiti.app" / "Contents" / "MacOS" / "Spiti"
+        alt = derived_data_dir / "Build" / "Products" / f"{args.config}-maccatalyst" / "Spiti.app" / "Contents" / "MacOS" / "Spiti"
         if alt.exists():
             app_binary = alt
+
+    def _handle_term(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _handle_term)
 
     try:
         target_note = prepare_fixture(args.fixture, scratch_dir, args.open_path)
@@ -208,7 +224,7 @@ def main():
                     "-project", str(repo_root / "apps/ios/Spiti.xcodeproj"),
                     "-scheme", "Spiti",
                     "-configuration", args.config,
-                    "-derivedDataPath", args.derived_data,
+                    "-derivedDataPath", str(derived_data_dir),
                     "-destination", "platform=macOS,variant=Mac Catalyst",
                     "CODE_SIGNING_ALLOWED=NO",
                 ], stdout=lf, stderr=subprocess.STDOUT)
@@ -217,7 +233,7 @@ def main():
                 sys.exit(res.returncode)
 
         # Locate built binary
-        products_dir = Path(args.derived_data) / "Build" / "Products" / f"{args.config}-maccatalyst"
+        products_dir = derived_data_dir / "Build" / "Products" / f"{args.config}-maccatalyst"
         candidates = [
             products_dir / "Spiti+.app" / "Contents" / "MacOS" / "Spiti",
             products_dir / "Spiti.app" / "Contents" / "MacOS" / "Spiti",
@@ -297,6 +313,8 @@ def main():
         print(json.dumps(report, indent=2))
     finally:
         shutil.rmtree(scratch_dir, ignore_errors=True)
+        if owned_derived_data is not None:
+            shutil.rmtree(owned_derived_data, ignore_errors=True)
 
 
 if __name__ == "__main__":
