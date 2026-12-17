@@ -3,26 +3,23 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use spiti_plugin_api::PluginError;
 
 use crate::logical_path::LogicalPath;
 
 /// Matcher describing where a virtual plugin mount attaches in the `LogicalPath` tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MountMatcher {
-    Exact { mount_path: String },
-    Pattern { pattern: String },
+    Exact(LogicalPath),
+    Pattern(String),
 }
 
 /// Validated plugin mount binding parsed from `.settings.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountBinding {
     pub id: String,
-    pub mount_path: Option<LogicalPath>,
-    pub pattern: Option<String>,
+    pub matcher: MountMatcher,
     pub plugin_id: String,
     pub options_json: String,
 }
@@ -113,6 +110,93 @@ pub fn parse_group_config_from_map(
     parse_group_config(&ordered)
 }
 
+/// Validates a mount pattern (must start with '/', have non-empty segments, and not match root '/' or '/*').
+pub fn validate_mount_pattern(raw: &str) -> Result<String, PluginError> {
+    let pat = raw.trim();
+    if !pat.starts_with('/') || pat == "/" {
+        return Err(PluginError::InvalidConfig(format!(
+            "mount pattern must start with '/' and not be root: {pat}"
+        )));
+    }
+    let segs: Vec<&str> = pat[1..].split('/').collect();
+    if segs.is_empty() || segs.iter().any(|s| s.is_empty()) {
+        return Err(PluginError::InvalidConfig(format!(
+            "mount pattern has empty segments: {pat}"
+        )));
+    }
+    if segs.len() == 1 && segs[0] == "*" {
+        return Err(PluginError::InvalidConfig(
+            "mount pattern cannot match root '/*'".to_string(),
+        ));
+    }
+    Ok(pat.to_string())
+}
+
+impl MountBinding {
+    /// Canonical constructor & validator shared by JSON parsing and FFI conversion.
+    pub fn validated(
+        raw_id: &str,
+        raw_plugin_id: &str,
+        raw_mount_path: Option<&str>,
+        raw_pattern: Option<&str>,
+        raw_options_json: &str,
+    ) -> Result<Self, PluginError> {
+        let id = raw_id.trim();
+        if id.is_empty() {
+            return Err(PluginError::InvalidConfig("mount missing id".to_string()));
+        }
+        let plugin_id = raw_plugin_id.trim();
+        if plugin_id.is_empty() {
+            return Err(PluginError::InvalidConfig(
+                "mount missing plugin".to_string(),
+            ));
+        }
+        validate_plugin_id(plugin_id)?;
+
+        let mount_path_raw = raw_mount_path.map(str::trim).filter(|s| !s.is_empty());
+        let pattern_raw = raw_pattern.map(str::trim).filter(|s| !s.is_empty());
+        let matcher = match (mount_path_raw, pattern_raw) {
+            (Some(mp), None) => {
+                let logical = LogicalPath::parse(mp)
+                    .map_err(|_| PluginError::InvalidConfig(format!("invalid mount_path: {mp}")))?;
+                if logical.is_root() {
+                    return Err(PluginError::InvalidConfig(
+                        "mount_path cannot be root '/'".to_string(),
+                    ));
+                }
+                MountMatcher::Exact(logical)
+            }
+            (None, Some(pat)) => MountMatcher::Pattern(validate_mount_pattern(pat)?),
+            _ => {
+                return Err(PluginError::InvalidConfig(
+                    "mount must specify exactly one of mount_path or pattern".to_string(),
+                ));
+            }
+        };
+
+        let options_json = if raw_options_json.trim().is_empty() {
+            "{}".to_string()
+        } else {
+            let val: Value = serde_json::from_str(raw_options_json)
+                .map_err(|e| PluginError::InvalidConfig(format!("invalid options_json: {e}")))?;
+            if !val.is_object() {
+                return Err(PluginError::InvalidConfig(
+                    "mount options must be a JSON object".to_string(),
+                ));
+            }
+            serde_json::to_string(&val)
+                .map_err(|e| PluginError::InvalidConfig(format!("invalid options: {e}")))?
+        };
+
+        Ok(Self {
+            id: id.to_string(),
+            matcher,
+            plugin_id: plugin_id.to_string(),
+            options_json,
+        })
+    }
+}
+
 /// Validates and parses one mount JSON object.
 pub fn parse_mount_value(value: &Value) -> Result<MountBinding, PluginError> {
     let obj = value
@@ -121,65 +205,15 @@ pub fn parse_mount_value(value: &Value) -> Result<MountBinding, PluginError> {
     let id = obj
         .get("id")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PluginError::InvalidConfig("mount missing id".to_string()))?
-        .to_string();
+        .ok_or_else(|| PluginError::InvalidConfig("mount missing id".to_string()))?;
     let plugin_id = obj
         .get("plugin")
         .and_then(Value::as_str)
-        .map(str::trim)
         .ok_or_else(|| PluginError::InvalidConfig("mount missing plugin".to_string()))?;
-    validate_plugin_id(plugin_id)?;
-
-    let mount_path_raw = obj
-        .get("mount_path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let pattern_raw = obj
-        .get("pattern")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    match (mount_path_raw, pattern_raw) {
-        (Some(mp), None) => {
-            let logical = LogicalPath::parse(mp)
-                .map_err(|_| PluginError::InvalidConfig(format!("invalid mount_path: {mp}")))?;
-            if logical.is_root() {
-                return Err(PluginError::InvalidConfig(
-                    "mount_path cannot be root '/'".to_string(),
-                ));
-            }
-            let options_json = extract_options_json(obj)?;
-            Ok(MountBinding {
-                id,
-                mount_path: Some(logical),
-                pattern: None,
-                plugin_id: plugin_id.to_string(),
-                options_json,
-            })
-        }
-        (None, Some(pat)) => {
-            if !pat.starts_with('/') || pat == "/" {
-                return Err(PluginError::InvalidConfig(format!(
-                    "mount pattern must start with '/' and not be root: {pat}"
-                )));
-            }
-            let options_json = extract_options_json(obj)?;
-            Ok(MountBinding {
-                id,
-                mount_path: None,
-                pattern: Some(pat.to_string()),
-                plugin_id: plugin_id.to_string(),
-                options_json,
-            })
-        }
-        _ => Err(PluginError::InvalidConfig(
-            "mount must specify exactly one of mount_path or pattern".to_string(),
-        )),
-    }
+    let mount_path_raw = obj.get("mount_path").and_then(Value::as_str);
+    let pattern_raw = obj.get("pattern").and_then(Value::as_str);
+    let options_json = extract_options_json(obj)?;
+    MountBinding::validated(id, plugin_id, mount_path_raw, pattern_raw, &options_json)
 }
 
 fn extract_options_json(obj: &Map<String, Value>) -> Result<String, PluginError> {
@@ -230,45 +264,38 @@ pub fn upsert_mount_in_root_json(
     existing_root_json: Option<&str>,
     binding: &MountBinding,
 ) -> Result<String, PluginError> {
-    validate_plugin_id(&binding.plugin_id)?;
-    let options_val: Value = if binding.options_json.trim().is_empty() {
-        Value::Object(Map::new())
-    } else {
-        serde_json::from_str(&binding.options_json)
-            .map_err(|e| PluginError::InvalidConfig(format!("invalid options_json: {e}")))?
+    let (raw_mp, raw_pat) = match &binding.matcher {
+        MountMatcher::Exact(mp) => (Some(mp.as_str()), None),
+        MountMatcher::Pattern(pat) => (None, Some(pat.as_str())),
     };
-    if !options_val.is_object() {
-        return Err(PluginError::InvalidConfig(
-            "options_json must be a JSON object".to_string(),
-        ));
-    }
+    let normalized = MountBinding::validated(
+        &binding.id,
+        &binding.plugin_id,
+        raw_mp,
+        raw_pat,
+        &binding.options_json,
+    )?;
+    let options_val: Value = serde_json::from_str(&normalized.options_json)
+        .map_err(|e| PluginError::InvalidConfig(format!("invalid options_json: {e}")))?;
 
     let mut entry = Map::new();
-    entry.insert("id".to_string(), Value::String(binding.id.clone()));
+    entry.insert("id".to_string(), Value::String(normalized.id.clone()));
     entry.insert(
         "plugin".to_string(),
-        Value::String(binding.plugin_id.clone()),
+        Value::String(normalized.plugin_id.clone()),
     );
-    match (&binding.mount_path, &binding.pattern) {
-        (Some(mp), None) => {
+    match &normalized.matcher {
+        MountMatcher::Exact(mp) => {
             entry.insert(
                 "mount_path".to_string(),
                 Value::String(mp.as_str().to_string()),
             );
         }
-        (None, Some(pat)) => {
+        MountMatcher::Pattern(pat) => {
             entry.insert("pattern".to_string(), Value::String(pat.clone()));
-        }
-        _ => {
-            return Err(PluginError::InvalidConfig(
-                "mount must specify exactly one of mount_path or pattern".to_string(),
-            ));
         }
     }
     entry.insert("options".to_string(), options_val);
-
-    // Re-validate through canonical parser
-    let _ = parse_mount_value(&Value::Object(entry.clone()))?;
 
     let mut root = parse_root_object(existing_root_json)?;
     let plugins_obj = ensure_plugins_object(&mut root);
@@ -277,7 +304,9 @@ pub fn upsert_mount_in_root_json(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    mounts.retain(|m| m.get("id").and_then(Value::as_str) != Some(binding.id.as_str()));
+    mounts.retain(|m| {
+        m.get("id").and_then(Value::as_str).map(str::trim) != Some(normalized.id.as_str())
+    });
     mounts.push(Value::Object(entry));
     plugins_obj.insert("mounts".to_string(), Value::Array(mounts));
 
@@ -290,6 +319,7 @@ pub fn remove_mount_in_root_json(
     existing_root_json: Option<&str>,
     mount_id: &str,
 ) -> Result<String, PluginError> {
+    let target_id = mount_id.trim();
     let mut root = parse_root_object(existing_root_json)?;
     let plugins_obj = ensure_plugins_object(&mut root);
     let mut mounts: Vec<Value> = plugins_obj
@@ -297,7 +327,7 @@ pub fn remove_mount_in_root_json(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    mounts.retain(|m| m.get("id").and_then(Value::as_str) != Some(mount_id));
+    mounts.retain(|m| m.get("id").and_then(Value::as_str).map(str::trim) != Some(target_id));
     plugins_obj.insert("mounts".to_string(), Value::Array(mounts));
     serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| PluginError::InvalidConfig(e.to_string()))
@@ -338,8 +368,7 @@ mod tests {
         let s1 = set_plugin_enabled_in_root_json(None, "mosaico", true).unwrap();
         let binding = MountBinding {
             id: "spiti-mosaico".to_string(),
-            mount_path: Some(LogicalPath::parse("/projects/spiti/mosaico").unwrap()),
-            pattern: None,
+            matcher: MountMatcher::Exact(LogicalPath::parse("/projects/spiti/mosaico").unwrap()),
             plugin_id: "mosaico".to_string(),
             options_json: r#"{"workspace":"household"}"#.to_string(),
         };

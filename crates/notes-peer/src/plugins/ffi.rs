@@ -13,7 +13,7 @@ use spiti_plugin_api::{
 use crate::ffi::LocalNotes;
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::plugins::config::{
-    MountBinding, parse_group_config_from_map, remove_mount_in_root_json,
+    MountBinding, MountMatcher, parse_group_config_from_map, remove_mount_in_root_json,
     set_plugin_enabled_in_root_json, upsert_mount_in_root_json,
 };
 use crate::plugins::router::{MountPointNode, NamespaceRouter, ResolvedPath, UnavailableReason};
@@ -91,10 +91,14 @@ pub struct FfiMountBinding {
 
 impl From<MountBinding> for FfiMountBinding {
     fn from(b: MountBinding) -> Self {
+        let (mount_path, pattern) = match b.matcher {
+            MountMatcher::Exact(p) => (Some(p.as_str().to_string()), None),
+            MountMatcher::Pattern(pat) => (None, Some(pat)),
+        };
         Self {
             id: b.id,
-            mount_path: b.mount_path.map(|p| p.as_str().to_string()),
-            pattern: b.pattern,
+            mount_path,
+            pattern,
             plugin_id: b.plugin_id,
             options_json: b.options_json,
         }
@@ -105,23 +109,13 @@ impl TryFrom<FfiMountBinding> for MountBinding {
     type Error = FfiPluginError;
 
     fn try_from(b: FfiMountBinding) -> Result<Self, Self::Error> {
-        let mount_path =
-            match b.mount_path {
-                Some(ref s) if !s.trim().is_empty() => Some(LogicalPath::parse(s).map_err(
-                    |_| FfiPluginError::InvalidConfig {
-                        message: format!("invalid mount_path: {s}"),
-                    },
-                )?),
-                _ => None,
-            };
-        let pattern = b.pattern.filter(|s| !s.trim().is_empty());
-        Ok(MountBinding {
-            id: b.id,
-            mount_path,
-            pattern,
-            plugin_id: b.plugin_id,
-            options_json: b.options_json,
-        })
+        Ok(MountBinding::validated(
+            &b.id,
+            &b.plugin_id,
+            b.mount_path.as_deref(),
+            b.pattern.as_deref(),
+            &b.options_json,
+        )?)
     }
 }
 
@@ -322,8 +316,8 @@ impl From<ProviderActionResult> for FfiProviderActionResult {
 }
 
 impl LocalNotes {
-    /// Snapshots existing Loro paths + synced plugin config under a brief read lock,
-    /// then drops the lock before any provider I/O executes.
+    /// Snapshots existing Loro paths + synced plugin config + group ID under a single
+    /// brief read lock, then drops the lock before any provider I/O executes.
     fn snapshot_namespace_inputs(
         &self,
     ) -> Result<
@@ -334,32 +328,26 @@ impl LocalNotes {
         ),
         FfiPluginError,
     > {
-        let settings_map = self
-            .path_settings()
-            .map_err(|e| FfiPluginError::ProviderFailure {
+        let store = self
+            .store_lock()
+            .map_err(|e| FfiPluginError::ProviderFailure { message: e })?;
+        let settings_map =
+            Self::path_settings_locked(&store).map_err(|e| FfiPluginError::ProviderFailure {
                 message: e.to_string(),
             })?;
         let config = parse_group_config_from_map(&settings_map);
-
-        let paths: Vec<WorkspacePath> = {
-            let store = self
-                .store_lock()
-                .map_err(|e| FfiPluginError::ProviderFailure { message: e })?;
-            let catalog_doc =
-                store
-                    .load(CATALOG_ROOM)
-                    .map_err(|e| FfiPluginError::ProviderFailure {
-                        message: e.to_string(),
-                    })?;
-            let catalog = Catalog::load(&catalog_doc.document).map_err(|e| {
-                FfiPluginError::ProviderFailure {
+        let catalog_doc =
+            store
+                .load(CATALOG_ROOM)
+                .map_err(|e| FfiPluginError::ProviderFailure {
                     message: e.to_string(),
-                }
+                })?;
+        let catalog =
+            Catalog::load(&catalog_doc.document).map_err(|e| FfiPluginError::ProviderFailure {
+                message: e.to_string(),
             })?;
-            catalog.entries().map(|e| e.path.clone()).collect()
-        };
-
-        let group_id = self.group_id_string();
+        let paths: Vec<WorkspacePath> = catalog.entries().map(|e| e.path.clone()).collect();
+        let group_id = Self::group_id_locked(&store);
         Ok((paths, config, group_id))
     }
 
@@ -413,55 +401,35 @@ impl LocalNotes {
         plugin_id: String,
         enabled: bool,
     ) -> Result<(), FfiPluginError> {
-        let settings_map = self
-            .path_settings()
-            .map_err(|e| FfiPluginError::ProviderFailure {
+        self.mutate_root_settings_json(
+            |e| FfiPluginError::ProviderFailure {
                 message: e.to_string(),
-            })?;
-        let existing = settings_map
-            .get("/")
-            .or_else(|| settings_map.get(""))
-            .map(String::as_str);
-        let updated = set_plugin_enabled_in_root_json(existing, &plugin_id, enabled)?;
-        self.set_path_settings("/".to_string(), Some(updated))
-            .map_err(|e| FfiPluginError::ProviderFailure {
-                message: e.to_string(),
-            })
+            },
+            |existing| {
+                Ok(set_plugin_enabled_in_root_json(
+                    existing, &plugin_id, enabled,
+                )?)
+            },
+        )
     }
 
     pub fn upsert_plugin_mount(&self, mount: FfiMountBinding) -> Result<(), FfiPluginError> {
         let binding = MountBinding::try_from(mount)?;
-        let settings_map = self
-            .path_settings()
-            .map_err(|e| FfiPluginError::ProviderFailure {
+        self.mutate_root_settings_json(
+            |e| FfiPluginError::ProviderFailure {
                 message: e.to_string(),
-            })?;
-        let existing = settings_map
-            .get("/")
-            .or_else(|| settings_map.get(""))
-            .map(String::as_str);
-        let updated = upsert_mount_in_root_json(existing, &binding)?;
-        self.set_path_settings("/".to_string(), Some(updated))
-            .map_err(|e| FfiPluginError::ProviderFailure {
-                message: e.to_string(),
-            })
+            },
+            |existing| Ok(upsert_mount_in_root_json(existing, &binding)?),
+        )
     }
 
     pub fn remove_plugin_mount(&self, mount_id: String) -> Result<(), FfiPluginError> {
-        let settings_map = self
-            .path_settings()
-            .map_err(|e| FfiPluginError::ProviderFailure {
+        self.mutate_root_settings_json(
+            |e| FfiPluginError::ProviderFailure {
                 message: e.to_string(),
-            })?;
-        let existing = settings_map
-            .get("/")
-            .or_else(|| settings_map.get(""))
-            .map(String::as_str);
-        let updated = remove_mount_in_root_json(existing, &mount_id)?;
-        self.set_path_settings("/".to_string(), Some(updated))
-            .map_err(|e| FfiPluginError::ProviderFailure {
-                message: e.to_string(),
-            })
+            },
+            |existing| Ok(remove_mount_in_root_json(existing, &mount_id)?),
+        )
     }
 
     pub fn workspace_mount_points(&self) -> Result<Vec<FfiMountPointNode>, FfiPluginError> {
@@ -482,7 +450,8 @@ impl LocalNotes {
         })?;
         let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
-        let router = NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id);
+        let router =
+            NamespaceRouter::new(&resolver, &config, self.plugin_registry(), group_id.clone());
         match router.resolve(&lp) {
             Some(ResolvedPath::Loro {
                 storage_path,
@@ -507,7 +476,7 @@ impl LocalNotes {
                         message: plugin_id.clone(),
                     })?;
                 let ctx = spiti_plugin_api::ProviderContext {
-                    group_id: self.group_id_string(),
+                    group_id,
                     mount_id: mount_id.clone(),
                     options_json,
                 };

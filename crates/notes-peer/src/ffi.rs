@@ -214,8 +214,88 @@ impl LocalNotes {
         &self.plugins
     }
 
-    pub(crate) fn group_id_string(&self) -> String {
-        self.group_id().ok().flatten().unwrap_or_default()
+    pub(crate) fn path_settings_locked(
+        store: &CheckpointStore,
+    ) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
+        if !store
+            .contains(SETTINGS_ROOM)
+            .map_err(|_| WorkspaceError::Read)?
+        {
+            return Ok(std::collections::HashMap::new());
+        }
+        let catalog_doc = store
+            .load(SETTINGS_ROOM)
+            .map_err(|_| WorkspaceError::Read)?;
+        let catalog =
+            SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
+        let mut out = std::collections::HashMap::new();
+        for group in catalog.claims().into_values() {
+            let Some(winner) = group.iter().min_by_key(|entry| entry.document) else {
+                continue;
+            };
+            let merged = Self::read_settings_claims(store, &group, false)?;
+            if merged.is_empty() {
+                continue;
+            }
+            let json = serde_json::to_string(&serde_json::Value::Object(merged))
+                .map_err(|_| WorkspaceError::Read)?;
+            out.insert(winner.path.scope_path(), json);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn group_id_locked(store: &CheckpointStore) -> String {
+        GroupMobile::people(store)
+            .ok()
+            .flatten()
+            .map(|p| p.group.id.to_string())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn mutate_root_settings_json<E, F>(
+        &self,
+        map_store_err: impl Fn(WorkspaceError) -> E,
+        mutate: F,
+    ) -> Result<(), E>
+    where
+        F: FnOnce(Option<&str>) -> Result<String, E>,
+    {
+        let root_path =
+            SettingsPath::from_scope_path("/").map_err(|_| map_store_err(WorkspaceError::Save))?;
+        let mut mutation_err: Option<E> = None;
+        let mut mutate = Some(mutate);
+        let result = self.update_path_settings(root_path, |store, entries, _| {
+            let existing_map = Self::read_settings_claims(store, entries, true)?;
+            let existing_json = if existing_map.is_empty() {
+                None
+            } else {
+                Some(
+                    serde_json::to_string(&serde_json::Value::Object(existing_map))
+                        .map_err(|_| WorkspaceError::Save)?,
+                )
+            };
+            let f = mutate.take().expect("update_path_settings runs once");
+            match f(existing_json.as_deref()) {
+                Ok(updated) => {
+                    let value: serde_json::Value =
+                        serde_json::from_str(&updated).map_err(|_| WorkspaceError::Save)?;
+                    let serde_json::Value::Object(map) = value else {
+                        return Err(WorkspaceError::Save);
+                    };
+                    Ok(if map.is_empty() { None } else { Some(map) })
+                }
+                Err(err) => {
+                    mutation_err = Some(err);
+                    Err(WorkspaceError::Save)
+                }
+            }
+        });
+        if let Some(err) = mutation_err {
+            return Err(err);
+        }
+        result.map_err(map_store_err)?;
+        self.peer.nudge_sync();
+        Ok(())
     }
 }
 
@@ -544,31 +624,7 @@ impl LocalNotes {
         &self,
     ) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
-        if !store
-            .contains(SETTINGS_ROOM)
-            .map_err(|_| WorkspaceError::Read)?
-        {
-            return Ok(std::collections::HashMap::new());
-        }
-        let catalog_doc = store
-            .load(SETTINGS_ROOM)
-            .map_err(|_| WorkspaceError::Read)?;
-        let catalog =
-            SettingsCatalog::load(&catalog_doc.document).map_err(|_| WorkspaceError::Read)?;
-        let mut out = std::collections::HashMap::new();
-        for group in catalog.claims().into_values() {
-            let Some(winner) = group.iter().min_by_key(|entry| entry.document) else {
-                continue;
-            };
-            let merged = Self::read_settings_claims(&store, &group, false)?;
-            if merged.is_empty() {
-                continue;
-            }
-            let json = serde_json::to_string(&serde_json::Value::Object(merged))
-                .map_err(|_| WorkspaceError::Read)?;
-            out.insert(winner.path.scope_path(), json);
-        }
-        Ok(out)
+        Self::path_settings_locked(&store)
     }
 
     pub fn set_path_settings(

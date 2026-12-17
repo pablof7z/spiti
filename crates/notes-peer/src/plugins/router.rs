@@ -12,7 +12,7 @@ use spiti_plugin_api::{PathProvider, PluginError, ProviderContext, validate_rel_
 
 use crate::logical_path::{LogicalPath, PathResolver};
 use crate::plugins::PluginRegistry;
-use crate::plugins::config::{MountBinding, PluginGroupConfig};
+use crate::plugins::config::{MountBinding, MountMatcher, PluginGroupConfig};
 use crate::workspace_path::WorkspacePath;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,12 +168,9 @@ impl<'a> NamespaceRouter<'a> {
         let mut out = Vec::new();
 
         for binding in &self.config.mounts {
-            let roots: Vec<LogicalPath> = if let Some(mp) = &binding.mount_path {
-                vec![mp.clone()]
-            } else if let Some(pat) = &binding.pattern {
-                expand_pattern_mounts(pat, existing_logical_dirs)
-            } else {
-                Vec::new()
+            let roots: Vec<LogicalPath> = match &binding.matcher {
+                MountMatcher::Exact(mp) => vec![mp.clone()],
+                MountMatcher::Pattern(pat) => expand_pattern_mounts(pat, existing_logical_dirs),
             };
 
             let enabled = self.config.is_enabled(&binding.plugin_id);
@@ -228,13 +225,11 @@ impl<'a> NamespaceRouter<'a> {
         let mut best: Option<(bool, usize, &str, &'a MountBinding, LogicalPath, String)> = None;
 
         for binding in &self.config.mounts {
-            let matched = if let Some(mp) = &binding.mount_path {
-                match_exact_prefix(mp, target).map(|rel| (true, mp.as_str().len(), mp.clone(), rel))
-            } else if let Some(pat) = &binding.pattern {
-                match_pattern_prefix(pat, target)
-                    .map(|(root, rel)| (false, root.as_str().len(), root, rel))
-            } else {
-                None
+            let matched = match &binding.matcher {
+                MountMatcher::Exact(mp) => match_exact_prefix(mp, target)
+                    .map(|rel| (true, mp.as_str().len(), mp.clone(), rel)),
+                MountMatcher::Pattern(pat) => match_pattern_prefix(pat, target)
+                    .map(|(root, rel)| (false, root.as_str().len(), root, rel)),
             };
 
             if let Some((is_exact, prefix_len, root, rel)) = matched {
@@ -277,6 +272,9 @@ fn match_exact_prefix(mount_root: &LogicalPath, target: &LogicalPath) -> Option<
 }
 
 fn match_pattern_prefix(pattern: &str, target: &LogicalPath) -> Option<(LogicalPath, String)> {
+    if target.is_root() {
+        return None;
+    }
     let pat_segs: Vec<&str> = pattern.trim_start_matches('/').split('/').collect();
     let target_segs: Vec<&str> = target.as_str().trim_start_matches('/').split('/').collect();
     if target_segs.len() < pat_segs.len() {
@@ -338,15 +336,13 @@ mod tests {
             mounts: vec![
                 MountBinding {
                     id: "m-echo".to_string(),
-                    mount_path: Some(LogicalPath::parse("/virtual/echo").unwrap()),
-                    pattern: None,
+                    matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/echo").unwrap()),
                     plugin_id: "echo-test".to_string(),
                     options_json: "{}".to_string(),
                 },
                 MountBinding {
                     id: "m-missing".to_string(),
-                    mount_path: Some(LogicalPath::parse("/virtual/other").unwrap()),
-                    pattern: None,
+                    matcher: MountMatcher::Exact(LogicalPath::parse("/virtual/other").unwrap()),
                     plugin_id: "missing-plugin".to_string(),
                     options_json: "{}".to_string(),
                 },
