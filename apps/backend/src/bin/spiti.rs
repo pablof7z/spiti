@@ -1294,9 +1294,6 @@ async fn run_edit(socket: &Path, group: Option<String>, args: EditArgs) -> Resul
     if !args.add.is_empty() {
         patch.add = Some(args.add.into_iter().map(ItemInput::Plain).collect());
     }
-    if let Some(title) = args.title {
-        patch.title = Some(title);
-    }
     for kv in args.prop {
         patch
             .properties

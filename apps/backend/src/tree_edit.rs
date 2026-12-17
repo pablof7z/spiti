@@ -17,7 +17,7 @@ use crate::{
     frontmatter::{Frontmatter, normalized_key},
     link_rewrite::{image_insertion_offset, rewrite_links_for_move},
     outline::{
-        DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
+        ContentInput, DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
         canonical_tree_path, canonical_tree_path_with_resolver, ensure_no_leading_frontmatter,
         format_list_item_line, materialize_item_input, relative_link_path, relative_posix_path,
         render_note_tree,
@@ -151,7 +151,7 @@ fn is_note_creation_patch(patch: &NodePatch) -> bool {
         && patch.checked.is_none()
         && patch.replace.is_none()
         && patch.add.is_none()
-        && (patch.title.is_some() || patch.content.is_some() || !patch.properties.is_empty())
+        && (patch.content.is_some() || !patch.properties.is_empty())
 }
 
 fn strip_md_suffix(segment: &str) -> &str {
@@ -765,51 +765,6 @@ fn items_link_to(items: &[ParsedItem], target_key: &str) -> bool {
     false
 }
 
-fn replace_h1_title(markdown: &str, new_title: &str) -> Result<String> {
-    let fm = Frontmatter::parse(markdown)?;
-    let fm_prefix = if fm.has_frontmatter() {
-        let body = fm.body();
-        &markdown[..markdown.len() - body.len()]
-    } else {
-        ""
-    };
-    let body = fm.body();
-    let trimmed_title = new_title.trim();
-    let mut lines: Vec<String> = body.lines().map(str::to_owned).collect();
-    let mut replaced = false;
-    let mut removed_idx: Option<usize> = None;
-    for (idx, line) in lines.iter_mut().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if line.trim().starts_with("# ") || line.trim() == "#" {
-            if trimmed_title.is_empty() {
-                removed_idx = Some(idx);
-            } else {
-                *line = format!("# {trimmed_title}");
-            }
-            replaced = true;
-        }
-        break;
-    }
-    if let Some(idx) = removed_idx {
-        lines.remove(idx);
-        while idx < lines.len() && lines[idx].trim().is_empty() {
-            lines.remove(idx);
-        }
-    } else if !replaced && !trimmed_title.is_empty() {
-        lines.insert(0, format!("# {trimmed_title}"));
-        if lines.len() > 1 && !lines[1].trim().is_empty() {
-            lines.insert(1, String::new());
-        }
-    }
-    let mut out = format!("{fm_prefix}{}", lines.join("\n"));
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
-    Ok(out)
-}
-
 fn join_lines_with_trailing_nl(lines: &[String]) -> String {
     let mut s = lines.join("\n");
     if !s.is_empty() && !s.ends_with('\n') {
@@ -1002,7 +957,6 @@ async fn apply_tree_changes(
                     let mut generated = Vec::new();
                     render_note_tree(
                         &note_path,
-                        patch.title.as_deref(),
                         &patch.properties,
                         patch.content.as_ref(),
                         &mut existing_keys,
@@ -1064,8 +1018,7 @@ async fn apply_tree_changes(
                         overlay.mark_deleted(&note_path);
                         continue;
                     }
-                    let has_note_edits = patch.title.is_some()
-                        || patch.content.is_some()
+                    let has_note_edits = patch.content.is_some()
                         || patch.add.is_some()
                         || patch.replace.is_some()
                         || !patch.properties.is_empty();
@@ -1075,7 +1028,6 @@ async fn apply_tree_changes(
                             &mut overlay,
                             &note_path,
                             current_text,
-                            None,
                             patch,
                             skip_read_check,
                             &mut touched_for_baseline_check,
@@ -1117,14 +1069,13 @@ async fn apply_tree_changes(
                         continue;
                     }
                     if !patch.properties.is_empty()
-                        || patch.title.is_some()
                         || patch.content.is_some()
                         || patch.replace.is_some()
                         || patch.checked.is_some()
                     {
                         bail!(
                             "section target {raw_path:?} only supports --add or --delete; \
-                             pass note properties/title/content against the note path instead"
+                             pass note properties/content against the note path instead"
                         );
                     }
                     let current_text = overlay
@@ -1218,8 +1169,7 @@ async fn apply_tree_changes(
                             photo.append_to(&mut overlay, child_path)?;
                             continue;
                         }
-                        let needs_child_edit = patch.title.is_some()
-                            || patch.content.is_some()
+                        let needs_child_edit = patch.content.is_some()
                             || patch.add.is_some()
                             || patch.replace.is_some()
                             || !patch.properties.is_empty();
@@ -1232,7 +1182,6 @@ async fn apply_tree_changes(
                                 &mut overlay,
                                 child_path,
                                 child_text,
-                                Some(&item.title),
                                 patch,
                                 skip_read_check,
                                 &mut touched_for_baseline_check,
@@ -1264,7 +1213,7 @@ async fn apply_tree_changes(
                             });
                             continue;
                         }
-                        let child_title = patch.title.as_deref().unwrap_or(&item.title);
+                        let child_title = item.title.as_str();
                         let mut existing_keys = overlay.existing_keys();
                         let companion_dir = overlay
                             .path_resolver()
@@ -1275,11 +1224,12 @@ async fn apply_tree_changes(
                             &existing_keys,
                         )?;
                         let mut generated = Vec::new();
+                        let default_content = ContentInput::Markdown(format!("# {child_title}"));
+                        let promoted_content = patch.content.as_ref().unwrap_or(&default_content);
                         render_note_tree(
                             &child_path,
-                            Some(child_title),
                             &patch.properties,
-                            patch.content.as_ref(),
+                            Some(promoted_content),
                             &mut existing_keys,
                             &mut generated,
                         )?;
@@ -1309,11 +1259,10 @@ async fn apply_tree_changes(
                         );
                         overlay.set_text(parent_path, join_lines_with_trailing_nl(&lines));
                     } else {
-                        // Case 3: Pure inline item update (checked / title).
-                        let new_title = patch.title.as_deref().unwrap_or(&item.title);
+                        // Case 3: Pure inline item update (checked).
                         lines[item.line_index] = format!(
                             "{indent_prefix}{}",
-                            format_list_item_line(kind, new_checked, new_title, None)
+                            format_list_item_line(kind, new_checked, &item.title, None)
                         );
                         overlay.set_text(parent_path, join_lines_with_trailing_nl(&lines));
                     }
@@ -1495,7 +1444,6 @@ fn apply_note_patch(
     overlay: &mut WorkspaceOverlay,
     note_path: &WorkspacePath,
     current_text: String,
-    fallback_title: Option<&str>,
     patch: &NodePatch,
     skip_read_check: bool,
     touched_for_baseline_check: &mut Vec<(WorkspacePath, &'static str, bool)>,
@@ -1569,20 +1517,10 @@ fn apply_note_patch(
                 merged_props.insert(k.clone(), v.clone());
             }
         }
-        let existing_title = patch
-            .title
-            .clone()
-            .or_else(|| {
-                DocumentOutline::parse(note_path, &updated)
-                    .ok()
-                    .and_then(|o| o.title)
-            })
-            .or_else(|| fallback_title.map(str::to_owned));
         let mut existing_keys = overlay.existing_keys();
         let mut generated = Vec::new();
         render_note_tree(
             note_path,
-            existing_title.as_deref(),
             &merged_props,
             Some(new_content),
             &mut existing_keys,
@@ -1605,9 +1543,6 @@ fn apply_note_patch(
     if !patch.properties.is_empty() {
         let fm = Frontmatter::parse(&updated)?;
         updated = fm.apply_patches(&patch.properties)?;
-    }
-    if let Some(new_title) = &patch.title {
-        updated = replace_h1_title(&updated, new_title)?;
     }
     if let Some(items_to_add) = &patch.add {
         updated = append_items_to_note(overlay, note_path, &updated, items_to_add)?;

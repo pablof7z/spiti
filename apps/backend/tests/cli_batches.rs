@@ -99,8 +99,8 @@ fn property_crud_upsert_preserves_note_content_and_detects_conflicts() -> Result
     output(
         peer.apply(json!({
             "/note": {
-                "Other": "ok",
-                "title": "Keep the body"
+                "properties": { "Other": "ok" },
+                "content": "# Keep the body\n"
             }
         }))?,
         0,

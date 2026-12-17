@@ -9,11 +9,6 @@ use serde_json::{Map, Value};
 use crate::force::ForceOption;
 use crate::frontmatter::{Frontmatter, render_frontmatter};
 
-/// Reserved structural keys in a `NodePatch`; all other keys map to YAML frontmatter.
-pub const RESERVED_KEYS: &[&str] = &[
-    "title", "checked", "content", "add", "replace", "delete", "move_to", "force",
-];
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ReplaceSpec {
     pub old: String,
@@ -60,98 +55,50 @@ pub enum ListKind {
     Bullets,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemSpec {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<ContentInput>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, Value>,
+}
+
+impl ItemSpec {
+    fn requires_child_file(&self) -> bool {
+        self.content.is_some() || self.properties.values().any(|v| !v.is_null())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum ItemInput {
     Plain(String),
-    Patch(NodePatch),
+    Detailed(ItemSpec),
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct NodePatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<ContentInput>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add: Option<Vec<ItemInput>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<ReplaceSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_to: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub force: Vec<ForceOption>,
-    #[serde(flatten)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, Value>,
-}
-
-impl<'de> Deserialize<'de> for NodePatch {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let mut map = Map::<String, Value>::deserialize(deserializer)?;
-        let title = map
-            .remove("title")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        let checked = map
-            .remove("checked")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        let content = map
-            .remove("content")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        let add = map
-            .remove("add")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        let replace = map
-            .remove("replace")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        let delete = map
-            .remove("delete")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        let move_to = map
-            .remove("move_to")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?;
-        let force: Vec<ForceOption> = map
-            .remove("force")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)?
-            .unwrap_or_default();
-        let mut properties = BTreeMap::new();
-        for (k, v) in map {
-            properties.insert(k, v);
-        }
-        Ok(NodePatch {
-            title,
-            checked,
-            content,
-            add,
-            replace,
-            delete,
-            move_to,
-            force,
-            properties,
-        })
-    }
 }
 
 impl NodePatch {
@@ -669,7 +616,7 @@ impl DocumentOutline {
             obj.insert("title".into(), Value::String(title.clone()));
         }
         for (k, v) in &self.properties {
-            if !RESERVED_KEYS.contains(&k.as_str()) {
+            if !matches!(k.as_str(), "ok" | "path" | "title" | "content") {
                 obj.insert(k.clone(), v.clone());
             }
         }
@@ -750,7 +697,10 @@ where
         obj.insert("checked".into(), Value::Bool(checked));
     }
     for (k, v) in child_props {
-        if !RESERVED_KEYS.contains(&k.as_str()) {
+        if !matches!(
+            k.as_str(),
+            "id" | "title" | "checked" | "content" | "children"
+        ) {
             obj.insert(k, v);
         }
     }
@@ -957,14 +907,13 @@ pub(crate) fn ensure_no_leading_frontmatter(md: &str, allow_thematic_break: bool
     anyhow::bail!(
         "content must contain note body only (do not include YAML frontmatter `---`); \
          pass properties via `--prop KEY=VALUE` / `--prop-json KEY=JSON` (`spiti edit`) \
-         or top-level patch keys (`spiti apply`)"
+         or `\"properties\": {{...}}` (`spiti apply`)"
     );
 }
 
 /// Renders a new note + recursively collects any materialized Option A child notes.
 pub fn render_note_tree(
     path: &WorkspacePath,
-    title: Option<&str>,
     properties: &BTreeMap<String, Value>,
     content: Option<&ContentInput>,
     existing_keys: &mut std::collections::HashSet<String>,
@@ -973,17 +922,11 @@ pub fn render_note_tree(
     existing_keys.insert(path.comparison_key());
     let fm = render_frontmatter(properties)?;
     let mut parts: Vec<String> = Vec::new();
-    let has_title = title.is_some_and(|t| !t.trim().is_empty());
-    if let Some(t) = title {
-        let trimmed = t.trim();
-        if !trimmed.is_empty() {
-            parts.push(format!("# {trimmed}"));
-        }
-    }
+    let allow_thematic_break = !fm.is_empty();
     if let Some(content) = content {
         match content {
             ContentInput::Markdown(md) => {
-                ensure_no_leading_frontmatter(md, has_title)?;
+                ensure_no_leading_frontmatter(md, allow_thematic_break)?;
                 let trimmed = md.trim();
                 if !trimmed.is_empty() {
                     parts.push(trimmed.to_owned());
@@ -997,7 +940,7 @@ pub fn render_note_tree(
                             let trimmed = md.trim();
                             if !trimmed.is_empty() {
                                 if !seen_body {
-                                    ensure_no_leading_frontmatter(trimmed, has_title)?;
+                                    ensure_no_leading_frontmatter(trimmed, allow_thematic_break)?;
                                 }
                                 seen_body = true;
                                 parts.push(trimmed.to_owned());
@@ -1051,21 +994,18 @@ pub fn materialize_item_input(
             ensure!(!text.trim().is_empty(), "list item text cannot be empty");
             Ok(format_list_item_line(kind, Some(false), text.trim(), None))
         }
-        ItemInput::Patch(patch) => {
-            let item_title = patch
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    anyhow::anyhow!("structured list item requires a non-empty \"title\"")
-                })?;
+        ItemInput::Detailed(spec) => {
+            let item_title = spec.title.trim();
+            ensure!(
+                !item_title.is_empty(),
+                "structured list item requires a non-empty \"title\""
+            );
             let checked = if kind == ListKind::Checkboxes {
-                Some(patch.checked.unwrap_or(false))
+                Some(spec.checked.unwrap_or(false))
             } else {
                 None
             };
-            if !patch.requires_child_file() {
+            if !spec.requires_child_file() {
                 return Ok(format_list_item_line(kind, checked, item_title, None));
             }
             let companion_dir = companion_dir_with_keys(parent, existing_keys);
@@ -1075,11 +1015,35 @@ pub fn materialize_item_input(
                 existing_keys,
             )?;
             existing_keys.insert(child_path.comparison_key());
+            let child_content = match &spec.content {
+                Some(ContentInput::Markdown(md)) => {
+                    let trimmed = md.trim();
+                    if trimmed.starts_with("# ") {
+                        ContentInput::Markdown(trimmed.to_owned())
+                    } else if trimmed.is_empty() {
+                        ContentInput::Markdown(format!("# {item_title}"))
+                    } else {
+                        ContentInput::Markdown(format!("# {item_title}\n\n{trimmed}"))
+                    }
+                }
+                Some(ContentInput::Blocks(blocks)) => {
+                    let mut all = Vec::with_capacity(blocks.len() + 1);
+                    let starts_with_h1 = matches!(
+                        blocks.first(),
+                        Some(ContentBlockInput::Markdown(md)) if md.trim_start().starts_with("# ")
+                    );
+                    if !starts_with_h1 {
+                        all.push(ContentBlockInput::Markdown(format!("# {item_title}")));
+                    }
+                    all.extend(blocks.iter().cloned());
+                    ContentInput::Blocks(all)
+                }
+                None => ContentInput::Markdown(format!("# {item_title}")),
+            };
             render_note_tree(
                 &child_path,
-                Some(item_title),
-                &patch.properties,
-                patch.content.as_ref(),
+                &spec.properties,
+                Some(&child_content),
                 existing_keys,
                 out_notes,
             )?;

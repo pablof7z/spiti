@@ -508,32 +508,11 @@ fn parse_non_empty_text(raw: &str) -> Result<String, String> {
     Ok(raw.to_owned())
 }
 
-fn parse_edit_prop_key(raw: &str) -> Result<String, String> {
-    let key = parse_non_empty_key(raw)?;
-    let hint = match key.as_str() {
-        "title" => Some("--title"),
-        "content" => Some("--content-file"),
-        "add" => Some("--add"),
-        "checked" => Some("--check / --uncheck"),
-        "delete" => Some("--delete"),
-        "move_to" => Some("`spiti mv`"),
-        "replace" => Some("--replace"),
-        "force" => Some("--force"),
-        _ => None,
-    };
-    if let Some(flag) = hint {
-        return Err(format!(
-            "{key:?} is a reserved patch verb and cannot be passed to --prop / --prop-json / --unset-prop; use {flag} instead"
-        ));
-    }
-    Ok(key)
-}
-
 fn parse_key_value_string(raw: &str) -> Result<KeyValue, String> {
     let Some((k, v)) = raw.split_once('=') else {
         return Err("expected KEY=VALUE format".to_owned());
     };
-    let key = parse_edit_prop_key(k)?;
+    let key = parse_non_empty_key(k)?;
     Ok(KeyValue {
         key,
         value: v.to_owned(),
@@ -555,7 +534,7 @@ fn parse_key_value_scalar_json(raw: &str) -> Result<KeyJsonValue, String> {
     let Some((k, v)) = raw.split_once('=') else {
         return Err("expected KEY=JSON format".to_owned());
     };
-    let key = parse_edit_prop_key(k)?;
+    let key = parse_non_empty_key(k)?;
     let value = parse_json_scalar(v)?;
     Ok(KeyJsonValue { key, value })
 }
@@ -570,7 +549,6 @@ fn parse_key_value_scalar_json(raw: &str) -> Result<KeyJsonValue, String> {
             "uncheck",
             "delete",
             "add",
-            "title",
             "prop",
             "prop_json",
             "unset_prop",
@@ -598,7 +576,6 @@ pub(crate) struct EditArgs {
             "check",
             "uncheck",
             "add",
-            "title",
             "prop",
             "prop_json",
             "unset_prop",
@@ -616,10 +593,6 @@ pub(crate) struct EditArgs {
         allow_hyphen_values = true
     )]
     pub(crate) add: Vec<String>,
-
-    /// Set the note or section title
-    #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
-    pub(crate) title: Option<String>,
 
     /// Set a string frontmatter property as KEY=VALUE (repeatable)
     #[arg(
@@ -646,7 +619,7 @@ pub(crate) struct EditArgs {
         long = "unset-prop",
         value_name = "KEY",
         action = ArgAction::Append,
-        value_parser = parse_edit_prop_key
+        value_parser = parse_non_empty_key
     )]
     pub(crate) unset_prop: Vec<String>,
 

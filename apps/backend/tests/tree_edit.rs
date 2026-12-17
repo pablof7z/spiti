@@ -225,8 +225,7 @@ fn cli_attach_promotes_checkbox_and_keeps_photo_in_its_linked_note() {
     let d = TestDaemon::start();
     let setup = json!({
         "home/groceries": {
-            "title": "Groceries",
-            "content": [{"checkboxes": "Shopping", "items": ["Evaporated milk"]}]
+            "content": ["# Groceries", {"checkboxes": "Shopping", "items": ["Evaporated milk"]}]
         }
     });
     let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), None);
@@ -297,16 +296,16 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
     // 1. Create 3-level groceries hierarchy in one atomic call.
     let create_payload = json!({
         "groceries": {
-            "title": "Groceries",
             "content": [
+                "# Groceries",
                 {
                     "checkboxes": "Things to buy",
                     "items": [
                         "Buy milk",
-                        { "title": "Buy cheese", "assigned-to": "eleni" },
+                        { "title": "Buy cheese", "properties": { "assigned-to": "eleni" } },
                         {
                             "title": "Buy olive oil",
-                            "short-description": "Bulk order from Greece",
+                            "properties": { "short-description": "Bulk order from Greece" },
                             "content": [
                                 "Looking for cold-pressed Kalamata oil, ~20L for the year. #pantry",
                                 {
@@ -383,8 +382,8 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
     let promote_payload = json!({
         "groceries/buy-olive-oil/steps/identify-distributors": {
             "checked": true,
-            "short-description": "Shortlist of 3 Kalamata farms",
-            "content": "## Candidates\n- Farm A (ships to EU)\n- Farm B (minimum 10L)"
+            "properties": { "short-description": "Shortlist of 3 Kalamata farms" },
+            "content": "# Identify distributors\n\n## Candidates\n- Farm A (ships to EU)\n- Farm B (minimum 10L)"
         }
     });
     let (code, stdout, stderr) = d.run_spiti(
@@ -458,8 +457,8 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
     let d = TestDaemon::start();
     let init = json!({
         "errands": {
-            "title": "Errands",
             "content": [
+                "# Errands",
                 {
                     "checkboxes": "Today",
                     "items": ["Buy milk", "Buy cheese", "Buy bread"]
@@ -532,8 +531,7 @@ fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
     // Create a note first.
     let existing_child = json!({
         "proj/secret": {
-            "title": "Secret",
-            "content": "Do not touch."
+            "content": "# Secret\n\nDo not touch."
         }
     });
     assert_eq!(
@@ -545,7 +543,7 @@ fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
     // Attempt a multi-note batch creating `proj/ok` AND a conflicting replace on `proj/secret`:
     // the entire batch must abort atomically so `proj/ok` is NOT created!
     let mixed = json!({
-        "proj/ok": { "title": "OK", "content": "Should be rolled back." },
+        "proj/ok": { "content": "# OK\n\nShould be rolled back." },
         "proj/secret": { "replace": { "old": "Text that does not exist.", "new": "Hacked." } }
     });
     let (code, stdout, _) = d.run_spiti(&["apply"], Some(&mixed.to_string()), Some("s1"));
@@ -557,7 +555,7 @@ fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
     );
 
     // Test SQLite session baseline survival across daemon restart.
-    let create_note = json!({ "doc": { "title": "Doc", "content": "Version 1." } });
+    let create_note = json!({ "doc": { "content": "# Doc\n\nVersion 1." } });
     assert_eq!(
         d.run_spiti(&["apply"], Some(&create_note.to_string()), Some("s1"))
             .0,
@@ -602,8 +600,7 @@ fn cli_shorthand_and_global_flag_isolation_and_unreconciled_disk_conflict() {
     let d = TestDaemon::start();
     let init = json!({
         "list": {
-            "title": "List",
-            "content": [{ "checkboxes": "Items", "items": ["Alpha"] }]
+            "content": ["# List", { "checkboxes": "Items", "items": ["Alpha"] }]
         }
     });
     assert_eq!(
@@ -678,9 +675,8 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     // Creating a new note under `/projects/spiti/plans/unified` stores `.md` directly.
     let seed = json!({
         "/projects/spiti/plans/unified": {
-            "title": "Unified logical paths",
-            "status": "in-progress",
-            "content": "One logical path model."
+            "properties": { "status": "in-progress" },
+            "content": "# Unified logical paths\n\nOne logical path model."
         }
     });
     let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&seed.to_string()), Some("s-readme"));
@@ -725,8 +721,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     // 4. Creating `/projects/spiti/plans` (even though `plans/` already has children) creates `plans.md` (NOT `plans/README.md`).
     let plans_patch = json!({
         "/projects/spiti/plans": {
-            "title": "Plans",
-            "content": "Direct .md creation."
+            "content": "# Plans\n\nDirect .md creation."
         }
     });
     let (code, plans_out, stderr) =
@@ -737,8 +732,8 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
 
     // 5. Creating a literal `.md` note requires `--force accept-md-extension` (CLI or JSON `force` array).
     let (code, blocked_md, _) = d.run_spiti(
-        &["edit", "/projects/workout.md", "--title", "Workout"],
-        None,
+        &["edit", "/projects/workout.md", "--content-file", "-"],
+        Some("# Workout\n"),
         Some("s-readme"),
     );
     assert_eq!(code, 3, "expected blocked create for .md: {blocked_md}");
@@ -751,12 +746,12 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
         &[
             "edit",
             "/projects/workout.md",
-            "--title",
-            "Workout",
+            "--content-file",
+            "-",
             "--force",
             "accept-md-extension",
         ],
-        None,
+        Some("# Workout\n"),
         Some("s-readme"),
     );
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {forced_md}");
@@ -770,7 +765,7 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     // JSON per-patch `"force": ["accept-md-extension"]` works and does NOT leak into frontmatter.
     let json_forced = json!({
         "/projects/notes.md": {
-            "title": "Notes.md",
+            "content": "# Notes.md",
             "force": ["accept-md-extension"]
         }
     });
@@ -816,7 +811,7 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     let mut d = TestDaemon::start();
 
     // Seed a note using an explicit session.
-    let seed = json!({ "plan": { "title": "Plan", "content": "Initial draft." } });
+    let seed = json!({ "plan": { "content": "# Plan\n\nInitial draft." } });
     assert_eq!(
         d.run_spiti(&["apply"], Some(&seed.to_string()), Some("seed-1"))
             .0,
@@ -932,7 +927,7 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
 
     // 3. Human interactive terminal (`TERM_SESSION_ID`) gets read-baseline optimistic concurrency
     //    WITHOUT being misattributed as an agent (`agent_session_id == None`).
-    let human_note = json!({ "human": { "title": "Human", "content": "V1." } });
+    let human_note = json!({ "human": { "content": "# Human\n\nV1." } });
     let term_1: &[(&str, &str)] = &[("TERM_SESSION_ID", "w0t0p0:tab-1")];
     let term_2: &[(&str, &str)] = &[("TERM_SESSION_ID", "w0t0p0:tab-2")];
     assert_eq!(
@@ -1028,8 +1023,8 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
     // 1. Seed a note with an inline item.
     let seed = json!({
         "tasks": {
-            "title": "Tasks",
             "content": [
+                "# Tasks",
                 { "checkboxes": "Todo", "items": ["Pack bags", "Book flights"] }
             ]
         }
@@ -1111,8 +1106,7 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
     // 7. Combining `content` + `add` on ExistingNote, linked-child Item, and CreateNote must keep `add`.
     let create_both = json!({
         "standalone": {
-            "title": "Standalone",
-            "content": "Initial intro.",
+            "content": "# Standalone\n\nInitial intro.",
             "add": ["First step"]
         }
     });
@@ -1148,8 +1142,7 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
     // 8. Linked child with missing companion file must allow `content` creation without impossible read baseline.
     let broken_parent = json!({
         "links": {
-            "title": "Links",
-            "content": "- [ ] [links/ghost.md]"
+            "content": "# Links\n\n- [ ] [links/ghost.md]"
         }
     });
     let (code, stdout, stderr) =
@@ -1177,8 +1170,7 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
     std::fs::write(d.markdown_dir.join("unreconciled.md"), "# External draft\n").unwrap();
     let create_conflict = json!({
         "unreconciled": {
-            "title": "CLI Draft",
-            "content": "Should not overwrite unreconciled disk file."
+            "content": "# CLI Draft\n\nShould not overwrite unreconciled disk file."
         }
     });
     let (code, stdout, _) = d.run_spiti(&["apply"], Some(&create_conflict.to_string()), Some("s1"));
@@ -1199,25 +1191,20 @@ fn cli_mv_preserves_content_rewrites_links_reparents_and_moves_children() {
 
     let setup = json!({
         "projects/spiti/work": {
-            "title": "Work",
-            "content": "## Active\n\n- [ ] [Templates](work/item-2.md)\n- [ ] Keep me\n"
+            "content": "# Work\n\n## Active\n\n- [ ] [Templates](work/item-2.md)\n- [ ] Keep me\n"
         },
         "projects/spiti/work/item-2": {
-            "title": "Templates",
-            "created_at": "2026-12-16T12:16:08Z",
-            "content": "Idea body with ![shot](img.png) and [child](item-2/detail.md).\n\n```md\n[code](item-2.md)\n```"
+            "properties": { "created_at": "2026-12-16T12:16:08Z" },
+            "content": "# Templates\n\nIdea body with ![shot](img.png) and [child](item-2/detail.md).\n\n```md\n[code](item-2.md)\n```"
         },
         "projects/spiti/work/item-2/detail": {
-            "title": "Detail",
-            "content": "Back to [parent](../item-2.md)."
+            "content": "# Detail\n\nBack to [parent](../item-2.md)."
         },
         "projects/spiti/ideas": {
-            "title": "Ideas",
-            "content": "- [Existing](ideas/existing.md)\n"
+            "content": "# Ideas\n\n- [Existing](ideas/existing.md)\n"
         },
         "projects/spiti/overview": {
-            "title": "Overview",
-            "content": "See [Templates](work/item-2.md), [[work/item-2|T]], and `/projects/spiti/work/item-2` inline vs [root](/projects/spiti/work/item-2)."
+            "content": "# Overview\n\nSee [Templates](work/item-2.md), [[work/item-2|T]], and `/projects/spiti/work/item-2` inline vs [root](/projects/spiti/work/item-2)."
         }
     });
     let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), Some("s1"));
@@ -1407,26 +1394,28 @@ fn edit_json_move_to_combines_edits_and_move_atomically() {
     let d = TestDaemon::start();
     let setup = json!({
         "work/cm": {
-            "title": "",
             "content": "Allow hiding paths like /Views."
         },
         "work/index": {
-            "title": "Work",
-            "content": "- [Cm](cm.md)\n"
+            "content": "# Work\n\n- [Cm](cm.md)\n"
         }
     });
     let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), Some("s1"));
     assert_eq!(code, 0, "setup failed: stderr={stderr}, stdout={stdout}");
 
-    // Combine title + frontmatter property + move_to in a single atomic transaction.
+    // Combine content + frontmatter property + move_to in a single atomic transaction.
     let batch = json!({
         "work/cm": {
-            "title": "Hidden Paths",
-            "short-description": "Hide paths from Quick Open and sidebar",
+            "content": "# Hidden Paths\n\nAllow hiding paths like /Views.",
+            "properties": { "short-description": "Hide paths from Quick Open and sidebar" },
             "move_to": "/ideas/hidden-paths"
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&batch.to_string()), Some("s2"));
+    let (code, stdout, stderr) = d.run_spiti(
+        &["apply", "--force", "skip-read-check"],
+        Some(&batch.to_string()),
+        Some("s2"),
+    );
     assert_eq!(
         code, 0,
         "edit --json move_to failed: stderr={stderr}, stdout={stdout}"
@@ -1483,25 +1472,22 @@ fn content_rejects_inline_yaml_frontmatter_and_accepts_cli_props() {
     // 2. `spiti apply` must also reject YAML frontmatter inside `"content"`.
     let bad_apply = json!({
         "/work/arch": {
-            "title": "Architecture",
-            "content": "---\nstatus: done\n---\n\nBody text."
+            "content": "---\nstatus: done\n---\n\n# Architecture\n\nBody text."
         }
     });
     let (code, _stdout, stderr) = d.run_spiti(&["apply"], Some(&bad_apply.to_string()), Some("s1"));
     assert_ne!(code, 0, "expected frontmatter in apply content to fail");
     assert!(
-        stderr.contains("top-level patch keys"),
-        "error should direct caller to top-level patch keys: {stderr}"
+        stderr.contains("\"properties\""),
+        "error should direct caller to properties object: {stderr}"
     );
 
-    // 3. Passing properties via --prop and body-only Markdown via --content-file succeeds
-    //    and places YAML frontmatter on line 1 above the H1 title.
+    // 3. Passing properties via --prop and body Markdown (including `# Title`) via --content-file
+    //    succeeds, places YAML frontmatter on line 1, and never duplicates `# Title` on update.
     let (code, stdout, stderr) = d.run_spiti(
         &[
             "edit",
             "/work/arch",
-            "--title",
-            "Architecture & review",
             "--prop",
             "status=done",
             "--prop",
@@ -1509,7 +1495,7 @@ fn content_rejects_inline_yaml_frontmatter_and_accepts_cli_props() {
             "--content-file",
             "-",
         ],
-        Some("- **What:** Clean body.\n"),
+        Some("# Architecture & review\n\n- **What:** Clean body.\n"),
         Some("s1"),
     );
     assert_eq!(
@@ -1522,47 +1508,75 @@ fn content_rejects_inline_yaml_frontmatter_and_accepts_cli_props() {
             || saved.starts_with("---\nmosaico: true\nstatus: done\n---\n\n# Architecture & review\n\n- **What:** Clean body.\n"),
         "unexpected rendered note:\n{saved}"
     );
+
+    // Updating the same note via --content-file must NOT duplicate the `# Architecture & review` H1.
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "/work/arch", "--content-file", "-"],
+        Some("# Architecture & review\n\nUpdated body.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "stderr={stderr}, stdout={stdout}");
+    let updated = d.read_disk("work/arch.md").unwrap();
+    assert_eq!(
+        updated.matches("# Architecture & review").count(),
+        1,
+        "must not duplicate H1 on update:\n{updated}"
+    );
 }
 
 #[test]
 fn cli_interrogate_hardening_regression_suite() {
     let d = TestDaemon::start();
 
-    // F1: --prop / --prop-json / --unset-prop must reject reserved NodePatch verbs.
+    // F1: Nested `NodePatch.properties` ensures `--prop-json delete=true` and `--prop move_to=/x`
+    //     set ordinary frontmatter properties and NEVER hijack destructive patch verbs.
     let (code, _, stderr) = d.run_spiti(
-        &["edit", "/f1", "--prop-json", "delete=true"],
+        &["edit", "/f1", "--content-file", "-"],
+        Some("# Keep\n\nOriginal body.\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/f1",
+            "--prop-json",
+            "delete=true",
+            "--prop",
+            "move_to=/other",
+        ],
         None,
         Some("s1"),
     );
-    assert_ne!(code, 0, "--prop-json delete=true must be rejected");
-    assert!(stderr.contains("reserved patch verb"), "{stderr}");
+    assert_eq!(code, 0, "{stderr}");
+    let f1 = d
+        .read_disk("f1.md")
+        .expect("/f1 must still exist (not deleted or moved)");
+    assert!(f1.contains("delete: true"), "{f1}");
+    assert!(f1.contains("move_to: /other"), "{f1}");
+    assert!(f1.contains("Original body."), "{f1}");
+    assert!(d.read_disk("other.md").is_none());
 
-    let (code, _, stderr) = d.run_spiti(
-        &["edit", "/f1", "--prop", "move_to=/other"],
-        None,
-        Some("s1"),
+    // `spiti apply` rejects unknown top-level keys (`title`, flattened `status`).
+    let bad_top_level = json!({ "/bad": { "title": "Nope", "status": "done" } });
+    let (code, _, stderr) = d.run_spiti(&["apply"], Some(&bad_top_level.to_string()), Some("s1"));
+    assert_ne!(
+        code, 0,
+        "flattened property or removed title must be rejected"
     );
-    assert_ne!(code, 0, "--prop move_to=... must be rejected");
-    assert!(stderr.contains("reserved patch verb"), "{stderr}");
-
-    let (code, _, stderr) =
-        d.run_spiti(&["edit", "/f1", "--unset-prop", "title"], None, Some("s1"));
-    assert_ne!(code, 0, "--unset-prop title must be rejected");
-    assert!(stderr.contains("reserved patch verb"), "{stderr}");
+    assert!(stderr.contains("unknown field"), "{stderr}");
 
     // F3: case-insensitive property update & unset with --content-file must not duplicate keys.
     let (code, _, stderr) = d.run_spiti(
         &[
             "edit",
             "/f3",
-            "--title",
-            "Case",
             "--prop",
             "Status=draft",
             "--content-file",
             "-",
         ],
-        Some("Body 1.\n"),
+        Some("# Case\n\nBody 1.\n"),
         Some("s1"),
     );
     assert_eq!(code, 0, "{stderr}");
@@ -1575,7 +1589,7 @@ fn cli_interrogate_hardening_regression_suite() {
             "--content-file",
             "-",
         ],
-        Some("Body 2.\n"),
+        Some("# Case\n\nBody 2.\n"),
         Some("s1"),
     );
     assert_eq!(code, 0, "{stderr}");
@@ -1593,7 +1607,7 @@ fn cli_interrogate_hardening_regression_suite() {
             "--content-file",
             "-",
         ],
-        Some("Body 3.\n"),
+        Some("# Case\n\nBody 3.\n"),
         Some("s1"),
     );
     assert_eq!(code, 0, "{stderr}");
@@ -1605,9 +1619,7 @@ fn cli_interrogate_hardening_regression_suite() {
 
     // Duplicate case-colliding keys on creation must fail rather than bricking the note.
     let (code, _, stderr) = d.run_spiti(
-        &[
-            "edit", "/f3dup", "--title", "Dup", "--prop", "Status=a", "--prop", "status=b",
-        ],
+        &["edit", "/f3dup", "--prop", "Status=a", "--prop", "status=b"],
         None,
         Some("s1"),
     );
@@ -1630,17 +1642,8 @@ fn cli_interrogate_hardening_regression_suite() {
 
     // F5: --replace must operate on body only and reject injecting YAML frontmatter.
     let (code, _, stderr) = d.run_spiti(
-        &[
-            "edit",
-            "/f5",
-            "--title",
-            "Rep",
-            "--prop",
-            "status=ok",
-            "--content-file",
-            "-",
-        ],
-        Some("Body.\n"),
+        &["edit", "/f5", "--prop", "status=ok", "--content-file", "-"],
+        Some("# Rep\n\nBody.\n"),
         Some("s1"),
     );
     assert_eq!(code, 0, "{stderr}");
@@ -1667,13 +1670,13 @@ fn cli_interrogate_hardening_regression_suite() {
     assert_ne!(code, 0, "--replace must reject injected frontmatter");
     assert!(stderr.contains("YAML frontmatter"), "{stderr}");
 
-    // F6: legitimate horizontal rule under --title must be allowed.
+    // F6: legitimate horizontal rule under a `# Heading` or frontmatter must be allowed.
     let (code, _, stderr) = d.run_spiti(
-        &["edit", "/f6", "--title", "Divider", "--content-file", "-"],
-        Some("---\n\nSection after divider.\n"),
+        &["edit", "/f6", "--content-file", "-"],
+        Some("# Divider\n\n---\n\nSection after divider.\n"),
         Some("s1"),
     );
-    assert_eq!(code, 0, "HR under --title must succeed: {stderr}");
+    assert_eq!(code, 0, "HR under # Heading must succeed: {stderr}");
     let saved = d.read_disk("f6.md").unwrap();
     assert!(
         saved.contains("# Divider\n\n---\n\nSection after divider."),
@@ -1681,14 +1684,10 @@ fn cli_interrogate_hardening_regression_suite() {
     );
 
     // F7: invalid YAML key |pipe must fail; tab + comment value must round-trip cleanly.
-    let (code, _, _) = d.run_spiti(
-        &["edit", "/f7", "--title", "K", "--prop", "|pipe=val"],
-        None,
-        Some("s1"),
-    );
+    let (code, _, _) = d.run_spiti(&["edit", "/f7", "--prop", "|pipe=val"], None, Some("s1"));
     assert_ne!(code, 0, "invalid YAML key |pipe must fail");
     let (code, _, stderr) = d.run_spiti(
-        &["edit", "/f7b", "--title", "T", "--prop", "v=alpha\t#secret"],
+        &["edit", "/f7b", "--prop", "v=alpha\t#secret"],
         None,
         Some("s1"),
     );
@@ -1698,20 +1697,10 @@ fn cli_interrogate_hardening_regression_suite() {
     let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(parsed["properties"][0]["value"], "alpha\t#secret");
 
-    // F8: --title "" removes H1 cleanly; section target rejects unsupported --prop.
+    // F8: section target rejects unsupported --prop.
     let (code, _, stderr) = d.run_spiti(
-        &["edit", "/f8", "--title", "Old", "--content-file", "-"],
-        Some("Body.\n"),
-        Some("s1"),
-    );
-    assert_eq!(code, 0, "{stderr}");
-    let (code, _, stderr) = d.run_spiti(&["edit", "/f8", "--title", ""], None, Some("s1"));
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(d.read_disk("f8.md").unwrap(), "Body.\n");
-
-    let (code, _, stderr) = d.run_spiti(
-        &["edit", "/f8s", "--title", "Notes", "--content-file", "-"],
-        Some("## Tasks\n- [ ] One\n"),
+        &["edit", "/f8s", "--content-file", "-"],
+        Some("# Notes\n\n## Tasks\n- [ ] One\n"),
         Some("s1"),
     );
     assert_eq!(code, 0, "{stderr}");
