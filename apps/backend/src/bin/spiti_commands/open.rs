@@ -1,7 +1,8 @@
 use std::{
+    env,
     fmt::Write as _,
     io::{Write, stdout},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
@@ -71,9 +72,34 @@ fn percent_encode_query_value(raw: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
+fn resolve_mac_app_path() -> Option<PathBuf> {
+    if let Some(raw) = env::var_os("SPITI_APP_PATH").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(raw);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let home_apps = PathBuf::from(home).join("Applications");
+        candidates.push(home_apps.join("Spiti+.app"));
+        candidates.push(home_apps.join("Spiti.app"));
+    }
+    candidates.push(PathBuf::from("/Applications/Spiti+.app"));
+    candidates.push(PathBuf::from("/Applications/Spiti.app"));
+    candidates.into_iter().find(|p| p.exists())
+}
+
+#[cfg(target_os = "macos")]
 fn dispatch_open_url(url: &str, background: bool) -> Result<()> {
     let mut cmd = std::process::Command::new("/usr/bin/open");
-    cmd.args(["-b", MAC_APP_BUNDLE_ID]);
+    let target_label = if let Some(app_path) = resolve_mac_app_path() {
+        cmd.arg("-a").arg(&app_path);
+        app_path.display().to_string()
+    } else {
+        cmd.args(["-b", MAC_APP_BUNDLE_ID]);
+        MAC_APP_BUNDLE_ID.to_owned()
+    };
     if background {
         cmd.arg("-g");
     }
@@ -85,11 +111,11 @@ fn dispatch_open_url(url: &str, background: bool) -> Result<()> {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if stderr.is_empty() {
             bail!(
-                "macOS open exited with status {} for {MAC_APP_BUNDLE_ID}",
+                "macOS open exited with status {} for {target_label}",
                 output.status
             );
         }
-        bail!("failed to open Spiti+ ({MAC_APP_BUNDLE_ID}): {stderr}");
+        bail!("failed to open Spiti+ ({target_label}): {stderr}");
     }
     Ok(())
 }
