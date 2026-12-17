@@ -80,8 +80,25 @@ final class WorkspacePool: ObservableObject {
         let token = UUID()
         let windowID: UUID
         let deepLink: SpitiNoteDeepLink
+        let activate: Bool
+
+        init(windowID: UUID, deepLink: SpitiNoteDeepLink, activate: Bool = true) {
+            self.windowID = windowID
+            self.deepLink = deepLink
+            self.activate = activate
+        }
     }
     @Published private(set) var pendingDeepLinkDelivery: PendingDeepLinkDelivery?
+
+    #if targetEnvironment(macCatalyst)
+    /// Pending detached-window open request originating from the local IPC command server.
+    struct PendingDetachedOpen: Equatable {
+        let token = UUID()
+        let target: DetachedWindowTarget
+        let activate: Bool
+    }
+    @Published private(set) var pendingDetachedOpen: PendingDetachedOpen?
+    #endif
 
     let storageDirectory: URL
     let pairingCoordinator: DevicePairingCoordinator
@@ -378,8 +395,12 @@ final class WorkspacePool: ObservableObject {
         return matchingPrimary.first ?? fallback
     }
 
-    func routeDeepLink(_ deepLink: SpitiNoteDeepLink, toWindowID windowID: UUID) {
-        pendingDeepLinkDelivery = PendingDeepLinkDelivery(windowID: windowID, deepLink: deepLink)
+    func routeDeepLink(_ deepLink: SpitiNoteDeepLink, toWindowID windowID: UUID, activate: Bool = true) {
+        pendingDeepLinkDelivery = PendingDeepLinkDelivery(
+            windowID: windowID,
+            deepLink: deepLink,
+            activate: activate
+        )
     }
 
     func consumePendingDeepLinkDelivery(_ token: UUID) {
@@ -387,6 +408,115 @@ final class WorkspacePool: ObservableObject {
             pendingDeepLinkDelivery = nil
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    func consumePendingDetachedOpen(_ token: UUID) {
+        if pendingDetachedOpen?.token == token {
+            pendingDetachedOpen = nil
+        }
+    }
+
+    func handleCommand(_ request: MacAppCommandRequest) async -> MacAppCommandResponse {
+        switch request.command {
+        case "ping":
+            return .success
+        case "navigate":
+            return await handleNavigateCommand(request.params ?? [:])
+        default:
+            return .failure("Unknown command: \(request.command)")
+        }
+    }
+
+    private func handleNavigateCommand(_ params: [String: MacAppCommandParam]) async -> MacAppCommandResponse {
+        guard let rawPath = params["path"]?.stringValue,
+              let normalizedPath = SpitiNoteDeepLink.normalizePath(rawPath)
+        else {
+            return .failure("Missing or invalid 'path' parameter.")
+        }
+
+        let activate = params["activate"]?.boolValue ?? true
+        let disposition: OpenDisposition?
+        if let rawDisposition = params["disposition"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           !rawDisposition.isEmpty {
+            guard let parsed = SpitiNoteDeepLink.parseDisposition(rawDisposition) else {
+                return .failure("Invalid disposition: \(rawDisposition)")
+            }
+            disposition = parsed
+        } else {
+            disposition = nil
+        }
+
+        let targetGroupID: UUID?
+        let targetLocation: WorkspaceLocation
+        if let rawGroup = params["group"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawGroup.isEmpty,
+           rawGroup.lowercased() != SpitiNoteDeepLink.localGroupToken {
+            guard let parsedUUID = UUID(uuidString: rawGroup) else {
+                return .failure("Invalid group UUID: \(rawGroup)")
+            }
+            guard let entry = groupRegistry.sortedGroups.first(where: { $0.groupID == parsedUUID }) else {
+                return .failure("Group is not linked on this device.")
+            }
+            targetGroupID = parsedUUID
+            targetLocation = entry.location
+        } else {
+            targetLocation = focusedLocation ?? lastActiveLocation
+            targetGroupID = groupRegistry.entry(forLocation: targetLocation)?.groupID
+        }
+
+        if disposition == .newWindow {
+            let session: WorkspaceSession
+            if let warm = cachedSession(for: targetLocation) {
+                session = warm
+            } else {
+                do {
+                    session = try await openSession(for: targetLocation, priority: .userInitiated)
+                } catch {
+                    return .failure("Failed to open group workspace: \(error.localizedDescription)")
+                }
+            }
+            guard let selection = session.store.resolveSelection(forDeepLinkPath: normalizedPath) else {
+                return .failure("Could not resolve path: \(normalizedPath)")
+            }
+            let isDraft: Bool
+            if case .newDraft = selection { isDraft = true } else { isDraft = false }
+            let target = DetachedWindowTarget(
+                location: targetLocation,
+                sidebarSelection: selection,
+                autoFocus: isDraft
+            )
+            pendingDetachedOpen = PendingDetachedOpen(target: target, activate: activate)
+            if activate {
+                MacAppCommandServer.activateApplication()
+            }
+            return .success
+        }
+
+        guard let deepLink = SpitiNoteDeepLink(
+            groupID: targetGroupID,
+            path: normalizedPath,
+            disposition: disposition
+        ) else {
+            return .failure("Could not construct navigation target for path: \(normalizedPath)")
+        }
+
+        let primaryFallback = focusedWindowID
+            ?? windowLocations.keys.first(where: { !detachedWindowIDs.contains($0) })
+            ?? windowLocations.keys.first
+        guard let fallbackID = primaryFallback else {
+            return .failure("No open Spiti+ workspace window is available.")
+        }
+        let targetWindowID = preferredWindowID(for: targetLocation, fallback: fallbackID)
+        routeDeepLink(deepLink, toWindowID: targetWindowID, activate: activate)
+        if activate {
+            MacAppCommandServer.activateApplication()
+        }
+        return .success
+    }
+    #endif
 
     func requestSwitchInFocusedWindow(to entry: JoinedGroupEntry) async throws {
         let primaryFocusedWindowID: UUID? = {

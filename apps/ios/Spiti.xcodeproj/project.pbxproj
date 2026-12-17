@@ -136,6 +136,7 @@
 		AF0D75691D375A631116358F /* InlineViewBlockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2E769E30F366B537110FE1 /* InlineViewBlockTests.swift */; };
 		B39322DA59D84A88E574B2F8 /* SeenChangeStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD4626F39F41C853C8581CE2 /* SeenChangeStoreTests.swift */; };
 		B39E43FCF3805C934AA741AC /* WorkspaceSplitTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD8919F2FC8E3F743F7396A /* WorkspaceSplitTreeView.swift */; };
+		B8CCAB48046FB133C650A93C /* MacAppCommandServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F069AF5B81F702FA6CE3728B /* MacAppCommandServer.swift */; };
 		B9C3CE8F021183DE6D3B0321 /* CodeBlockEditEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8824FC056E875A7D09B0F01 /* CodeBlockEditEngineTests.swift */; };
 		BA3CC5E2522DC46BC0D91818 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8953E93F352F79B912676F21 /* OnboardingView.swift */; };
 		BA9F28985FBF0D2993B467FC /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45AABE7F32899AAFFDD41DE1 /* DeviceIdentity.swift */; };
@@ -362,6 +363,7 @@
 		ED91714E6D34989984CBC46D /* SpitiTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiTheme.swift; sourceTree = "<group>"; };
 		EEB064282B427E1666C119F1 /* SegmentedAutocompletePopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedAutocompletePopover.swift; sourceTree = "<group>"; };
 		EF58304AC01A4DBCB1DC9DC6 /* MarkdownReadParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownReadParserTests.swift; sourceTree = "<group>"; };
+		F069AF5B81F702FA6CE3728B /* MacAppCommandServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAppCommandServer.swift; sourceTree = "<group>"; };
 		F5A450E7E504322D6AC09794 /* QuickOpenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickOpenView.swift; sourceTree = "<group>"; };
 		F637B57BE5F021E564D161C1 /* MultiDeviceIdentityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiDeviceIdentityTests.swift; sourceTree = "<group>"; };
 		F8824FC056E875A7D09B0F01 /* CodeBlockEditEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodeBlockEditEngineTests.swift; sourceTree = "<group>"; };
@@ -441,6 +443,7 @@
 				D69C2AC195634E2F5EEF9255 /* LayeredSettings.swift */,
 				22CD2509E14C9FBE3809477E /* LinkListDisplayCell.swift */,
 				227A921255E8EB33E03FA032 /* LiveCollaboration.swift */,
+				F069AF5B81F702FA6CE3728B /* MacAppCommandServer.swift */,
 				2550B3300020E55CB9CDF542 /* MacRestartCoordinator.swift */,
 				1497F940777C672FA85A6D8E /* MarkdownBlockRenderer.swift */,
 				0728F5F579CBFDCD8B55F5D1 /* MarkdownBlocks.swift */,
@@ -850,6 +853,7 @@
 				4E67595F9E3E771508A20395 /* LayeredSettings.swift in Sources */,
 				D131FE6FC6619D6D158A3A34 /* LinkListDisplayCell.swift in Sources */,
 				4042EF7BABE1405344677493 /* LiveCollaboration.swift in Sources */,
+				B8CCAB48046FB133C650A93C /* MacAppCommandServer.swift in Sources */,
 				D4D15BD7E294FAEF88E751A8 /* MacRestartCoordinator.swift in Sources */,
 				AEFACD6E7191A78C02C0DB23 /* MarkdownBlockRenderer.swift in Sources */,
 				68F43C70EF2E00D104431C4A /* MarkdownBlocks.swift in Sources */,

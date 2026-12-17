@@ -292,6 +292,63 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertTrue(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: "Hello"))
     }
 
+    #if targetEnvironment(macCatalyst)
+    func testMacAppCommandServerRoundTripOverUnixSocket() async throws {
+        let sockPath = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("tmp/spiti-cmd-test-\(UUID().uuidString.prefix(8)).sock")
+            .path
+        let server = MacAppCommandServer()
+        defer { server.stop() }
+
+        let started = server.start(socketPath: sockPath) { request in
+            if request.command == "navigate", request.params?["path"]?.stringValue == "/views/todos" {
+                return .success
+            }
+            return .failure("unexpected command: \(request.command)")
+        }
+        XCTAssertTrue(started)
+
+        let response: MacAppCommandResponse = try await Task.detached {
+            let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            guard fd >= 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            defer { Darwin.close(fd) }
+
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
+            withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+                raw.initializeMemory(as: UInt8.self, repeating: 0)
+                for (idx, byte) in sockPath.utf8.enumerated() {
+                    raw[idx] = byte
+                }
+            }
+            let connected = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            guard connected == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+
+            let payload = "{\"command\":\"navigate\",\"params\":{\"path\":\"/views/todos\",\"disposition\":\"new-tab\",\"activate\":false}}\n"
+            _ = payload.withCString { cstr in
+                Darwin.write(fd, cstr, strlen(cstr))
+            }
+
+            var buf = [UInt8](repeating: 0, count: 1024)
+            let n = Darwin.read(fd, &buf, buf.count)
+            guard n > 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            return try JSONDecoder().decode(MacAppCommandResponse.self, from: Data(buf[0..<n]))
+        }.value
+
+        XCTAssertEqual(response, .success)
+    }
+    #endif
+
     // MARK: - Reconciliation
 
     @MainActor

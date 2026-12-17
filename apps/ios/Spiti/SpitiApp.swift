@@ -564,6 +564,9 @@ private struct WorkspaceWindowHost: View {
         .frame(minWidth: 640, minHeight: 480)
         .onAppear {
             MacRestartCoordinator.shared.startIfNeeded()
+            MacAppCommandServer.shared.start { [pool] request in
+                await pool.handleCommand(request)
+            }
             if let hostedScene {
                 configureMacWindow(hostedScene)
             }
@@ -582,9 +585,18 @@ private struct WorkspaceWindowHost: View {
             guard let delivery, delivery.windowID == windowID else { return }
             pool.consumePendingDeepLinkDelivery(delivery.token)
             closeSettings()
-            pendingDeepLink = delivery.deepLink
+            if let targetGroupID = delivery.deepLink.groupID,
+               let entry = pool.groupRegistry.sortedGroups.first(where: { $0.groupID == targetGroupID }),
+               entry.location != activeLocation {
+                pendingDeepLink = delivery.deepLink
+                Task {
+                    try? await switchGroup(to: entry)
+                }
+            } else {
+                pendingDeepLink = delivery.deepLink
+            }
             #if targetEnvironment(macCatalyst)
-            if let hostedScene {
+            if delivery.activate, let hostedScene {
                 UIApplication.shared.requestSceneSessionActivation(
                     hostedScene.session,
                     userActivity: nil,
@@ -594,6 +606,15 @@ private struct WorkspaceWindowHost: View {
             }
             #endif
         }
+        #if targetEnvironment(macCatalyst)
+        .onChange(of: pool.pendingDetachedOpen) { _, pending in
+            guard let pending else { return }
+            let primaryID = pool.focusedWindowID ?? windowID
+            guard primaryID == windowID || pool.focusedWindowID == nil else { return }
+            pool.consumePendingDetachedOpen(pending.token)
+            openWindow(id: "detached", value: pending.target)
+        }
+        #endif
         .onChange(of: phase) { _, newPhase in
             #if targetEnvironment(macCatalyst)
             if newPhase == .active {

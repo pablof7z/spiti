@@ -114,7 +114,7 @@ struct SpitiNoteDeepLink: Equatable, Hashable, Sendable {
         return "/\(inner)"
     }
 
-    private static func parseDisposition(_ raw: String) -> OpenDisposition? {
+    static func parseDisposition(_ raw: String) -> OpenDisposition? {
         switch raw {
         case "current", "current-pane":
             return .currentPane
