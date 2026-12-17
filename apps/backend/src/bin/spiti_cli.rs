@@ -62,7 +62,7 @@ pub(crate) struct Cli {
 /// Group selector scoped strictly to group-aware commands.
 #[derive(Debug, Clone, Args, Default)]
 pub(crate) struct GroupArgs {
-    /// Target group name, slug, or UUID [env: SPITI_GROUP]
+    /// Target group name or slug [env: SPITI_GROUP]
     #[arg(short = 'g', long = "group", value_name = "GROUP")]
     pub(crate) group: Option<String>,
 }
@@ -822,7 +822,7 @@ pub(crate) struct SearchArgs {
 pub(crate) enum GroupCommand {
     /// List joined groups
     List(GroupListArgs),
-    /// Create a new local group and print its UUID
+    /// Create a new local group and print its slug
     Create(GroupCreateArgs),
     /// Issue an invite token for a group
     Invite(GroupInviteArgs),
@@ -861,7 +861,7 @@ pub(crate) struct GroupCreateArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct GroupInviteArgs {
-    /// Target group name, slug, or UUID
+    /// Target group name or slug
     #[arg(value_name = "GROUP")]
     pub(crate) group: String,
 
@@ -885,7 +885,7 @@ pub(crate) struct GroupJoinArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct GroupLeaveArgs {
-    /// Group name, slug, or UUID to leave
+    /// Group name or slug to leave
     #[arg(value_name = "GROUP")]
     pub(crate) group: String,
 
@@ -1083,7 +1083,7 @@ fn root_after_long_help() -> StyledStr {
     let _ = writeln!(out, "{header}Environment:{header:#}");
     let _ = writeln!(
         out,
-        "  {literal}SPITI_GROUP{literal:#}          Default group name, slug, or UUID (avoids repeating -g/--group)"
+        "  {literal}SPITI_GROUP{literal:#}          Default group name or slug (avoids repeating -g/--group)"
     );
     let _ = writeln!(
         out,

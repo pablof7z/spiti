@@ -325,11 +325,12 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                     };
                 }
             };
+            let group_label = manager.group_label(&entry).await;
             match guarded_edit::execute(
                 &entry.workspace,
                 &entry.peer,
                 &entry.edit_lock,
-                &group_id_str,
+                &group_label,
                 request,
             )
             .await
@@ -448,14 +449,15 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 }
             };
             let workspace = entry.workspace.clone();
+            let group_label = manager.group_label(&entry).await;
             match tokio::task::spawn_blocking(move || workspace.list_live_notes(prefix.as_deref()))
                 .await
             {
-                Ok(Ok((group_id, notes))) => ControlResponse::Ok {
+                Ok(Ok((_group_id, notes))) => ControlResponse::Ok {
                     ok: true,
                     body: serde_json::json!({
                         "version": 1,
-                        "group_id": group_id,
+                        "group": group_label,
                         "notes": notes,
                     }),
                 },

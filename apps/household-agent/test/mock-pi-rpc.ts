@@ -82,7 +82,7 @@ process.stdin.on('data', (chunk: string) => {
       }
 
       // Include U+2028 line separator to verify strict-LF JSONL framing doesn't split mid-JSON.
-      const reply = `Echo[${process.env.SPITI_SESSION_ID}]: ${text} \u2028done`;
+      const reply = `Echo[${process.env.SPITI_SESSION_ID}/${process.env.SPITI_GROUP}]: ${text} \u2028done`;
       appendTranscript('assistant', reply);
       writeOut({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: reply.slice(0, 12) } });
       writeOut({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: reply.slice(12) } });

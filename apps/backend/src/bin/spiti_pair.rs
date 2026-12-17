@@ -144,17 +144,25 @@ pub(super) fn run_list(cfg: &ResolvedConfig, args: DeviceListArgs) -> Result<()>
         None => scan_disk_groups(&cfg.groups_dir)?,
     };
 
+    let all_groups = scan_disk_groups(&cfg.groups_dir)?;
+    let slugs = spiti::config::compute_group_slugs(&all_groups);
     let mut rows = Vec::new();
     for (group_id, group_name) in target_groups {
+        let group_label = slugs
+            .get(&group_id)
+            .cloned()
+            .flatten()
+            .or_else(|| group_name.clone())
+            .unwrap_or_else(|| group_id.to_string());
         let db_path = cfg
             .groups_dir
             .join(group_id.to_string())
             .join("workspace.sqlite");
         let devices = linked_devices_at_state_path(db_path.to_string_lossy().into_owned())
-            .with_context(|| format!("read linked devices for group {group_id}"))?;
+            .with_context(|| format!("read linked devices for group {group_label}"))?;
         for dev in devices {
             rows.push(serde_json::json!({
-                "group_id": group_id.to_string(),
+                "group": group_label,
                 "group_name": group_name,
                 "device_id": dev.device_id,
                 "device_name": dev.device_name,
@@ -183,7 +191,7 @@ pub(super) fn run_list(cfg: &ResolvedConfig, args: DeviceListArgs) -> Result<()>
     for row in rows {
         let group = row["group_name"]
             .as_str()
-            .unwrap_or_else(|| row["group_id"].as_str().unwrap_or("-"));
+            .unwrap_or_else(|| row["group"].as_str().unwrap_or("-"));
         let id = row["device_id"].as_str().unwrap_or("-");
         let name = row["device_name"].as_str().unwrap_or("(unnamed)");
         let class = row["device_class"].as_str().unwrap_or("-");
@@ -222,8 +230,15 @@ pub(super) async fn run_remove(cfg: &ResolvedConfig, args: DeviceRemoveArgs) -> 
         "no groups are joined yet; run 'spiti group join <invite>' first"
     );
 
+    let all_groups = scan_disk_groups(&cfg.groups_dir)?;
+    let slugs = spiti::config::compute_group_slugs(&all_groups);
     let mut removed_groups = Vec::new();
     for group_id in target_groups {
+        let group_label = slugs
+            .get(&group_id)
+            .cloned()
+            .flatten()
+            .unwrap_or_else(|| group_id.to_string());
         let db_path = cfg
             .groups_dir
             .join(group_id.to_string())
@@ -233,9 +248,9 @@ pub(super) async fn run_remove(cfg: &ResolvedConfig, args: DeviceRemoveArgs) -> 
             device_id.clone(),
             endpoint.clone(),
         )
-        .with_context(|| format!("remove device '{target}' from group {group_id}"))?;
+        .with_context(|| format!("remove device '{target}' from group {group_label}"))?;
         if removed {
-            removed_groups.push(group_id.to_string());
+            removed_groups.push(group_label);
             if cfg.socket_path.exists() {
                 let _ = rpc_call(
                     &cfg.socket_path,

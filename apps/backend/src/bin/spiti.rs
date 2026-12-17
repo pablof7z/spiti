@@ -225,8 +225,7 @@ async fn run_join(cfg: &ResolvedConfig, args: GroupJoinArgs) -> Result<()> {
     let final_dir = cfg.groups_dir.join(group_id.to_string());
     ensure!(
         !final_dir.join("workspace.sqlite").exists(),
-        "already joined group '{}' ({group_id})",
-        group_name
+        "already joined group '{group_name}'"
     );
 
     let staging_dir = cfg
@@ -270,7 +269,7 @@ async fn run_join(cfg: &ResolvedConfig, args: GroupJoinArgs) -> Result<()> {
 
     if final_dir.exists() {
         let _ = fs::remove_dir_all(&staging_dir);
-        bail!("already joined group '{}' ({group_id})", group_name);
+        bail!("already joined group '{group_name}'");
     }
     fs::rename(&staging_dir, &final_dir)
         .with_context(|| format!("move enrolled group into {}", final_dir.display()))?;
@@ -296,12 +295,11 @@ async fn run_join(cfg: &ResolvedConfig, args: GroupJoinArgs) -> Result<()> {
     let slug_note = if slug.is_empty() {
         String::new()
     } else {
-        format!(" (slug: {slug})")
+        format!(" ({slug})")
     };
     println!(
-        "Joined '{}' [{}]{slug_note}{}{}",
+        "Joined '{}'{slug_note}{}{}",
         group_name,
-        group_id,
         if auto_hidden {
             " — marked hidden"
         } else {
@@ -322,46 +320,59 @@ async fn run_groups(cfg: &ResolvedConfig, args: GroupListArgs) -> Result<()> {
     if cfg.socket_path.exists()
         && let Ok(resp) = rpc_call(&cfg.socket_path, &ControlRequest::ListGroups).await
     {
-        if as_json {
-            println!("{}", serde_json::to_string_pretty(&resp)?);
-            return Ok(());
-        }
         let groups = resp
             .get("groups")
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
+        if as_json {
+            let items: Vec<serde_json::Value> = groups
+                .iter()
+                .map(|g| {
+                    serde_json::json!({
+                        "slug": g.get("slug").and_then(|v| v.as_str()),
+                        "name": g.get("name").and_then(|v| v.as_str()),
+                        "markdown_dir": g.get("markdown_dir").and_then(|v| v.as_str()),
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "groups": items }))?
+            );
+            return Ok(());
+        }
         if groups.is_empty() {
             println!("No groups joined.");
             return Ok(());
         }
         for g in groups {
-            let id = g.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let name = g
                 .get("name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("(unnamed)");
             let slug = g.get("slug").and_then(|v| v.as_str()).unwrap_or("-");
             let md = g.get("markdown_dir").and_then(|v| v.as_str()).unwrap_or("");
-            println!("{slug}\t{id}\t{name}\t{md}");
+            println!("{slug}\t{name}\t{md}");
         }
         return Ok(());
     }
 
     let scanned = scan_disk_groups(&cfg.groups_dir)?;
+    let slugs = spiti::config::compute_group_slugs(&scanned);
     if as_json {
         let items: Vec<serde_json::Value> = scanned
             .iter()
             .map(|(id, name)| {
-                let slug = name
+                let slug = slugs.get(id).cloned().flatten();
+                let md = slug
                     .as_deref()
-                    .map(slugify_group_name)
-                    .filter(|s| !s.is_empty());
+                    .map(|s| cfg.groups_dir.join(s).join("markdown"))
+                    .unwrap_or_else(|| cfg.groups_dir.join(id.to_string()).join("markdown"));
                 serde_json::json!({
-                    "id": id.to_string(),
-                    "name": name,
                     "slug": slug,
-                    "markdown_dir": cfg.groups_dir.join(id.to_string()).join("markdown").to_string_lossy(),
+                    "name": name,
+                    "markdown_dir": md.to_string_lossy(),
                 })
             })
             .collect();
@@ -377,18 +388,17 @@ async fn run_groups(cfg: &ResolvedConfig, args: GroupListArgs) -> Result<()> {
     }
     for (id, name) in scanned {
         let display = name.as_deref().unwrap_or("(unnamed)");
-        let slug = name
-            .as_deref()
-            .map(slugify_group_name)
-            .filter(|s| !s.is_empty())
+        let slug = slugs
+            .get(&id)
+            .cloned()
+            .flatten()
             .unwrap_or_else(|| "-".into());
-        println!(
-            "{slug}\t{id}\t{display}\t{}",
-            cfg.groups_dir
-                .join(id.to_string())
-                .join("markdown")
-                .display()
-        );
+        let md = if slug != "-" {
+            cfg.groups_dir.join(&slug).join("markdown")
+        } else {
+            cfg.groups_dir.join(id.to_string()).join("markdown")
+        };
+        println!("{slug}\t{display}\t{}", md.display());
     }
     Ok(())
 }
@@ -397,6 +407,13 @@ async fn run_leave(cfg: &ResolvedConfig, args: GroupLeaveArgs) -> Result<()> {
     let selector = args.group.as_str();
     let _lock = lock_group_changes(&cfg.groups_dir)?;
     let group_id = resolve_disk_group_id(&cfg.groups_dir, selector)?;
+    let scanned = scan_disk_groups(&cfg.groups_dir)?;
+    let slugs = spiti::config::compute_group_slugs(&scanned);
+    let label = slugs
+        .get(&group_id)
+        .cloned()
+        .flatten()
+        .unwrap_or_else(|| selector.trim().to_owned());
     if cfg.socket_path.exists() {
         match UnixStream::connect(&cfg.socket_path).await {
             Ok(_) => {
@@ -418,7 +435,7 @@ async fn run_leave(cfg: &ResolvedConfig, args: GroupLeaveArgs) -> Result<()> {
             .with_context(|| format!("remove group directory {}", dir.display()))?;
     }
     refresh_disk_symlinks(&cfg.groups_dir)?;
-    println!("Left group {group_id}");
+    println!("Left group {label}");
     Ok(())
 }
 
@@ -462,6 +479,13 @@ async fn run_group(action: GroupCommand) -> Result<()> {
             let final_dir = cfg.groups_dir.join(parsed_id.to_string());
             fs::rename(&staging, &final_dir)?;
             refresh_disk_symlinks(&cfg.groups_dir)?;
+            let scanned = scan_disk_groups(&cfg.groups_dir)?;
+            let slugs = spiti::config::compute_group_slugs(&scanned);
+            let label = slugs
+                .get(&parsed_id)
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| slugify_group_name(name));
             if cfg.socket_path.exists() {
                 let _ = rpc_call(
                     &cfg.socket_path,
@@ -471,7 +495,7 @@ async fn run_group(action: GroupCommand) -> Result<()> {
                 )
                 .await;
             }
-            println!("{parsed_id}");
+            println!("{label}");
             Ok(())
         }
         GroupCommand::Invite(args) => {
@@ -597,13 +621,19 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
                 [] => bail!("no groups are joined yet; run 'spiti group join <invite>' first"),
                 [(only, _)] => *only,
                 many => {
-                    let available: Vec<String> = many
+                    let slugs = spiti::config::compute_group_slugs(many);
+                    let mut available: Vec<String> = many
                         .iter()
-                        .map(|(id, name)| match name.as_deref().map(slugify_group_name) {
-                            Some(slug) if !slug.is_empty() => format!("{slug} ({id})"),
-                            _ => id.to_string(),
+                        .map(|(id, name)| {
+                            slugs
+                                .get(id)
+                                .cloned()
+                                .flatten()
+                                .or_else(|| name.clone())
+                                .unwrap_or_else(|| id.to_string())
                         })
                         .collect();
+                    available.sort();
                     bail!(
                         "multiple groups are active; pass --group <GROUP> or set SPITI_GROUP. Available: {}",
                         available.join(", ")
@@ -612,7 +642,12 @@ async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> 
             }
         }
     };
-    let group_sel = group_id.to_string();
+    let scanned_for_label = scan_disk_groups(&cfg.groups_dir)?;
+    let group_sel = spiti::config::compute_group_slugs(&scanned_for_label)
+        .get(&group_id)
+        .cloned()
+        .flatten()
+        .unwrap_or_else(|| group_id.to_string());
     let raw_path = args.path;
     let event = args.event;
     let dry_run = args.dry_run;
@@ -927,7 +962,7 @@ fn resolve_disk_group_id(groups_dir: &Path, selector: &str) -> Result<Uuid> {
     match matches.as_slice() {
         [single] => Ok(*single),
         [] => bail!("unknown group '{trimmed}'"),
-        _ => bail!("ambiguous group '{trimmed}'; specify the group UUID"),
+        _ => bail!("ambiguous group '{trimmed}'; specify the disambiguated slug"),
     }
 }
 

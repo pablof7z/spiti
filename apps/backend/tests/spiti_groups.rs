@@ -146,7 +146,9 @@ async fn spiti_pair_enrolls_and_syncs_as_an_existing_member() {
         assert_eq!(device.device_id.as_deref(), Some(device_id.trim()));
         assert_eq!(device.device_name.as_deref(), Some("Test daemon"));
         let listed = run(&state, &sock, &["ls", "--group", slug, "--json"]);
-        assert!(success(listed).contains(&group_id));
+        let listed_json: serde_json::Value = serde_json::from_str(&success(listed)).unwrap();
+        assert_eq!(listed_json["group"], slug);
+        assert!(listed_json.get("group_id").is_none());
     }
 
     // Exercise `spiti device ls` on the paired groups.
@@ -219,7 +221,7 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     assert!(success(run(&state, &sock, &["--help"])).contains("spiti"));
 
     // Create two groups using config.json.
-    let id_a = success(
+    let slug_a = success(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
             .args([
                 "group",
@@ -233,7 +235,8 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
             .output()
             .unwrap(),
     );
-    let id_b = success(
+    assert_eq!(slug_a, "household");
+    let slug_b = success(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
             .args([
                 "group",
@@ -247,8 +250,17 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
             .output()
             .unwrap(),
     );
+    assert_eq!(slug_b, "questions-together");
 
     // Verify canonical directories and lowercased slug symlinks.
+    let id_a = fs::read_link(state.join("groups").join("household"))
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let id_b = fs::read_link(state.join("groups").join("questions-together"))
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     assert!(
         state
             .join("groups")
@@ -262,14 +274,6 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
             .join(&id_b)
             .join("workspace.sqlite")
             .exists()
-    );
-    assert_eq!(
-        fs::read_link(state.join("groups").join("household")).unwrap(),
-        Path::new(&id_a)
-    );
-    assert_eq!(
-        fs::read_link(state.join("groups").join("questions-together")).unwrap(),
-        Path::new(&id_b)
     );
 
     // Issue invite by slug and verify group metadata.
@@ -305,15 +309,36 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains("already running"));
 
-    // `spiti group list --json` lists both groups.
+    // `spiti group list --json` lists both groups without leaking internal UUIDs or endpoint IDs.
+    let groups_text = success(run(&state, &sock, &["group", "list"]));
+    assert!(!groups_text.contains(&id_a));
+    assert!(!groups_text.contains(&id_b));
+    assert!(groups_text.contains("household"));
+    assert!(groups_text.contains("questions-together"));
+
     let groups_json: serde_json::Value =
         serde_json::from_str(&success(run(&state, &sock, &["group", "list", "--json"]))).unwrap();
-    assert_eq!(groups_json["groups"].as_array().map(Vec::len), Some(2));
+    let groups_arr = groups_json["groups"].as_array().unwrap();
+    assert_eq!(groups_arr.len(), 2);
+    for g in groups_arr {
+        assert!(
+            g.get("id").is_none(),
+            "group list --json leaked internal id"
+        );
+        assert!(
+            g.get("endpoint_id").is_none(),
+            "group list --json leaked endpoint_id"
+        );
+        let md = g["markdown_dir"].as_str().unwrap();
+        assert!(!md.contains(&id_a) && !md.contains(&id_b));
+    }
 
-    // Omitting --group with 2 groups returns a clear error; passing --group succeeds.
+    // Omitting --group with 2 groups returns a clear error with slugs (no UUIDs); passing --group succeeds.
     let ambiguous = run(&state, &sock, &["ls", "--json"]);
     assert!(!ambiguous.status.success());
-    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("multiple groups"));
+    let ambiguous_err = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(ambiguous_err.contains("multiple groups"));
+    assert!(!ambiguous_err.contains(&id_a) && !ambiguous_err.contains(&id_b));
 
     let listed: serde_json::Value = serde_json::from_str(&success(run(
         &state,
@@ -321,7 +346,8 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
         &["ls", "--group", "household", "--json"],
     )))
     .unwrap();
-    assert_eq!(listed["group_id"], id_a);
+    assert_eq!(listed["group"], "household");
+    assert!(listed.get("group_id").is_none());
 
     // SPITI_GROUP env var also selects the group.
     let env_listed: serde_json::Value = serde_json::from_str(&success(
@@ -332,9 +358,10 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
             .unwrap(),
     ))
     .unwrap();
-    assert_eq!(env_listed["group_id"], id_b);
+    assert_eq!(env_listed["group"], "questions-together");
+    assert!(env_listed.get("group_id").is_none());
 
-    // `spiti device ls --json` returns linked devices for a group.
+    // `spiti device ls --json` returns linked devices for a group without leaking group_id.
     let devices_json: serde_json::Value = serde_json::from_str(&success(run(
         &state,
         &sock,
@@ -342,21 +369,28 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     )))
     .unwrap();
     assert_eq!(devices_json["ok"], true);
-    assert!(devices_json["devices"].is_array());
+    let devices_arr = devices_json["devices"].as_array().unwrap();
+    for dev in devices_arr {
+        assert_eq!(dev["group"], "household");
+        assert!(dev.get("group_id").is_none());
+    }
 
     // Leave one group via slug: daemon unloads it, directory and symlink disappear.
-    success(run(
+    let left_out = success(run(
         &state,
         &sock,
         &["group", "leave", "questions-together"],
     ));
+    assert!(left_out.contains("questions-together"));
+    assert!(!left_out.contains(&id_b));
     assert!(!state.join("groups").join(&id_b).exists());
     assert!(!state.join("groups").join("questions-together").exists());
 
     // With 1 group remaining, bare `spiti ls --json` works without --group.
     let single_listed: serde_json::Value =
         serde_json::from_str(&success(run(&state, &sock, &["ls", "--json"]))).unwrap();
-    assert_eq!(single_listed["group_id"], id_a);
+    assert_eq!(single_listed["group"], "household");
+    assert!(single_listed.get("group_id").is_none());
 
     // Confirm workspace DB is valid and readable.
     let peer = LocalNotes::open(

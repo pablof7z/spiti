@@ -58,7 +58,8 @@ test('PiSessionManager streams strict-LF JSONL, detects spiti edit note links, a
 
     assert.equal(result.status, 'completed');
     assert.deepEqual(result.editedPaths, ['projects/kitchen.md']);
-    assert.ok(result.assistantText.includes('Echo[sess-1]'));
+    assert.ok(result.assistantText.includes('Echo[sess-1/home]'));
+    assert.ok(!result.assistantText.includes(group.groupId));
     assert.ok(seenEvents.includes('text_delta'));
     assert.ok(seenEvents.includes('note_link'));
     assert.ok(seenEvents.includes('turn_completed'));

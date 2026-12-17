@@ -43,7 +43,7 @@ pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchAr
         engine.is_file(),
         "search evaluator is missing beside spiti; build it with apps/backend/scripts/build-search-engine.sh"
     );
-    let group_id = resolve_group(socket, selector).await?;
+    let (group_id, group_label) = resolve_group(socket, selector).await?;
     let mut snapshot = rpc(
         socket,
         &ControlRequest::SearchSnapshot {
@@ -110,7 +110,7 @@ pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchAr
     let mut result: Value =
         serde_json::from_slice(&output.stdout).context("invalid data from search evaluator")?;
     sanitize_search_result(&mut result, &resolver);
-    result["group_id"] = group_id.to_string().into();
+    result["group"] = group_label.into();
     print_json(&result)
 }
 

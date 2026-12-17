@@ -911,14 +911,12 @@ pub async fn evaluate_search_query_with_engine(
 pub struct HookPayload {
     pub hook_id: String,
     pub event: HookEvent,
-    pub group_id: String,
+    pub group: String,
     pub group_name: Option<String>,
-    pub group_slug: Option<String>,
     pub path: String,
     pub file_path: String,
     pub timestamp_ms: i64,
     pub content_sha256: Option<String>,
-    pub author_id: Option<String>,
     pub author_name: Option<String>,
     pub agent_session_id: Option<String>,
     pub is_local_device: bool,
@@ -933,17 +931,19 @@ pub struct HookPayload {
 
 impl HookPayload {
     pub fn from_context(hook: &HookConfig, ctx: &NoteEventContext) -> Self {
+        let group = ctx
+            .group_slug
+            .clone()
+            .unwrap_or_else(|| ctx.group_id.to_string());
         Self {
             hook_id: hook.id.clone(),
             event: ctx.event,
-            group_id: ctx.group_id.to_string(),
+            group,
             group_name: ctx.group_name.clone(),
-            group_slug: ctx.group_slug.clone(),
             path: ctx.effective_logical_path(),
             file_path: ctx.file_path.to_string_lossy().into_owned(),
             timestamp_ms: ctx.timestamp_ms,
             content_sha256: ctx.content_sha256.clone(),
-            author_id: ctx.author_id.clone(),
             author_name: ctx.author_name.clone(),
             agent_session_id: ctx.agent_session_id.clone(),
             is_local_device: ctx.is_local_device,
@@ -1015,22 +1015,11 @@ fn now_epoch_ms() -> i64 {
 }
 
 fn build_hook_env(payload: &HookPayload) -> Vec<(String, String)> {
-    let group_label = payload
-        .group_slug
-        .as_deref()
-        .unwrap_or(payload.group_id.as_str())
-        .to_owned();
-    let author = payload
-        .author_name
-        .as_deref()
-        .or(payload.author_id.as_deref())
-        .unwrap_or("")
-        .to_owned();
+    let author = payload.author_name.as_deref().unwrap_or("").to_owned();
     let mut vars = vec![
         ("SPITI_HOOK_ID".to_owned(), payload.hook_id.clone()),
         ("SPITI_EVENT".to_owned(), payload.event.as_str().to_owned()),
-        ("SPITI_GROUP".to_owned(), group_label),
-        ("SPITI_GROUP_ID".to_owned(), payload.group_id.clone()),
+        ("SPITI_GROUP".to_owned(), payload.group.clone()),
         ("SPITI_NOTE_PATH".to_owned(), payload.path.clone()),
         ("SPITI_NOTE_FILE".to_owned(), payload.file_path.clone()),
         ("SPITI_AUTHOR".to_owned(), author),
@@ -1102,10 +1091,7 @@ pub async fn execute_hook(
 ) -> HookExecutionResult {
     let timeout_dur = Duration::from_secs(hook.timeout_secs.max(1));
     let started_ms = now_epoch_ms();
-    let group_label = payload
-        .group_slug
-        .clone()
-        .unwrap_or_else(|| payload.group_id.clone());
+    let group_label = payload.group.clone();
     let hook_id = hook.id.clone();
     let event = payload.event;
     let note_path = payload.path.clone();

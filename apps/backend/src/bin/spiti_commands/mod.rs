@@ -53,7 +53,7 @@ async fn send_guarded(
     selector: Option<&str>,
     request: GuardedRequest,
 ) -> Result<()> {
-    let group_id = resolve_group(socket, selector).await?;
+    let (group_id, group_label) = resolve_group(socket, selector).await?;
     let request = ControlRequest::Guarded { group_id, request };
     ensure!(
         serde_json::to_vec(&request)?.len() as u64 <= MAX_STDIN_BYTES,
@@ -61,12 +61,8 @@ async fn send_guarded(
     );
     let response = rpc(socket, &request).await?;
     ensure!(
-        response
-            .get("group_id")
-            .and_then(Value::as_str)
-            .and_then(|id| Uuid::parse_str(id).ok())
-            == Some(group_id),
-        "peer response used an unexpected group ID"
+        response.get("group").and_then(Value::as_str) == Some(group_label.as_str()),
+        "peer response used an unexpected group"
     );
     print_json(&response)?;
     let blocked = |item: &Value| {
@@ -84,39 +80,48 @@ async fn send_guarded(
     Ok(())
 }
 
-pub(super) async fn resolve_group(socket: &Path, selector: Option<&str>) -> Result<Uuid> {
+fn group_display_label(group: &Group) -> String {
+    if let Some(slug) = group.slug.as_deref().filter(|s| !s.is_empty()) {
+        return slug.to_owned();
+    }
+    let slug = spiti::config::slugify_group_name(&group.name);
+    if !slug.is_empty() {
+        return slug;
+    }
+    group.id.to_string()
+}
+
+pub(super) async fn resolve_group(socket: &Path, selector: Option<&str>) -> Result<(Uuid, String)> {
+    let groups: Groups = serde_json::from_value(rpc(socket, &ControlRequest::ListGroups).await?)?;
     if let Some(sel) = selector.map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(id) = Uuid::parse_str(sel) {
-            return Ok(id);
+            let label = groups
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(group_display_label)
+                .unwrap_or_else(|| id.to_string());
+            return Ok((id, label));
         }
-        let groups: Groups =
-            serde_json::from_value(rpc(socket, &ControlRequest::ListGroups).await?)?;
         let mut matching = groups.groups.iter().filter(|group| {
             group.name.eq_ignore_ascii_case(sel) || group.slug.as_deref() == Some(sel)
         });
-        let id = matching
+        let matched = matching
             .next()
-            .with_context(|| format!("no group {sel:?} on this socket; run 'spiti group list'"))?
-            .id;
+            .with_context(|| format!("no group {sel:?} on this socket; run 'spiti group list'"))?;
         ensure!(
             matching.next().is_none(),
-            "group {sel:?} is ambiguous; use the UUID"
+            "group {sel:?} is ambiguous; run 'spiti group list' to see disambiguated slugs"
         );
-        return Ok(id);
+        return Ok((matched.id, group_display_label(matched)));
     }
 
-    let groups: Groups = serde_json::from_value(rpc(socket, &ControlRequest::ListGroups).await?)?;
     match groups.groups.as_slice() {
         [] => bail!("no groups are joined yet; run 'spiti group join <invite>' first"),
-        [only] => Ok(only.id),
+        [only] => Ok((only.id, group_display_label(only))),
         many => {
-            let available: Vec<String> = many
-                .iter()
-                .map(|g| match g.slug.as_deref() {
-                    Some(slug) if !slug.is_empty() => format!("{slug} ({})", g.id),
-                    _ => format!("{} ({})", g.name, g.id),
-                })
-                .collect();
+            let mut available: Vec<String> = many.iter().map(group_display_label).collect();
+            available.sort();
             bail!(
                 "multiple groups are active; pass --group <GROUP> or set SPITI_GROUP. Available: {}",
                 available.join(", ")

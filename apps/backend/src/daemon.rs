@@ -387,15 +387,49 @@ impl GroupManager {
         let mut out = Vec::with_capacity(entries.len());
         for entry in entries {
             let name = entry.name.read().await.clone();
+            let slug = slugs.get(&entry.group_id).cloned().flatten();
+            let markdown_dir = self.display_markdown_dir(&entry, slug.as_deref());
             out.push(GroupSummary {
                 id: entry.group_id.to_string(),
                 name,
-                slug: slugs.get(&entry.group_id).cloned().flatten(),
-                markdown_dir: entry.markdown_dir.to_string_lossy().into_owned(),
+                slug,
+                markdown_dir,
                 endpoint_id: entry.peer.endpoint_id(),
             });
         }
         out
+    }
+
+    pub async fn group_label(&self, target: &RunningGroup) -> String {
+        let entries: Vec<Arc<RunningGroup>> = self.groups.read().await.values().cloned().collect();
+        let mut pairs = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            pairs.push((entry.group_id, entry.name.read().await.clone()));
+        }
+        let slugs = crate::config::compute_group_slugs(&pairs);
+        if let Some(Some(slug)) = slugs.get(&target.group_id) {
+            return slug.clone();
+        }
+        if let Some(name) = target.name.read().await.as_deref() {
+            let slug = slugify_group_name(name);
+            if !slug.is_empty() {
+                return slug;
+            }
+        }
+        target.group_id.to_string()
+    }
+
+    fn display_markdown_dir(&self, entry: &RunningGroup, slug: Option<&str>) -> String {
+        if let (Some(groups_dir), Some(slug)) = (self.groups_dir.as_ref(), slug)
+            && !slug.is_empty()
+        {
+            return groups_dir
+                .join(slug)
+                .join("markdown")
+                .to_string_lossy()
+                .into_owned();
+        }
+        entry.markdown_dir.to_string_lossy().into_owned()
     }
 
     pub async fn resolve(&self, selector: Option<&str>) -> Result<Arc<RunningGroup>> {
@@ -407,18 +441,25 @@ impl GroupManager {
             if map.len() == 1 {
                 return Ok(map.values().next().unwrap().clone());
             }
-            let mut available = Vec::with_capacity(map.len());
+            let mut pairs = Vec::with_capacity(map.len());
             for (id, entry) in map.iter() {
-                let name = entry.name.read().await.clone().unwrap_or_default();
-                let slug = slugify_group_name(&name);
-                if slug.is_empty() {
-                    available.push(id.to_string());
-                } else {
-                    available.push(format!("{slug} ({id})"));
-                }
+                pairs.push((*id, entry.name.read().await.clone()));
             }
+            let slugs = crate::config::compute_group_slugs(&pairs);
+            let mut available: Vec<String> = pairs
+                .iter()
+                .map(|(id, name)| {
+                    slugs
+                        .get(id)
+                        .cloned()
+                        .flatten()
+                        .or_else(|| name.clone())
+                        .unwrap_or_else(|| id.to_string())
+                })
+                .collect();
+            available.sort();
             bail!(
-                "multiple groups are active; pass --group <id-or-slug> or set SPITI_GROUP. Available: {}",
+                "multiple groups are active; pass --group <GROUP> or set SPITI_GROUP. Available: {}",
                 available.join(", ")
             );
         };
@@ -460,7 +501,7 @@ impl GroupManager {
         match matches.as_slice() {
             [single] => Ok(single.clone()),
             [] => bail!("unknown group '{raw}'"),
-            _ => bail!("ambiguous group '{raw}'; specify the disambiguated slug or group UUID"),
+            _ => bail!("ambiguous group '{raw}'; specify the disambiguated slug"),
         }
     }
 
@@ -488,11 +529,12 @@ impl GroupManager {
             .as_deref()
             .map(slugify_group_name)
             .filter(|s| !s.is_empty());
+        let markdown_dir = self.display_markdown_dir(entry, slug.as_deref());
         GroupSummary {
             id: entry.group_id.to_string(),
             name,
             slug,
-            markdown_dir: entry.markdown_dir.to_string_lossy().into_owned(),
+            markdown_dir,
             endpoint_id: entry.peer.endpoint_id(),
         }
     }

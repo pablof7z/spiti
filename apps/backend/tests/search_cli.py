@@ -124,7 +124,8 @@ def exercise_search(cli, socket, group, root):
 
     for member, own in [(alice, "movers"), (bob, "bob")]:
         result = search(["--view", "-", "--as-member", member, "--time-zone", zone], json.dumps(query))
-        assert result["group_id"] == group, result
+        assert result["group"], result
+        assert "group_id" not in result, result
         assert result["matchingCount"] == 2, result
         assert [page["path"] for page in result["todoGroups"]] == [
             f"/{prefix}/utilities", f"/{prefix}/{own}"

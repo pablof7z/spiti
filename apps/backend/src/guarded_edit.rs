@@ -150,7 +150,7 @@ pub(crate) async fn execute(
     workspace: &FolderWorkspace,
     peer: &LocalNotes,
     edit_lock: &tokio::sync::Mutex<()>,
-    group_id: &str,
+    group: &str,
     request: GuardedRequest,
 ) -> Result<Value> {
     let _edit_guard = edit_lock.lock().await;
@@ -169,7 +169,7 @@ pub(crate) async fn execute(
                 }
                 let mut output = serde_json::to_value(receipt)?;
                 output["version"] = 1.into();
-                output["group_id"] = group_id.into();
+                output["group"] = group.into();
                 return Ok(output);
             };
             let display_path = resolver
@@ -194,7 +194,7 @@ pub(crate) async fn execute(
             }
             let mut output = serde_json::to_value(result)?;
             output["version"] = 1.into();
-            output["group_id"] = group_id.into();
+            output["group"] = group.into();
             Ok(output)
         }
     }

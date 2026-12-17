@@ -58,6 +58,13 @@ export type PiSpawnOptions = {
   limitTelegramTools?: boolean;
 };
 
+function slugifyGroupName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 function buildSystemPrompt(group: GroupConfig, spitiBin: string): string {
   return [
     `You are the shared assistant for the Spiti+ workspace "${group.name}".`,
@@ -338,7 +345,7 @@ export class PiSessionManager {
         ...process.env,
         SPITI_PEER_SOCKET: group.peerSocket,
         SPITI_BIN: this.options.spitiBin,
-        SPITI_GROUP: group.groupId,
+        SPITI_GROUP: slugifyGroupName(group.name) || group.groupId,
         SPITI_SESSION_ID: session.id,
         SPITI_SESSION_TITLE: session.title,
         SPITI_TELEGRAM_PHOTO_DIR: limited ? photoDir : undefined,
