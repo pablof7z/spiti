@@ -18,8 +18,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var unseenPaths: Set<String> = []
     var hasUnseenContacts: Bool = false
     var showsAgent: Bool = true
-    var showsHiddenPaths: Bool = false
-    var hasHiddenPaths: Bool = false
     var folderIconImage: ((String) -> UIImage?)? = nil
     var noteIconImage: ((String, String?) -> UIImage?)? = nil
     var quickActionsForPath: ((String) -> [ResolvedPathQuickAction])? = nil
@@ -41,7 +39,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)? = nil
     var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)? = nil
     var onOpenInNewWindow: ((WorkspaceSidebarSelection) -> Void)? = nil
-    var onToggleShowHiddenPaths: (() -> Void)? = nil
     var extraContentInsets: UIEdgeInsets = .zero
 
     func makeUIViewController(context: Context) -> WorkspaceSidebarOutlineController {
@@ -61,7 +58,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onOpenInSplit = onOpenInSplit
         controller.onOpenInNewTab = onOpenInNewTab
         controller.onOpenInNewWindow = onOpenInNewWindow
-        controller.onToggleShowHiddenPaths = onToggleShowHiddenPaths
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -80,8 +76,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
             showsAgent: showsAgent,
-            showsHiddenPaths: showsHiddenPaths,
-            hasHiddenPaths: hasHiddenPaths,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths,
@@ -106,7 +100,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.onOpenInSplit = onOpenInSplit
         controller.onOpenInNewTab = onOpenInNewTab
         controller.onOpenInNewWindow = onOpenInNewWindow
-        controller.onToggleShowHiddenPaths = onToggleShowHiddenPaths
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
         controller.quickActionsForPath = quickActionsForPath
@@ -125,8 +118,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
             showsAgent: showsAgent,
-            showsHiddenPaths: showsHiddenPaths,
-            hasHiddenPaths: hasHiddenPaths,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths,
@@ -864,7 +855,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     var onOpenInSplit: ((WorkspaceSidebarSelection, SplitAxis) -> Void)?
     var onOpenInNewTab: ((WorkspaceSidebarSelection) -> Void)?
     var onOpenInNewWindow: ((WorkspaceSidebarSelection) -> Void)?
-    var onToggleShowHiddenPaths: (() -> Void)?
 
     func splitMenuActions(for target: WorkspaceSidebarSelection) -> [UIAction] {
         var actions: [UIAction] = []
@@ -1138,8 +1128,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     }
 
     private var showsAgent = true
-    private var showsHiddenPaths = false
-    private var hasHiddenPaths = false
 
     func update(
         mode: WorkspaceSidebarMode = .fullSidebar,
@@ -1151,8 +1139,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         quickActionsRevisionTick: Int = 0,
         unseenPaths: Set<String> = [],
         showsAgent: Bool = true,
-        showsHiddenPaths: Bool = false,
-        hasHiddenPaths: Bool = false,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>,
         selectedFilterPaths: Set<String> = [],
@@ -1162,10 +1148,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         applyExtraContentInsetsIfNeeded()
         let modeChanged = (mode != self.mode)
         let agentVisibilityChanged = (showsAgent != self.showsAgent)
-        let hiddenStateChanged = (showsHiddenPaths != self.showsHiddenPaths || hasHiddenPaths != self.hasHiddenPaths)
         self.showsAgent = showsAgent
-        self.showsHiddenPaths = showsHiddenPaths
-        self.hasHiddenPaths = hasHiddenPaths
         self.mode = mode
         let assetsChanged = (assetRevisionTick != currentAssetRevisionTick)
         currentAssetRevisionTick = assetRevisionTick
@@ -1181,7 +1164,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
-        guard modeChanged || agentVisibilityChanged || hiddenStateChanged || treeChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || selectedFilterPathsChanged else { return }
+        guard modeChanged || agentVisibilityChanged || treeChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || selectedFilterPathsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
@@ -1307,23 +1290,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if selectedFilterPathsChanged && mode == .pathMultiPicker {
             reconfigureChangedFilterPickerRows(previous: previousSelectedFilterPathsLower)
         }
-        if hiddenStateChanged {
-            refreshNotesSectionHeader()
-        }
         syncCollectionViewSelection()
-    }
-
-    private func refreshNotesSectionHeader() {
-        guard isViewLoaded, let dataSource else { return }
-        let snapshot = dataSource.snapshot()
-        guard let notesSectionIdx = snapshot.indexOfSection(.notes) else { return }
-        let indexPath = IndexPath(item: 0, section: notesSectionIdx)
-        if let header = collectionView.supplementaryView(
-            forElementKind: UICollectionView.elementKindSectionHeader,
-            at: indexPath
-        ) as? UICollectionViewListCell {
-            header.setNeedsUpdateConfiguration()
-        }
     }
 
     private func reconfigureChangedFilterPickerRows(previous: Set<String>) {
@@ -1765,7 +1732,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             default:
                 headerView.accessibilityIdentifier = "sidebar-section-notes"
             }
-            headerView.accessories = []
             headerView.configurationUpdateHandler = { [weak self] cell, state in
                 guard let self, let listCell = cell as? UICollectionViewListCell else { return }
                 let isPinnedHeader = (sectionKind == .pinned)
@@ -1810,36 +1776,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     content.imageProperties.tintColor = accent
                 }
                 listCell.contentConfiguration = content
-
-                if sectionKind == .notes,
-                   self.mode != .pathMultiPicker,
-                   self.onToggleShowHiddenPaths != nil,
-                   (self.hasHiddenPaths || self.showsHiddenPaths) {
-                    let button = UIButton(type: .system)
-                    let symbolName = self.showsHiddenPaths ? "eye" : "eye.slash"
-                    let symbolConfig = UIImage.SymbolConfiguration(pointSize: isAccessibility ? 15 : 12, weight: .medium)
-                    button.setImage(UIImage(systemName: symbolName, withConfiguration: symbolConfig), for: .normal)
-                    button.tintColor = self.showsHiddenPaths ? .label : .secondaryLabel
-                    button.accessibilityLabel = self.showsHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths"
-                    button.accessibilityIdentifier = "sidebar-toggle-hidden-paths"
-                    #if targetEnvironment(macCatalyst)
-                    button.toolTip = self.showsHiddenPaths ? "Hide Hidden Paths" : "Show Hidden Paths"
-                    #endif
-                    button.addAction(UIAction { [weak self] _ in
-                        self?.onToggleShowHiddenPaths?()
-                    }, for: .touchUpInside)
-                    let size: CGFloat = isAccessibility ? 32 : 24
-                    button.frame = CGRect(x: 0, y: 0, width: size, height: size)
-                    let accessory = UICellAccessory.customView(configuration: .init(
-                        customView: button,
-                        placement: .trailing(displayed: .always),
-                        reservedLayoutWidth: .custom(size),
-                        maintainsFixedSize: true
-                    ))
-                    listCell.accessories = [accessory]
-                } else {
-                    listCell.accessories = []
-                }
 
                 var bg = UIBackgroundConfiguration.clear().updated(for: state)
                 #if targetEnvironment(macCatalyst)

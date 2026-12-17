@@ -399,8 +399,6 @@ struct WorkspaceSplitView: View {
             quickActionsRevisionTick: store.quickActionsRevisionTick,
             unseenPaths: store.activeUnseenPaths,
             showsAgent: agentStore.isEnabled,
-            showsHiddenPaths: store.showHiddenPaths,
-            hasHiddenPaths: store.hasAnyHiddenPaths,
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             quickActionsForPath: { path in
@@ -479,9 +477,6 @@ struct WorkspaceSplitView: View {
                 return nil
                 #endif
             }(),
-            onToggleShowHiddenPaths: {
-                store.toggleShowHiddenPaths()
-            },
             extraContentInsets: extraInsets
         )
 

@@ -106,8 +106,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     quickActionsRevisionTick: store.quickActionsRevisionTick,
                     unseenPaths: store.activeUnseenPaths,
                     showsAgent: showsAgent,
-                    showsHiddenPaths: store.showHiddenPaths,
-                    hasHiddenPaths: store.hasAnyHiddenPaths,
                     folderIconImage: { store.folderIconImage(forDirectory: $0) },
                     noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                     quickActionsForPath: { path in
@@ -161,9 +159,6 @@ struct WorkspaceSidebarDrawerOverlay: View {
                             dismissDrawer()
                             handler(resolved)
                         }
-                    },
-                    onToggleShowHiddenPaths: {
-                        store.toggleShowHiddenPaths()
                     },
                     extraContentInsets: UIEdgeInsets(top: topBarHeight, left: 0, bottom: bottomBarHeight, right: 0)
                 )

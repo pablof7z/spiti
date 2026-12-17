@@ -348,48 +348,6 @@ final class HiddenPathsTests: XCTestCase {
         let groupSwitches = collectSubviews(ofType: UISwitch.self, in: groupHiddenVC.view)
         XCTAssertFalse(groupSwitches.isEmpty, "GroupHiddenPathsSettingsView should render a native UISwitch for Show Hidden Paths")
 
-        // Verify WorkspaceSidebarOutlineController renders sidebar-toggle-hidden-paths button when hidden paths exist
-        let outlineController = WorkspaceSidebarOutlineController()
-        var toggled = false
-        outlineController.onToggleShowHiddenPaths = { toggled = true }
-        window.rootViewController = outlineController
-        outlineController.update(
-            mode: .fullSidebar,
-            tree: store.sidebarTree,
-            pinnedItems: store.pinnedEntries,
-            rootIcon: nil,
-            showsAgent: false,
-            showsHiddenPaths: false,
-            hasHiddenPaths: true,
-            selection: .home,
-            expandedNodeIDs: []
-        )
-        outlineController.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        let toggleButtons = collectSubviews(ofType: UIButton.self, in: outlineController.view)
-            .filter { $0.accessibilityIdentifier == "sidebar-toggle-hidden-paths" }
-        XCTAssertEqual(toggleButtons.count, 1, "Notes header should show the Show Hidden Paths toggle when hidden paths exist")
-        toggleButtons.first?.sendActions(for: .touchUpInside)
-        XCTAssertTrue(toggled, "Tapping sidebar-toggle-hidden-paths should invoke onToggleShowHiddenPaths")
-
-        // When no hidden paths exist and showHiddenPaths is false, the header button is omitted
-        outlineController.update(
-            mode: .fullSidebar,
-            tree: store.sidebarTree,
-            pinnedItems: store.pinnedEntries,
-            rootIcon: nil,
-            showsAgent: false,
-            showsHiddenPaths: false,
-            hasHiddenPaths: false,
-            selection: .home,
-            expandedNodeIDs: []
-        )
-        outlineController.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        let toggleButtonsAfter = collectSubviews(ofType: UIButton.self, in: outlineController.view)
-            .filter { $0.accessibilityIdentifier == "sidebar-toggle-hidden-paths" }
-        XCTAssertTrue(toggleButtonsAfter.isEmpty, "Notes header should omit toggle when there are no hidden paths")
-
         window.isHidden = true
     }
 
