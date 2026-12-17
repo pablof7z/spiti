@@ -1153,9 +1153,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertEqual(longView.label, viewTitle)
         XCTAssertTrue((longView.value as? String)?.contains("items") == true)
         longView.tap()
-        let savedViewTitle = app.textFields["saved-view-title-field"]
-        XCTAssertTrue(savedViewTitle.waitForExistence(timeout: 5))
-        XCTAssertEqual(savedViewTitle.value as? String, viewTitle)
+        let viewTitle = app.textFields["saved-view-title-field"]
+        XCTAssertTrue(viewTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(viewTitle.value as? String, viewTitle)
         openSidebarOnPhone()
 
         let sidebar = app.collectionViews.containing(.cell, identifier: "sidebar-view-long-title").firstMatch
