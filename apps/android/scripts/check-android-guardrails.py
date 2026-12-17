@@ -131,8 +131,6 @@ def check_no_new_legacy_compat(errors: list[str]) -> None:
     legacy_re = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
     ceilings: dict[str, int] = {
         "apps/android/app/src/main/kotlin/io/f7z/spiti/state/WorkspaceStore.kt": 4,
-        "apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/views/SavedViewQueryWire.kt": 1,
-        "apps/android/core-domain/src/test/kotlin/io/f7z/spiti/domain/FileBackedSavedViewTests.kt": 2,
         "apps/android/core-domain/src/test/kotlin/io/f7z/spiti/domain/KanbanParityTests.kt": 4,
     }
     for kt in iter_kotlin_files(ANDROID_ROOT):
@@ -182,6 +180,33 @@ def check_no_frontmatter_filesystem_metadata(errors: list[str], root: pathlib.Pa
                 )
 
 
+def check_no_legacy_view_debt(errors: list[str]) -> None:
+    rules = [
+        (
+            "no-legacy-shims",
+            re.compile(r"\b(?:FilterDateValueSerializer|FilterValueSerializer|FilterNodeSerializer|FilterFieldSerializer|LegacyKeys|LegacyNode)\b"),
+            "do not add or keep legacy _0 or Legacy* decode shims; use canonical ViewQueryWire instead",
+        ),
+        (
+            "no-legacy-view-concepts",
+            re.compile(r"\b(?:SavedView\w*|AttachedViewSpec|SavedViewOverlay|attachedViewId|PersonalViewsStore|SavedViewDest|SavedViewScope|DEFAULT_TODOS_PATH|DEFAULT_CALENDAR_PATH|DEFAULT_CONTACTS_PATH)\b"),
+            "views are ordinary notes at paths (type: view), not 'Saved Views' or attached overlays; use WorkspaceView, ViewDocument, ViewEvaluator, and WorkspaceDestination.Note(path)",
+        ),
+        (
+            "no-adhoc-view-path-normalization",
+            re.compile(r"\bnormalizedViewPath\b"),
+            "do not normalize view paths with ad-hoc .md appending; resolve paths through WorkspacePath.Catalog instead",
+        ),
+    ]
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        if "test" in kt.parts or "androidTest" in kt.parts:
+            continue
+        for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
+            for rule, pattern, guidance in rules:
+                if pattern.search(line):
+                    errors.append(f"[{rule}] {kt.relative_to(REPO_ROOT)}:{idx}: {guidance}")
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -195,6 +220,7 @@ def main() -> int:
     check_no_new_legacy_compat(errors)
     check_no_deleted_attached_views(errors)
     check_no_frontmatter_filesystem_metadata(errors)
+    check_no_legacy_view_debt(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)

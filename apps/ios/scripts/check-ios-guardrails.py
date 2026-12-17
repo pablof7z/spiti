@@ -24,6 +24,9 @@ Enforces architectural and UX invariants learned from repeated corrections:
   20. mac-catalyst-typing-perf-guards: keep the `showWritingTools(_:)` `canPerformAction` short-circuit in `SegmentedProseTextView.swift` and `FSEventStreamCreate` in `NotesFolder.swift` (`FolderWatcher`) on Mac Catalyst so typing lag and idle polling loops cannot regress.
   21. no-outer-inspector-on-navigation: in `WorkspaceSplitView.swift`, attach `.inspector(isPresented:)` inside the `NavigationSplitView` `detail:` column or inside `NavigationStack`, never on the outer `Group` or detached `splitDetailContent` (fixes `f387845` and `224b3f1`).
   22. no-frontmatter-filesystem-metadata: filesystem-like note metadata (`created_at`, `created_by`, `Created by`, `updated_at`, `updated_by`) is owned exclusively by Loro (`PeerNote` / `crates/notes-peer/src/history.rs::extract_note_metadata`), never stamped or edited in YAML frontmatter (fixed in `1f5471e`, `d4a7667`).
+  23. no-legacy-shims: this codebase is new; do not add or retain LegacyKeys, LegacyNode, legacyShowMaybe, legacyMaybeFolded, or decodeFlexibleBoolIfPresent compatibility shims. Migrate callers to the canonical schema and delete old formats in the same change.
+  24. no-legacy-view-concepts: views are ordinary notes at paths (type: view), not "Saved Views" or attached overlays. Do not re-introduce SavedView*, AttachedViewSpec, SavedViewOverlay, attachedViewID, PersonalViewsStore, defaultTodosPath/defaultCalendarPath/defaultContactsPath/defaultViewPaths, or Kind.savedView.
+  25. no-adhoc-view-path-normalization: do not add normalizedViewPath or ad-hoc .md-appending path normalization; resolve paths through LogicalPathCatalog / WorkspaceStore.notePath(_:).
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -128,6 +131,24 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
                 r"|(?:created_at|Created by|created_by|updated_at|updated_by):\s"
             ),
             "Filesystem-like note metadata (created_at, created_by, updated_at, updated_by) is owned exclusively by Loro (1f5471e, d4a7667); never stamp or edit it in YAML frontmatter. Read PeerNote.createdAtMs / updatedAtMs / createdBy* / updatedBy* from crates/notes-peer/src/history.rs::extract_note_metadata instead.",
+            lambda p: True,
+        ),
+        (
+            "no-legacy-shims",
+            re.compile(r"\b(?:LegacyKeys|LegacyNode|legacyShowMaybe|legacyMaybeFolded|decodeFlexibleBoolIfPresent)\b"),
+            "Do not add or keep legacy decode shims in this codebase; migrate callers to the canonical schema in apps/ios/Spiti/ViewModels.swift and delete old formats in the same change.",
+            lambda p: True,
+        ),
+        (
+            "no-legacy-view-concepts",
+            re.compile(r"\b(?:SavedView\w*|AttachedViewSpec|SavedViewOverlay|attachedViewID|PersonalViewsStore|defaultTodosPath|defaultCalendarPath|defaultContactsPath|defaultViewPaths)\b|case\s+savedView\b"),
+            "Views are ordinary notes at paths (type: view), not 'Saved Views' or attached overlays; use WorkspaceView, ViewDocument, ViewEvaluator, and normal note path routing.",
+            lambda p: True,
+        ),
+        (
+            "no-adhoc-view-path-normalization",
+            re.compile(r"\bnormalizedViewPath\b"),
+            "Do not normalize view paths with ad-hoc .md appending; resolve paths through LogicalPathCatalog or WorkspaceStore.notePath(_:).",
             lambda p: True,
         ),
     ]
@@ -624,8 +645,6 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
         "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
         "apps/ios/Spiti/DevicePairingCoordinator.swift": 3,
         "apps/ios/Spiti/GroupRegistry.swift": 9,
-        "apps/ios/Spiti/SavedViewEvaluator.swift": 2,
-        "apps/ios/Spiti/SavedViewModels.swift": 23,
         "apps/ios/Spiti/SpitiApp.swift": 1,
         "apps/ios/Spiti/UserProfile.swift": 3,
         "apps/ios/Spiti/WorkspacePool.swift": 10,
