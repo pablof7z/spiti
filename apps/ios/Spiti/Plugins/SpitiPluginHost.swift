@@ -177,7 +177,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func noteProperties(for logicalPath: String) -> [String: String] {
         guard let store else { return [:] }
-        guard let storagePath = store.index.pathCatalog.resolveStoragePath(forLogical: logicalPath),
+        guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath),
               let summary = store.index.entries.first(where: { $0.path == storagePath }) else {
             return [:]
         }

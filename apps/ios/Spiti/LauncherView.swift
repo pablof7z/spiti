@@ -143,7 +143,7 @@ struct LauncherView: View {
 
         let scopedCmds: [LauncherCommand]
         if let scopeDir = scope?.directoryPath {
-            let notePath = store.index.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDir)")
+            let notePath = store.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDir)")
             scopedCmds = scopedCommandsProvider(scopeDir, notePath)
         } else {
             scopedCmds = []
@@ -199,7 +199,7 @@ struct LauncherView: View {
                 isHiddenFolder: { dir in
                     store.isHidden(scopePath: "/\(dir)")
                 },
-                pathCatalog: store.index.pathCatalog
+                pathCatalog: store.pathCatalog
             )
         }
         rankedItemsByTab = nextByTab
@@ -516,7 +516,7 @@ struct LauncherView: View {
         if let nextScope = LauncherRanker.scopeForTab(
             item: item,
             entries: store.index.entries.filter { !$0.isArchived },
-            pathCatalog: store.index.pathCatalog
+            pathCatalog: store.pathCatalog
         ) {
             scope = nextScope
             query = ""
@@ -581,7 +581,7 @@ struct LauncherView: View {
         guard let key = item.pinKey else { return }
         let aliasKeys: [LauncherItemKey]
         if let notePath = item.notePath {
-            let companionDir = store.index.pathCatalog.companionDirectory(forStorage: notePath)
+            let companionDir = store.pathCatalog.companionDirectory(forStorage: notePath)
             aliasKeys = companionDir.isEmpty ? [] : [.folderDirectory(companionDir)]
         } else {
             aliasKeys = []
@@ -599,7 +599,7 @@ struct LauncherView: View {
         case .folder(let path):
             let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
-            if let existing = store.index.pathCatalog.resolveStoragePath(forLogical: logical) {
+            if let existing = store.pathCatalog.resolveStoragePath(forLogical: logical) {
                 historyStore.recordUse(key: .notePath(existing))
                 onOpenNote(existing)
             } else if dir.isEmpty {
@@ -655,7 +655,7 @@ struct LauncherView: View {
 
     private func resolvedBreadcrumbs(from breadcrumbs: [QuickOpenBreadcrumb]) -> [LauncherResolvedBreadcrumb] {
         breadcrumbs.map { crumb in
-            let ownerPath = store.index.pathCatalog.resolveStoragePath(forLogical: "/\(crumb.directoryPath)")
+            let ownerPath = store.pathCatalog.resolveStoragePath(forLogical: "/\(crumb.directoryPath)")
                 ?? "\(crumb.directoryPath).md"
             return LauncherResolvedBreadcrumb(
                 title: crumb.title,

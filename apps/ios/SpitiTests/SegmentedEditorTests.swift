@@ -755,7 +755,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(buttons[3].accessibilityLabel, SegmentedEditorToolbarSpec.bulletAccessibilityLabel)
         XCTAssertTrue(buttons[3].isSelected)
         XCTAssertEqual(buttons[4].accessibilityLabel, SegmentedEditorToolbarSpec.createPageAccessibilityLabel)
-        XCTAssertEqual(buttons[5].accessibilityLabel, SegmentedEditorToolbarSpec.insertPhotoAccessibilityLabel)
+        XCTAssertEqual(buttons[5].accessibilityLabel, SegmentedEditorToolbarSpec.attachAccessibilityLabel)
 
         let checklistState = SegmentedToolbarState(
             allowsDocumentEditing: true,

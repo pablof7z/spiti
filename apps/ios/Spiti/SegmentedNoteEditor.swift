@@ -105,7 +105,7 @@ struct SegmentedNoteEditor: View {
         guard WorkspacePath.parentDirectory(of: previousPath) == WorkspacePath.parentDirectory(of: newPath) else {
             return false
         }
-        return !WorkspacePath.isRoot(newPath) && !store.index.pathCatalog.isFolderReadme(forStorage: newPath)
+        return !WorkspacePath.isRoot(newPath) && !store.pathCatalog.isFolderReadme(forStorage: newPath)
     }
 
     private func syncSessionContext() {
@@ -552,7 +552,7 @@ struct SegmentedNoteEditor: View {
                                 )
 
                             case .pluginBlock(_, let language, let rawCode, _):
-                                let logical = store.index.pathCatalog.logicalPath(forStorage: path)
+                                let logical = store.pathCatalog.logicalPath(forStorage: path)
                                 if let pluginView = store.pluginHost.makeFencedBlockView(
                                     language: language,
                                     source: rawCode,

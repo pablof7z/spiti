@@ -705,7 +705,7 @@ final class SegmentedEditorSession {
 
     func resolvedChildPath(for item: SegmentedChecklistItem) -> String? {
         guard let target = item.linkTarget, !target.isEmpty else { return nil }
-        let catalog = store?.index.pathCatalog ?? .empty
+        let catalog = store?.pathCatalog ?? .empty
         return catalog.resolveNoteLink(target, from: path)
     }
 
@@ -738,7 +738,7 @@ final class SegmentedEditorSession {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else { return nil }
 
-        let companionDir = store.index.pathCatalog.companionDirectory(forStorage: path)
+        let companionDir = store.pathCatalog.companionDirectory(forStorage: path)
         let slug = WorkspacePath.slugify(cleanTitle)
         let childPath = store.availablePath(inDirectory: companionDir, slug: slug)
 

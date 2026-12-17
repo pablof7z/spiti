@@ -490,7 +490,7 @@ final class WorkspaceStore: ObservableObject {
         if let entry = index.entry(forPath: notePath) {
             return entry.isHidden
         }
-        let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: index.pathCatalog)
+        let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
         return isHidden(scopePath: scope)
     }
 
@@ -525,7 +525,7 @@ final class WorkspaceStore: ObservableObject {
         forNotePath notePath: String?,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: index.pathCatalog) } ?? "/"
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: pathCatalog) } ?? "/"
         return resolvedQuickActions(forScopePath: scope, surface: surface)
     }
 
@@ -605,7 +605,7 @@ final class WorkspaceStore: ObservableObject {
             groupKey: settingsGroupKey,
             local: localSettings,
             shared: sharedPathSettings,
-            pathCatalog: index.pathCatalog
+            pathCatalog: pathCatalog
         )
     }
 
@@ -638,7 +638,7 @@ final class WorkspaceStore: ObservableObject {
                 let trimmed = groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return trimmed.isEmpty ? "Home" : trimmed
             }
-            if let matched = index.pathCatalog.resolveStoragePath(forLogical: "/\(anchorDir)"), exists(matched),
+            if let matched = pathCatalog.resolveStoragePath(forLogical: "/\(anchorDir)"), exists(matched),
                let title = NoteSummary.explicitTitle(from: NoteDocument(text(for: matched)).body), !title.isEmpty {
                 return title
             }
@@ -706,7 +706,7 @@ final class WorkspaceStore: ObservableObject {
             }
         }
 
-        if let resolved = index.pathCatalog.resolveStoragePath(forLogical: trimmed) {
+        if let resolved = pathCatalog.resolveStoragePath(forLogical: trimmed) {
             return WorkspacePath.isRoot(resolved)
                 ? .home
                 : .note(path: resolved)
@@ -1259,12 +1259,12 @@ final class WorkspaceStore: ObservableObject {
                             ?? WorkspaceSidebarTree.sidebarSignature(
                                 forPath: path,
                                 markdown: oldText,
-                                pathCatalog: index.pathCatalog
+                                pathCatalog: pathCatalog
                             )
                         let newSig = WorkspaceSidebarTree.sidebarSignature(
                             forPath: path,
                             markdown: newText,
-                            pathCatalog: index.pathCatalog
+                            pathCatalog: pathCatalog
                         )
                         sidebarSignatureByPath[path] = newSig
                         if oldSig != newSig {
@@ -1358,7 +1358,7 @@ final class WorkspaceStore: ObservableObject {
             let hasAnyHidden = hasAnyHiddenPaths
             let baseTree = WorkspaceSidebarTree.build(
                 from: index.entries,
-                pathCatalog: index.pathCatalog,
+                pathCatalog: pathCatalog,
                 textForPath: { self.text(for: $0) },
                 includeHidden: includeHidden,
                 isHiddenDirectory: hasAnyHidden ? { dir in
@@ -1505,14 +1505,14 @@ final class WorkspaceStore: ObservableObject {
             let trimmed = frontmatterIcon.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
             if WorkspacePath.attachmentKind(for: trimmed) == .image {
-                guard let resolved = index.pathCatalog.resolveEmbedAsset(trimmed, from: path) else {
+                guard let resolved = pathCatalog.resolveEmbedAsset(trimmed, from: path) else {
                     return nil
                 }
                 return .imageAsset(resolved)
             }
             return .text(trimmed)
         }
-        guard index.pathCatalog.isFolderReadme(forStorage: path) else { return nil }
+        guard pathCatalog.isFolderReadme(forStorage: path) else { return nil }
         let dirKey = WorkspacePath.parentDirectory(of: path).lowercased()
         guard let assetPath = folderIconAssetByDirectory[dirKey] else { return nil }
         return .imageAsset(assetPath)
@@ -1872,9 +1872,13 @@ final class WorkspaceStore: ObservableObject {
         if unseenPaths != nextUnseen {
             unseenPaths = nextUnseen
         }
+        let deletedView = resolved.contains { NoteDocument($0.saved).isView }
         paths = markdown.keys.sorted()
         sidebarRevisionTick += 1
         todosRevisionTick += 1
+        if deletedView {
+            viewsDefinitionRevisionTick += 1
+        }
         linkMetadataTick += 1
         pinnedViewSummariesTick += 1
         revisionTick += 1
@@ -1882,11 +1886,19 @@ final class WorkspaceStore: ObservableObject {
         reconcileAppleCalendarMirrorsIfNeeded()
     }
 
+    private static func touchesViewDefinition(previous: String?, next: String) -> Bool {
+        (previous.map { NoteDocument($0).isView } ?? false) || NoteDocument(next).isView
+    }
+
     private func didFail(_ error: Error, path: String, draft: String) {
+        let previousText = failedDrafts[path] ?? markdown[path]
         failedDrafts[path] = draft
         sidebarSignatureByPath.removeValue(forKey: path)
         sidebarRevisionTick += 1
         todosRevisionTick += 1
+        if Self.touchesViewDefinition(previous: previousText, next: draft) {
+            viewsDefinitionRevisionTick += 1
+        }
         linkMetadataTick += 1
         pinnedViewSummariesTick += 1
         revisionTick += 1
@@ -1907,7 +1919,7 @@ final class WorkspaceStore: ObservableObject {
             let newSig = WorkspaceSidebarTree.sidebarSignature(
                 forPath: path,
                 markdown: text,
-                pathCatalog: index.pathCatalog
+                pathCatalog: pathCatalog
             )
             let oldSig: WorkspaceSidebarTree.SidebarSignature?
             if let previousText {
@@ -1915,16 +1927,13 @@ final class WorkspaceStore: ObservableObject {
                     ?? WorkspaceSidebarTree.sidebarSignature(
                         forPath: path,
                         markdown: previousText,
-                        pathCatalog: index.pathCatalog
+                        pathCatalog: pathCatalog
                     )
             } else {
                 oldSig = nil
             }
-            if !viewsDefinitionChanged {
-                let wasView = previousText.map { NoteDocument($0).isView } ?? false
-                if wasView || NoteDocument(text).isView {
-                    viewsDefinitionChanged = true
-                }
+            if !viewsDefinitionChanged && Self.touchesViewDefinition(previous: previousText, next: text) {
+                viewsDefinitionChanged = true
             }
             if !sidebarChanged {
                 if oldSig == nil || oldSig != newSig {
@@ -2132,7 +2141,7 @@ final class WorkspaceStore: ObservableObject {
             for: draft.title,
             from: draft.parentPath,
             existingPaths: Set(paths).union(failedDrafts.keys),
-            in: index.pathCatalog
+            in: pathCatalog
         )
     }
 
@@ -2465,7 +2474,7 @@ final class WorkspaceStore: ObservableObject {
         if let direct = notePath(rawPath), exists(direct) {
             return direct
         }
-        if let logical = index.pathCatalog.resolveStoragePath(forLogical: rawPath), exists(logical) {
+        if let logical = pathCatalog.resolveStoragePath(forLogical: rawPath), exists(logical) {
             return logical
         }
         return nil
@@ -2473,8 +2482,8 @@ final class WorkspaceStore: ObservableObject {
 
     func view(at path: String) -> WorkspaceView? {
         guard let normalized = resolveViewPath(path) else { return nil }
-        if parsedViewCacheRevisionTick != revisionTick {
-            parsedViewCacheRevisionTick = revisionTick
+        if parsedViewCacheRevisionTick != viewsDefinitionRevisionTick {
+            parsedViewCacheRevisionTick = viewsDefinitionRevisionTick
             parsedViewCache.removeAll(keepingCapacity: true)
         }
         if let cached = parsedViewCache[normalized] {

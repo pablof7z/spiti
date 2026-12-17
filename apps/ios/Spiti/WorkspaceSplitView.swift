@@ -243,7 +243,7 @@ struct WorkspaceSplitView: View {
     @ViewBuilder
     private var propertiesInspectorContent: some View {
         if let target = propertiesInspector.activeTarget {
-            let logicalPath = store.index.pathCatalog.logicalPath(forStorage: target.path)
+            let logicalPath = store.pathCatalog.logicalPath(forStorage: target.path)
             let pluginTabs = store.pluginHost.inspectorTabs(for: logicalPath)
             VStack(spacing: 0) {
                 if !pluginTabs.isEmpty {
@@ -462,7 +462,7 @@ struct WorkspaceSplitView: View {
                 appearanceTarget = LayeredSettingsResolver.target(
                     forNotePath: path,
                     title: title,
-                    in: store.index.pathCatalog
+                    in: store.pathCatalog
                 )
             },
             onRunQuickAction: onRunQuickAction.map { handler in
@@ -1236,7 +1236,7 @@ struct WorkspaceSplitView: View {
             handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: sourcePaneID)
             return
         }
-        guard let link = store.index.pathCatalog.resolveWorkspaceLink(target, from: fromPath) else { return }
+        guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: fromPath) else { return }
         switch link {
         case .external(let rawURL):
             if let url = URL(string: rawURL) { openURL(url) }

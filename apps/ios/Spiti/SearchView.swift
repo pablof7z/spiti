@@ -59,7 +59,7 @@ struct WorkspaceSearchView: View {
     private func composedFilterGroup(includingTextQuery textQuery: String? = nil) -> FilterGroup {
         var extraRules: [FilterNode] = []
         if !activeScope.isHome {
-            let scopeDir = store.index.pathCatalog.companionDirectory(forStorage: activeScope.rootPath)
+            let scopeDir = store.pathCatalog.companionDirectory(forStorage: activeScope.rootPath)
             extraRules.append(.rule(FilterRule(id: "__active_scope__", field: .path, op: .startsWith, value: .string(scopeDir))))
         }
         if let textQuery {

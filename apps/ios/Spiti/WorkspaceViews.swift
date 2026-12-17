@@ -418,7 +418,7 @@ struct WorkspaceRootView: View {
         if !usesSidebarNavigation, let last = compactNavPath.last {
             switch last {
             case .file(let path, _, _):
-                return store.index.pathCatalog.companionDirectory(forStorage: path)
+                return store.pathCatalog.companionDirectory(forStorage: path)
             case .newDraft(let draft):
                 return draft.directory
             case .search:
@@ -427,7 +427,7 @@ struct WorkspaceRootView: View {
         }
         switch sidebarSelection ?? .home {
         case .note(let path):
-            return store.index.pathCatalog.companionDirectory(forStorage: path)
+            return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
         case .home, .agent, .search, .web, .whatsNew, .pendingUpdates:
@@ -610,7 +610,7 @@ struct WorkspaceRootView: View {
                             drawerPathSettingsTarget = LayeredSettingsResolver.target(
                                 forNotePath: path,
                                 title: title,
-                                in: store.index.pathCatalog
+                                in: store.pathCatalog
                             )
                         },
                         onOpenSearch: {
@@ -1638,7 +1638,7 @@ struct WorkspaceRootView: View {
         let target = LauncherRanker.resolveTarget(
             forDirectory: anchorDir,
             entries: store.index.entries,
-            pathCatalog: store.index.pathCatalog
+            pathCatalog: store.pathCatalog
         )
         let pinKey = LauncherItemKey.quickAction(resolved: resolved)
         return LauncherCommand(
@@ -1673,7 +1673,7 @@ struct WorkspaceRootView: View {
         let target = LauncherRanker.resolveTarget(
             forDirectory: trimmedDir,
             entries: store.index.entries,
-            pathCatalog: store.index.pathCatalog
+            pathCatalog: store.pathCatalog
         )
 
         func pinKey(for id: String) -> LauncherItemKey {
@@ -1760,7 +1760,7 @@ struct WorkspaceRootView: View {
                 for: notePath,
                 mirrorFolderURL: store.markdownFolderURL
             )
-            let wikilink = CommandPalettePathFormatter.wikilink(for: notePath, in: store.index.pathCatalog)
+            let wikilink = CommandPalettePathFormatter.wikilink(for: notePath, in: store.pathCatalog)
             let spitiLink = CommandPalettePathFormatter.spitiLink(for: notePath, groupID: store.groupID)
             let pinned = store.isPinned(path: notePath)
 
@@ -1909,7 +1909,7 @@ struct WorkspaceRootView: View {
 
         // Contextual active-note commands & quick actions
         if let activePath = activeNotePathForCommands {
-            let activeDir = store.index.pathCatalog.companionDirectory(forStorage: activePath)
+            let activeDir = store.pathCatalog.companionDirectory(forStorage: activePath)
             commands.append(contentsOf: buildPathTargetCommands(
                 scopeDirectory: activeDir,
                 scopeNotePath: activePath,
@@ -1932,7 +1932,7 @@ struct WorkspaceRootView: View {
             : LauncherRanker.resolveTarget(
                 forDirectory: activeNewNoteDirectory,
                 entries: store.index.entries,
-                pathCatalog: store.index.pathCatalog
+                pathCatalog: store.pathCatalog
             )
 
         add("new-note", title: "New Note",
@@ -2136,10 +2136,10 @@ struct WorkspaceRootView: View {
             let canonicalDir = LauncherRanker.canonicalDirectoryPath(
                 for: scopeDirectory,
                 entries: store.index.entries,
-                pathCatalog: store.index.pathCatalog
+                pathCatalog: store.pathCatalog
             )
             let logical = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
-            let notePath = store.index.pathCatalog.resolveStoragePath(forLogical: logical)
+            let notePath = store.pathCatalog.resolveStoragePath(forLogical: logical)
             return buildPathTargetCommands(
                 scopeDirectory: canonicalDir,
                 scopeNotePath: notePath,
@@ -2150,7 +2150,7 @@ struct WorkspaceRootView: View {
             let canonicalDir = LauncherRanker.canonicalDirectoryPath(
                 for: anchor,
                 entries: store.index.entries,
-                pathCatalog: store.index.pathCatalog
+                pathCatalog: store.pathCatalog
             )
             let canonicalAnchor = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
             let resolvedList = store.resolvedQuickActions(
@@ -2613,7 +2613,7 @@ struct WorkspaceDocumentScreen: View {
 
     private var currentDirectory: String {
         if let path = activePath ?? initialPath {
-            return store.index.pathCatalog.companionDirectory(forStorage: path)
+            return store.pathCatalog.companionDirectory(forStorage: path)
         }
         return draftDirectory ?? ""
     }
@@ -2688,7 +2688,7 @@ struct WorkspaceDocumentScreen: View {
             }
             return WorkspacePath.displayName(for: path)
         }
-        let stem = WorkspacePath.fileStem(for: path, in: store.index.pathCatalog)
+        let stem = WorkspacePath.fileStem(for: path, in: store.pathCatalog)
         return stem.count > 24 ? String(stem.prefix(23)) + "…" : stem
     }
 
@@ -3524,7 +3524,7 @@ struct WorkspaceDocumentScreen: View {
                 onNavigate(.file(path: targetPath, autoFocus: false))
             },
             onOpenCreatedPage: { target in
-                guard let resolved = store.index.pathCatalog.resolveNoteLink(target, from: effectivePath) else { return }
+                guard let resolved = store.pathCatalog.resolveNoteLink(target, from: effectivePath) else { return }
                 onNavigate(.file(path: resolved, autoFocus: true))
             },
             onOpenPendingSubNote: handleCreateOrOpenSubNote,
@@ -3805,7 +3805,7 @@ struct WorkspaceDocumentScreen: View {
             openURL(url)
             return
         }
-        guard let link = store.index.pathCatalog.resolveWorkspaceLink(target, from: effectivePath) else { return }
+        guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: effectivePath) else { return }
         switch link {
         case .external(let rawURL):
             if let url = URL(string: rawURL) {

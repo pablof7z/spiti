@@ -561,7 +561,7 @@ struct PageSettingsSheet: View {
     }
 
     private var pathTarget: SettingsPathTarget {
-        LayeredSettingsResolver.target(forNotePath: path, title: title, in: store.index.pathCatalog)
+        LayeredSettingsResolver.target(forNotePath: path, title: title, in: store.pathCatalog)
     }
 
     private var quickActionsCount: Int {

@@ -158,8 +158,32 @@ struct WorkspaceIndex {
     let summaryPropertyKeys: [String]
     let iconsByPath: [String: String]
     let pathCatalog: LogicalPathCatalog
-    let searchIndex: WorkspaceSearchIndex
+    private let searchIndexBox: LazySearchIndexBox
     private let entriesByLowerPath: [String: WorkspaceEntrySummary]
+
+    var searchIndex: WorkspaceSearchIndex {
+        searchIndexBox.get()
+    }
+
+    private final class LazySearchIndexBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cached: WorkspaceSearchIndex?
+        private var builder: (() -> WorkspaceSearchIndex)?
+
+        init(_ builder: @escaping () -> WorkspaceSearchIndex) {
+            self.builder = builder
+        }
+
+        func get() -> WorkspaceSearchIndex {
+            lock.lock()
+            defer { lock.unlock() }
+            if let cached { return cached }
+            let built = builder!()
+            cached = built
+            builder = nil
+            return built
+        }
+    }
 
     init(
         entries: [WorkspaceEntrySummary],
@@ -168,7 +192,8 @@ struct WorkspaceIndex {
         todos: WorkspaceTodoSnapshot = .empty,
         calendar: WorkspaceCalendarSnapshot = .empty,
         allPropertyKeys: [String] = [],
-        summaryPropertyKeys: [String] = []
+        summaryPropertyKeys: [String] = [],
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) {
         self.entries = entries
         self.allTags = allTags
@@ -180,20 +205,22 @@ struct WorkspaceIndex {
         self.iconsByPath = Dictionary(entries.compactMap { entry in
             entry.icon.map { (entry.path.lowercased(), $0) }
         }, uniquingKeysWith: { first, _ in first })
-        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
         self.pathCatalog = catalog
         let byLowerPath = Dictionary(
             entries.map { ($0.path.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
         )
         self.entriesByLowerPath = byLowerPath
-        self.searchIndex = WorkspaceSearchIndex.build(
-            entries: entries,
-            entriesByLowerPath: byLowerPath,
-            pathCatalog: catalog,
-            todos: todos,
-            calendar: calendar
-        )
+        self.searchIndexBox = LazySearchIndexBox {
+            WorkspaceSearchIndex.build(
+                entries: entries,
+                entriesByLowerPath: byLowerPath,
+                pathCatalog: catalog,
+                todos: todos,
+                calendar: calendar
+            )
+        }
     }
 
     func entry(forPath path: String) -> WorkspaceEntrySummary? {
@@ -513,7 +540,8 @@ struct WorkspaceIndex {
             todos: todos,
             calendar: calendar,
             allPropertyKeys: allPropertyKeys,
-            summaryPropertyKeys: summaryPropertyKeys
+            summaryPropertyKeys: summaryPropertyKeys,
+            pathCatalog: pathCatalog
         )
     }
 
