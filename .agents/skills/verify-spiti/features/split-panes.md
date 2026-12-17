@@ -10,7 +10,7 @@ Mac Catalyst split panes and workspace tabs let a user view and edit multiple no
 - `split-sibling-identity` preserves the exact `ObjectIdentifier` of sibling `UINavigationBar` instances when the active pane changes selection or focus.
 - `split-scoped-ticks` keeps plain body edits from bumping structural sidebar/link ticks (`todosRevisionTick`, `linkMetadataTick`) so typing in one pane does not cascade re-renders across sibling panes.
 - `split-live-sync-and-persistence` live-syncs duplicate views of the same note, flushes on focus/tab change, and persists per-group layout in `<rootDirectory>/workspace-layout.json`.
-- `detached-windows` opens any target (note, Saved View, attached view, web URL, or quick-action draft) in an independent sidebar-free Mac Catalyst window (`WindowGroup(id: "detached", for: DetachedWindowTarget.self)`) with its own window chrome toolbar, clickable breadcrumbs, independent Properties inspector state, live shared `WorkspaceStore`, and ephemeral layout (`layoutStore: nil`).
+- `detached-windows` opens any target (note, Saved View, web URL, or quick-action draft) in an independent sidebar-free Mac Catalyst window (`WindowGroup(id: "detached", for: DetachedWindowTarget.self)`) with its own window chrome toolbar, clickable breadcrumbs, independent Properties inspector state, live shared `WorkspaceStore`, and ephemeral layout (`layoutStore: nil`).
 
 ## How to get to it (user POV)
 

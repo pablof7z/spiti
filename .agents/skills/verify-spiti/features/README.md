@@ -20,7 +20,7 @@ This directory is the maintained source for verifying the user-facing behavior a
 
 ## Proof and skip reporting
 
-- Every run writes `summary.json`, `xcodebuild.log`, `guardrails.log`, and `nsfontmanager-check.log` to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`.
+- Every `verify-spiti.sh drive` iOS/Mac run writes `summary.json`, `xcodebuild.log`, `guardrails.log`, and `nsfontmanager-check.log` to `/tmp/verify-spiti-evidence/<timestamp>-<feature>/`. (`android-iphone-parity` delegates to `scripts/verify-cross-platform-sync.sh` and writes its own parity log/`xcresult`/marker bundle into that directory; `tools/perf/spiti-typing-bench` writes `report.json`, `typing-metrics.json`, `sample.txt`, and `sample-summary.json` to `/tmp/spiti-typing-bench-evidence/`.)
 - Performance claims must include the exact `PERF_BENCHMARK_*` line, build configuration (`Debug` vs `Release`), and platform (`ios` vs `mac`).
 - Report any skipped platform or unreachable UI entry point with the attempted command and unmet precondition; never report a skipped entry point as verified.
 
@@ -35,12 +35,13 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 ## Features
 
-- [Prose typing](./prose-typing.md) covers fast-burst plain-ASCII prose typing on Mac Catalyst and iPhone Simulator, native fast-path styling parity, persist coalescing, and `NSFontManager` safety.
-- [Code-block typing](./code-block-typing.md) covers Spec 043 fenced code-block live syntax highlighting, typing inside 60-line blocks, `CodeSyntaxHighlighter` cache hits, and read-mode code cards.
-- [Tree and view switching](./tree-and-view-switching.md) covers sidebar tree note switching, Read-mode coalesced `UITextView`, and Saved Views (`Todos`, `Calendar`, `Contacts`) including large-workspace snapshot isolation.
-- [Inlined Todo Views](./inlined-views.md) covers `` ```spiti-view `` fenced blocks embedding live, bounded Todo Saved Views (`.nested`, `.grouped`, `.list`) inside regular notes, live checkbox toggling, **Full View** navigation, and `InlineViewBlockEditorSheet`.
-- [Split panes](./split-panes.md) covers Mac Catalyst recursive split panes and tabs, sibling `UINavigationBar` structural identity, and scoped `todosRevisionTick` / `linkMetadataTick` updates.
-- [Command palette](./command-palette.md) covers the `⌘P` native Command Palette sheet, contextual active-note/workspace/Mac-pane commands, fuzzy matching, MRU recency, and clipboard path/link formatting.
-- [Archive items](./archive-items.md) covers Spec 046 recursive frontmatter archiving (`archived: true`), trailing `Archive` swipe actions on read-view link lists, default exclusions across all listings/search/filters, explicit `Exclude`/`Include`/`Only` archive filters, `(Archived)` titles, and `Unarchive` / archived-ancestor navigation.
-- [Hidden paths](./hidden-paths.md) covers per-path `Settings → Advanced → Hide Path` (`"hidden": true` in `.settings.json` / `local-settings.json`), recursive exclusion from sidebar, Quick Open, Search, pickers, and directory cards while preserving pinned views, and `Show Hidden Paths` toggles (`⇧⌘.`, Quick Open, Command Palette, Group Settings).
+- [Prose typing](./prose-typing.md) covers fast-burst plain-ASCII prose and newline typing on Mac Catalyst and iPhone Simulator, native fast-path styling parity, persist coalescing, `NSFontManager` safety, Mac Catalyst `showWritingTools(_:)` short-circuiting, and the out-of-process `tools/perf/spiti-typing-bench` E2E typing macrobenchmark.
+- [Code-block typing](./code-block-typing.md) covers Spec 043 fenced code-block live syntax highlighting, typing inside 60-line blocks, `CodeSyntaxHighlighter` cache hits, and read-only code cards.
+- [Tree and view switching](./tree-and-view-switching.md) covers sidebar tree note switching (`.top`, `.pinned`, `.notes`), always-live note opening, and file-backed Saved Views (`Todos`, `Calendar`, `Contacts`, `Kanban`) including large-workspace snapshot isolation.
+- [Inlined Todo Views](./inlined-views.md) covers `` ```spiti-view `` fenced blocks embedding live, bounded Todo Saved Views (`.nested`, `.grouped`, `.list`) inside regular notes, live checkbox toggling, **Full View** navigation, and card `•••` → `Edit View…` (`InlineViewBlockEditorSheet`).
+- [Split panes](./split-panes.md) covers Mac Catalyst recursive split panes, tabs, and detached windows, sibling `UINavigationBar` structural identity, and scoped `todosRevisionTick` / `linkMetadataTick` updates.
+- [Command palette](./command-palette.md) covers the `⌘P` Command Palette (`FloatingPaletteOverlay` with `Esc` dismissal on Mac/iPad; `.sheet` on compact iPhone), sidebar drawer/footer entry, contextual commands, fuzzy matching, MRU recency, and clipboard path/link formatting.
+- [Archive items](./archive-items.md) covers Spec 046 recursive frontmatter archiving (`archived: true`), link-list context-menu `Archive`, default exclusions across all listings/search/filters, `ArchivedFilterCriterionView` (`Exclude`/`Include`/`Only`), `(Archived)` titles, and `ArchivedNoteStatusBar` (`Unarchive` / archived-ancestor navigation).
+- [Hidden paths](./hidden-paths.md) covers per-path `Settings → Advanced → Hide Path` (`"hidden": true` in `.settings.json` / `local-settings.json`), recursive exclusion from sidebar, Quick Open, Search, pickers, and directory cards while preserving pinned views, and `Show Hidden Paths` toggles (`⇧⌘.`, Quick Open, Command Palette, Search, Group Settings).
+- [Deep links and spiti open](./deep-links.md) covers `spiti://` deep-link routing and `spiti open` CLI invocation targeting the installed Mac Catalyst `Spiti+.app` without spawning duplicate instances.
 - [Android and iPhone parity](./android-iphone-parity.md) covers the shared fixtures, Android emulator app and provider suites, and real mobile peer exchange and pairing.

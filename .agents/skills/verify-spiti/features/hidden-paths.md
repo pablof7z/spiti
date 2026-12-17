@@ -6,14 +6,14 @@ Household members can mark any non-root note or folder path as hidden under Path
 
 - `layered-hidden-resolution` — `SettingsNode.isHidden` (`"hidden": true/false`) in `LayeredSettingsResolver` with ancestor inheritance, root `"/"` protection, shared vs personal precedence, named-page `children[stem]` companion-subtree inheritance, and auto-pruning.
 - `default-listing-exclusions` — hidden paths omitted by default from Sidebar `Notes` tree, Quick Open (without offering false duplicate creation on exact hidden paths), Search, Saved Views (unless a view explicitly filters the hidden path), autocomplete, link/card pickers, directory cards, contacts, tags, and unread dots; pinned Saved Views in `Pinned` remain visible and operational.
-- `show-hidden-paths-toggle` — instant live toggling via `WorkspaceStore.showHiddenPaths`, `⇧⌘.` (`HotkeyAction.toggleHiddenPaths`), Command Palette, Quick Open header toggle, Search options menu, and Group Settings → Advanced → Hidden Paths.
+- `show-hidden-paths-toggle` — instant live toggling via `WorkspaceStore.showHiddenPaths` (`⇧⌘.`, macOS menu **View → Show/Hide Hidden Paths**, Command Palette, Search options menu, and Group Settings → Advanced → Hidden Paths), plus Quick Open's local `@State` eye button (`quick-open-toggle-hidden`, shown when `hasAnyHiddenPaths || showHiddenPaths`).
 - `path-advanced-and-group-settings-ui` — `PathAdvancedContentView` (`Hide Path` native switch + inheritance subtitle + `Change only for me`) inside both `PathAppearanceSheet` and `PageSettingsSheet`, plus `GroupHiddenPathsSettingsView` inside `GroupAdvancedView`.
 
 ## How to get to it (user POV)
 
 - Right-click or long-press any folder or note in the sidebar (e.g. `views`) → `Settings` → `Advanced` → toggle `Hide Path`.
 - Open any non-root note → tap `...` → `Settings` (`Page Settings`) → `Advanced` → toggle `Hide Path`.
-- Toggle **Show Hidden Paths** via `⇧⌘.`, Command Palette (`⌘P` → `Show Hidden Paths`), the eye icon inside Quick Open (`⌘O`), Search `...` menu, or `Settings → <Group> → Advanced → Hidden Paths`.
+- Toggle **Show Hidden Paths** via `⇧⌘.`, macOS menu **View → Show/Hide Hidden Paths**, Command Palette (`⌘P` → `Show Hidden Paths`), the local eye icon inside Quick Open (`⌘O`, visible when hidden paths exist), Search `...` menu, or `Settings → <Group> → Advanced → Hidden Paths`.
 
 ## Driving it with verify-spiti.sh
 

@@ -5,7 +5,9 @@ Fast-burst prose typing lets a household member write smoothly in long Markdown 
 ## Sub-features
 
 - `prose-fast-path-parity` keeps plain-ASCII fast-path keystrokes byte-for-byte identical in text, links, hashtags, and attributes to a full Markdown restyle.
-- `prose-burst-latency` sustains fast-burst typing on an 8,400+ character rich note well inside the frame budget (`<5 ms` commit P50, `<16.7 ms` 60fps / `<8.4 ms` 120Hz; unit probe asserts `<0.5 ms` median per keystroke).
+- `prose-burst-latency` sustains fast-burst typing on an 8,400+ character rich note (and huge single-renderer notes) well inside the frame budget (`<5 ms` commit P50, `<16.7 ms` 60fps / `<8.4 ms` 120Hz; unit probe asserts `<0.5 ms` median per keystroke), including plain newline fast-path inserts/deletes.
+- `prose-writing-tools-short-circuit` short-circuits `target(forAction: #selector(UIResponder.showWritingTools(_:)))` on `MarkdownInputTextView` and `MacPlainTitleInputView` when `writingToolsBehavior == .none`, eliminating UIKitCore's O(depth²) responder-chain walk on Mac Catalyst keystrokes.
+- `prose-e2e-mac-macrobenchmark` drives the full Mac Catalyst `Spiti+.app` shell (`tools/perf/spiti-typing-bench`) with open-loop `CGEvent` keystrokes on a 200+ note workspace (`typing-perf-large`), measuring real keystroke-to-presented-frame **INP**, `CADisplayLink` **Hitch Time Ratio**, and concurrent `sample` stacks while preferring M1 (`--host auto`) or using an external floating countdown/ETA/Snooze/F1/human-yielding HUD locally.
 - `prose-syntax-transition` hands off cleanly from the plain-ASCII fast path to full styling when a Markdown syntax character (`*`, `[`, `#`, `` ` ``, etc.) is typed.
 - `prose-undo-redo` preserves native undo/redo groups across fast-path and full-style edits.
 - `prose-persist-coalescing` coalesces rapid prose edits into debounced saves and flushes pending edits before leaving Edit mode.
@@ -13,9 +15,9 @@ Fast-burst prose typing lets a household member write smoothly in long Markdown 
 
 ## How to get to it (user POV)
 
-- Open any note on iPhone, iPad, or Mac Catalyst and tap or click directly inside a prose paragraph to type continuously.
-- Create a brand-new note from the toolbar (starts directly in `.editing`) and type a multi-sentence paragraph.
-- Tap `Done` immediately after a fast typing burst to verify the final characters are flushed to disk before returning to `.reading`.
+- Open any note on iPhone, iPad, or Mac Catalyst (notes open directly editable in always-live `SegmentedNoteEditor`) and tap or click directly inside a prose paragraph to type continuously.
+- Create a brand-new note from the toolbar and type a multi-sentence paragraph.
+- Tap `Done` immediately after a fast typing burst to verify trailing debounced edits are flushed to disk and editor focus is dismissed cleanly.
 
 ## Driving it with verify-spiti.sh
 
@@ -25,8 +27,9 @@ Preconditions:
 - `build/notes-peer/NotesPeer/Package.swift` is present.
 - Live container `~/Library/Containers/app.pfer.spiti/` is untouched.
 
-- **Run iOS Simulator prose-typing suite.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Debug`. All 7 targeted `MarkdownNativeEditorTests` and `SegmentedEditorTests` cases pass (`tests_failed: 0`), guardrails exit `0`, and `nsfontmanager_hits` is `0`.
-- **Verify Release typing latency probe.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Release` (or `--platform mac --config Release` on Mac Catalyst). `summary.json` records `PERF_BENCHMARK_NATIVE_FAST_PATH_8400` with `median` well below `5.0 ms` (and passing the `<0.5 ms` assertion) and well inside the `<16.7 ms` (60fps) / `<8.4 ms` (120Hz) frame budgets.
+- **Run iOS Simulator prose-typing suite.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Debug`. All targeted `MarkdownNativeEditorTests` and `SegmentedEditorTests` cases pass (`tests_failed: 0`), guardrails exit `0`, and `nsfontmanager_hits` is `0`.
+- **Verify Release typing latency probes.** Run `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Release` (or `--platform mac --config Release` on Mac Catalyst, which also runs `testMacCatalystDisablesSystemAutocorrectAndInlinePredictions` asserting the `showWritingTools(_:)` short-circuit). `summary.json` records `PERF_BENCHMARK_NATIVE_FAST_PATH_8400`, `PERF_BENCHMARK_NEWLINE_FAST_PATH_8400`, and `PERF_BENCHMARK_HUGE_NOTE_SINGLE_RENDERER` well inside frame budgets.
+- **Verify end-to-end Mac Catalyst INP & Hitch Time Ratio.** Run `tools/perf/spiti-typing-bench --host auto --label verify-prose` (prefers `M1-laptop.local`; falls back locally with the external non-activating floating HUD supporting HID idle gating, `F1`/`⌃⌥P` pause/resume, and `Snooze 5m`). Confirm `integrity_ok: true` (`total_chars_observed >= chars_sent`), low INP/Hitch Time Ratio, and near-zero `WritingTools` / `FolderWatcher` samples in `report.json`.
 - **Verify persist flush on Done.** Confirm `testSessionCoalescesRapidProseEditsAndFlushesDeterministically` and `testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode` appear in `passed_cases` in `summary.json`, proving debounced bursts are persisted without dropping trailing keystrokes.
 - **Inspect proof artifacts.** Read `/tmp/verify-spiti-evidence/<timestamp>-prose-typing/summary.json` and `nsfontmanager-check.log`, then run `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup` and verify the evidence directory still exists.
 

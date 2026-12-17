@@ -44,7 +44,7 @@ Run the read-only health check before driving any feature or whenever a run beha
 - `xcodebuild` is installed and reports its version.
 - At least one iOS 26 Simulator is available via `xcrun simctl` (and prints the Mac Catalyst host OS/arch).
 - `DERIVED_DATA_PATH` and `EVIDENCE_ROOT` do not point inside `~/Library/Containers/app.pfer.spiti/`.
-- `python3 apps/ios/scripts/check-ios-guardrails.py` passes all 7 architectural/UX rules.
+- `python3 apps/ios/scripts/check-ios-guardrails.py` passes all 14 architectural, UX, and performance rules.
 
 ## Drive
 
@@ -55,11 +55,15 @@ Drive any mapped feature through the helper script:
 ```
 
 Mapped `<feature>` names (see [`features/README.md`](./features/README.md)):
-- `prose-typing` — fast-burst plain-ASCII prose typing, full-style byte-for-byte parity, 8400-char timing probe, debounced persist coalescing, and `NSFontManager` check.
+- `prose-typing` — fast-burst plain-ASCII prose & newline typing, full-style byte-for-byte parity, 8400-char & huge-note timing probes, Mac Catalyst `showWritingTools(_:)` short-circuit, debounced persist coalescing, and `NSFontManager` check.
 - `code-block-typing` — Spec 043 fenced code-block live syntax highlighting, 60-line block timing probe, `CodeSyntaxHighlighter` cache hit behavior, `CodeBlockEditEngine` auto-close/indent, and native UIKit editor/read-card hierarchy.
-- `tree-and-view-switching` — sidebar tree hierarchy, Read-mode coalesced `UITextView`, and Saved Views (`Todos`, `Calendar`, `Contacts`).
-- `split-panes` — Mac Catalyst recursive split panes & tabs, sibling `UINavigationBar` structural identity, native `SplitDividerUIView` pan/pointer handles, and scoped `todosRevisionTick` / `linkMetadataTick` isolation.
-
+- `tree-and-view-switching` — sidebar tree hierarchy (`.top`, `.pinned`, `.notes`), file-backed Saved Views (`Todos`, `Calendar`, `Contacts`, `Kanban`), and large-workspace snapshot isolation.
+- `inlined-views` — `` ```spiti-view `` fenced blocks embedding live bounded Todo Saved Views inside notes, live checkbox toggling, **Full View** navigation, and `InlineViewBlockEditorSheet`.
+- `split-panes` — Mac Catalyst recursive split panes & tabs, detached windows, sibling `UINavigationBar` structural identity, native `SplitDividerUIView` pan/pointer handles, and scoped `todosRevisionTick` / `linkMetadataTick` isolation.
+- `command-palette` — `⌘P` Command Palette (`FloatingPaletteOverlay` with `Esc` dismissal on Mac/iPad; `.sheet` on compact iPhone), contextual commands, fuzzy matching, MRU recency, and clipboard path/link formatting.
+- `archive-items` — Spec 046 recursive frontmatter archiving (`archived: true`), link-list context-menu `Archive`, default exclusions, `ArchivedFilterCriterionView` (`Exclude`/`Include`/`Only`), and `ArchivedNoteStatusBar`.
+- `hidden-paths` — per-path `Settings → Advanced → Hide Path`, recursive exclusion with pinned-view preservation, and `Show Hidden Paths` toggles (`⇧⌘.`, Quick Open, Command Palette, Search, Group Settings).
+- `deep-links` — `spiti://` deep-link routing and `spiti open` CLI window/tab targeting without spawning duplicate Mac Catalyst instances.
 - `android-iphone-parity` — M1-only Android component suites, shared fixtures on iPhone, and live bidirectional peer exchange and pairing. Pass the UUID of a disposable iPhone simulator with `--simulator-id`.
 
 For Release-mode timing probes (recommended before reporting latency numbers):

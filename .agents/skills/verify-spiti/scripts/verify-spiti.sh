@@ -25,10 +25,12 @@ Commands:
         prose-typing
         code-block-typing
         tree-and-view-switching
+        inlined-views
         split-panes
         command-palette
         archive-items
         hidden-paths
+        deep-links
         android-iphone-parity (on M1, requires --simulator-id)
   snapshot-db <source-sqlite> [dest-dir]
       Create an isolated read-only SQLite backup (never modifies the live Spiti container).
@@ -228,9 +230,18 @@ cmd_drive() {
         "-only-testing:SpitiTests/MarkdownNativeEditorTests/testTypingLatencyOnLargeDocumentStaysFast"
         "-only-testing:SpitiTests/MarkdownNativeEditorTests/testSyntaxCharImmediatelyAfterFastPathTransitionsCleanlyToFullStyling"
         "-only-testing:SpitiTests/MarkdownNativeEditorTests/testUndoAndRedoAcrossFastPathEdits"
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testPlainNewlineInsertDeleteAndFirstCharUseFastPathWithByteParity"
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testPlainNewlineTimingProbeOn8400CharRichDocument"
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testInterrogateRegressionsFastPathParityAcrossMarkdownConstructs"
+        "-only-testing:SpitiTests/MarkdownNativeEditorTests/testHugeNoteSingleRendererTypingTimingProbe"
         "-only-testing:SpitiTests/SegmentedEditorTests/testSessionCoalescesRapidProseEditsAndFlushesDeterministically"
         "-only-testing:SpitiTests/SegmentedEditorTests/testFlushPendingPersistPreservesFastDebouncedEditsBeforeLeavingEditMode"
       )
+      if [[ "$platform" == "mac" ]]; then
+        only_testing+=(
+          "-only-testing:SpitiTests/MarkdownNativeEditorTests/testMacCatalystDisablesSystemAutocorrectAndInlinePredictions"
+        )
+      fi
       ;;
     code-block-typing)
       only_testing=(
@@ -245,11 +256,15 @@ cmd_drive() {
     tree-and-view-switching)
       only_testing=(
         "-only-testing:SpitiTests/WorkspaceSidebarTreeTests"
-        "-only-testing:SpitiTests/MarkdownReadParserTests/testMacCoalescingCombinesConsecutiveProseAndSplitsAroundInteractiveBlocks"
         "-only-testing:SpitiTests/SavedViewsTests"
         "-only-testing:SpitiTests/KanbanTests"
         "-only-testing:SpitiTests/TodosTests"
         "-only-testing:SpitiTests/CalendarTests"
+      )
+      ;;
+    inlined-views)
+      only_testing=(
+        "-only-testing:SpitiTests/InlineViewBlockTests"
       )
       ;;
     split-panes)
@@ -278,9 +293,14 @@ cmd_drive() {
         "-only-testing:SpitiTests/LayeredSettingsTests"
       )
       ;;
+    deep-links)
+      only_testing=(
+        "-only-testing:SpitiTests/AppleCalendarMirrorTests"
+      )
+      ;;
     *)
       echo "Unknown feature: $feature" >&2
-      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, split-panes, command-palette, archive-items, hidden-paths, android-iphone-parity" >&2
+      echo "Valid features: prose-typing, code-block-typing, tree-and-view-switching, inlined-views, split-panes, command-palette, archive-items, hidden-paths, deep-links, android-iphone-parity" >&2
       return 2
       ;;
   esac
