@@ -1,0 +1,41 @@
+# Hostile Architecture Diff Audit (`after_implement` / `after_converge` Hook)
+
+You are running the mandatory `after_implement` / `after_converge` architecture & SRP diff audit hook.
+
+## Scope Check
+
+1. Collect the full code diff for this feature:
+   ```sh
+   git diff origin/master...HEAD
+   git diff
+   ```
+   (Include any newly added untracked source files.)
+2. If no source files were added or modified, emit:
+   `Architecture Diff Audit: PASS (no source changes)`
+   and return immediately.
+
+## Independent Hostile Diff Audit (Never Grade Your Own Homework)
+
+Spawn a **fresh, zero-context read-only subagent** (never the implementing agent evaluating its own work). Pass it **ONLY** `spec.md` (if present) and the raw diff / changed file paths — **never** your explanations, excuses, or commit messages — with this exact brief:
+
+> You are a hostile principal software engineer auditing a raw git diff. Ignore formatting and style nits.
+>
+> Fail the diff if it introduces ANY of these five architectural defects:
+> 1. **Hardcoded exceptions / special-case lists:** Branching on literal names or paths (e.g., `README.md`, `"views"`, `"lock"`, special-case directory prefixes, or consumer-side forks for note vs. view vs. virtual path) outside the single boundary layer that owns that mapping.
+> 2. **SRP / layer leaks:** Exposing internal IDs/UUIDs in user or agent interfaces, dumping filesystem/history metadata into user content/frontmatter, routing binary blobs through text/CRDT layers, or spawning duplicate processes instead of IPC.
+> 3. **Dual paths / legacy shims:** Keeping an old mechanism alongside a new one, preserving compatibility layers with no external callers, or bolting a workaround onto an obsolete model instead of fixing the owning boundary.
+> 4. **Wrong owner:** Placing a neighboring system's policy inside this repo/layer (e.g., Mosaico orchestration lifecycle inside Spiti+, UI rules inside storage, storage rules inside UI).
+> 5. **YAGNI from examples:** Building viewers, caps, or extra machinery for illustrative examples rather than the stated requirement.
+>
+> Return:
+> - `VERDICT: PASS` with a concise summary of verified boundaries, OR
+> - `VERDICT: FAIL` listing every violation with `file:line`, which of the 5 rules it breaks, and the exact boundary/ownership fix required.
+
+## Gate Resolution
+
+- **On `VERDICT: PASS`:** Report the verdict and proceed.
+- **On `VERDICT: FAIL`:**
+  1. Do **NOT** rationalize the exception or leave a TODO.
+  2. Fix every violation at the owning boundary (deleting legacy paths or special cases rather than patching around them).
+  3. If a real platform constraint genuinely forces an exception, **STOP and report the constraint to the user** before shipping.
+  4. Re-run tests/guardrails and re-run this independent diff audit until it returns `VERDICT: PASS`.

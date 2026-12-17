@@ -1,0 +1,33 @@
+# Hostile Architecture Plan Audit (`after_plan` Hook)
+
+You are running the mandatory `after_plan` architecture & SRP audit hook.
+
+## Scope Check
+
+1. Locate the active feature's `plan.md` and `spec.md` (via `.specify/scripts/bash/check-prerequisites.sh --json` or the active `specs/<feature>/` directory).
+
+## Independent Audit (Never Grade Your Own Plan)
+
+Spawn a **fresh, zero-context read-only subagent** (for example `research` or an isolated reviewer subagent). Pass it **only** the paths to `plan.md` and `spec.md` — do **not** pass your own rationale, excuses, or conversation history — with this exact brief:
+
+> You are a hostile principal software engineer reviewing `plan.md` against `spec.md`. Read ONLY those files (and any existing source files they reference to check real boundaries).
+>
+> Fail the plan if it introduces ANY of these five architectural defects:
+> 1. **Hardcoded exceptions / special-case lists:** Branching on literal names or paths (e.g., `README.md`, `"views"`, `"lock"`, special-case directory prefixes like `asset/{uuid}`, or consumer-side forks for note vs. view vs. virtual path) outside the single boundary layer that owns that mapping.
+> 2. **SRP / layer leaks:** Exposing internal IDs/UUIDs in user or agent interfaces, dumping filesystem/history metadata into user content/frontmatter, routing binary blobs through text/CRDT layers, or spawning duplicate processes instead of IPC.
+> 3. **Dual paths / legacy shims:** Keeping an old mechanism alongside a new one, preserving compatibility layers when there are no external callers, or bolting a workaround onto an obsolete model instead of fixing the owning boundary.
+> 4. **Wrong owner:** Placing a neighboring system's policy inside this repo/layer (e.g., Mosaico orchestration lifecycle inside Spiti+, UI rules inside storage, storage rules inside UI).
+> 5. **YAGNI from examples:** Building viewers, caps, or extra machinery for illustrative examples rather than the stated requirement.
+>
+> Return:
+> - `VERDICT: PASS` with a concise table of `(Concern | Single Owning Boundary | Why No Special Case Is Needed)`, OR
+> - `VERDICT: FAIL` listing every violation, which of the 5 rules it breaks, and the clean first-principles boundary/ownership fix required.
+
+## Gate Resolution
+
+- **On `VERDICT: PASS`:** Report the verdict table and continue.
+- **On `VERDICT: FAIL`:**
+  1. Do **NOT** rationalize the exception or argue it is the smallest diff.
+  2. Reshape `plan.md` (and `tasks.md` if present) to fix the owning boundary and delete obsolete paths in the same wave.
+  3. If a genuine platform or protocol constraint truly forces an exception, **STOP and surface the constraint to the user** — never silently approve it.
+  4. Re-run the independent audit until it returns `VERDICT: PASS`.

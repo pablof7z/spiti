@@ -1,5 +1,6 @@
 installed:
 - assess
+- architecture-audit
 - native-ui-audit
 - maintain-verification
 - ship-verify
@@ -7,6 +8,15 @@ settings:
   auto_execute_hooks: true
 hooks:
   after_plan:
+  - extension: architecture-audit
+    command: speckit.architecture-audit.plan
+    enabled: true
+    optional: false
+    priority: 5
+    prompt: Execute speckit.architecture-audit.plan?
+    description: Run a zero-context hostile architecture & SRP audit on plan.md before
+      implementation.
+    condition: null
   - extension: native-ui-audit
     command: speckit.native-ui-audit.plan
     enabled: true
@@ -17,6 +27,15 @@ hooks:
       hand-rolled mimics) before implementation.
     condition: null
   after_implement:
+  - extension: architecture-audit
+    command: speckit.architecture-audit.review
+    enabled: true
+    optional: false
+    priority: 5
+    prompt: Execute speckit.architecture-audit.review?
+    description: Run a zero-context hostile architecture & SRP audit on the raw diff
+      before reporting completion.
+    condition: null
   - extension: native-ui-audit
     command: speckit.native-ui-audit.review
     enabled: true
@@ -47,6 +66,15 @@ hooks:
       without stopping to ask.
     condition: null
   after_converge:
+  - extension: architecture-audit
+    command: speckit.architecture-audit.review
+    enabled: true
+    optional: false
+    priority: 5
+    prompt: Execute speckit.architecture-audit.review?
+    description: Re-verify no hardcoded exceptions, SRP leaks, or legacy shims were
+      introduced during convergence.
+    condition: null
   - extension: native-ui-audit
     command: speckit.native-ui-audit.review
     enabled: true

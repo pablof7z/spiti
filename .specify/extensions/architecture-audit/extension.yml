@@ -1,0 +1,43 @@
+schema_version: "1.0"
+
+extension:
+  id: architecture-audit
+  name: "Hostile Architecture & SRP Audit"
+  version: "1.0.0"
+  description: "Independent, zero-context Spec Kit hooks that block hardcoded exceptions, SRP/layer leaks, dual-path shims, wrong ownership, and YAGNI-from-examples after plan, implement, and converge."
+  category: "quality"
+  effect: "read-only"
+  author: spiti
+  license: MIT
+
+requires:
+  speckit_version: ">=0.9.0"
+
+provides:
+  commands:
+    - name: speckit.architecture-audit.plan
+      file: commands/speckit.architecture-audit.plan.md
+      description: "Independently audit plan.md and spec.md with a zero-context hostile principal engineer to catch hardcoded exceptions, SRP leaks, legacy shims, wrong ownership, and YAGNI before implementation."
+    - name: speckit.architecture-audit.review
+      file: commands/speckit.architecture-audit.review.md
+      description: "Independently audit the raw diff with a zero-context hostile principal engineer to catch hardcoded exceptions, SRP leaks, dual-path shims, wrong ownership, and YAGNI before shipping."
+
+hooks:
+  after_plan:
+    command: speckit.architecture-audit.plan
+    optional: false
+    description: "Run a zero-context hostile architecture & SRP audit on plan.md before implementation."
+  after_implement:
+    command: speckit.architecture-audit.review
+    optional: false
+    description: "Run a zero-context hostile architecture & SRP audit on the raw diff before reporting completion."
+  after_converge:
+    command: speckit.architecture-audit.review
+    optional: false
+    description: "Re-verify no hardcoded exceptions, SRP leaks, or legacy shims were introduced during convergence."
+
+tags:
+  - "architecture"
+  - "srp"
+  - "review"
+  - "anti-hack"

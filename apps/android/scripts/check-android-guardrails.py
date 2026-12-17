@@ -111,6 +111,21 @@ def check_no_unicode_character_class_flag(errors: list[str]) -> None:
             )
 
 
+def check_no_note_lock_mode(errors: list[str]) -> None:
+    lock_re = re.compile(
+        r"\b(?:isLocked|lockedBy|settingLocked|canBeUnlocked)\b|EditorInteractionMode\.Locked|\"(?:locked_by|locked by|note-locked-badge|changes-locked-notice)\""
+    )
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        if "test" in kt.parts or "androidTest" in kt.parts:
+            continue
+        for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
+            if lock_re.search(line):
+                errors.append(
+                    f"[no-note-lock-mode] {kt.relative_to(REPO_ROOT)}:{idx} references removed note/path lock mode; "
+                    "lock mode was deleted as YAGNI (2fe95a5)"
+                )
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -120,6 +135,7 @@ def main() -> int:
     check_sync_coordinator_interrupts(errors)
     check_no_secret_logging(errors)
     check_no_unicode_character_class_flag(errors)
+    check_no_note_lock_mode(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)

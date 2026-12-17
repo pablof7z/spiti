@@ -18,6 +18,8 @@ Enforces architectural and UX invariants learned from repeated corrections:
   14. no-hosting-layoutifneeded-in-sizethatfits: do not call .layoutIfNeeded() inside UIViewRepresentable.sizeThatFits in files hosting UIHostingConfiguration cells; synchronous layout re-enters _UIHostingView.layoutSubviews() inside AG::Graph::with_update and aborts in AG::Graph::value_set.
   15. no-manual-md-stripping: do not manually strip `.md` via `.hasSuffix(".md")` + `.dropLast(...)` in Swift; use `LogicalPathCatalog` (backed by Rust `LogicalPathResolver`) so literal `.md` logical paths like `/projects/workout.md` stay intact.
   16. no-readme-outside-path-layer: keep all `README.md` special-casing inside `apps/ios/Spiti/WorkspacePath.swift`; use `LogicalPathCatalog` / logical paths (`WorkspacePath.isRoot`, `WorkspacePath.rootLogicalPath`, `WorkspacePath.rootStoragePath`, `companionDirectory`, `isFolderReadme`) everywhere else.
+  17. no-note-lock-mode: note/path lock mode (`isLocked`, `lockedBy`, `locked_by`, `settingLocked`, `canBeUnlocked`, `note-lock-toggle`) was removed as YAGNI; never re-introduce it.
+  18. no-hardcoded-property-skips: do not hardcode frontmatter key-name skips (e.g. `if canon == "views"`) in `crates/notes-peer/src/search_index.rs`; parse YAML blocks structurally.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -106,6 +108,12 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
             re.compile(r"README\.md|\b(?:isReadme|rootReadme|forReadmePath)\b"),
             "Keep README.md special-casing strictly inside apps/ios/Spiti/WorkspacePath.swift; use LogicalPathCatalog / logical paths (WorkspacePath.isRoot, WorkspacePath.rootLogicalPath, WorkspacePath.rootStoragePath, companionDirectory, isFolderReadme) instead.",
             lambda p: p.name != "WorkspacePath.swift",
+        ),
+        (
+            "no-note-lock-mode",
+            re.compile(r"\b(?:isLocked|lockedBy|settingLocked|canBeUnlocked|isPageLocked|isNoteLocked)\b|\"(?:locked_by|locked by|note-lock-toggle|Lock Page)\""),
+            "Note/path lock mode was completely removed as YAGNI (2fe95a5); do not re-introduce lock mode properties, guards, or UI.",
+            lambda p: True,
         ),
     ]
 
@@ -507,12 +515,59 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
+    """Enforce /correct architectural ratchets across Rust and Swift."""
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    # Rule 16 (Rust): no-note-lock-mode in crates/notes-peer/src/
+    rust_lock_re = re.compile(r"\"(?:locked_by|locked by)\"|\bhas_frontmatter_lock\b")
+    notes_peer_src = root / "crates" / "notes-peer" / "src"
+    if notes_peer_src.is_dir():
+        for rs_file in sorted(notes_peer_src.rglob("*.rs")):
+            rel = rs_file.relative_to(root)
+            for lineno, line in enumerate(rs_file.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                if rust_lock_re.search(line):
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        line,
+                        "no-note-lock-mode",
+                        "Note/path lock mode was completely removed as YAGNI (2fe95a5); do not hardcode or re-introduce lock keys.",
+                        today,
+                        errors,
+                    )
+
+    # Rule 17: no-hardcoded-property-skips in crates/notes-peer/src/search_index.rs
+    search_index = root / "crates" / "notes-peer" / "src" / "search_index.rs"
+    if search_index.is_file():
+        rel = search_index.relative_to(root)
+        raw_lines = search_index.read_text(encoding="utf-8", errors="replace").splitlines()
+        skip_key_re = re.compile(
+            r"\b(?:canonical_property_key\([^)]*\)\s*==\s*\"|canon\s*==\s*\"(?:views|lock|locked_by|locked by)\"|matches!\(\s*canon\.as_str\(\)\s*,\s*\"(?:views|lock|locked_by|locked by)\")"
+        )
+        for lineno, line in enumerate(raw_lines, start=1):
+            if skip_key_re.search(line):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-hardcoded-property-skips",
+                    "Do not hardcode frontmatter key-name skips in search_index.rs; handle multi-line YAML blocks structurally so all scalar properties index uniformly.",
+                    today,
+                    errors,
+                )
+
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
         check_swift_files(root)
         + check_performance_guardrails(root)
         + check_accent_color_guardrail(root)
+        + check_architecture_guardrails(root)
         + check_pbxproj_sync(root)
     )
     if errors:
