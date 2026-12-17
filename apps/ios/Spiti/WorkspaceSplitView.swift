@@ -217,6 +217,15 @@ struct WorkspaceSplitView: View {
                 onSelectHistoryTarget(.note(path: nextPath))
             }
         }
+        .onChange(of: expandedNodeIDs) { _, updated in
+            for id in updated {
+                if id.hasPrefix("plugin-mount:") {
+                    store.pluginHost.loadVirtualChildrenIfNeeded(for: String(id.dropFirst("plugin-mount:".count)))
+                } else if id.hasPrefix("plugin-node:") {
+                    store.pluginHost.loadVirtualChildrenIfNeeded(for: String(id.dropFirst("plugin-node:".count)))
+                }
+            }
+        }
     }
 
     private func inspectorPresentedBinding(isActive: Bool = true) -> Binding<Bool> {

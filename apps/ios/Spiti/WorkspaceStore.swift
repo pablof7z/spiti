@@ -1367,11 +1367,16 @@ final class WorkspaceStore: ObservableObject {
             )
             cachedSidebarTree = WorkspaceSidebarTree.insertingPluginMounts(
                 pluginHost.mountPoints,
+                virtualChildrenByPath: pluginHost.virtualChildrenByPath,
                 into: baseTree
             )
             cachedSidebarTick = sidebarRevisionTick
         }
         return cachedSidebarTree
+    }
+
+    func bumpSidebarRevisionForPluginUpdate() {
+        sidebarRevisionTick += 1
     }
 
     func readOnlyMetadataFields(for rawPath: String) -> [PathMetadataField] {

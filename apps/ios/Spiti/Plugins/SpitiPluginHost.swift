@@ -62,6 +62,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         } else {
             mountPoints = []
         }
+        // Sync enabled plugin fence languages into SegmentedDocumentCodec.
+        SegmentedDocumentCodec.registeredPluginFenceLanguages = registeredFenceLanguages
+        store?.bumpSidebarRevisionForPluginUpdate()
         // Eagerly warm plugin mention caches so the first `@` keystroke has entities ready.
         if !mountPoints.isEmpty {
             for plugin in enabledUIPlugins {
@@ -121,6 +124,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             guard let self else { return }
             if let page = try? await self.listVirtualChildren(at: logicalPath, cursor: nil, limit: 100) {
                 self.virtualChildrenByPath[logicalPath] = page.nodes
+                self.store?.bumpSidebarRevisionForPluginUpdate()
             }
         }
     }

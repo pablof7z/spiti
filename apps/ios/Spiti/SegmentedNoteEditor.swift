@@ -551,6 +551,17 @@ struct SegmentedNoteEditor: View {
                                     )
                                 )
 
+                            case .pluginBlock(_, let language, let rawCode, _):
+                                let logical = store.index.pathCatalog.logicalPath(forStorage: path)
+                                if let pluginView = store.pluginHost.makeFencedBlockView(
+                                    language: language,
+                                    source: rawCode,
+                                    noteLogicalPath: logical
+                                ) {
+                                    pluginView
+                                        .padding(.vertical, 6)
+                                }
+
                             case .inlineView(let blockID, let rawCode, _):
                                 SegmentedInlineViewSection(
                                     rawCode: rawCode,

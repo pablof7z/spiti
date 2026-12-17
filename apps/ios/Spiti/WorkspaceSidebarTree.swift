@@ -306,32 +306,66 @@ enum WorkspaceSidebarTree {
         )
     }
 
-    /// Inserts materialized plugin mount points into the sidebar tree purely in memory (zero I/O).
+    /// Inserts materialized plugin mount points and any lazily loaded virtual children into the
+    /// sidebar tree purely in memory (zero I/O).
     static func insertingPluginMounts(
         _ mounts: [PluginMountPoint],
+        virtualChildrenByPath: [String: [PluginVirtualNode]] = [:],
         into nodes: [WorkspaceSidebarNode]
     ) -> [WorkspaceSidebarNode] {
         guard !mounts.isEmpty else { return nodes }
         var result = nodes
         for mount in mounts {
+            let children = buildVirtualSidebarNodes(
+                forParentLogicalPath: mount.logicalPath,
+                virtualChildrenByPath: virtualChildrenByPath
+            )
             let mountNode = WorkspaceSidebarNode(
                 id: "plugin-mount:\(mount.logicalPath)",
                 title: mount.title,
                 notePath: mount.logicalPath,
                 logicalPath: mount.logicalPath,
-                childDirectory: "",
-                isDirectory: false,
+                childDirectory: mount.logicalPath,
+                isDirectory: mount.available,
                 iconKind: .document,
                 icon: "🔌",
                 isInsideChecklist: false,
                 isHidden: false,
-                children: nil
+                children: mount.available ? (children ?? []) : nil
             )
             if !insertMount(mountNode, underParentLogicalPath: mount.parentLogicalPath, in: &result) {
                 result.append(mountNode)
             }
         }
         return result
+    }
+
+    private static func buildVirtualSidebarNodes(
+        forParentLogicalPath logicalPath: String,
+        virtualChildrenByPath: [String: [PluginVirtualNode]]
+    ) -> [WorkspaceSidebarNode]? {
+        guard let children = virtualChildrenByPath[logicalPath] else { return nil }
+        return children.map { child in
+            let nested = child.isContainer
+                ? (buildVirtualSidebarNodes(
+                    forParentLogicalPath: child.logicalPath,
+                    virtualChildrenByPath: virtualChildrenByPath
+                ) ?? [])
+                : nil
+            return WorkspaceSidebarNode(
+                id: "plugin-node:\(child.logicalPath)",
+                title: child.title,
+                notePath: child.logicalPath,
+                logicalPath: child.logicalPath,
+                childDirectory: child.isContainer ? child.logicalPath : "",
+                isDirectory: child.isContainer,
+                iconKind: .document,
+                icon: nil,
+                isInsideChecklist: false,
+                isHidden: false,
+                children: nested
+            )
+        }
     }
 
     private static func insertMount(

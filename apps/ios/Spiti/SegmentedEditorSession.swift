@@ -50,7 +50,7 @@ final class SegmentedEditorSession {
 
     static func isAtomicBlock(_ block: SegmentedBlock) -> Bool {
         switch block {
-        case .attachment, .cards, .inlineView:
+        case .attachment, .cards, .inlineView, .pluginBlock:
             return true
         case .prose, .checklist, .linkList, .table:
             return false
@@ -1031,6 +1031,7 @@ final class SegmentedEditorSession {
         case .attachment: actionName = "Delete Attachment"
         case .cards: actionName = "Delete Cards"
         case .inlineView: actionName = "Delete View"
+        case .pluginBlock: actionName = "Delete Block"
         default: actionName = "Delete Block"
         }
 
@@ -1177,7 +1178,7 @@ final class SegmentedEditorSession {
             } else {
                 focusStartOfBlock(at: index + 1)
             }
-        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
+        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .pluginBlock(let id, _, _, _):
             selectAtomicBlock(id)
         case .table:
             focusStartOfBlock(at: index + 1)
@@ -1249,7 +1250,7 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .attachment, .table, .cards, .inlineView:
+                case .attachment, .table, .cards, .inlineView, .pluginBlock:
                     nextIdx += 1
                 }
             }
@@ -1285,7 +1286,7 @@ final class SegmentedEditorSession {
             } else {
                 focusEndOfBlock(at: index - 1)
             }
-        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
+        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .pluginBlock(let id, _, _, _):
             selectAtomicBlock(id)
         case .table:
             focusEndOfBlock(at: index - 1)
@@ -1368,7 +1369,7 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
+                case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .pluginBlock(let id, _, _, _):
                     selectAtomicBlock(id)
                     return true
                 case .table:
@@ -1505,7 +1506,7 @@ final class SegmentedEditorSession {
                 } else {
                     focusEndOfBlock(at: blockIndex - 1)
                 }
-            case .attachment, .linkList, .table, .cards, .inlineView:
+            case .attachment, .linkList, .table, .cards, .inlineView, .pluginBlock:
                 focusEndOfBlock(at: blockIndex - 1)
             }
         } else {
@@ -1955,7 +1956,7 @@ final class SegmentedEditorSession {
                         return
                     }
                     nextBlockIdx += 1
-                case .attachment, .table, .cards, .inlineView:
+                case .attachment, .table, .cards, .inlineView, .pluginBlock:
                     nextBlockIdx += 1
                 }
             }

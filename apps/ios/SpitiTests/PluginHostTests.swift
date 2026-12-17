@@ -104,4 +104,70 @@ final class PluginHostTests: XCTestCase {
             XCTFail("Expected .unavailablePlugin(.disabledInGroup), got \(String(describing: resolved))")
         }
     }
+
+    func testSegmentedDocumentCodecExtractsAndRoundTripsPluginFencedBlock() {
+        let md = "Intro line\n\n```mosaico\nworkspace: household\n```\n\nTrailing line\n"
+        let prev = SegmentedDocumentCodec.registeredPluginFenceLanguages
+        defer { SegmentedDocumentCodec.registeredPluginFenceLanguages = prev }
+
+        // When unregistered, stays in prose
+        SegmentedDocumentCodec.registeredPluginFenceLanguages = []
+        let disabledDoc = SegmentedDocumentCodec.parse(md)
+        XCTAssertFalse(disabledDoc.blocks.contains {
+            if case .pluginBlock = $0 { return true }
+            return false
+        })
+
+        // When registered, extracts .pluginBlock and round-trips losslessly
+        SegmentedDocumentCodec.registeredPluginFenceLanguages = ["mosaico"]
+        let enabledDoc = SegmentedDocumentCodec.parse(md)
+        let hasPluginBlock = enabledDoc.blocks.contains {
+            if case .pluginBlock(_, let lang, let code, _) = $0 {
+                return lang == "mosaico" && code == "workspace: household"
+            }
+            return false
+        }
+        XCTAssertTrue(hasPluginBlock)
+        XCTAssertEqual(SegmentedDocumentCodec.serialize(enabledDoc), md)
+    }
+
+    func testSidebarTreeInsertsMountAndNestedVirtualChildren() {
+        let mount = PluginMountPoint(
+            mountID: "spiti-mosaico",
+            logicalPath: "/projects/spiti/mosaico",
+            parentLogicalPath: "/projects/spiti",
+            title: "mosaico",
+            pluginID: "mosaico",
+            available: true
+        )
+        let virtualChildren: [String: [PluginVirtualNode]] = [
+            "/projects/spiti/mosaico": [
+                PluginVirtualNode(
+                    logicalPath: "/projects/spiti/mosaico/channels",
+                    relPath: "channels",
+                    title: "Channels",
+                    resourceKind: "mosaico.channels_index",
+                    isContainer: true
+                ),
+            ],
+            "/projects/spiti/mosaico/channels": [
+                PluginVirtualNode(
+                    logicalPath: "/projects/spiti/mosaico/channels/household",
+                    relPath: "channels/household",
+                    title: "#household",
+                    resourceKind: "mosaico.channel",
+                    isContainer: false
+                ),
+            ],
+        ]
+        let tree = WorkspaceSidebarTree.insertingPluginMounts(
+            [mount],
+            virtualChildrenByPath: virtualChildren,
+            into: []
+        )
+        XCTAssertEqual(tree.count, 1)
+        XCTAssertEqual(tree[0].id, "plugin-mount:/projects/spiti/mosaico")
+        XCTAssertEqual(tree[0].children?.first?.title, "Channels")
+        XCTAssertEqual(tree[0].children?.first?.children?.first?.title, "#household")
+    }
 }

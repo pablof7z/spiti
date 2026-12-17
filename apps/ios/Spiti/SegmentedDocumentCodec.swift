@@ -133,6 +133,7 @@ enum SegmentedBlock: Identifiable, Equatable {
     case table(id: UUID = UUID(), table: SegmentedTable)
     case cards(id: UUID = UUID(), rawCode: String, fence: String = "```")
     case inlineView(id: UUID = UUID(), rawCode: String, fence: String = "```")
+    case pluginBlock(id: UUID = UUID(), language: String, rawCode: String, fence: String = "```")
     case attachment(id: UUID = UUID(), label: String, target: String)
 
     var id: UUID {
@@ -143,6 +144,7 @@ enum SegmentedBlock: Identifiable, Equatable {
         case .table(let id, _): return id
         case .cards(let id, _, _): return id
         case .inlineView(let id, _, _): return id
+        case .pluginBlock(let id, _, _, _): return id
         case .attachment(let id, _, _): return id
         }
     }
@@ -156,6 +158,8 @@ struct SegmentedDocument: Equatable {
 }
 
 enum SegmentedDocumentCodec {
+    /// Active fence languages contributed by enabled compiled plugins (updated by `SpitiPluginHost`).
+    static var registeredPluginFenceLanguages: Set<String> = []
 
     static func removingProseLines(
         from body: String,
@@ -309,6 +313,21 @@ enum SegmentedDocumentCodec {
                         }
                     }
                     #endif
+                    if let rawLang = opened.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                       !rawLang.isEmpty,
+                       registeredPluginFenceLanguages.contains(rawLang) {
+                        let bodyLines = Array(lines[(lineIndex + 1)..<closingIdx])
+                        let rawCode = bodyLines.joined(separator: "\n")
+                        flushProse()
+                        let closeRange = NSRange(location: lineOffsets[closingIdx], length: lines[closingIdx].utf16.count)
+                        let fenceStr = String(repeating: String(opened.marker), count: opened.count)
+                        blocks.append(.pluginBlock(language: rawLang, rawCode: rawCode, fence: fenceStr))
+                        blockRanges.append(NSUnionRange(range, closeRange))
+                        previousLineWasBlank = false
+                        previousLineWasNonLinkBullet = false
+                        lineIndex = closingIdx + 1
+                        continue
+                    }
                     activeFence = (opened.marker, opened.count)
                     proseBuffer.append((line, range))
                     previousLineWasBlank = false
@@ -499,6 +518,8 @@ enum SegmentedDocumentCodec {
             return Self.formatFencedBlock(language: "cards", rawCode: rawCode, preferredFence: fence)
         case .inlineView(_, let rawCode, let fence):
             return Self.formatFencedBlock(language: ViewDocument.fenceLanguage, rawCode: rawCode, preferredFence: fence)
+        case .pluginBlock(_, let language, let rawCode, let fence):
+            return Self.formatFencedBlock(language: language, rawCode: rawCode, preferredFence: fence)
         case .attachment(_, let label, let target):
             return "![\(label)](\(WorkspacePath.markdownDestination(for: target)))"
         }
@@ -581,7 +602,7 @@ enum SegmentedDocumentCodec {
     }
 
     static func reconcileIDs(from oldBlocks: [SegmentedBlock], into newBlocks: [SegmentedBlock]) -> [SegmentedBlock] {
-        enum Kind { case prose, checklist, linkList, table, cards, inlineView, image }
+        enum Kind { case prose, checklist, linkList, table, cards, inlineView, pluginBlock, image }
         func kind(of block: SegmentedBlock) -> Kind {
             switch block {
             case .prose: return .prose
@@ -590,6 +611,7 @@ enum SegmentedDocumentCodec {
             case .table: return .table
             case .cards: return .cards
             case .inlineView: return .inlineView
+            case .pluginBlock: return .pluginBlock
             case .attachment: return .image
             }
         }
@@ -607,6 +629,8 @@ enum SegmentedDocumentCodec {
                 return c1 == c2
             case (.inlineView(_, let v1, _), .inlineView(_, let v2, _)):
                 return v1 == v2
+            case (.pluginBlock(_, let l1, let c1, _), .pluginBlock(_, let l2, let c2, _)):
+                return l1 == l2 && c1 == c2
             default: return false
             }
         }
@@ -669,6 +693,8 @@ enum SegmentedDocumentCodec {
                 return .cards(id: id, rawCode: rawCode, fence: fence)
             case (.inlineView(let id, _, _), .inlineView(_, let rawCode, let fence)):
                 return .inlineView(id: id, rawCode: rawCode, fence: fence)
+            case (.pluginBlock(let id, _, _, _), .pluginBlock(_, let language, let rawCode, let fence)):
+                return .pluginBlock(id: id, language: language, rawCode: rawCode, fence: fence)
             case (.attachment(let id, _, _), .attachment(_, let label, let target)):
                 return .attachment(id: id, label: label, target: target)
             default:
