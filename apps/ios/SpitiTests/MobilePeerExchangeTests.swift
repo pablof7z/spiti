@@ -31,7 +31,9 @@ final class MobilePeerExchangeTests: XCTestCase {
 
         try notes.createGroup(name: "Synthetic mobile exchange", displayName: "iPhone", localFixture: false)
         try notes.saveNote(path: notePath, markdown: original)
-        try notes.saveAsset(path: assetPath, bytes: Data([0xFF, 0xD8, 0x01, 0xFF, 0xD9]))
+        let iphoneAssetFile = workspace.appendingPathComponent("iphone-asset.jpg")
+        try Data([0xFF, 0xD8, 0x01, 0xFF, 0xD9]).write(to: iphoneAssetFile)
+        _ = try notes.importAssetFromFile(srcFilePath: iphoneAssetFile.path, targetAssetPath: assetPath)
         try notes.setPathSettings(path: "/", settingsJson: "{\"appearance\":{\"font_size\":\"s\"},\"exchange\":\"iphone\"}")
 
         let inactivePath = workspace.appendingPathComponent("iphone-inactive.sqlite").path
@@ -58,7 +60,7 @@ final class MobilePeerExchangeTests: XCTestCase {
             try await waitFor("Android's Markdown, settings and asset") {
                 try notes.notes().first { $0.path == notePath }?.markdown == edited
                     && notes.pathSettings()["/"].flatMap(SettingsNode.fromJSON) == androidSettings
-                    && notes.readAsset(path: assetPath) == androidAsset
+                    && (try notes.localAssetPath(path: assetPath).flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }) == androidAsset
             }
             try notes.saveNote(path: "Exchange/Verified.md", markdown: "# iPhone verified the Android changes\n")
             notes.nudgeSync()

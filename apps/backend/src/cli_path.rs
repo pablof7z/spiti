@@ -183,7 +183,7 @@ fn rewrite_link_target_field(
         }
         let fallback_root = WorkspacePath::parse("README.md").ok();
         if let Some(source) = from_storage.or(fallback_root.as_ref())
-            && let Some(resolved) = resolver.resolve_markdown_link(raw, source)
+            && let Some(resolved) = resolver.resolve_note_link(raw, source)
         {
             *val = Value::String(resolver.logical_for_storage(&resolved).as_str().to_owned());
         } else if let Ok(storage) = WorkspacePath::parse_normalized(raw) {

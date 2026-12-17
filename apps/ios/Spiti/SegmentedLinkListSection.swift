@@ -300,7 +300,7 @@ struct SegmentedLinkListSection: View {
                                 controller.addSuggestedNote(entry)
                             } label: {
                                 HStack(spacing: 4) {
-                                    if let icon = entry.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+                                    if let icon = entry.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
                                         Text(icon)
                                             .font(.caption)
                                     } else {
@@ -982,7 +982,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                     guard iconImage == nil,
                           let raw = resolved?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
                           !raw.isEmpty,
-                          !WorkspacePath.isSupportedImagePath(raw) else {
+                          WorkspacePath.attachmentKind(for: raw) != .image else {
                         return nil
                     }
                     return raw
@@ -1384,7 +1384,7 @@ private struct SegmentedLinkListEditCellView: View {
             guard iconImage == nil,
                   let raw = resolved?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty,
-                  !WorkspacePath.isSupportedImagePath(raw) else {
+                  WorkspacePath.attachmentKind(for: raw) != .image else {
                 return nil
             }
             return raw

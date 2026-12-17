@@ -236,7 +236,7 @@ pub fn relative_link_path(parent: &WorkspacePath, child: &WorkspacePath) -> Stri
 }
 
 /// Resolves a link target (`groceries/buy-cheese.md`, `/projects/workout.md`, `../other.md`, etc.)
-/// relative to `source`, delegating to `PathResolver::resolve_markdown_link` when a catalog resolver
+/// relative to `source`, delegating to `PathResolver::resolve_workspace_link` when a catalog resolver
 /// is provided.
 pub fn resolve_link_target_with_resolver(
     source: &WorkspacePath,
@@ -244,10 +244,11 @@ pub fn resolve_link_target_with_resolver(
     resolver: Option<&PathResolver>,
 ) -> Option<WorkspacePath> {
     if let Some(resolver) = resolver {
-        return resolver.resolve_markdown_link(raw_target, source);
+        resolver.resolve_note_link(raw_target, source)
+    } else {
+        let fallback = PathResolver::new(std::iter::once(source));
+        fallback.resolve_note_link(raw_target, source)
     }
-    let fallback = PathResolver::new(std::iter::once(source));
-    fallback.resolve_markdown_link(raw_target, source)
 }
 
 pub fn resolve_link_target(source: &WorkspacePath, raw_target: &str) -> Option<WorkspacePath> {

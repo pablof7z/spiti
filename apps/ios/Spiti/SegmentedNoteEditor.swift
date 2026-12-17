@@ -50,7 +50,11 @@ struct SegmentedNoteEditor: View {
     let onOpenTag: (String) -> Void
     var onArchiveLink: ((String) -> Void)? = nil
     let onTapImage: (String, String) -> Void
-    let onInsertPhoto: () -> Void
+    let onTapAttachmentFile: (URL) -> Void
+    let onAttach: (EditorAttachmentAction) -> Void
+    var canTakePhoto: Bool = false
+    var ensureNotePathForAttachment: (() -> String?)? = nil
+    var onAttachmentRejected: (() -> Void)? = nil
     let onDismissKeyboard: () -> Void
     let onFocusChange: (Bool) -> Void
     let onSelectionChange: (Range<Int>?) -> Void
@@ -66,6 +70,7 @@ struct SegmentedNoteEditor: View {
     @State private var lastFocusTitleTrigger: Int = 0
     @State private var imageDropInsertionIndex: Int?
     @State private var blockHeights: [UUID: CGFloat] = [:]
+    @State private var audioCoordinator = AudioPlaybackCoordinator()
     #if targetEnvironment(macCatalyst)
     @State private var activeField: ActiveField?
     #else
@@ -111,12 +116,16 @@ struct SegmentedNoteEditor: View {
         if isPathSwitch && !promotedFromDraft {
             // Flush any pending debounced edit on the outgoing note before switching session context.
             session.flushPendingPersist()
+            audioCoordinator.pause()
         }
         session.store = store
         session.path = path
         session.showsProperties = showsProperties
         session.liveMarkers = liveMarkers
-        session.onInsertPhoto = onInsertPhoto
+        session.onAttach = onAttach
+        session.canTakePhoto = canTakePhoto
+        session.ensureNotePathForAttachment = ensureNotePathForAttachment
+        session.onAttachmentRejected = onAttachmentRejected
         session.liveHighlights = liveHighlights
         session.onEdit = onEdit
         session.onHideProperties = onHideProperties
@@ -158,7 +167,7 @@ struct SegmentedNoteEditor: View {
                         if showsDocumentTitle {
                             HStack(alignment: .center, spacing: 10) {
                                 let iconText = pageIcon.flatMap {
-                                    $0.isEmpty || WorkspacePath.isSupportedImagePath($0) ? nil : $0
+                                    $0.isEmpty || WorkspacePath.attachmentKind(for: $0) == .image ? nil : $0
                                 }
                                 if pageIconImage != nil || iconText != nil || (isContact && showsProperties && allowsEditing) {
                                     PageIconButton(
@@ -212,13 +221,13 @@ struct SegmentedNoteEditor: View {
                             .padding(.horizontal, 20)
                             .padding(.top, 8)
                             .onDrop(
-                                of: [.image, .fileURL],
+                                of: WorkspaceMedia.acceptedDropTypes,
                                 delegate: EditorImageSlotDropDelegate(
                                     allowsEditing: allowsEditing,
                                     targetIndex: 0,
                                     insertionIndex: $imageDropInsertionIndex,
-                                    onDropImages: { images, targetIndex in
-                                        session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                    onDropAttachments: { result, targetIndex in
+                                        session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                                     }
                                 )
                             )
@@ -322,10 +331,11 @@ struct SegmentedNoteEditor: View {
                                             after: after
                                         )
                                     },
-                                    onInsertPhoto: onInsertPhoto,
-                                    onInsertImages: { images, before, after in
-                                        session.insertImages(
-                                            images,
+                                    onAttach: onAttach,
+                                    canTakePhoto: canTakePhoto,
+                                    onInsertAttachments: { result, before, after in
+                                        session.insertAttachments(
+                                            result,
                                             at: .splittingProse(blockID: blockID, before: before, after: after)
                                         )
                                     },
@@ -431,14 +441,14 @@ struct SegmentedNoteEditor: View {
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(
-                                    of: [.image, .fileURL],
+                                    of: WorkspaceMedia.acceptedDropTypes,
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
                                         blockHeight: blockHeights[blockID] ?? 60,
                                         insertionIndex: $imageDropInsertionIndex,
-                                        onDropImages: { images, targetIndex in
-                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                                         }
                                     )
                                 )
@@ -489,14 +499,14 @@ struct SegmentedNoteEditor: View {
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(
-                                    of: [.image, .fileURL],
+                                    of: WorkspaceMedia.acceptedDropTypes,
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
                                         blockHeight: blockHeights[blockID] ?? 120,
                                         insertionIndex: $imageDropInsertionIndex,
-                                        onDropImages: { images, targetIndex in
-                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                                         }
                                     )
                                 )
@@ -529,14 +539,14 @@ struct SegmentedNoteEditor: View {
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(
-                                    of: [.image, .fileURL],
+                                    of: WorkspaceMedia.acceptedDropTypes,
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
                                         blockHeight: blockHeights[blockID] ?? 120,
                                         insertionIndex: $imageDropInsertionIndex,
-                                        onDropImages: { images, targetIndex in
-                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                                         }
                                     )
                                 )
@@ -576,14 +586,14 @@ struct SegmentedNoteEditor: View {
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(
-                                    of: [.image, .fileURL],
+                                    of: WorkspaceMedia.acceptedDropTypes,
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
                                         blockHeight: blockHeights[blockID] ?? 180,
                                         insertionIndex: $imageDropInsertionIndex,
-                                        onDropImages: { images, targetIndex in
-                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                                         }
                                     )
                                 )
@@ -623,7 +633,11 @@ struct SegmentedNoteEditor: View {
                                     onReturnKey: { session.handleChecklistReturn(blockIndex: blockIndex, itemID: $0) },
                                     onBackspaceWhenEmpty: { session.handleChecklistBackspaceWhenEmpty(blockIndex: blockIndex, itemID: $0, proxy: proxy) },
                                     onMoveFocus: { session.moveChecklistFocus(blockIndex: blockIndex, itemID: $0, delta: $1, proxy: proxy) },
-                                    toolbarActions: SegmentedEditorToolbarActions.forSession(session, onInsertPhoto: onInsertPhoto),
+                                    toolbarActions: SegmentedEditorToolbarActions.forSession(
+                                        session,
+                                        canTakePhoto: canTakePhoto,
+                                        onAttach: onAttach
+                                    ),
                                     onSetDueDate: { session.setDueDate(blockIndex: blockIndex, itemID: $0, date: $1) },
                                     onSelectMention: { session.assignMentionedMember($1, blockIndex: blockIndex, itemID: $0) },
                                     onSetAssignee: { session.setAssignee($1, blockIndex: blockIndex, itemID: $0) },
@@ -635,29 +649,52 @@ struct SegmentedNoteEditor: View {
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(
-                                    of: [.image, .fileURL],
+                                    of: WorkspaceMedia.acceptedDropTypes,
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
                                         blockHeight: blockHeights[blockID] ?? 60,
                                         insertionIndex: $imageDropInsertionIndex,
-                                        onDropImages: { images, targetIndex in
-                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                                         }
                                     )
                                 )
 
-                            case .image(let blockID, let alt, let target):
+                            case .attachment(let blockID, let label, let target):
                                 let isSelected = session.selectedBlockID == blockID
                                 let isCursorPlaced = session.isAnyBlockFocused || activeField != nil
+                                let resolvedAssetPath = store.resolveAssetPath(target, relativeTo: path)
+                                let kind = WorkspacePath.attachmentKind(for: resolvedAssetPath ?? target)
+                                let assetMeta = resolvedAssetPath.flatMap { store.assetMeta(for: $0) }
+                                let localURL = resolvedAssetPath.flatMap { store.localAssetURL(for: $0) }
+                                let displayFilename: String = {
+                                    if let name = (resolvedAssetPath ?? target).split(separator: "/").last, !name.isEmpty {
+                                        return String(name)
+                                    }
+                                    return label.isEmpty ? "Attachment" : label
+                                }()
                                 Group {
-                                    if let uiImage = imageProvider(target) {
+                                    if localURL == nil && assetMeta != nil {
+                                        AttachmentDownloadingView(
+                                            filename: displayFilename,
+                                            isSelected: isSelected,
+                                            onSelect: {
+                                                if allowsEditing {
+                                                    session.selectAtomicBlock(blockID)
+                                                    onFocusChange(true)
+                                                }
+                                            }
+                                        )
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 4)
+                                    } else if kind == .image, let uiImage = imageProvider(target) {
                                         Button {
                                             if allowsEditing && isCursorPlaced && !isSelected {
                                                 session.selectAtomicBlock(blockID)
                                                 onFocusChange(true)
                                             } else {
-                                                onTapImage(target, alt)
+                                                onTapImage(target, label)
                                             }
                                         } label: {
                                             Image(uiImage: uiImage)
@@ -676,7 +713,7 @@ struct SegmentedNoteEditor: View {
                                         .buttonStyle(.plain)
                                         .contextMenu {
                                             Button {
-                                                onTapImage(target, alt)
+                                                onTapImage(target, label)
                                             } label: {
                                                 Label("View Full Size", systemImage: "arrow.up.left.and.arrow.down.right")
                                             }
@@ -684,13 +721,73 @@ struct SegmentedNoteEditor: View {
                                                 Button(role: .destructive) {
                                                     session.deleteAtomicBlock(blockID: blockID)
                                                 } label: {
-                                                    Label("Delete Image", systemImage: "trash")
+                                                    Label("Delete Attachment", systemImage: "trash")
                                                 }
                                             }
                                         }
-                                        .accessibilityLabel(alt.isEmpty ? "Photo" : alt)
+                                        .accessibilityLabel(label.isEmpty ? "Photo" : label)
                                         .accessibilityValue(isSelected ? "Selected" : "")
                                         .accessibilityIdentifier("inline-photo-card")
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 4)
+                                    } else if kind == .audio, let localURL {
+                                        InlineAudioAttachmentView(
+                                            url: localURL,
+                                            filename: displayFilename,
+                                            isSelected: isSelected,
+                                            coordinator: audioCoordinator,
+                                            onSelect: {
+                                                if allowsEditing {
+                                                    session.selectAtomicBlock(blockID)
+                                                    onFocusChange(true)
+                                                }
+                                            }
+                                        )
+                                        .contextMenu {
+                                            Button {
+                                                onTapAttachmentFile(localURL)
+                                            } label: {
+                                                Label("Quick Look", systemImage: "eye")
+                                            }
+                                            if allowsEditing {
+                                                Button(role: .destructive) {
+                                                    audioCoordinator.pause()
+                                                    session.deleteAtomicBlock(blockID: blockID)
+                                                } label: {
+                                                    Label("Delete Attachment", systemImage: "trash")
+                                                }
+                                            }
+                                        }
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 4)
+                                    } else if let localURL {
+                                        FileAttachmentChipView(
+                                            filename: displayFilename,
+                                            byteSize: assetMeta?.byteLen,
+                                            isSelected: isSelected,
+                                            onOpen: {
+                                                if allowsEditing && isCursorPlaced && !isSelected {
+                                                    session.selectAtomicBlock(blockID)
+                                                    onFocusChange(true)
+                                                } else {
+                                                    onTapAttachmentFile(localURL)
+                                                }
+                                            }
+                                        )
+                                        .contextMenu {
+                                            Button {
+                                                onTapAttachmentFile(localURL)
+                                            } label: {
+                                                Label("Open", systemImage: "eye")
+                                            }
+                                            if allowsEditing {
+                                                Button(role: .destructive) {
+                                                    session.deleteAtomicBlock(blockID: blockID)
+                                                } label: {
+                                                    Label("Delete Attachment", systemImage: "trash")
+                                                }
+                                            }
+                                        }
                                         .padding(.horizontal, 20)
                                         .padding(.vertical, 4)
                                     } else {
@@ -701,9 +798,9 @@ struct SegmentedNoteEditor: View {
                                             }
                                         } label: {
                                             HStack(spacing: 10) {
-                                                Image(systemName: "photo")
+                                                Image(systemName: kind == .image ? "photo" : "doc")
                                                     .foregroundStyle(.secondary)
-                                                Text(alt.isEmpty ? "Image unavailable" : alt)
+                                                Text(label.isEmpty ? "Attachment unavailable" : label)
                                                     .font(.subheadline)
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(2)
@@ -729,28 +826,28 @@ struct SegmentedNoteEditor: View {
                                                 Button(role: .destructive) {
                                                     session.deleteAtomicBlock(blockID: blockID)
                                                 } label: {
-                                                    Label("Delete Image", systemImage: "trash")
+                                                    Label("Delete Attachment", systemImage: "trash")
                                                 }
                                             }
                                         }
                                         .padding(.horizontal, 20)
                                         .padding(.vertical, 4)
                                         .accessibilityElement(children: .combine)
-                                        .accessibilityLabel(alt.isEmpty ? "Image unavailable" : alt)
+                                        .accessibilityLabel(label.isEmpty ? "Attachment unavailable" : label)
                                         .accessibilityValue(isSelected ? "Selected" : "")
                                     }
                                 }
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(
-                                    of: [.image, .fileURL],
+                                    of: WorkspaceMedia.acceptedDropTypes,
                                     delegate: EditorImageBlockDropDelegate(
                                         allowsEditing: allowsEditing,
                                         blockIndex: blockIndex,
                                         blockHeight: blockHeights[blockID] ?? 120,
                                         insertionIndex: $imageDropInsertionIndex,
-                                        onDropImages: { images, targetIndex in
-                                            session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                                         }
                                     )
                                 )
@@ -770,13 +867,13 @@ struct SegmentedNoteEditor: View {
                                 session.handleBottomCanvasTap()
                             }
                             .onDrop(
-                                of: [.image, .fileURL],
+                                of: WorkspaceMedia.acceptedDropTypes,
                                 delegate: EditorImageSlotDropDelegate(
                                     allowsEditing: allowsEditing,
                                     targetIndex: session.parsed.blocks.count,
                                     insertionIndex: $imageDropInsertionIndex,
-                                    onDropImages: { images, targetIndex in
-                                        session.insertImages(images, at: .atBlockIndex(targetIndex))
+                                    onDropAttachments: { result, targetIndex in
+                                        session.insertAttachments(result, at: .atBlockIndex(targetIndex))
                                     }
                                 )
                             )
@@ -970,7 +1067,11 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
 
     @ViewBuilder
     private func editingToolbarControls(state: SegmentedToolbarState) -> some View {
-        let actions = SegmentedEditorToolbarActions.forSession(session, onInsertPhoto: { session.onInsertPhoto?() })
+        let actions = SegmentedEditorToolbarActions.forSession(
+            session,
+            canTakePhoto: session.canTakePhoto,
+            onAttach: { session.onAttach?($0) }
+        )
 
         Menu {
             ForEach(SegmentedEditorToolbarSpec.headingLevels) { option in
@@ -1038,15 +1139,36 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
         }
         .accessibilityLabel(SegmentedEditorToolbarSpec.createPageAccessibilityLabel)
 
-        Button {
-            actions.onInsertPhoto()
+        Menu {
+            Button {
+                actions.onAttach(.photoLibrary)
+            } label: {
+                Label("Photo Library", systemImage: "photo.on.rectangle")
+            }
+            if actions.canTakePhoto {
+                Button {
+                    actions.onAttach(.takePhoto)
+                } label: {
+                    Label("Take Photo", systemImage: "camera")
+                }
+            }
+            Button {
+                actions.onAttach(.recordVoiceNote)
+            } label: {
+                Label("Record Voice Note", systemImage: "mic")
+            }
+            Button {
+                actions.onAttach(.chooseFile)
+            } label: {
+                Label("Choose File", systemImage: "doc")
+            }
         } label: {
             toolbarLabel(
-                SegmentedEditorToolbarSpec.insertPhotoAccessibilityLabel,
-                systemImage: SegmentedEditorToolbarSpec.insertPhotoSymbol
+                SegmentedEditorToolbarSpec.attachAccessibilityLabel,
+                systemImage: SegmentedEditorToolbarSpec.attachSymbol
             )
         }
-        .accessibilityLabel(SegmentedEditorToolbarSpec.insertPhotoAccessibilityLabel)
+        .accessibilityLabel(SegmentedEditorToolbarSpec.attachAccessibilityLabel)
     }
 
     private func toolbarLabel(_ title: String, systemImage: String) -> some View {
@@ -1232,10 +1354,10 @@ private struct EditorImageSlotDropDelegate: DropDelegate {
     let allowsEditing: Bool
     let targetIndex: Int
     @Binding var insertionIndex: Int?
-    let onDropImages: ([UIImage], Int) -> Void
+    let onDropAttachments: (WorkspaceMedia.AttachmentExtractionResult, Int) -> Void
 
     func validateDrop(info: DropInfo) -> Bool {
-        allowsEditing && WorkspaceMedia.canAcceptImageDrop(info.itemProviders(for: [.image, .fileURL]))
+        allowsEditing && WorkspaceMedia.canAcceptAttachmentDrop(info.itemProviders(for: WorkspaceMedia.acceptedDropTypes))
     }
 
     func dropEntered(info: DropInfo) {
@@ -1257,12 +1379,12 @@ private struct EditorImageSlotDropDelegate: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         insertionIndex = nil
-        let providers = info.itemProviders(for: [.image, .fileURL])
-        guard allowsEditing, WorkspaceMedia.canAcceptImageDrop(providers) else { return false }
+        let providers = info.itemProviders(for: WorkspaceMedia.acceptedDropTypes)
+        guard allowsEditing, WorkspaceMedia.canAcceptAttachmentDrop(providers) else { return false }
         let slot = targetIndex
-        WorkspaceMedia.loadImages(from: providers) { images in
-            guard !images.isEmpty else { return }
-            onDropImages(images, slot)
+        WorkspaceMedia.loadAttachments(from: providers) { result in
+            guard !result.attachments.isEmpty || result.rejectedMarkdownOrDirectory else { return }
+            onDropAttachments(result, slot)
         }
         return true
     }
@@ -1273,7 +1395,7 @@ private struct EditorImageBlockDropDelegate: DropDelegate {
     let blockIndex: Int
     let blockHeight: CGFloat
     @Binding var insertionIndex: Int?
-    let onDropImages: ([UIImage], Int) -> Void
+    let onDropAttachments: (WorkspaceMedia.AttachmentExtractionResult, Int) -> Void
 
     private func resolvedTargetIndex(for info: DropInfo) -> Int {
         let midpoint = max(1, blockHeight) * 0.5
@@ -1281,7 +1403,7 @@ private struct EditorImageBlockDropDelegate: DropDelegate {
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        allowsEditing && WorkspaceMedia.canAcceptImageDrop(info.itemProviders(for: [.image, .fileURL]))
+        allowsEditing && WorkspaceMedia.canAcceptAttachmentDrop(info.itemProviders(for: WorkspaceMedia.acceptedDropTypes))
     }
 
     func dropEntered(info: DropInfo) {
@@ -1304,11 +1426,11 @@ private struct EditorImageBlockDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         let slot = resolvedTargetIndex(for: info)
         insertionIndex = nil
-        let providers = info.itemProviders(for: [.image, .fileURL])
-        guard allowsEditing, WorkspaceMedia.canAcceptImageDrop(providers) else { return false }
-        WorkspaceMedia.loadImages(from: providers) { images in
-            guard !images.isEmpty else { return }
-            onDropImages(images, slot)
+        let providers = info.itemProviders(for: WorkspaceMedia.acceptedDropTypes)
+        guard allowsEditing, WorkspaceMedia.canAcceptAttachmentDrop(providers) else { return false }
+        WorkspaceMedia.loadAttachments(from: providers) { result in
+            guard !result.attachments.isEmpty || result.rejectedMarkdownOrDirectory else { return }
+            onDropAttachments(result, slot)
         }
         return true
     }

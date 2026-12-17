@@ -17,7 +17,6 @@ use uuid::Uuid;
 use crate::workspace_path::{AssetPath, SETTINGS_FILE_NAME, SettingsPath, WorkspacePath};
 
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
-pub(crate) const MAX_ASSET_BYTES: usize = 6 * 1024 * 1024;
 
 pub struct MarkdownRoot {
     directory: File,
@@ -61,11 +60,7 @@ impl MarkdownRoot {
         self.validate_writable_path(path.as_str())
     }
 
-    pub fn validate_writable_asset(&self, path: &AssetPath, bytes: &[u8]) -> Result<()> {
-        ensure!(
-            bytes.len() <= MAX_ASSET_BYTES,
-            "File exceeds the workspace limit"
-        );
+    pub fn validate_writable_asset_path(&self, path: &AssetPath) -> Result<()> {
         self.validate_writable_path(path.as_str())
     }
 
@@ -238,23 +233,71 @@ impl MarkdownRoot {
         }
     }
 
-    pub fn read_bytes(&self, path: &AssetPath) -> Result<Option<Vec<u8>>> {
+    pub fn open_asset(&self, path: &AssetPath) -> Result<Option<File>> {
         match self.parent_str(path.as_str(), false) {
-            Ok((parent, name)) => read_file_bytes(&parent, name, MAX_ASSET_BYTES),
+            Ok((parent, name)) => open_regular_file(&parent, name),
             Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    pub fn project_bytes(
+    pub fn fingerprint_asset(&self, path: &AssetPath) -> Result<Option<(Hash, u64)>> {
+        match self.parent_str(path.as_str(), false) {
+            Ok((parent, name)) => stream_fingerprint(&parent, name),
+            Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn project_asset_from_file(
         &self,
         id: Uuid,
         path: &AssetPath,
         expected: Option<Hash>,
-        bytes: &[u8],
+        source_file: &Path,
+        desired: Hash,
     ) -> Result<ProjectionOutcome> {
         let (parent, name) = self.parent_str(path.as_str(), true)?;
-        project_bytes_file(&parent, name, id, expected, bytes, MAX_ASSET_BYTES)
+        let sibling = staged_name(id);
+        let current = stream_fingerprint(&parent, name)?.map(|(h, _)| h);
+        let displaced = stream_fingerprint(&parent, &sibling)?.map(|(h, _)| h);
+
+        if current == Some(desired) {
+            if displaced.is_none() {
+                return Ok(ProjectionOutcome::Complete);
+            }
+            return finish_projection(&parent, sibling, displaced, expected, desired);
+        }
+        if current != expected {
+            return Ok(ProjectionOutcome::ExternalEdit);
+        }
+        if displaced.is_some() && displaced != Some(desired) {
+            return Ok(ProjectionOutcome::DisplacedExternalEdit { sibling });
+        }
+        if displaced.is_none() {
+            let mut src = File::open(source_file)?;
+            let fd = fs::openat(
+                &parent,
+                &sibling,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?;
+            let mut staged = File::from(fd);
+            std::io::copy(&mut src, &mut staged)?;
+        }
+
+        let flags = if expected.is_some() {
+            RenameFlags::EXCHANGE
+        } else {
+            RenameFlags::NOREPLACE
+        };
+        match fs::renameat_with(&parent, &sibling, &parent, name, flags) {
+            Ok(()) => {}
+            Err(Errno::EXIST | Errno::NOENT) => return Ok(ProjectionOutcome::ExternalEdit),
+            Err(error) => return Err(error.into()),
+        }
+        let displaced = stream_fingerprint(&parent, &sibling)?.map(|(h, _)| h);
+        finish_projection(&parent, sibling, displaced, expected, desired)
     }
 
     pub fn remove_asset_if_unmodified(&self, path: &AssetPath, expected: Hash) -> Result<bool> {
@@ -263,7 +306,7 @@ impl MarkdownRoot {
             Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::NOENT) => return Ok(true),
             Err(error) => return Err(error),
         };
-        match fingerprint_bytes(&parent, name, MAX_ASSET_BYTES)? {
+        match stream_fingerprint(&parent, name)?.map(|(h, _)| h) {
             None => Ok(true),
             Some(current) if current == expected => {
                 match fs::unlinkat(&parent, name, fs::AtFlags::empty()) {
@@ -332,29 +375,15 @@ fn project_file(
     expected: Option<Hash>,
     markdown: &str,
 ) -> Result<ProjectionOutcome> {
-    project_bytes_file(
-        parent,
-        name,
-        id,
-        expected,
-        markdown.as_bytes(),
-        MAX_MARKDOWN_BYTES,
-    )
-}
-
-fn project_bytes_file(
-    parent: &File,
-    name: &str,
-    id: Uuid,
-    expected: Option<Hash>,
-    bytes: &[u8],
-    max_bytes: usize,
-) -> Result<ProjectionOutcome> {
-    ensure!(bytes.len() <= max_bytes, "file exceeds the workspace limit");
+    let bytes = markdown.as_bytes();
+    ensure!(
+        bytes.len() <= MAX_MARKDOWN_BYTES,
+        "file exceeds the workspace limit"
+    );
     let sibling = staged_name(id);
     let desired = blake3::hash(bytes);
-    let current = fingerprint_bytes(parent, name, max_bytes)?;
-    let displaced = fingerprint_bytes(parent, &sibling, max_bytes)?;
+    let current = fingerprint(parent, name)?;
+    let displaced = fingerprint(parent, &sibling)?;
 
     if current == Some(desired) {
         if displaced.is_none() {
@@ -389,7 +418,7 @@ fn project_bytes_file(
         Err(Errno::EXIST | Errno::NOENT) => return Ok(ProjectionOutcome::ExternalEdit),
         Err(error) => return Err(error.into()),
     }
-    let displaced = fingerprint_bytes(parent, &sibling, max_bytes)?;
+    let displaced = fingerprint(parent, &sibling)?;
     finish_projection(parent, sibling, displaced, expected, desired)
 }
 
@@ -592,7 +621,7 @@ fn read_file(directory: &File, name: &str) -> Result<Option<String>> {
     Ok(Some(markdown))
 }
 
-fn read_file_bytes(directory: &File, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
+fn open_regular_file(directory: &File, name: &str) -> Result<Option<File>> {
     let fd = match fs::openat(
         directory,
         name,
@@ -608,18 +637,29 @@ fn read_file_bytes(directory: &File, name: &str, max_bytes: usize) -> Result<Opt
         file.metadata()?.is_file(),
         "workspace entry is not a regular file"
     );
-    let mut bytes = Vec::new();
-    file.take((max_bytes + 1) as u64).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= max_bytes, "File exceeds the workspace limit");
-    Ok(Some(bytes))
+    Ok(Some(file))
+}
+
+fn stream_fingerprint(directory: &File, name: &str) -> Result<Option<(Hash, u64)>> {
+    let Some(mut file) = open_regular_file(directory, name)? else {
+        return Ok(None);
+    };
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok(Some((hasher.finalize(), total)))
 }
 
 fn fingerprint(directory: &File, name: &str) -> Result<Option<Hash>> {
     Ok(read_file(directory, name)?.map(|markdown| blake3::hash(markdown.as_bytes())))
-}
-
-fn fingerprint_bytes(directory: &File, name: &str, max_bytes: usize) -> Result<Option<Hash>> {
-    Ok(read_file_bytes(directory, name, max_bytes)?.map(|bytes| blake3::hash(&bytes)))
 }
 
 fn finish_projection(

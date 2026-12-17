@@ -88,6 +88,8 @@ import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
+import io.f7z.spiti.ui.editor.LocalResolveEmbedAsset
+import io.f7z.spiti.ui.editor.WorkspaceMedia
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceScope
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
@@ -977,8 +979,9 @@ private fun QuickOpenItemIcon(
     size: Dp,
     fallback: ImageVector? = null,
 ) {
-    val isImage = icon?.value?.let(WorkspacePath::isSupportedImagePath) == true
-    val assetPath = if (icon != null && isImage) WorkspacePath.resolveAssetLink(icon.value, icon.sourcePath) else null
+    val resolveEmbedAsset = LocalResolveEmbedAsset.current
+    val isImage = icon?.value?.let(WorkspaceMedia::isImagePath) == true
+    val assetPath = if (icon != null) WorkspaceMedia.resolveIconAsset(icon.value, icon.sourcePath, resolveEmbedAsset) else null
     val bytes = remember(assetPath, readIconAsset) { assetPath?.let(readIconAsset) }
     when {
         bytes != null -> AsyncImage(

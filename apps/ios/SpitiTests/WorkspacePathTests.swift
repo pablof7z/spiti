@@ -65,12 +65,12 @@ final class WorkspacePathTests: XCTestCase {
             "project1/budget.md",
             "projects/workout.md.md",
         ])
-        XCTAssertEqual(catalog.resolveMarkdownLink("project1.md", from: "README.md"), "project1.md")
-        XCTAssertEqual(catalog.resolveMarkdownLink("project1/budget.md", from: "project1.md"), "project1/budget.md")
-        XCTAssertEqual(catalog.resolveMarkdownLink("../README.md", from: "project1/budget.md"), "README.md")
-        XCTAssertEqual(catalog.resolveMarkdownLink("/projects/workout.md", from: "README.md"), "projects/workout.md.md")
-        XCTAssertNil(catalog.resolveMarkdownLink("../../etc/passwd.md", from: "project1/budget.md"))
-        XCTAssertNil(catalog.resolveMarkdownLink("https://example.com", from: "README.md"))
+        XCTAssertEqual(catalog.resolveNoteLink("project1.md", from: "README.md"), "project1.md")
+        XCTAssertEqual(catalog.resolveNoteLink("project1/budget.md", from: "project1.md"), "project1/budget.md")
+        XCTAssertEqual(catalog.resolveNoteLink("../README.md", from: "project1/budget.md"), "README.md")
+        XCTAssertEqual(catalog.resolveNoteLink("/projects/workout.md", from: "README.md"), "projects/workout.md.md")
+        XCTAssertNil(catalog.resolveNoteLink("../../etc/passwd.md", from: "project1/budget.md"))
+        XCTAssertNil(catalog.resolveNoteLink("https://example.com", from: "README.md"))
 
         XCTAssertEqual(WorkspacePath.relativeLink(from: "README.md", to: "project1.md"), "project1.md")
         XCTAssertEqual(WorkspacePath.relativeLink(from: "project1.md", to: "project1/budget.md"), "project1/budget.md")

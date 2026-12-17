@@ -41,7 +41,7 @@ struct KanbanCardView: View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let icon = entry.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+                    if let icon = entry.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
                         Text(icon)
                             .font(.subheadline)
                             .accessibilityHidden(true)
@@ -213,7 +213,7 @@ struct KanbanChildRowView: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if let icon = child.entry.icon,
                !icon.isEmpty,
-               !WorkspacePath.isSupportedImagePath(icon) {
+               WorkspacePath.attachmentKind(for: icon) != .image {
                 Text(icon)
                     .font(.caption)
                     .accessibilityHidden(true)

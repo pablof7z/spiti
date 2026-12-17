@@ -89,7 +89,7 @@ struct SidebarGroupSwitcherView: View {
         switch style {
         case .compactDrawer:
             HStack(spacing: 6) {
-                if let rootIcon, !rootIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rootIcon) {
+                if let rootIcon, !rootIcon.isEmpty, WorkspacePath.attachmentKind(for: rootIcon) != .image {
                     Text(rootIcon)
                         .font(.title3)
                         .accessibilityHidden(true)
@@ -121,7 +121,7 @@ struct SidebarGroupSwitcherView: View {
 
         case .macHeader:
             HStack(spacing: 6) {
-                if let rootIcon, !rootIcon.isEmpty, !WorkspacePath.isSupportedImagePath(rootIcon) {
+                if let rootIcon, !rootIcon.isEmpty, WorkspacePath.attachmentKind(for: rootIcon) != .image {
                     Text(rootIcon)
                         .font(.system(size: 16))
                         .accessibilityHidden(true)

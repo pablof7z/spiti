@@ -178,8 +178,11 @@ final class Spec010FeatureTests: XCTestCase {
 
         // Binary asset round-trip through WorkspaceStore
         let sampleBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9])
-        try store.saveAsset(path: "assets/test-photo.jpg", data: sampleBytes)
-        XCTAssertEqual(store.assetData(for: "assets/test-photo.jpg"), sampleBytes)
+        let tmpAsset = dir.appendingPathComponent("test-photo.jpg")
+        try sampleBytes.write(to: tmpAsset)
+        _ = try store.importAsset(fromFileURL: tmpAsset, atAssetPath: "test-photo.jpg")
+        let localURL = try XCTUnwrap(store.localAssetURL(for: "test-photo.jpg"))
+        XCTAssertEqual(try Data(contentsOf: localURL), sampleBytes)
     }
 
     @MainActor

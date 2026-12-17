@@ -337,7 +337,7 @@ enum WorkspaceSidebarTree {
         options: .caseInsensitive
     )
     private static let inlineImageRegex = try! NSRegularExpression(
-        pattern: #"!\[[^\[\]\r\n]*\]\([^)\r\n]+\)"#
+        pattern: #"!\[[^\[\]\r\n]*\]\((?:<[^>\r\n]+>|[^)\r\n]+)\)"#
     )
 
     private struct IconMetrics {
@@ -446,7 +446,7 @@ enum WorkspaceSidebarTree {
         pathCatalog: LogicalPathCatalog
     ) -> Bool {
         if let target = block.linkTarget, !block.isExternalLink,
-           let resolved = pathCatalog.resolveMarkdownLink(target, from: sourcePath),
+           let resolved = pathCatalog.resolveNoteLink(target, from: sourcePath),
            !contactPaths.contains(resolved.lowercased()) {
             return true
         }
@@ -459,14 +459,14 @@ enum WorkspaceSidebarTree {
         for match in inlineMarkdownLinkRegex.matches(in: trimmed, range: full) {
             let target = ns.substring(with: match.range(at: 2))
             if !WorkspacePath.isExternalURL(target),
-               let resolved = pathCatalog.resolveMarkdownLink(target, from: sourcePath),
+               let resolved = pathCatalog.resolveNoteLink(target, from: sourcePath),
                !contactPaths.contains(resolved.lowercased()) {
                 linkRanges.append(match.range)
             }
         }
         for match in inlineBareFileLinkRegex.matches(in: trimmed, range: full) {
             let target = ns.substring(with: match.range(at: 1))
-            if let resolved = pathCatalog.resolveMarkdownLink(target, from: sourcePath),
+            if let resolved = pathCatalog.resolveNoteLink(target, from: sourcePath),
                !contactPaths.contains(resolved.lowercased()) {
                 linkRanges.append(match.range)
             }
@@ -887,11 +887,11 @@ enum WorkspaceSidebarTree {
             guard let rawTarget = block.linkTarget, !rawTarget.isEmpty,
                   !block.isExternalLink,
                   !WorkspacePath.isExternalURL(rawTarget) else { continue }
-            if let resolved = pathCatalog.resolveMarkdownLink(rawTarget, from: parentPath) {
+            if let resolved = pathCatalog.resolveNoteLink(rawTarget, from: parentPath) {
                 targets.insert(resolved.lowercased())
             }
             if !rawTarget.contains("/") && !companionDirectory.isEmpty {
-                if let resolved = pathCatalog.resolveMarkdownLink(
+                if let resolved = pathCatalog.resolveNoteLink(
                     "\(companionDirectory)/\(rawTarget)",
                     from: WorkspacePath.rootStoragePath
                 ) {

@@ -72,7 +72,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.notes_peer.DevicePairingHost
 import uniffi.notes_peer.LocalNotes
-import uniffi.notes_peer.PeerAsset
+import uniffi.notes_peer.LogicalPathResolver
+import uniffi.notes_peer.PeerAssetMeta
+import uniffi.notes_peer.PeerAttachmentKind
 import uniffi.notes_peer.PeerDevice
 import uniffi.notes_peer.PeerNote
 import uniffi.notes_peer.PeerNoteWrite
@@ -80,10 +82,15 @@ import uniffi.notes_peer.PeerPresence
 import uniffi.notes_peer.PeerRoster
 import uniffi.notes_peer.PeerSyncPhase
 import uniffi.notes_peer.PeerSyncSnapshot
+import uniffi.notes_peer.ResolvedWorkspaceLink
 import uniffi.notes_peer.WorkspaceException
+import uniffi.notes_peer.classifyAttachmentKind
+import uniffi.notes_peer.formatMarkdownDestination
+import uniffi.notes_peer.hashFileBlake3
 import uniffi.notes_peer.inspectInvite
 import uniffi.notes_peer.normalizeAssetPath
 import uniffi.notes_peer.normalizeNotePath
+import uniffi.notes_peer.proposeAssetPath
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
@@ -349,8 +356,13 @@ class WorkspaceStore(
     private var quickOpenHistoryStore: QuickOpenHistoryStore? = null
     private var localSettingsStore: LocalSettingsStore = LocalSettingsStore(storageLayout.rootDir)
     private var latestFingerprints: Map<String, SeenNoteFingerprint> = emptyMap()
-    private val cachedAssets = ConcurrentHashMap<String, ByteArray>()
-    private val inFlightAssetFetches = ConcurrentHashMap.newKeySet<Pair<LocalNotes, String>>()
+    private val assetMetasByLowerPath = ConcurrentHashMap<String, PeerAssetMeta>()
+    private val localAssetPathsByLower = ConcurrentHashMap<String, String>()
+    private val folderIconsByDir = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var cachedResolverKey: Pair<Set<String>, Int>? = null
+    @Volatile
+    private var cachedResolver: LogicalPathResolver? = null
     private var isForeground: Boolean = false
     private var openPathForPresence: String? = WorkspacePath.ROOT_README
     private var editingForPresence: Boolean = false
@@ -398,8 +410,9 @@ class WorkspaceStore(
             closeActiveSessionLocked()
             for (group in warmGroups.values) closePeer(group.notes, group.coordinator)
             warmGroups.clear()
-            cachedAssets.clear()
-            inFlightAssetFetches.clear()
+            assetMetasByLowerPath.clear()
+            localAssetPathsByLower.clear()
+            folderIconsByDir.clear()
             latestFingerprints = emptyMap()
             _uiState.value = WorkspaceUiState(isInitialized = false)
         }
@@ -516,8 +529,9 @@ class WorkspaceStore(
         seenChangeStore = SeenChangeStore(groupDirFile)
         recentSearchesStore = RecentSearchesStore(groupDirFile)
         quickOpenHistoryStore = QuickOpenHistoryStore(groupDirFile)
-        cachedAssets.clear()
-        inFlightAssetFetches.clear()
+        assetMetasByLowerPath.clear()
+        localAssetPathsByLower.clear()
+        folderIconsByDir.clear()
         latestFingerprints = emptyMap()
         indexCache = warm?.indexCache ?: WorkspaceIndex.PageCache()
         openPathForPresence = WorkspacePath.ROOT_README
@@ -800,7 +814,14 @@ class WorkspaceStore(
     ) {
         val snapshotData = withContext(Dispatchers.IO) {
             val savedNotes = notes.notes()
-            val savedAssets = runCatching { notes.assets() }.getOrDefault(emptyList())
+            val savedAssets = runCatching { notes.listAssets() }.getOrDefault(emptyList())
+            val folderIcons = runCatching { notes.folderIconAssets() }.getOrDefault(emptyMap())
+            val localAssetPaths = HashMap<String, String>(savedAssets.size)
+            for (asset in savedAssets) {
+                asset.localPath?.let { localPath ->
+                    localAssetPaths[asset.path.lowercase(Locale.ROOT)] = localPath
+                }
+            }
             val roster = notes.roster()?.toDomainRoster()
             val groupId = notes.groupId() ?: fallbackGroupId
             val groupName = notes.groupName() ?: fallbackGroupName
@@ -815,6 +836,8 @@ class WorkspaceStore(
             LoadedWorkspaceSnapshot(
                 savedNotes = savedNotes,
                 savedAssets = savedAssets,
+                localAssetPaths = localAssetPaths,
+                folderIcons = folderIcons,
                 roster = roster,
                 groupId = groupId,
                 groupName = groupName,
@@ -860,18 +883,29 @@ class WorkspaceStore(
 
         val assetChanged = withContext(Dispatchers.Default) {
             var changed = false
-            val liveAssetPaths = snapshotData.savedAssets.mapTo(HashSet()) { it.path }
-            for (key in cachedAssets.keys.filter { it !in liveAssetPaths }) {
-                cachedAssets.remove(key)
-                changed = true
-            }
+            val nextMetas = HashMap<String, PeerAssetMeta>(snapshotData.savedAssets.size)
             for (asset in snapshotData.savedAssets) {
-                val prev = cachedAssets[asset.path]
-                if (prev == null || !(prev contentEquals asset.bytes)) {
-                    cachedAssets[asset.path] = asset.bytes
+                val lower = asset.path.lowercase(Locale.ROOT)
+                nextMetas[lower] = asset
+                val prev = assetMetasByLowerPath[lower]
+                if (prev == null
+                    || prev.blake3Hash != asset.blake3Hash
+                    || prev.byteLen != asset.byteLen
+                    || prev.localPath != asset.localPath
+                    || prev.path != asset.path
+                ) {
                     changed = true
                 }
             }
+            if (assetMetasByLowerPath.size != nextMetas.size) {
+                changed = true
+            }
+            assetMetasByLowerPath.clear()
+            assetMetasByLowerPath.putAll(nextMetas)
+            localAssetPathsByLower.clear()
+            localAssetPathsByLower.putAll(snapshotData.localAssetPaths)
+            folderIconsByDir.clear()
+            folderIconsByDir.putAll(snapshotData.folderIcons)
             changed
         }
         val (decodedPathSettings, builtIndex, tree) = withContext(Dispatchers.Default) {
@@ -1115,8 +1149,9 @@ class WorkspaceStore(
                     seenChangeStore = SeenChangeStore(groupDirFile)
                     recentSearchesStore = RecentSearchesStore(groupDirFile)
                     quickOpenHistoryStore = QuickOpenHistoryStore(groupDirFile)
-                    cachedAssets.clear()
-                    inFlightAssetFetches.clear()
+                    assetMetasByLowerPath.clear()
+                    localAssetPathsByLower.clear()
+                    folderIconsByDir.clear()
                     latestFingerprints = emptyMap()
 
                     _uiState.update {
@@ -1337,8 +1372,9 @@ class WorkspaceStore(
                     seenChangeStore = SeenChangeStore(groupDirFile)
                     recentSearchesStore = RecentSearchesStore(groupDirFile)
                     quickOpenHistoryStore = QuickOpenHistoryStore(groupDirFile)
-                    cachedAssets.clear()
-                    inFlightAssetFetches.clear()
+                    assetMetasByLowerPath.clear()
+                    localAssetPathsByLower.clear()
+                    folderIconsByDir.clear()
                     latestFingerprints = emptyMap()
 
                     reconcileProfileWithGroupRosterLocked(enrolledNotes)
@@ -1557,8 +1593,9 @@ class WorkspaceStore(
                                 ?: withContext(Dispatchers.IO) { storageLayout.loadOrCreateDeviceIdentity() }
                             openGroupLocked(nextActive, identity)
                         } else {
-                            cachedAssets.clear()
-                            inFlightAssetFetches.clear()
+                            assetMetasByLowerPath.clear()
+                            localAssetPathsByLower.clear()
+                            folderIconsByDir.clear()
                             latestFingerprints = emptyMap()
                             _uiState.update {
                                 it.copy(
@@ -2413,7 +2450,7 @@ class WorkspaceStore(
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
                     withContext(Dispatchers.IO) {
-                        notes.applyWorkspaceChanges(writes = emptyList(), deletes = deletable)
+                        notes.deleteNotesWithAssets(paths = deletable)
                         notes.nudgeSync()
                     }
                     val activePath = _uiState.value.destination.activeNotePath
@@ -2437,77 +2474,26 @@ class WorkspaceStore(
                 storeMutex.withLock {
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
-                    val currentMap = _uiState.value.notesMap
                     val destDir = toDirectory.trim('/')
-                    val lowerExisting = currentMap.keys.map { it.lowercase(Locale.ROOT) }.toSet()
-                    val pathMapping = linkedMapOf<String, String>()
-
-                    if (node.isDirectory) {
-                        val sourceDir = node.childDirectory.trim('/')
-                        if (sourceDir.isEmpty()) return@withLock
-                        val baseName = sourceDir.substringAfterLast('/')
-                        val targetDir = availableDirectory(destDir, baseName, lowerExisting)
-                        val prefix = "${sourceDir.lowercase(Locale.ROOT)}/"
-                        for (existingPath in currentMap.keys) {
-                            if (existingPath.lowercase(Locale.ROOT).startsWith(prefix)) {
-                                val suffix = existingPath.drop(sourceDir.length + 1)
-                                pathMapping[existingPath] = "$targetDir/$suffix"
-                            }
-                        }
-                    } else {
-                        val sourcePath = node.notePath
-                        if (sourcePath !in currentMap) return@withLock
-                        val stem = WorkspacePath.fileStem(sourcePath)
-                        val oldCompanion = WorkspacePath.companionDirectory(sourcePath)
-                        val companionPrefix = "${oldCompanion.lowercase(Locale.ROOT)}/"
-                        val children = currentMap.keys.filter { it.lowercase(Locale.ROOT).startsWith(companionPrefix) }
-                        val newPath = availableNotePathForMove(destDir, stem, children.isNotEmpty(), lowerExisting)
-                        pathMapping[sourcePath] = newPath
-                        if (children.isNotEmpty()) {
-                            val newCompanion = WorkspacePath.companionDirectory(newPath)
-                            for (child in children) {
-                                val suffix = child.drop(oldCompanion.length + 1)
-                                pathMapping[child] = "$newCompanion/$suffix"
-                            }
-                        }
-                    }
-                    if (pathMapping.isEmpty()) return@withLock
-
-                    val writes = mutableListOf<PeerNoteWrite>()
-                    val deletes = pathMapping.keys.toList()
-                    val movedOldLower = deletes.map { it.lowercase(Locale.ROOT) }.toSet()
-
-                    for ((oldPath, newPath) in pathMapping) {
-                        val original = currentMap[oldPath].orEmpty()
-                        val rewritten = WorkspacePath.rewriteRelativeLinks(
-                            source = original,
-                            fromOldSourcePath = oldPath,
-                            toNewSourcePath = newPath,
-                            movedPaths = pathMapping,
-                        )
-                        writes.add(PeerNoteWrite(path = newPath, markdown = rewritten))
-                    }
-                    for ((otherPath, original) in currentMap) {
-                        if (otherPath.lowercase(Locale.ROOT) in movedOldLower) continue
-                        val rewritten = WorkspacePath.rewriteRelativeLinks(
-                            source = original,
-                            fromOldSourcePath = otherPath,
-                            toNewSourcePath = otherPath,
-                            movedPaths = pathMapping,
-                        )
-                        if (rewritten != original) {
-                            writes.add(PeerNoteWrite(path = otherPath, markdown = rewritten))
-                        }
-                    }
+                    val sourceDir = if (node.isDirectory) node.childDirectory.trim('/') else null
+                    val sourceNotePath = node.notePath
+                    if (node.isDirectory && sourceDir.isNullOrEmpty()) return@withLock
+                    if (!node.isDirectory && sourceNotePath.isEmpty()) return@withLock
 
                     val preMoveFingerprints = latestFingerprints
                     val preMoveUnseen = _uiState.value.unseenPaths
 
-                    val afterNotes = withContext(Dispatchers.IO) {
-                        notes.applyWorkspaceChanges(writes = writes, deletes = deletes)
+                    val (moveResult, afterNotes) = withContext(Dispatchers.IO) {
+                        val moved = notes.moveNoteTree(
+                            sourceNotePath = sourceNotePath,
+                            sourceDir = sourceDir,
+                            isDirectory = node.isDirectory,
+                            destDir = destDir,
+                        )
                         notes.nudgeSync()
-                        notes.notes()
+                        moved to notes.notes()
                     }
+                    val pathMapping = moveResult.noteMapping
                     val byLowerAfter = afterNotes.associateBy { it.path.lowercase(Locale.ROOT) }
                     withContext(Dispatchers.IO) {
                         for ((oldPath, newPath) in pathMapping) {
@@ -2563,28 +2549,51 @@ class WorkspaceStore(
     fun quickOpenHistory(): Map<String, QuickOpenHistoryEntry> =
         quickOpenHistoryStore?.entries.orEmpty()
 
-    fun readAssetBytes(rawPath: String): ByteArray? {
+    fun localAssetFile(rawPath: String): File? {
         val normalized = WorkspacePath.normalizeAsset(rawPath) ?: return null
-        cachedAssets[normalized]?.let { return it }
-        val notes = activeNotes ?: return null
-        val request = notes to normalized
-        if (inFlightAssetFetches.add(request)) {
-            scope.launch {
-                try {
-                    val loaded = withContext(Dispatchers.IO) {
-                        val key = normalizeAssetPath(rawPath) ?: normalized
-                        runCatching { notes.readAsset(key) }.getOrNull()
-                    }
-                    if (loaded != null && activeNotes === notes) {
-                        cachedAssets[normalized] = loaded
-                        _uiState.update { it.copy(assetRevision = it.assetRevision + 1) }
-                    }
-                } finally {
-                    inFlightAssetFetches.remove(request)
-                }
-            }
+        val lower = normalized.lowercase(Locale.ROOT)
+        localAssetPathsByLower[lower]?.let { existing ->
+            val file = File(existing)
+            if (file.exists() && file.isFile) return file
         }
-        return null
+        val notes = activeNotes ?: return null
+        val materialized = runCatching { notes.localAssetPath(normalized) }.getOrNull() ?: return null
+        localAssetPathsByLower[lower] = materialized
+        val file = File(materialized)
+        return file.takeIf { it.exists() && it.isFile }
+    }
+
+    fun assetMeta(rawPath: String): PeerAssetMeta? {
+        val normalized = WorkspacePath.normalizeAsset(rawPath) ?: return null
+        return assetMetasByLowerPath[normalized.lowercase(Locale.ROOT)]
+    }
+
+    private fun currentPathResolver(): LogicalPathResolver {
+        val state = _uiState.value
+        val key = state.notesMap.keys to state.assetRevision
+        cachedResolver?.let { existing ->
+            if (cachedResolverKey == key) return existing
+        }
+        val resolver = LogicalPathResolver(
+            existingStoragePaths = state.notesMap.keys.sorted(),
+            existingAssetPaths = assetMetasByLowerPath.values.map { it.path }.sorted(),
+        )
+        cachedResolverKey = key
+        cachedResolver = resolver
+        return resolver
+    }
+
+    fun resolveEmbedAsset(rawTarget: String, fromSourcePath: String): String? =
+        currentPathResolver().resolveEmbedAsset(rawTarget = rawTarget, fromStoragePath = fromSourcePath)
+
+    fun resolveWorkspaceLink(rawTarget: String, fromSourcePath: String): ResolvedWorkspaceLink? =
+        currentPathResolver().resolveWorkspaceLink(rawTarget = rawTarget, fromStoragePath = fromSourcePath)
+
+    fun attachmentKind(rawPath: String): PeerAttachmentKind = classifyAttachmentKind(rawPath)
+
+    fun readAssetBytes(rawPath: String): ByteArray? {
+        val file = localAssetFile(rawPath) ?: return null
+        return runCatching { file.readBytes() }.getOrNull()
     }
 
     fun activeLocalNotesOrNull(): LocalNotes? = activeNotes
@@ -2674,22 +2683,51 @@ class WorkspaceStore(
         }
     }
 
-    suspend fun saveAsset(assetPath: String, bytes: ByteArray): Boolean {
-        val normalized = normalizeAssetPath(assetPath) ?: WorkspacePath.normalizeAsset(assetPath) ?: return false
+    suspend fun importAttachmentFromFile(
+        file: File,
+        originalFilename: String,
+        forNotePath: String,
+    ): Pair<String, String>? {
+        val normalizedNote = normalizeNotePath(forNotePath) ?: WorkspacePath.normalize(forNotePath) ?: return null
         return try {
             storeMutex.withLock {
-                val notes = activeNotes ?: return@withLock false
-                withContext(Dispatchers.IO) {
-                    notes.saveAsset(normalized, bytes)
+                val notes = activeNotes ?: return@withLock null
+                val result = withContext(Dispatchers.IO) {
+                    val contentHash = hashFileBlake3(file.absolutePath)
+                    val companionDir = currentPathResolver()
+                        .mappings()
+                        .firstOrNull { it.storagePath.equals(normalizedNote, ignoreCase = true) }
+                        ?.companionDir
+                        ?: ""
+                    val proposedPath = proposeAssetPath(
+                        companionDir = companionDir,
+                        originalFilename = originalFilename,
+                        existing = assetMetasByLowerPath.values.toList(),
+                        newBlake3Hash = contentHash,
+                    ) ?: return@withContext null
+                    val meta = notes.importAssetFromFile(srcFilePath = file.absolutePath, targetAssetPath = proposedPath)
+                    val localPath = meta.localPath ?: notes.localAssetPath(meta.path)
                     notes.nudgeSync()
+                    Triple(meta, localPath, formatMarkdownDestination(WorkspacePath.relativeLink(normalizedNote, meta.path)))
+                } ?: return@withLock null
+                val (meta, localPath, dest) = result
+                val lower = meta.path.lowercase(Locale.ROOT)
+                assetMetasByLowerPath[lower] = meta
+                if (localPath != null) {
+                    localAssetPathsByLower[lower] = localPath
                 }
-                cachedAssets[normalized] = bytes
+                cachedResolver = null
                 _uiState.update { it.copy(assetRevision = it.assetRevision + 1) }
-                true
+                val label = if (classifyAttachmentKind(meta.path) == PeerAttachmentKind.IMAGE) {
+                    "Photo"
+                } else {
+                    meta.path.substringAfterLast('/')
+                }
+                meta.path to "![$label]($dest)"
             }
         } catch (_: Throwable) {
             setError("Couldn't save attachment.")
-            false
+            null
         }
     }
 
@@ -3038,50 +3076,6 @@ class WorkspaceStore(
             return candidate
         }
 
-        private fun availableDirectory(
-            directory: String,
-            name: String,
-            existingLowerPaths: Set<String>,
-        ): String {
-            val prefix = if (directory.isEmpty()) "" else "$directory/"
-            fun collides(dir: String): Boolean {
-                val lower = dir.lowercase(Locale.ROOT)
-                return "$lower.md" in existingLowerPaths || existingLowerPaths.any { it.startsWith("$lower/") }
-            }
-            var candidate = "$prefix$name"
-            var suffix = 2
-            while (collides(candidate)) {
-                candidate = "$prefix$name-$suffix"
-                suffix++
-            }
-            return candidate
-        }
-
-        private fun availableNotePathForMove(
-            directory: String,
-            stem: String,
-            hasChildren: Boolean,
-            existingLowerPaths: Set<String>,
-        ): String {
-            val prefix = if (directory.isEmpty()) "" else "$directory/"
-            fun collides(candidateStem: String): Boolean {
-                val file = "$prefix$candidateStem.md".lowercase(Locale.ROOT)
-                if (file in existingLowerPaths) return true
-                if (hasChildren) {
-                    val dirPrefix = "$prefix$candidateStem/".lowercase(Locale.ROOT)
-                    if (existingLowerPaths.any { it.startsWith(dirPrefix) }) return true
-                }
-                return false
-            }
-            var candidateStem = stem
-            var suffix = 2
-            while (collides(candidateStem)) {
-                candidateStem = "$stem-$suffix"
-                suffix++
-            }
-            return "$prefix$candidateStem.md"
-        }
-
         private fun aggregateDevices(
             groups: List<Pair<String, List<PeerDevice>>>,
             identity: DeviceIdentity?,
@@ -3148,7 +3142,9 @@ class WorkspaceStore(
 
 private data class LoadedWorkspaceSnapshot(
     val savedNotes: List<PeerNote>,
-    val savedAssets: List<PeerAsset>,
+    val savedAssets: List<PeerAssetMeta>,
+    val localAssetPaths: Map<String, String>,
+    val folderIcons: Map<String, String>,
     val roster: HouseholdRoster?,
     val groupId: String,
     val groupName: String,

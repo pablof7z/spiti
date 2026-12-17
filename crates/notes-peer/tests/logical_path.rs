@@ -178,38 +178,37 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
     let resolver = PathResolver::new(&existing);
     let root = wp("README.md");
 
+    let empty_assets = std::collections::HashMap::new();
+    let resolve_note = |raw: &str, from: &WorkspacePath| -> Option<WorkspacePath> {
+        match resolver.resolve_workspace_link(raw, from, &empty_assets) {
+            Some(notes_peer::logical_path::WorkspaceLinkTarget::Note(wp)) => Some(wp),
+            _ => None,
+        }
+    };
+
     // Portable on-disk .md links
     assert_eq!(
-        resolver.resolve_markdown_link("solo/README.md", &root),
+        resolve_note("solo/README.md", &root),
         Some(wp("solo/README.md"))
     );
     assert_eq!(
-        resolver.resolve_markdown_link("both/README.md", &root),
+        resolve_note("both/README.md", &root),
         Some(wp("both/README.md"))
     );
     // Extensionless logical links
+    assert_eq!(resolve_note("/solo", &root), Some(wp("solo/README.md")));
+    assert_eq!(resolve_note("/both", &root), Some(wp("both.md")));
     assert_eq!(
-        resolver.resolve_markdown_link("/solo", &root),
-        Some(wp("solo/README.md"))
-    );
-    assert_eq!(
-        resolver.resolve_markdown_link("/both", &root),
-        Some(wp("both.md"))
-    );
-    assert_eq!(
-        resolver.resolve_markdown_link("/both/README", &root),
+        resolve_note("/both/README", &root),
         Some(wp("both/README.md"))
     );
     // Literal .md note
     assert_eq!(
-        resolver.resolve_markdown_link("/projects/workout.md", &root),
+        resolve_note("/projects/workout.md", &root),
         Some(wp("projects/workout.md.md"))
     );
     // Non-existent target creates direct .md
-    assert_eq!(
-        resolver.resolve_markdown_link("/fresh/", &root),
-        Some(wp("fresh.md"))
-    );
+    assert_eq!(resolve_note("/fresh/", &root), Some(wp("fresh.md")));
 }
 
 #[test]

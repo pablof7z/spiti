@@ -165,6 +165,8 @@ struct WorkspaceOverlay {
     notes: HashMap<String, StagedNote>,
     moved_destinations: HashSet<String>,
     moved_from_original: HashMap<String, (WorkspacePath, String)>,
+    live_assets: Vec<(AssetPath, String)>,
+    moved_assets: Vec<(AssetPath, AssetPath)>,
 }
 
 impl WorkspaceOverlay {
@@ -191,10 +193,26 @@ impl WorkspaceOverlay {
                 );
             }
         }
+        let mut live_assets = Vec::new();
+        if store.contains(notes_peer::workspace::ASSETS_ROOM)? {
+            let assets_catalog = notes_peer::workspace::AssetsCatalog::load(
+                &store.load(notes_peer::workspace::ASSETS_ROOM)?.document,
+            )?;
+            for entry in assets_catalog.entries() {
+                live_assets.push((
+                    entry.path.clone(),
+                    blake3::Hash::from_bytes(entry.blake3_hash)
+                        .to_hex()
+                        .to_string(),
+                ));
+            }
+        }
         Ok(Self {
             notes,
             moved_destinations: HashSet::new(),
             moved_from_original: HashMap::new(),
+            live_assets,
+            moved_assets: Vec::new(),
         })
     }
 
@@ -773,20 +791,16 @@ fn join_lines_with_trailing_nl(lines: &[String]) -> String {
     s
 }
 
-pub const MAX_ATTACHMENT_BYTES: usize = 3 * 1024 * 1024;
-
 struct PhotoAttachment {
-    path: AssetPath,
+    filename: String,
+    path: std::sync::Mutex<Option<AssetPath>>,
     bytes: Vec<u8>,
     alt: String,
 }
 
 impl PhotoAttachment {
     fn new(bytes: Vec<u8>, alt: &str) -> Result<Self> {
-        anyhow::ensure!(
-            !bytes.is_empty() && bytes.len() <= MAX_ATTACHMENT_BYTES,
-            "photo must be between 1 byte and 3 MiB"
-        );
+        anyhow::ensure!(!bytes.is_empty(), "photo must not be empty");
         let extension = if bytes.starts_with(&[0xff, 0xd8, 0xff])
             && bytes.len() > 25
             && bytes.ends_with(&[0xff, 0xd9])
@@ -822,22 +836,49 @@ impl PhotoAttachment {
         );
         // The note image codec recognizes single-line alt text without square brackets.
         let alt = alt.replace('[', "(").replace(']', ")");
-        let path = AssetPath::parse(&format!(
-            "assets/{}.{extension}",
-            blake3::hash(&bytes).to_hex()
-        ))?;
-        Ok(Self { path, bytes, alt })
+        let slug = notes_peer::workspace_path::slugify_label(&alt);
+        let filename = format!("{slug}.{extension}");
+        Ok(Self {
+            filename,
+            path: std::sync::Mutex::new(None),
+            bytes,
+            alt,
+        })
+    }
+
+    fn resolved_path(&self) -> Option<AssetPath> {
+        self.path.lock().ok().and_then(|g| g.clone())
     }
 
     fn append_to(&self, overlay: &mut WorkspaceOverlay, note: &WorkspacePath) -> Result<()> {
+        let companion_dir = overlay.path_resolver().companion_dir_for_storage(note);
+        let hash_hex = blake3::hash(&self.bytes).to_hex().to_string();
+        let existing_pairs: Vec<(String, String)> = overlay
+            .live_assets
+            .iter()
+            .map(|(p, h)| (p.as_str().to_owned(), h.clone()))
+            .collect();
+        let asset_path =
+            AssetPath::propose_in_dir(&companion_dir, &self.filename, &existing_pairs, &hash_hex)?;
+        if !overlay
+            .live_assets
+            .iter()
+            .any(|(p, _)| p.comparison_key() == asset_path.comparison_key())
+        {
+            overlay.live_assets.push((asset_path.clone(), hash_hex));
+        }
+        if let Ok(mut guard) = self.path.lock() {
+            *guard = Some(asset_path.clone());
+        }
         let text = overlay
             .get_text(note)
             .context("attachment note is missing")?;
-        let relative = relative_posix_path(note.as_str(), self.path.as_str());
+        let relative = relative_posix_path(note.as_str(), asset_path.as_str());
+        let formatted_dest = notes_peer::logical_path::format_markdown_destination(&relative);
         if let Some(offset) = image_insertion_offset(text, &relative) {
             let (before, after) = text.split_at(offset);
             let updated = format!(
-                "{}\n\n![{}]({relative})\n\n{after}",
+                "{}\n\n![{}]({formatted_dest})\n\n{after}",
                 before.trim_end_matches(['\r', '\n']),
                 self.alt,
             );
@@ -1391,14 +1432,22 @@ async fn apply_tree_changes(
         }
 
         // Atomic commit inside the single CheckpointStore lock & SQLite transaction.
+        let resolved_photo_path = photo.and_then(|p| p.resolved_path());
+        let attachment = resolved_photo_path
+            .as_ref()
+            .zip(photo)
+            .map(|(path, p)| (path, p.bytes.as_slice()));
         let committed = commit_staged_writes(
             store,
             files,
             &staged,
             commit_message.as_deref(),
             effective_baseline_session_id,
-            photo.map(|photo| (&photo.path, photo.bytes.as_slice())),
+            attachment,
         )?;
+        if !overlay.moved_assets.is_empty() {
+            notes_peer::workspace_ops::relocate_assets(store, Some(files), &overlay.moved_assets)?;
+        }
         let results = committed
             .into_iter()
             .map(|w| {
@@ -2094,14 +2143,32 @@ fn stage_move(
         overlay.moved_destinations.insert(new_p.comparison_key());
     }
 
-    // 3. Rewrite links inside moved notes AND all remaining unmoved notes.
+    // 3. Relocate companion assets via shared planner and rewrite links in moved & unmoved notes.
     let post_move_resolver = overlay.path_resolver();
+    let live_assets_map: HashMap<String, AssetPath> = overlay
+        .live_assets
+        .iter()
+        .map(|(p, _)| (p.comparison_key(), p.clone()))
+        .collect();
+    let planned_asset_moves = notes_peer::workspace_ops::plan_companion_asset_moves(
+        &moved_pairs,
+        overlay.live_assets.iter().map(|(p, _)| p),
+        &pre_move_resolver,
+        &post_move_resolver,
+    );
+    let mut moved_assets_map: HashMap<String, AssetPath> = HashMap::new();
+    for (old_asset, new_asset) in planned_asset_moves {
+        moved_assets_map.insert(old_asset.comparison_key(), new_asset.clone());
+        overlay.moved_assets.push((old_asset, new_asset));
+    }
     for (old_p, new_p, text) in &moved_contents {
         let rewritten = rewrite_links_for_move(
             text,
             old_p,
             new_p,
             &moved_paths,
+            &moved_assets_map,
+            &live_assets_map,
             &pre_move_resolver,
             &post_move_resolver,
         );
@@ -2128,6 +2195,8 @@ fn stage_move(
             &other_path,
             &other_path,
             &moved_paths,
+            &moved_assets_map,
+            &live_assets_map,
             &pre_move_resolver,
             &post_move_resolver,
         );

@@ -6,25 +6,29 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use loro::LoroValue;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::{
     checkpoint::CheckpointStore,
-    folder::{FolderProjection, prepare_asset},
+    folder::FolderProjection,
     group::{self, GroupInvite, PEOPLE_ROOM, People, PeopleFile},
     group_mobile::{GroupMobile, PeerSyncSnapshot, read_initial_sync_complete},
     history::{self, RESTORE_COMMIT_MESSAGE, USER_SAVE_COMMIT_MESSAGE},
-    logical_path::{LogicalPath, PathResolver},
-    markdown::{MAX_ASSET_BYTES, MarkdownRoot},
+    logical_path::{
+        LogicalPath, PathResolver, WorkspaceLinkTarget,
+        format_markdown_destination as core_format_markdown_destination,
+        parse_standalone_attachment_line as core_parse_standalone_attachment_line,
+    },
+    markdown::MarkdownRoot,
     presence::{PeerPresence, PresenceActivity, Presentity},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, CatalogEntry, SETTINGS_ROOM,
         SettingsCatalog, SettingsEntry, apply_settings_json, merge_settings_json,
         read_settings_json, remote_version_token,
     },
-    workspace_path::{AssetPath, SettingsPath, WorkspacePath},
+    workspace_ops,
+    workspace_path::{AssetPath, AttachmentKind, SettingsPath, WorkspacePath},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -103,11 +107,57 @@ pub struct PeerNoteChange {
     pub removed_lines: u32,
 }
 
-#[derive(uniffi::Record)]
-pub struct PeerAsset {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum PeerAttachmentKind {
+    Image,
+    Audio,
+    File,
+}
+
+impl From<AttachmentKind> for PeerAttachmentKind {
+    fn from(kind: AttachmentKind) -> Self {
+        match kind {
+            AttachmentKind::Image => Self::Image,
+            AttachmentKind::Audio => Self::Audio,
+            AttachmentKind::File => Self::File,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct PeerAssetMeta {
     pub path: String,
-    pub bytes: Vec<u8>,
-    pub pending: bool,
+    pub blake3_hash: String,
+    pub byte_len: u64,
+    pub kind: PeerAttachmentKind,
+    pub local_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum ResolvedWorkspaceLink {
+    External {
+        url: String,
+    },
+    Attachment {
+        asset_path: String,
+        kind: PeerAttachmentKind,
+    },
+    Note {
+        storage_path: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct ParsedAttachmentLine {
+    pub label: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct PeerWorkspaceMoveResult {
+    pub primary_new_path: String,
+    pub note_mapping: HashMap<String, String>,
+    pub asset_mapping: HashMap<String, String>,
 }
 
 #[derive(uniffi::Record)]
@@ -184,21 +234,70 @@ pub fn normalize_asset_path(path: String) -> Option<String> {
         .map(|valid| valid.as_str().to_owned())
 }
 
+#[uniffi::export]
+pub fn classify_attachment_kind(path: String) -> PeerAttachmentKind {
+    AttachmentKind::from_path(&path).into()
+}
+
+#[uniffi::export]
+pub fn format_markdown_destination(relative_path: String) -> String {
+    core_format_markdown_destination(&relative_path)
+}
+
+#[uniffi::export]
+pub fn parse_standalone_attachment_line(line: String) -> Option<ParsedAttachmentLine> {
+    core_parse_standalone_attachment_line(&line)
+        .map(|(label, target)| ParsedAttachmentLine { label, target })
+}
+
+#[uniffi::export]
+pub fn propose_asset_path(
+    companion_dir: String,
+    original_filename: String,
+    existing: Vec<PeerAssetMeta>,
+    new_blake3_hash: String,
+) -> Option<String> {
+    let pairs: Vec<(String, String)> = existing
+        .into_iter()
+        .map(|e| (e.path, e.blake3_hash))
+        .collect();
+    AssetPath::propose_in_dir(&companion_dir, &original_filename, &pairs, &new_blake3_hash)
+        .ok()
+        .map(|p| p.as_str().to_owned())
+}
+
+#[uniffi::export]
+pub fn hash_file_blake3(file_path: String) -> Result<String, WorkspaceError> {
+    let (hash, _) =
+        crate::blobs::hash_file_blake3(Path::new(&file_path)).map_err(|_| WorkspaceError::Read)?;
+    Ok(blake3::Hash::from_bytes(hash).to_hex().to_string())
+}
+
 #[derive(uniffi::Object)]
 pub struct LogicalPathResolver {
     inner: PathResolver,
+    live_assets: HashMap<String, AssetPath>,
     mappings: Vec<LogicalPathMapping>,
 }
 
 #[uniffi::export]
 impl LogicalPathResolver {
     #[uniffi::constructor]
-    pub fn new(existing_storage_paths: Vec<String>) -> Self {
+    pub fn new(existing_storage_paths: Vec<String>, existing_asset_paths: Vec<String>) -> Self {
         let parsed: Vec<WorkspacePath> = existing_storage_paths
             .iter()
             .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
             .collect();
         let inner = PathResolver::new(&parsed);
+        let live_assets = existing_asset_paths
+            .iter()
+            .filter_map(|p| {
+                let normalized: String = p.trim_start_matches('/').nfc().collect();
+                AssetPath::parse(&normalized)
+                    .ok()
+                    .map(|ap| (ap.comparison_key(), ap))
+            })
+            .collect();
         let mappings = parsed
             .iter()
             .map(|storage| {
@@ -211,7 +310,11 @@ impl LogicalPathResolver {
                 }
             })
             .collect();
-        Self { inner, mappings }
+        Self {
+            inner,
+            live_assets,
+            mappings,
+        }
     }
 
     pub fn mappings(&self) -> Vec<LogicalPathMapping> {
@@ -230,15 +333,39 @@ impl LogicalPathResolver {
             .map(|p| p.as_str().to_owned())
     }
 
-    pub fn resolve_markdown_link(
+    pub fn resolve_workspace_link(
+        &self,
+        raw_target: String,
+        from_storage_path: String,
+    ) -> Option<ResolvedWorkspaceLink> {
+        let from = WorkspacePath::parse_normalized(&from_storage_path).ok()?;
+        self.inner
+            .resolve_workspace_link(&raw_target, &from, &self.live_assets)
+            .map(convert_resolved_link)
+    }
+
+    pub fn resolve_embed_asset(
         &self,
         raw_target: String,
         from_storage_path: String,
     ) -> Option<String> {
         let from = WorkspacePath::parse_normalized(&from_storage_path).ok()?;
         self.inner
-            .resolve_markdown_link(&raw_target, &from)
+            .resolve_embed_asset(&raw_target, &from, &self.live_assets)
             .map(|p| p.as_str().to_owned())
+    }
+}
+
+fn convert_resolved_link(target: WorkspaceLinkTarget) -> ResolvedWorkspaceLink {
+    match target {
+        WorkspaceLinkTarget::External(url) => ResolvedWorkspaceLink::External { url },
+        WorkspaceLinkTarget::Attachment { path, kind } => ResolvedWorkspaceLink::Attachment {
+            asset_path: path.as_str().to_owned(),
+            kind: kind.into(),
+        },
+        WorkspaceLinkTarget::Note(path) => ResolvedWorkspaceLink::Note {
+            storage_path: path.as_str().to_owned(),
+        },
     }
 }
 
@@ -294,20 +421,14 @@ pub fn resolve_logical_note_path(
 }
 
 #[uniffi::export]
-pub fn resolve_markdown_link(
+pub fn resolve_workspace_link(
     raw_target: String,
     from_storage_path: String,
     existing_storage_paths: Vec<String>,
-) -> Option<String> {
-    let from = WorkspacePath::parse_normalized(&from_storage_path).ok()?;
-    let parsed: Vec<WorkspacePath> = existing_storage_paths
-        .iter()
-        .filter_map(|p| WorkspacePath::parse_normalized(p).ok())
-        .collect();
-    let resolver = PathResolver::new(&parsed);
-    resolver
-        .resolve_markdown_link(&raw_target, &from)
-        .map(|p| p.as_str().to_owned())
+    existing_asset_paths: Vec<String>,
+) -> Option<ResolvedWorkspaceLink> {
+    let resolver = LogicalPathResolver::new(existing_storage_paths, existing_asset_paths);
+    resolver.resolve_workspace_link(raw_target, from_storage_path)
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -983,18 +1104,59 @@ impl LocalNotes {
             .map_err(|_| WorkspaceError::Save)
     }
 
-    pub fn assets(&self) -> Result<Vec<PeerAsset>, WorkspaceError> {
-        self.read_assets().map_err(|_| WorkspaceError::Read)
+    pub fn list_assets(&self) -> Result<Vec<PeerAssetMeta>, WorkspaceError> {
+        self.read_asset_metas().map_err(|_| WorkspaceError::Read)
     }
 
-    pub fn read_asset(&self, path: String) -> Result<Option<Vec<u8>>, WorkspaceError> {
-        self.read_single_asset(&path)
+    pub fn local_asset_path(&self, path: String) -> Result<Option<String>, WorkspaceError> {
+        self.resolve_local_asset_path(&path)
             .map_err(|_| WorkspaceError::Read)
     }
 
-    pub fn save_asset(&self, path: String, bytes: Vec<u8>) -> Result<(), WorkspaceError> {
-        self.save_binary_asset(&path, &bytes)
+    pub fn import_asset_from_file(
+        &self,
+        src_file_path: String,
+        target_asset_path: String,
+    ) -> Result<PeerAssetMeta, WorkspaceError> {
+        self.import_asset_file(&src_file_path, &target_asset_path)
             .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn move_note_tree(
+        &self,
+        source_note_path: String,
+        source_dir: Option<String>,
+        is_directory: bool,
+        dest_dir: String,
+    ) -> Result<PeerWorkspaceMoveResult, WorkspaceError> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let outcome = workspace_ops::move_note_tree(
+            &mut store,
+            self.folder.as_deref(),
+            &source_note_path,
+            source_dir.as_deref(),
+            is_directory,
+            &dest_dir,
+        )
+        .map_err(|_| WorkspaceError::Save)?;
+        Ok(PeerWorkspaceMoveResult {
+            primary_new_path: outcome.primary_new_path,
+            note_mapping: outcome.note_mapping.into_iter().collect(),
+            asset_mapping: outcome.asset_mapping.into_iter().collect(),
+        })
+    }
+
+    pub fn delete_notes_with_assets(&self, paths: Vec<String>) -> Result<(), WorkspaceError> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        workspace_ops::delete_notes_with_assets(&mut store, self.folder.as_deref(), &paths)
+            .map_err(|_| WorkspaceError::Save)
+    }
+
+    pub fn folder_icon_assets(&self) -> Result<HashMap<String, String>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        workspace_ops::folder_icon_assets(&store)
+            .map(|m| m.into_iter().collect())
+            .map_err(|_| WorkspaceError::Read)
     }
 }
 
@@ -1160,7 +1322,8 @@ impl LocalNotes {
             let mut checkpoint = store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("could not open notes"))?;
-            let peer = GroupMobile::new(&checkpoint)?;
+            let blobs = checkpoint.blob_store().clone();
+            let peer = GroupMobile::new(&checkpoint, blobs)?;
             let _ = group::register_peer_author(&mut checkpoint, peer.endpoint_id());
             peer
         };
@@ -1387,7 +1550,7 @@ impl LocalNotes {
         Ok(pending)
     }
 
-    fn read_assets(&self) -> Result<Vec<PeerAsset>> {
+    fn read_asset_metas(&self) -> Result<Vec<PeerAssetMeta>> {
         let store = self
             .store
             .lock()
@@ -1395,35 +1558,37 @@ impl LocalNotes {
         if !store.contains(ASSETS_ROOM)? {
             return Ok(Vec::new());
         }
+        let blobs = store.blob_store().clone();
         let checkpoint = store.load(ASSETS_ROOM)?;
         let catalog = AssetsCatalog::load(&checkpoint.document)?;
-        let mut available = Vec::new();
+        let mut metas = Vec::new();
         for entry in catalog.entries() {
-            let room = format!("asset/{}", entry.document);
-            if store.contains(&room)? {
-                let checkpoint = store.load(&room)?;
-                let bytes = match checkpoint.document.get_map("asset").get("data") {
-                    Some(loro::ValueOrContainer::Value(LoroValue::Binary(data))) => {
-                        data.as_slice().to_vec()
-                    }
-                    _ => continue,
-                };
-                available.push(PeerAsset {
-                    path: entry.path.as_str().to_owned(),
-                    bytes,
-                    pending: checkpoint
-                        .confirmed_coverage
-                        .as_ref()
-                        .is_none_or(|version| {
-                            !version.includes_vv(&checkpoint.document.oplog_vv())
-                        }),
-                });
-            }
+            // Keep list_assets() strictly O(1) metadata-only (no full-file hashing or
+            // eager materialization during workspace reload); callers obtain materialized
+            // OS-viewer paths lazily via local_asset_path().
+            let local_path = if blobs.has_blob(&entry.blake3_hash) {
+                Some(
+                    blobs
+                        .attachments_dir()
+                        .join(entry.path.as_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            } else {
+                None
+            };
+            metas.push(PeerAssetMeta {
+                path: entry.path.as_str().to_owned(),
+                blake3_hash: entry.blake3_hex(),
+                byte_len: entry.byte_len,
+                kind: entry.path.kind().into(),
+                local_path,
+            });
         }
-        Ok(available)
+        Ok(metas)
     }
 
-    fn read_single_asset(&self, raw_path: &str) -> Result<Option<Vec<u8>>> {
+    fn resolve_local_asset_path(&self, raw_path: &str) -> Result<Option<String>> {
         let path = AssetPath::parse(raw_path)?;
         let store = self
             .store
@@ -1432,6 +1597,7 @@ impl LocalNotes {
         if !store.contains(ASSETS_ROOM)? {
             return Ok(None);
         }
+        let blobs = store.blob_store().clone();
         let catalog = AssetsCatalog::load(&store.load(ASSETS_ROOM)?.document)?;
         let Some(entry) = catalog
             .entries()
@@ -1439,39 +1605,38 @@ impl LocalNotes {
         else {
             return Ok(None);
         };
-        let room = format!("asset/{}", entry.document);
-        if !store.contains(&room)? {
-            return Ok(None);
-        }
-        let checkpoint = store.load(&room)?;
-        Ok(match checkpoint.document.get_map("asset").get("data") {
-            Some(loro::ValueOrContainer::Value(LoroValue::Binary(data))) => {
-                Some(data.as_slice().to_vec())
-            }
-            _ => None,
-        })
+        Ok(blobs
+            .materialize_for_asset(&entry.path, &entry.blake3_hash)?
+            .map(|p| p.to_string_lossy().into_owned()))
     }
 
-    fn save_binary_asset(&self, raw_path: &str, bytes: &[u8]) -> Result<()> {
-        ensure!(
-            bytes.len() <= MAX_ASSET_BYTES,
-            "asset size is out of bounds"
-        );
-        let path = AssetPath::parse(raw_path)?;
-        if let Some(folder) = &self.folder {
-            folder.validate_writable_asset(&path, bytes)?;
-        }
+    fn import_asset_file(
+        &self,
+        src_file_path: &str,
+        raw_target_path: &str,
+    ) -> Result<PeerAssetMeta> {
+        let target = AssetPath::parse(raw_target_path)?;
         let mut store = self
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("could not save asset"))?;
-        let asset = prepare_asset(&store, &path, bytes)?;
-        store.save_all(&asset.checkpoints())?;
-        if let Some(folder) = &self.folder {
-            let mut projection = FolderProjection::new(&mut store, folder);
-            projection.project_asset_room(&asset.room, &path, bytes)?;
-        }
-        Ok(())
+        let (_, hash, byte_len) = workspace_ops::import_asset_from_file(
+            &mut store,
+            self.folder.as_deref(),
+            Path::new(src_file_path),
+            &target,
+        )?;
+        let local_path = store
+            .blob_store()
+            .materialize_for_asset(&target, &hash)?
+            .map(|p| p.to_string_lossy().into_owned());
+        Ok(PeerAssetMeta {
+            path: target.as_str().to_owned(),
+            blake3_hash: blake3::Hash::from_bytes(hash).to_hex().to_string(),
+            byte_len,
+            kind: target.kind().into(),
+            local_path,
+        })
     }
 
     fn read_note_changes(&self, raw_path: &str) -> Result<Vec<PeerNoteChange>> {

@@ -50,7 +50,7 @@ final class SegmentedEditorSession {
 
     static func isAtomicBlock(_ block: SegmentedBlock) -> Bool {
         switch block {
-        case .image, .cards, .inlineView:
+        case .attachment, .cards, .inlineView:
             return true
         case .prose, .checklist, .linkList, .table:
             return false
@@ -75,7 +75,10 @@ final class SegmentedEditorSession {
     var scrollToBlockRequest: ScrollToBlockRequest? = nil
     @ObservationIgnored private var scrollToBlockCounter: Int = 0
     @ObservationIgnored private var isTransitioningToSelectedBlock: Bool = false
-    @ObservationIgnored var onInsertPhoto: (() -> Void)? = nil
+    @ObservationIgnored var onAttach: ((EditorAttachmentAction) -> Void)? = nil
+    @ObservationIgnored var canTakePhoto: Bool = false
+    @ObservationIgnored var ensureNotePathForAttachment: (() -> String?)? = nil
+    @ObservationIgnored var onAttachmentRejected: (() -> Void)? = nil
 
     var selectedBlockID: UUID? {
         if case .selectedBlock(let id) = activeFocus {
@@ -537,31 +540,43 @@ final class SegmentedEditorSession {
         persist(scope: .document)
     }
 
-    enum ImageInsertionTarget {
+    enum AttachmentInsertionTarget {
         case atBlockIndex(Int)
         case splittingProse(blockID: UUID, before: String, after: String)
     }
 
-    func pasteImage(_ image: UIImage, afterBlockIndex blockIndex: Int) {
-        insertImages([image], at: .atBlockIndex(min(blockIndex + 1, parsed.blocks.count)))
-    }
-
-    func insertImages(_ images: [UIImage], at target: ImageInsertionTarget) {
-        guard allowsEditing, let store, !images.isEmpty else { return }
-        flushPendingPersist()
-        var imageBlocks: [SegmentedBlock] = []
-        for image in images {
-            guard let markdown = store.savePhoto(image, forNotePath: path) else { continue }
-            imageBlocks.append(contentsOf: SegmentedDocumentCodec.parse(markdown).blocks)
+    func insertAttachments(
+        _ result: WorkspaceMedia.AttachmentExtractionResult,
+        at target: AttachmentInsertionTarget
+    ) {
+        defer {
+            for item in result.attachments {
+                item.cleanupIfTemporary()
+            }
         }
-        guard !imageBlocks.isEmpty else { return }
+        if result.rejectedMarkdownOrDirectory {
+            onAttachmentRejected?()
+        }
+        guard allowsEditing, let store, !result.attachments.isEmpty else { return }
+        flushPendingPersist()
+        let notePath = ensureNotePathForAttachment?() ?? path
+        var blocks: [SegmentedBlock] = []
+        for item in result.attachments {
+            guard let imported = store.importAttachment(
+                fromFileURL: item.fileURL,
+                originalFilename: item.originalFilename,
+                forNotePath: notePath
+            ) else { continue }
+            blocks.append(contentsOf: SegmentedDocumentCodec.parse(imported.markdown).blocks)
+        }
+        guard !blocks.isEmpty else { return }
         let beforeSelection = captureCurrentSelection()
 
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             switch target {
             case .atBlockIndex(let rawIndex):
                 let insertIdx = max(0, min(rawIndex, parsed.blocks.count))
-                parsed.blocks.insert(contentsOf: imageBlocks, at: insertIdx)
+                parsed.blocks.insert(contentsOf: blocks, at: insertIdx)
             case .splittingProse(let blockID, let before, let after):
                 let cleanBefore = before.trimmingCharacters(in: .newlines)
                 let cleanAfter = after.trimmingCharacters(in: .newlines)
@@ -569,20 +584,20 @@ final class SegmentedEditorSession {
                 if !cleanBefore.isEmpty {
                     replacement.append(.prose(id: blockID, text: cleanBefore))
                 }
-                replacement.append(contentsOf: imageBlocks)
+                replacement.append(contentsOf: blocks)
                 if !cleanAfter.isEmpty {
                     replacement.append(.prose(text: cleanAfter))
                 }
                 if let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) {
                     parsed.blocks.replaceSubrange(blockIndex...blockIndex, with: replacement)
                 } else {
-                    parsed.blocks.append(contentsOf: imageBlocks)
+                    parsed.blocks.append(contentsOf: blocks)
                 }
             }
         }
         persist(
             scope: .document,
-            undoActionName: imageBlocks.count == 1 ? "Insert Image" : "Insert Images",
+            undoActionName: blocks.count == 1 ? "Insert Attachment" : "Insert Attachments",
             isStructural: true,
             selectionBefore: beforeSelection,
             selectionAfter: captureCurrentSelection()
@@ -691,7 +706,7 @@ final class SegmentedEditorSession {
     func resolvedChildPath(for item: SegmentedChecklistItem) -> String? {
         guard let target = item.linkTarget, !target.isEmpty else { return nil }
         let catalog = store?.index.pathCatalog ?? .empty
-        return catalog.resolveMarkdownLink(target, from: path)
+        return catalog.resolveNoteLink(target, from: path)
     }
 
     func displayTitle(for item: SegmentedChecklistItem) -> String {
@@ -1013,7 +1028,7 @@ final class SegmentedEditorSession {
         let block = parsed.blocks[blockIndex]
         let actionName: String
         switch block {
-        case .image: actionName = "Delete Image"
+        case .attachment: actionName = "Delete Attachment"
         case .cards: actionName = "Delete Cards"
         case .inlineView: actionName = "Delete View"
         default: actionName = "Delete Block"
@@ -1162,7 +1177,7 @@ final class SegmentedEditorSession {
             } else {
                 focusStartOfBlock(at: index + 1)
             }
-        case .image(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
+        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
             selectAtomicBlock(id)
         case .table:
             focusStartOfBlock(at: index + 1)
@@ -1234,7 +1249,7 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .image, .table, .cards, .inlineView:
+                case .attachment, .table, .cards, .inlineView:
                     nextIdx += 1
                 }
             }
@@ -1270,7 +1285,7 @@ final class SegmentedEditorSession {
             } else {
                 focusEndOfBlock(at: index - 1)
             }
-        case .image(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
+        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
             selectAtomicBlock(id)
         case .table:
             focusEndOfBlock(at: index - 1)
@@ -1353,7 +1368,7 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .image(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
+                case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
                     selectAtomicBlock(id)
                     return true
                 case .table:
@@ -1490,7 +1505,7 @@ final class SegmentedEditorSession {
                 } else {
                     focusEndOfBlock(at: blockIndex - 1)
                 }
-            case .image, .linkList, .table, .cards, .inlineView:
+            case .attachment, .linkList, .table, .cards, .inlineView:
                 focusEndOfBlock(at: blockIndex - 1)
             }
         } else {
@@ -1940,7 +1955,7 @@ final class SegmentedEditorSession {
                         return
                     }
                     nextBlockIdx += 1
-                case .image, .table, .cards, .inlineView:
+                case .attachment, .table, .cards, .inlineView:
                     nextBlockIdx += 1
                 }
             }

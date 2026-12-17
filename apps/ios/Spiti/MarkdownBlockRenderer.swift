@@ -752,7 +752,7 @@ struct MarkdownCardsGridView: View {
             guard iconImage == nil,
                   let icon = entry?.icon,
                   !icon.isEmpty,
-                  !WorkspacePath.isSupportedImagePath(icon) else {
+                  WorkspacePath.attachmentKind(for: icon) != .image else {
                 return nil
             }
             return icon
@@ -1112,7 +1112,7 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
             hostPath: hostPath,
             lookupView: { store.view(at: $0) },
             resolveRelativePath: { rawTarget, fromPath in
-                store.index.pathCatalog.resolveMarkdownLink(rawTarget, from: fromPath)
+                store.index.pathCatalog.resolveNoteLink(rawTarget, from: fromPath)
             }
         )
     }

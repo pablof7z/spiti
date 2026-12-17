@@ -26,8 +26,8 @@ enum SegmentedEditorToolbarSpec {
     static let bulletAccessibilityLabel = "Bullet List"
     static let createPageSymbol = "doc.badge.plus"
     static let createPageAccessibilityLabel = "Create Page from Selection"
-    static let insertPhotoSymbol = "photo"
-    static let insertPhotoAccessibilityLabel = "Insert Photo"
+    static let attachSymbol = "paperclip"
+    static let attachAccessibilityLabel = "Attach"
 
     static func isHeadingActive(_ level: SegmentedHeadingLevel, in state: SegmentedToolbarState) -> Bool {
         !state.isInChecklist && state.heading == level
@@ -46,18 +46,27 @@ enum SegmentedEditorToolbarSpec {
     }
 }
 
+enum EditorAttachmentAction {
+    case photoLibrary
+    case takePhoto
+    case recordVoiceNote
+    case chooseFile
+}
+
 struct SegmentedEditorToolbarActions {
     let onHeading: (SegmentedHeadingLevel) -> Void
     let onToggleBold: () -> Void
     let onToggleChecklist: () -> Void
     let onToggleBullet: () -> Void
     let onCreatePage: () -> Void
-    let onInsertPhoto: () -> Void
+    let onAttach: (EditorAttachmentAction) -> Void
+    let canTakePhoto: Bool
 
     @MainActor
     static func forSession(
         _ session: SegmentedEditorSession,
-        onInsertPhoto: @escaping () -> Void
+        canTakePhoto: Bool = false,
+        onAttach: @escaping (EditorAttachmentAction) -> Void
     ) -> SegmentedEditorToolbarActions {
         SegmentedEditorToolbarActions(
             onHeading: { session.applyHeading($0) },
@@ -80,7 +89,8 @@ struct SegmentedEditorToolbarActions {
                 }
             },
             onCreatePage: { session.createPageFromCurrentContext() },
-            onInsertPhoto: onInsertPhoto
+            onAttach: onAttach,
+            canTakePhoto: canTakePhoto
         )
     }
 }
@@ -99,7 +109,7 @@ final class ScrollingKeyboardToolbar: UIScrollView {
         let checklistButton: UIBarButtonItem
         let bulletButton: UIBarButtonItem
         let pageButton: UIBarButtonItem
-        let photoButton: UIBarButtonItem
+        let attachButton: UIBarButtonItem
     }
 
     var toolbarItems: [UIBarButtonItem] {
@@ -166,12 +176,33 @@ final class ScrollingKeyboardToolbar: UIScrollView {
         )
         pageButton.accessibilityLabel = SegmentedEditorToolbarSpec.createPageAccessibilityLabel
 
-        let photoButton = UIBarButtonItem(
-            primaryAction: UIAction(image: UIImage(systemName: SegmentedEditorToolbarSpec.insertPhotoSymbol)) { _ in
-                actions.onInsertPhoto()
+        var attachActions: [UIAction] = [
+            UIAction(title: "Photo Library", image: UIImage(systemName: "photo.on.rectangle")) { _ in
+                actions.onAttach(.photoLibrary)
+            }
+        ]
+        if actions.canTakePhoto {
+            attachActions.append(
+                UIAction(title: "Take Photo", image: UIImage(systemName: "camera")) { _ in
+                    actions.onAttach(.takePhoto)
+                }
+            )
+        }
+        attachActions.append(
+            UIAction(title: "Record Voice Note", image: UIImage(systemName: "mic")) { _ in
+                actions.onAttach(.recordVoiceNote)
             }
         )
-        photoButton.accessibilityLabel = SegmentedEditorToolbarSpec.insertPhotoAccessibilityLabel
+        attachActions.append(
+            UIAction(title: "Choose File", image: UIImage(systemName: "doc")) { _ in
+                actions.onAttach(.chooseFile)
+            }
+        )
+        let attachButton = UIBarButtonItem(
+            image: UIImage(systemName: SegmentedEditorToolbarSpec.attachSymbol),
+            menu: UIMenu(title: "", children: attachActions)
+        )
+        attachButton.accessibilityLabel = SegmentedEditorToolbarSpec.attachAccessibilityLabel
 
         let bar = ScrollingKeyboardToolbar(items: [
             aaButton,
@@ -179,7 +210,7 @@ final class ScrollingKeyboardToolbar: UIScrollView {
             checklistButton,
             bulletButton,
             pageButton,
-            photoButton,
+            attachButton,
         ])
         bar.editorControls = EditorControls(
             actions: actions,
@@ -188,7 +219,7 @@ final class ScrollingKeyboardToolbar: UIScrollView {
             checklistButton: checklistButton,
             bulletButton: bulletButton,
             pageButton: pageButton,
-            photoButton: photoButton
+            attachButton: attachButton
         )
         bar.update(state: state)
         return bar

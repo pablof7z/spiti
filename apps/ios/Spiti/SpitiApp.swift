@@ -1376,7 +1376,7 @@ private struct WorkspaceWindowHost: View {
             }
             if reviewScenario == .linkListShowcase, store.paths.isEmpty {
                 if let iconData = Self.makeSampleAvatarJPEG() {
-                    try? store.saveAsset(path: "projects/spiti/icon.jpg", data: iconData)
+                    Self.seedAsset(iconData, at: "projects/spiti/icon.jpg", in: store)
                 }
                 store.edit(WorkspacePath.rootStoragePath, text: """
                 # Projects
@@ -1496,7 +1496,7 @@ private struct WorkspaceWindowHost: View {
             if reviewScenario == .noteImageDisplay, store.paths.isEmpty {
                 for (name, size) in [("tall", CGSize(width: 320, height: 560)), ("wide", CGSize(width: 480, height: 120))] {
                     if let data = Self.makeEdgeMarkedPhotoJPEG(size: size) {
-                        try? store.saveAsset(path: "assets/\(name).jpg", data: data)
+                        Self.seedAsset(data, at: "assets/\(name).jpg", in: store)
                     }
                 }
                 store.edit(WorkspacePath.rootStoragePath, text: """
@@ -1514,7 +1514,7 @@ private struct WorkspaceWindowHost: View {
             if reviewScenario == .sampleWorkspace, store.paths.isEmpty {
                 let sampleAssetPath = "assets/sample-kitchen.jpg"
                 if let sampleJPEG = Self.makeSamplePhotoJPEG() {
-                    try? store.saveAsset(path: sampleAssetPath, data: sampleJPEG)
+                    Self.seedAsset(sampleJPEG, at: sampleAssetPath, in: store)
                 }
                 let calendar = Calendar.current
                 let tomorrow = NoteDocument.formatISODate(calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
@@ -1823,7 +1823,7 @@ private struct WorkspaceWindowHost: View {
         _ = try? athensStore.notes.issueInvite(name: "Casey")
         try athensStore.reload()
         if let photo = Self.makeEdgeMarkedPhotoJPEG(size: CGSize(width: 320, height: 240)) {
-            try? athensStore.saveAsset(path: "assets/shared-photo.jpg", data: photo)
+            Self.seedAsset(photo, at: "assets/shared-photo.jpg", in: athensStore)
         }
         athensStore.edit(WorkspacePath.rootStoragePath, text: """
         # Athens Home Hub
@@ -1846,7 +1846,7 @@ private struct WorkspaceWindowHost: View {
         }
         try cabinStore.reload()
         if let photo = Self.makeSamplePhotoJPEG() {
-            try? cabinStore.saveAsset(path: "assets/shared-photo.jpg", data: photo)
+            Self.seedAsset(photo, at: "assets/shared-photo.jpg", in: cabinStore)
         }
         cabinStore.edit(WorkspacePath.rootStoragePath, text: """
         # Island Cabin Hub
@@ -1898,6 +1898,17 @@ private struct WorkspaceWindowHost: View {
             }
         }
         return WorkspaceMedia.prepareJPEGData(from: image)
+    }
+
+    @MainActor
+    private static func seedAsset(_ data: Data, at path: String, in store: WorkspaceStore) {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-seed-\(UUID().uuidString).bin")
+        do {
+            try data.write(to: tempURL, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            _ = try store.importAsset(fromFileURL: tempURL, atAssetPath: path)
+        } catch {}
     }
 
     private static func makeSamplePhotoJPEG() -> Data? {

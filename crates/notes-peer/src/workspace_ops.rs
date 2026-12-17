@@ -1,0 +1,851 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use anyhow::{Result, ensure};
+use unicode_casefold::UnicodeCaseFold;
+use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
+
+use crate::{
+    checkpoint::CheckpointStore,
+    folder::{FolderProjection, prepare_blob_asset},
+    link_rewrite::{referenced_asset_keys_in_body, rewrite_links_for_move},
+    logical_path::PathResolver,
+    markdown::MarkdownRoot,
+    workspace::{ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog},
+    workspace_path::{AssetPath, AttachmentKind, WorkspacePath},
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceMoveOutcome {
+    pub primary_new_path: String,
+    pub note_mapping: BTreeMap<String, String>,
+    pub asset_mapping: BTreeMap<String, String>,
+}
+
+fn live_assets_map(store: &CheckpointStore) -> Result<HashMap<String, AssetPath>> {
+    if !store.contains(ASSETS_ROOM)? {
+        return Ok(HashMap::new());
+    }
+    let catalog = AssetsCatalog::load(&store.load(ASSETS_ROOM)?.document)?;
+    Ok(catalog
+        .entries()
+        .map(|entry| (entry.path.comparison_key(), entry.path))
+        .collect())
+}
+
+fn load_all_live_notes(store: &CheckpointStore) -> Result<BTreeMap<String, String>> {
+    let catalog = Catalog::load(&store.load(CATALOG_ROOM)?.document)?;
+    let mut out = BTreeMap::new();
+    for entry in catalog.entries() {
+        let room = format!("note/{}", entry.document);
+        let text = crate::workspace::read_note_content(&store.load(&room)?.document);
+        out.insert(entry.path.as_str().to_owned(), text);
+    }
+    Ok(out)
+}
+
+fn key_fold(s: &str) -> String {
+    s.case_fold().nfc().collect()
+}
+
+fn available_directory(
+    dest_dir: &str,
+    base_name: &str,
+    existing_note_keys: &HashSet<String>,
+    existing_asset_keys: &HashSet<String>,
+) -> String {
+    let prefix = if dest_dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dest_dir}/")
+    };
+    let collides = |dir: &str| {
+        let lower = key_fold(dir);
+        let lower_prefix = format!("{lower}/");
+        existing_note_keys.contains(&format!("{lower}.md"))
+            || existing_note_keys
+                .iter()
+                .any(|p| p.starts_with(&lower_prefix))
+            || existing_asset_keys
+                .iter()
+                .any(|p| p.starts_with(&lower_prefix))
+    };
+    let mut candidate = format!("{prefix}{base_name}");
+    let mut suffix = 2usize;
+    while collides(&candidate) {
+        candidate = format!("{prefix}{base_name}-{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+fn available_note_path_for_move(
+    dest_dir: &str,
+    stem: &str,
+    has_companion_items: bool,
+    existing_note_keys: &HashSet<String>,
+    existing_asset_keys: &HashSet<String>,
+) -> String {
+    let prefix = if dest_dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dest_dir}/")
+    };
+    let collides = |name: &str| {
+        let note_key = key_fold(&format!("{prefix}{name}.md"));
+        if existing_note_keys.contains(&note_key) {
+            return true;
+        }
+        if has_companion_items {
+            let dir_prefix = format!("{}/", key_fold(&format!("{prefix}{name}")));
+            if existing_note_keys
+                .iter()
+                .any(|p| p.starts_with(&dir_prefix))
+                || existing_asset_keys
+                    .iter()
+                    .any(|p| p.starts_with(&dir_prefix))
+            {
+                return true;
+            }
+        }
+        false
+    };
+    let mut candidate = stem.to_owned();
+    let mut suffix = 2usize;
+    while collides(&candidate) {
+        candidate = format!("{stem}-{suffix}");
+        suffix += 1;
+    }
+    format!("{prefix}{candidate}.md")
+}
+
+/// Plans companion-directory asset relocations for a set of moved `(old, new)` note pairs
+/// using Unicode case-folded `key_fold` matching and `PathResolver` companion directories.
+/// Shared by both `move_note_tree` (mobile/desktop) and backend CLI/daemon moves.
+pub fn plan_companion_asset_moves<'a>(
+    moved_notes: &[(WorkspacePath, WorkspacePath)],
+    live_assets: impl IntoIterator<Item = &'a AssetPath>,
+    pre_resolver: &PathResolver,
+    post_resolver: &PathResolver,
+) -> Vec<(AssetPath, AssetPath)> {
+    let assets: Vec<&AssetPath> = live_assets.into_iter().collect();
+    let mut planned = Vec::new();
+    for (old_p, new_p) in moved_notes {
+        let old_comp = pre_resolver.companion_dir_for_storage(old_p);
+        let new_comp = post_resolver.companion_dir_for_storage(new_p);
+        if old_comp.is_empty() || key_fold(&old_comp) == key_fold(&new_comp) {
+            continue;
+        }
+        let old_prefix = format!("{}/", key_fold(&old_comp));
+        for asset in &assets {
+            if asset.comparison_key().starts_with(&old_prefix) {
+                let suffix = &asset.as_str()[old_comp.len() + 1..];
+                let dst_raw = if new_comp.is_empty() {
+                    suffix.to_owned()
+                } else {
+                    format!("{new_comp}/{suffix}")
+                };
+                if let Ok(dst_asset) = AssetPath::parse(&dst_raw) {
+                    planned.push(((*asset).clone(), dst_asset));
+                }
+            }
+        }
+    }
+    planned
+}
+
+/// Atomically relocates assets in `ASSETS_ROOM`, updates local attachment mirrors,
+/// and projects the moved files into `folder` when folder-backed.
+/// Shared by both `move_note_tree` (mobile/desktop) and backend CLI/daemon moves.
+pub fn relocate_assets(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    moved_assets: &[(AssetPath, AssetPath)],
+) -> Result<()> {
+    if moved_assets.is_empty() || !store.contains(ASSETS_ROOM)? {
+        return Ok(());
+    }
+    let blobs = store.blob_store().clone();
+    let assets_doc = store.load(ASSETS_ROOM)?;
+    let assets_catalog = AssetsCatalog::load(&assets_doc.document)?;
+    let asset_claims = assets_catalog.claims();
+    let mut moved_blob_projections = Vec::new();
+    let mut removed_blob_paths = Vec::new();
+
+    for (old_ap, new_ap) in moved_assets {
+        let old_key = old_ap.comparison_key();
+        let Some(entries) = asset_claims.get(&old_key) else {
+            continue;
+        };
+        let Some(first) = entries.first() else {
+            continue;
+        };
+        let hash = first.blake3_hash;
+        let len = first.byte_len;
+        for entry in entries {
+            assets_catalog.tombstone(&assets_doc.document, entry.document)?;
+            removed_blob_paths.push((entry.path.clone(), entry.blake3_hash));
+            blobs.remove_materialized(&entry.path);
+        }
+        let new_id = Uuid::new_v4();
+        AssetsCatalog::load(&assets_doc.document)?.insert(
+            &assets_doc.document,
+            new_id,
+            new_ap,
+            hash,
+            len,
+        )?;
+        moved_blob_projections.push((new_id, new_ap.clone(), hash));
+    }
+
+    if !moved_blob_projections.is_empty() || !removed_blob_paths.is_empty() {
+        store.save(ASSETS_ROOM, &assets_doc)?;
+        if let Some(files) = folder {
+            for (old_asset, hash) in removed_blob_paths {
+                let _ =
+                    files.remove_asset_if_unmodified(&old_asset, blake3::Hash::from_bytes(hash));
+            }
+            for (new_id, new_ap, hash) in moved_blob_projections {
+                if store.blob_store().has_blob(&hash) {
+                    let _ = FolderProjection::new(store, files)
+                        .project_blob_asset(new_id, &new_ap, hash);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Atomically moves a note (or folder subtree) and its companion-directory assets to `dest_dir`,
+/// checking collisions across both notes and assets, rewriting all relative links across the
+/// workspace, and updating the folder mirror when folder-backed.
+pub fn move_note_tree(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    source_note_path: &str,
+    source_dir: Option<&str>,
+    is_directory: bool,
+    raw_dest_dir: &str,
+) -> Result<WorkspaceMoveOutcome> {
+    let dest_dir = raw_dest_dir.trim().trim_matches('/');
+    let all_notes = load_all_live_notes(store)?;
+    let existing_note_paths: Vec<WorkspacePath> = all_notes
+        .keys()
+        .filter_map(|p| WorkspacePath::parse(p).ok())
+        .collect();
+    let pre_resolver = PathResolver::new(&existing_note_paths);
+    let existing_note_keys: HashSet<String> = existing_note_paths
+        .iter()
+        .map(WorkspacePath::comparison_key)
+        .collect();
+
+    let live_assets = live_assets_map(store)?;
+    let existing_asset_keys: HashSet<String> = live_assets.keys().cloned().collect();
+
+    let mut note_mapping = BTreeMap::<String, String>::new();
+    let mut asset_mapping = BTreeMap::<String, String>::new();
+    let primary_new_path: String;
+
+    if is_directory {
+        let src_dir = source_dir.unwrap_or_default().trim().trim_matches('/');
+        ensure!(!src_dir.is_empty(), "cannot move root directory");
+        let base_name = src_dir.rsplit('/').next().unwrap_or(src_dir);
+        let target_dir = available_directory(
+            dest_dir,
+            base_name,
+            &existing_note_keys,
+            &existing_asset_keys,
+        );
+        let prefix = format!("{}/", key_fold(src_dir));
+        for existing in all_notes.keys() {
+            if key_fold(existing).starts_with(&prefix) {
+                let suffix = &existing[src_dir.len() + 1..];
+                note_mapping.insert(existing.clone(), format!("{target_dir}/{suffix}"));
+            }
+        }
+        for asset in live_assets.values() {
+            if asset.comparison_key().starts_with(&prefix) {
+                let suffix = &asset.as_str()[src_dir.len() + 1..];
+                asset_mapping.insert(asset.as_str().to_owned(), format!("{target_dir}/{suffix}"));
+            }
+        }
+        ensure!(
+            !note_mapping.is_empty(),
+            "no notes found in source directory"
+        );
+        primary_new_path = note_mapping
+            .get(source_note_path)
+            .cloned()
+            .or_else(|| note_mapping.values().min().cloned())
+            .unwrap_or_default();
+    } else {
+        let src_wp = WorkspacePath::parse_normalized(source_note_path)?;
+        ensure!(
+            all_notes.contains_key(src_wp.as_str()),
+            "source note does not exist"
+        );
+        let info = pre_resolver.info_for_storage(&src_wp);
+        let stem = info
+            .logical_path
+            .leaf()
+            .ok_or_else(|| anyhow::anyhow!("cannot move root note"))?
+            .to_owned();
+        let old_companion = info.companion_dir;
+        let companion_prefix = if old_companion.is_empty() {
+            None
+        } else {
+            Some(format!("{}/", key_fold(&old_companion)))
+        };
+
+        let child_notes: Vec<String> = companion_prefix
+            .as_ref()
+            .map(|pref| {
+                all_notes
+                    .keys()
+                    .filter(|p| key_fold(p).starts_with(pref))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let child_assets: Vec<String> = companion_prefix
+            .as_ref()
+            .map(|pref| {
+                live_assets
+                    .values()
+                    .filter(|a| a.comparison_key().starts_with(pref))
+                    .map(|a| a.as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let new_note_path = available_note_path_for_move(
+            dest_dir,
+            &stem,
+            !child_notes.is_empty() || !child_assets.is_empty(),
+            &existing_note_keys,
+            &existing_asset_keys,
+        );
+        note_mapping.insert(src_wp.as_str().to_owned(), new_note_path.clone());
+
+        if !child_notes.is_empty() || !child_assets.is_empty() {
+            let dest_wp = WorkspacePath::parse_normalized(&new_note_path)?;
+            let mut dest_paths = existing_note_paths.clone();
+            dest_paths.push(dest_wp.clone());
+            let dest_resolver = PathResolver::new(&dest_paths);
+            let new_companion = dest_resolver.companion_dir_for_storage(&dest_wp);
+            for child in child_notes {
+                let dst = format!("{new_companion}/{}", &child[old_companion.len() + 1..]);
+                note_mapping.insert(child, dst);
+            }
+            for (old_asset, new_asset) in plan_companion_asset_moves(
+                &[(src_wp.clone(), dest_wp)],
+                live_assets.values(),
+                &pre_resolver,
+                &dest_resolver,
+            ) {
+                asset_mapping.insert(old_asset.as_str().to_owned(), new_asset.as_str().to_owned());
+            }
+        }
+        primary_new_path = new_note_path;
+    }
+
+    // Build post-move resolver and maps for link rewriting.
+    let mut moved_note_wps = HashMap::<String, WorkspacePath>::new();
+    for (old_p, new_p) in &note_mapping {
+        moved_note_wps.insert(key_fold(old_p), WorkspacePath::parse(new_p)?);
+    }
+    let mut moved_asset_wps = HashMap::<String, AssetPath>::new();
+    for (old_a, new_a) in &asset_mapping {
+        moved_asset_wps.insert(key_fold(old_a), AssetPath::parse(new_a)?);
+    }
+    let post_note_paths: Vec<WorkspacePath> = existing_note_paths
+        .iter()
+        .map(|p| {
+            moved_note_wps
+                .get(&p.comparison_key())
+                .cloned()
+                .unwrap_or_else(|| p.clone())
+        })
+        .collect();
+    let post_resolver = PathResolver::new(&post_note_paths);
+
+    // Rewrite links in moved and unmoved notes.
+    let mut note_writes = BTreeMap::<String, String>::new();
+    let moved_old_keys: HashSet<String> = note_mapping.keys().map(|k| key_fold(k)).collect();
+    for (old_p, new_p) in &note_mapping {
+        let old_wp = WorkspacePath::parse(old_p)?;
+        let new_wp = WorkspacePath::parse(new_p)?;
+        let original = all_notes.get(old_p).map(String::as_str).unwrap_or_default();
+        let rewritten = rewrite_links_for_move(
+            original,
+            &old_wp,
+            &new_wp,
+            &moved_note_wps,
+            &moved_asset_wps,
+            &live_assets,
+            &pre_resolver,
+            &post_resolver,
+        );
+        note_writes.insert(new_p.clone(), rewritten);
+    }
+    for (other_p, original) in &all_notes {
+        if moved_old_keys.contains(&key_fold(other_p)) {
+            continue;
+        }
+        let wp = WorkspacePath::parse(other_p)?;
+        let rewritten = rewrite_links_for_move(
+            original,
+            &wp,
+            &wp,
+            &moved_note_wps,
+            &moved_asset_wps,
+            &live_assets,
+            &pre_resolver,
+            &post_resolver,
+        );
+        if rewritten != *original {
+            note_writes.insert(other_p.clone(), rewritten);
+        }
+    }
+
+    // Apply note catalog writes/deletes.
+    let catalog_doc = store.load(CATALOG_ROOM)?;
+    let catalog = Catalog::load(&catalog_doc.document)?;
+    let claims = catalog.claims();
+    let mut note_checkpoints = Vec::new();
+    let mut deleted_note_rooms = Vec::new();
+    for old_p in note_mapping.keys() {
+        let key = key_fold(old_p);
+        if let Some(entries) = claims.get(&key) {
+            for entry in entries {
+                catalog.delete(&catalog_doc.document, entry.document)?;
+                deleted_note_rooms.push((format!("note/{}", entry.document), entry.path.clone()));
+            }
+        }
+    }
+    let refreshed_catalog = Catalog::load(&catalog_doc.document)?;
+    let refreshed_claims = refreshed_catalog.claims();
+    for (path_str, markdown) in &note_writes {
+        let wp = WorkspacePath::parse(path_str)?;
+        let id = if let Some(existing) = refreshed_claims
+            .get(&wp.comparison_key())
+            .and_then(|g| g.first())
+        {
+            existing.document
+        } else {
+            let id = Uuid::new_v4();
+            refreshed_catalog.insert(&catalog_doc.document, id, &wp)?;
+            id
+        };
+        let room = format!("note/{id}");
+        let cp = store.load(&room)?;
+        crate::workspace::write_note_content(&cp.document, markdown)?;
+        note_checkpoints.push((room, cp));
+    }
+    {
+        let mut batch: Vec<(&str, &crate::checkpoint::RoomCheckpoint)> =
+            Vec::with_capacity(note_checkpoints.len() + 1);
+        for (room, cp) in &note_checkpoints {
+            batch.push((room.as_str(), cp));
+        }
+        batch.push((CATALOG_ROOM, &catalog_doc));
+        store.save_all(&batch)?;
+    }
+
+    // Apply companion-directory asset moves via the shared relocate_assets primitive.
+    let moved_asset_pairs: Vec<(AssetPath, AssetPath)> = asset_mapping
+        .iter()
+        .filter_map(|(old_a, new_a)| {
+            Some((AssetPath::parse(old_a).ok()?, AssetPath::parse(new_a).ok()?))
+        })
+        .collect();
+    relocate_assets(store, folder, &moved_asset_pairs)?;
+
+    if let Some(files) = folder {
+        let mut projection = FolderProjection::new(store, files);
+        for (room, path) in deleted_note_rooms {
+            let _ = projection.remove_deleted_note(&room, &path);
+        }
+        let _ = FolderProjection::new(store, files).reconcile_notes();
+    }
+
+    Ok(WorkspaceMoveOutcome {
+        primary_new_path,
+        note_mapping,
+        asset_mapping,
+    })
+}
+
+/// Atomically tombstones the specified notes AND tombstones any companion-directory assets
+/// owned by those notes that are not referenced in any remaining live note.
+pub fn delete_notes_with_assets(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    raw_paths: &[String],
+) -> Result<()> {
+    let all_notes = load_all_live_notes(store)?;
+    let existing_note_paths: Vec<WorkspacePath> = all_notes
+        .keys()
+        .filter_map(|p| WorkspacePath::parse(p).ok())
+        .collect();
+    let resolver = PathResolver::new(&existing_note_paths);
+    let live_assets = live_assets_map(store)?;
+
+    let mut delete_note_keys = HashSet::new();
+    let mut companion_prefixes = Vec::new();
+    for raw in raw_paths {
+        let Ok(wp) = WorkspacePath::parse_normalized(raw) else {
+            continue;
+        };
+        if resolver.info_for_storage(&wp).logical_path.is_root() {
+            continue;
+        }
+        if !all_notes.contains_key(wp.as_str()) {
+            continue;
+        }
+        delete_note_keys.insert(wp.comparison_key());
+        let companion = resolver.companion_dir_for_storage(&wp);
+        if !companion.is_empty() {
+            companion_prefixes.push(format!("{}/", key_fold(&companion)));
+        }
+    }
+    if delete_note_keys.is_empty() {
+        return Ok(());
+    }
+
+    // Collect asset keys referenced by any remaining live note.
+    let mut referenced_elsewhere = HashSet::new();
+    for (note_path, body) in &all_notes {
+        if delete_note_keys.contains(&key_fold(note_path)) {
+            continue;
+        }
+        if let Ok(wp) = WorkspacePath::parse(note_path) {
+            for key in referenced_asset_keys_in_body(body, &wp, &resolver, &live_assets) {
+                referenced_elsewhere.insert(key);
+            }
+        }
+    }
+
+    // Tombstone deleted notes.
+    let catalog_doc = store.load(CATALOG_ROOM)?;
+    let catalog = Catalog::load(&catalog_doc.document)?;
+    let claims = catalog.claims();
+    let mut removed_notes = Vec::new();
+    for key in &delete_note_keys {
+        if let Some(entries) = claims.get(key) {
+            for entry in entries {
+                catalog.delete(&catalog_doc.document, entry.document)?;
+                removed_notes.push((format!("note/{}", entry.document), entry.path.clone()));
+            }
+        }
+    }
+    store.save(CATALOG_ROOM, &catalog_doc)?;
+
+    // Tombstone unreferenced companion-directory assets.
+    let mut removed_assets = Vec::new();
+    if !companion_prefixes.is_empty() && store.contains(ASSETS_ROOM)? {
+        let blobs = store.blob_store().clone();
+        let assets_doc = store.load(ASSETS_ROOM)?;
+        let assets_catalog = AssetsCatalog::load(&assets_doc.document)?;
+        let mut mutated = false;
+        for entry in assets_catalog.entries() {
+            let key = entry.path.comparison_key();
+            let in_deleted_companion = companion_prefixes.iter().any(|p| key.starts_with(p));
+            if in_deleted_companion && !referenced_elsewhere.contains(&key) {
+                assets_catalog.tombstone(&assets_doc.document, entry.document)?;
+                blobs.remove_materialized(&entry.path);
+                removed_assets.push((entry.path.clone(), entry.blake3_hash));
+                mutated = true;
+            }
+        }
+        if mutated {
+            store.save(ASSETS_ROOM, &assets_doc)?;
+        }
+    }
+
+    if let Some(files) = folder {
+        let mut projection = FolderProjection::new(store, files);
+        for (room, path) in removed_notes {
+            let _ = projection.remove_deleted_note(&room, &path);
+        }
+        for (asset_path, hash) in removed_assets {
+            let _ = files.remove_asset_if_unmodified(&asset_path, blake3::Hash::from_bytes(hash));
+        }
+    }
+
+    Ok(())
+}
+
+/// Resolves automatic folder icons (`<dir>/icon.<image-ext>`) across the workspace.
+/// Resolves each directory's owning note uniformly via `PathResolver` (whether `<dir>.md`
+/// or `<dir>/README.md`) and excludes `icon.<ext>` when that file is referenced as a body
+/// attachment in the owning note (preventing accidental icon hijacking).
+pub fn folder_icon_assets(store: &CheckpointStore) -> Result<BTreeMap<String, String>> {
+    if !store.contains(ASSETS_ROOM)? {
+        return Ok(BTreeMap::new());
+    }
+    let all_notes = load_all_live_notes(store)?;
+    let existing_note_paths: Vec<WorkspacePath> = all_notes
+        .keys()
+        .filter_map(|p| WorkspacePath::parse(p).ok())
+        .collect();
+    let resolver = PathResolver::new(&existing_note_paths);
+    let live_assets = live_assets_map(store)?;
+
+    let mut owner_body_refs = HashMap::<String, HashSet<String>>::new();
+    let mut index = BTreeMap::<String, String>::new();
+
+    for asset in live_assets.values() {
+        if asset.kind() != AttachmentKind::Image {
+            continue;
+        }
+        let file_name = asset.file_name();
+        let Some((stem, ext)) = file_name.rsplit_once('.') else {
+            continue;
+        };
+        if !stem.eq_ignore_ascii_case("icon") {
+            continue;
+        }
+        let dir = asset.parent_dir();
+        let dir_key = key_fold(dir);
+
+        // Check whether the owning note for `dir` references this `icon.<ext>` as a body attachment.
+        let logical_owner = if dir.is_empty() {
+            crate::logical_path::LogicalPath::root()
+        } else if let Ok(lp) = crate::logical_path::LogicalPath::parse(dir) {
+            lp
+        } else {
+            continue;
+        };
+        if let Some(owner_storage) = resolver.resolve_existing(&logical_owner) {
+            let owner_key = owner_storage.comparison_key();
+            let refs = owner_body_refs.entry(owner_key).or_insert_with(|| {
+                let body = all_notes
+                    .get(owner_storage.as_str())
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                referenced_asset_keys_in_body(body, &owner_storage, &resolver, &live_assets)
+            });
+            if refs.contains(&asset.comparison_key()) {
+                continue;
+            }
+        }
+
+        if let Some(existing) = index.get(&dir_key) {
+            if ext.eq_ignore_ascii_case("png") && !existing.to_ascii_lowercase().ends_with(".png") {
+                index.insert(dir_key, asset.as_str().to_owned());
+            }
+        } else {
+            index.insert(dir_key, asset.as_str().to_owned());
+        }
+    }
+
+    Ok(index)
+}
+
+/// Imports a local file into `LocalBlobStore`, records `(path, blake3_hash, byte_len)` in
+/// `ASSETS_ROOM`, and projects to the workspace folder mirror if present.
+pub fn import_asset_from_file(
+    store: &mut CheckpointStore,
+    folder: Option<&MarkdownRoot>,
+    src_file_path: &std::path::Path,
+    target_asset_path: &AssetPath,
+) -> Result<(Uuid, [u8; 32], u64)> {
+    if let Some(files) = folder {
+        files.validate_writable_asset_path(target_asset_path)?;
+    }
+    let blobs = store.blob_store().clone();
+    let (hash, byte_len) = blobs.ingest_file(src_file_path)?;
+    let prepared = prepare_blob_asset(store, target_asset_path, hash, byte_len)?;
+    store.save_all(&prepared.checkpoints())?;
+    if let Some(files) = folder {
+        let mut projection = FolderProjection::new(store, files);
+        projection.project_blob_asset(prepared.id, target_asset_path, hash)?;
+    }
+    Ok((prepared.id, hash, byte_len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        logical_path::{format_markdown_destination, parse_standalone_attachment_line},
+        workspace::CATALOG_ROOM,
+    };
+    use tempfile::tempdir;
+
+    #[test]
+    fn propose_asset_path_sanitizes_dedups_and_disambiguates() {
+        let h1 = blake3::hash(b"same").to_hex().to_string();
+        let h2 = blake3::hash(b"diff").to_hex().to_string();
+
+        // Sanitizes forbidden chars, NFD, reserved names, rejects .md
+        let p = AssetPath::propose_in_dir("path1", "Q&A?:final (1).pdf", &[], &h1).unwrap();
+        assert_eq!(p.as_str(), "path1/Q&A--final (1).pdf");
+        assert!(AssetPath::propose_in_dir("path1", "notes.md", &[], &h1).is_err());
+        let reserved = AssetPath::propose_in_dir("", "CON.txt", &[], &h1).unwrap();
+        assert_eq!(reserved.as_str(), "CON-file.txt");
+
+        // Same hash reuses path; different hash appends -2
+        let existing = vec![("path1/photo.jpg".to_owned(), h1.clone())];
+        let reused = AssetPath::propose_in_dir("path1", "photo.jpg", &existing, &h1).unwrap();
+        assert_eq!(reused.as_str(), "path1/photo.jpg");
+        let disambig = AssetPath::propose_in_dir("path1", "photo.jpg", &existing, &h2).unwrap();
+        assert_eq!(disambig.as_str(), "path1/photo-2.jpg");
+    }
+
+    #[test]
+    fn angle_bracket_attachment_line_round_trips_parens_and_spaces() {
+        let dest = format_markdown_destination("path1/Q3 Report (Final).pdf");
+        assert_eq!(dest, "<path1/Q3 Report (Final).pdf>");
+        let line = format!("![Q3 Report]({dest})");
+        let parsed = parse_standalone_attachment_line(&line).unwrap();
+        assert_eq!(
+            parsed,
+            (
+                "Q3 Report".to_owned(),
+                "path1/Q3 Report (Final).pdf".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn move_and_delete_notes_relocate_and_cleanup_companion_assets() -> Result<()> {
+        let tmp = tempdir()?;
+        let state = tmp.path().join("state.sqlite");
+        let mut store = CheckpointStore::open(&state)?;
+
+        let save_note = |store: &mut CheckpointStore, path: &str, body: &str| -> Result<()> {
+            let wp = WorkspacePath::parse(path)?;
+            let cat_doc = store.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_doc.document)?;
+            let id = Uuid::new_v4();
+            cat.insert(&cat_doc.document, id, &wp)?;
+            let room = format!("note/{id}");
+            let cp = store.load(&room)?;
+            crate::workspace::write_note_content(&cp.document, body)?;
+            store.save_all(&[(room.as_str(), &cp), (CATALOG_ROOM, &cat_doc)])?;
+            Ok(())
+        };
+
+        save_note(
+            &mut store,
+            "path1.md",
+            "# Path 1\n\n![pic](<path1/photo (1).jpg>)\n",
+        )?;
+        save_note(
+            &mut store,
+            "other.md",
+            "# Other\n\nSee [pic](<path1/photo (1).jpg>) and [ref](path1/shared.pdf).\n",
+        )?;
+
+        let src_jpg = tmp.path().join("photo (1).jpg");
+        std::fs::write(&src_jpg, b"jpeg-bytes")?;
+        import_asset_from_file(
+            &mut store,
+            None,
+            &src_jpg,
+            &AssetPath::parse("path1/photo (1).jpg")?,
+        )?;
+        let src_pdf = tmp.path().join("shared.pdf");
+        std::fs::write(&src_pdf, b"pdf-bytes")?;
+        import_asset_from_file(
+            &mut store,
+            None,
+            &src_pdf,
+            &AssetPath::parse("path1/shared.pdf")?,
+        )?;
+
+        // Move path1.md -> archive/path1.md
+        let outcome = move_note_tree(&mut store, None, "path1.md", None, false, "archive")?;
+        assert_eq!(outcome.primary_new_path, "archive/path1.md");
+        assert_eq!(
+            outcome
+                .asset_mapping
+                .get("path1/photo (1).jpg")
+                .map(String::as_str),
+            Some("archive/path1/photo (1).jpg")
+        );
+
+        let notes = load_all_live_notes(&store)?;
+        assert!(
+            notes["archive/path1.md"].contains("![pic](<path1/photo (1).jpg>)"),
+            "moved note link: {}",
+            notes["archive/path1.md"]
+        );
+        assert!(
+            notes["other.md"].contains("[pic](<archive/path1/photo (1).jpg>)"),
+            "cross-note plain link: {}",
+            notes["other.md"]
+        );
+        assert!(
+            !notes["other.md"].contains(".jpg.md"),
+            "must never append .md to asset link: {}",
+            notes["other.md"]
+        );
+
+        // Delete archive/path1.md: photo (1).jpg is still referenced by other.md -> preserved;
+        // add an unreferenced asset archive/path1/orphan.txt -> tombstoned on delete.
+        let src_orphan = tmp.path().join("orphan.txt");
+        std::fs::write(&src_orphan, b"orphan")?;
+        import_asset_from_file(
+            &mut store,
+            None,
+            &src_orphan,
+            &AssetPath::parse("archive/path1/orphan.txt")?,
+        )?;
+        delete_notes_with_assets(&mut store, None, &["archive/path1.md".to_owned()])?;
+        let live_after = live_assets_map(&store)?;
+        assert!(live_after.contains_key(&key_fold("archive/path1/photo (1).jpg")));
+        assert!(!live_after.contains_key(&key_fold("archive/path1/orphan.txt")));
+
+        // Folder icon ignores icon.png when referenced in owning note body
+        save_note(&mut store, "proj.md", "# Proj\n\n![Logo](proj/icon.png)\n")?;
+        let src_icon = tmp.path().join("icon.png");
+        std::fs::write(&src_icon, b"png")?;
+        import_asset_from_file(
+            &mut store,
+            None,
+            &src_icon,
+            &AssetPath::parse("proj/icon.png")?,
+        )?;
+        let icons = folder_icon_assets(&store)?;
+        assert!(!icons.contains_key("proj"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn open_time_migration_extracts_embedded_asset_rooms_and_deletes_them() -> Result<()> {
+        let tmp = tempdir()?;
+        let state = tmp.path().join("preblob.sqlite");
+        {
+            let mut store = CheckpointStore::open(&state)?;
+            let id = Uuid::new_v4();
+            let assets_doc = store.load(ASSETS_ROOM)?;
+            assets_doc
+                .document
+                .get_map("paths")
+                .insert(&id.to_string(), "old-folder/pic.jpg")?;
+            assets_doc.document.commit();
+            let room = format!("asset/{id}");
+            let asset_cp = store.load(&room)?;
+            asset_cp
+                .document
+                .get_map("asset")
+                .insert("data", loro::LoroValue::from(b"sample-jpeg".to_vec()))?;
+            asset_cp.document.commit();
+            store.save_all(&[(room.as_str(), &asset_cp), (ASSETS_ROOM, &assets_doc)])?;
+        }
+        // Reopening runs migrate_checkpoint_store_if_needed automatically.
+        let store = CheckpointStore::open(&state)?;
+        assert!(!store.has_rooms_with_prefix("asset/")?);
+        let catalog = AssetsCatalog::load(&store.load(ASSETS_ROOM)?.document)?;
+        let entries: Vec<_> = catalog.entries().collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path.as_str(), "old-folder/pic.jpg");
+        assert_eq!(entries[0].byte_len, 11);
+        assert!(store.blob_store().has_blob(&entries[0].blake3_hash));
+        Ok(())
+    }
+}

@@ -109,7 +109,7 @@ final class WorkspaceStore: ObservableObject {
     private var createdAtByPath: [String: Date] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
     private(set) var pathMetadata = PathMetadataStore()
-    private var cachedAssets: [String: Data] = [:]
+    private(set) var assetMetasByLowerPath: [String: PeerAssetMeta] = [:]
     enum ResolvedNoteIcon: Equatable {
         case imageAsset(String)
         case text(String)
@@ -124,6 +124,7 @@ final class WorkspaceStore: ObservableObject {
     private var failedLinkSaves: [String: (String) -> Void] = [:]
     private var indexPages = WorkspaceIndex.PageCache()
     private var cachedIndexTick = -1
+    private var cachedIndexAssetTick = -1
     private var cachedIndexRosterSignature: WorkspaceMentions.RosterSignature?
     private var cachedIndexHiddenSignature: LayeredSettingsResolver.HiddenSettingsSignature?
     private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], contactTags: [])
@@ -319,6 +320,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private var cachedPathCatalogPaths: [String]?
+    private var cachedPathCatalogAssetTick = -1
     private var cachedPathCatalog: LogicalPathCatalog?
     private var cachedAppearanceSettingsKey: AppearanceCacheKey?
     private var cachedAppearanceByScope: [String: ResolvedAppearance] = [:]
@@ -329,14 +331,18 @@ final class WorkspaceStore: ObservableObject {
         let shared: [String: SettingsNode]
     }
 
-    /// Cached `LogicalPathCatalog` invalidated only when the set of storage paths changes,
+    /// Cached `LogicalPathCatalog` invalidated only when the set of storage or asset paths changes,
     /// avoiding full `WorkspaceIndex` rebuilds (and Rust `LogicalPathResolver` FFI) on body edits.
     var pathCatalog: LogicalPathCatalog {
-        if let cached = cachedPathCatalog, cachedPathCatalogPaths == paths {
+        if let cached = cachedPathCatalog,
+           cachedPathCatalogPaths == paths,
+           cachedPathCatalogAssetTick == assetRevisionTick {
             return cached
         }
-        let catalog = LogicalPathCatalog(storagePaths: paths)
+        let assetPaths = assetMetasByLowerPath.values.map(\.path).sorted()
+        let catalog = LogicalPathCatalog(storagePaths: paths, assetPaths: assetPaths)
         cachedPathCatalogPaths = paths
+        cachedPathCatalogAssetTick = assetRevisionTick
         cachedPathCatalog = catalog
         return catalog
     }
@@ -824,7 +830,8 @@ final class WorkspaceStore: ObservableObject {
         let groupName: String?
         let hiddenProperties: [String]
         let decodedPathSettings: [String: SettingsNode]
-        let peerAssets: [PeerAsset]?
+        let peerAssets: [PeerAssetMeta]?
+        let folderIcons: [String: String]
         let syncSnapshot: PeerSyncSnapshot
     }
 
@@ -855,7 +862,8 @@ final class WorkspaceStore: ObservableObject {
                 decodedPathSettings[path] = node
             }
         }
-        let peerAssets = try? notes.assets()
+        let peerAssets = try? notes.listAssets()
+        let folderIcons = (try? notes.folderIconAssets()) ?? [:]
         let syncSnapshot = notes.syncSnapshot()
         return ReloadSnapshot(
             saved: saved,
@@ -865,6 +873,7 @@ final class WorkspaceStore: ObservableObject {
             hiddenProperties: hiddenProperties,
             decodedPathSettings: decodedPathSettings,
             peerAssets: peerAssets,
+            folderIcons: folderIcons,
             syncSnapshot: syncSnapshot
         )
     }
@@ -997,21 +1006,36 @@ final class WorkspaceStore: ObservableObject {
         }
         if let peerAssets = snapshot.peerAssets {
             var assetUpdated = false
-            let liveAssetPaths = Set(peerAssets.map(\.path))
-            for stalePath in cachedAssets.keys where !liveAssetPaths.contains(stalePath) {
-                cachedAssets.removeValue(forKey: stalePath)
-                WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: stalePath))
-                assetUpdated = true
-            }
+            var nextMetas: [String: PeerAssetMeta] = [:]
+            nextMetas.reserveCapacity(peerAssets.count)
             for asset in peerAssets {
-                if cachedAssets[asset.path] != asset.bytes {
-                    cachedAssets[asset.path] = asset.bytes
-                    WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: asset.path))
+                let lower = asset.path.lowercased()
+                nextMetas[lower] = asset
+                if let prev = assetMetasByLowerPath[lower] {
+                    if prev.blake3Hash != asset.blake3Hash
+                        || prev.byteLen != asset.byteLen
+                        || prev.localPath != asset.localPath
+                        || prev.path != asset.path {
+                        WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: prev.path))
+                        WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: asset.path))
+                        assetUpdated = true
+                    }
+                } else {
                     assetUpdated = true
                 }
             }
+            for (lower, prev) in assetMetasByLowerPath where nextMetas[lower] == nil {
+                WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: prev.path))
+                assetUpdated = true
+            }
+            if folderIconAssetByDirectory != snapshot.folderIcons {
+                folderIconAssetByDirectory = snapshot.folderIcons
+                cachedNoteIconsAssetTick = -1
+                assetUpdated = true
+            }
             if assetUpdated {
-                rebuildFolderIconIndex()
+                assetMetasByLowerPath = nextMetas
+                cachedNoteIconsAssetTick = -1
                 assetRevisionTick += 1
             }
         }
@@ -1114,9 +1138,11 @@ final class WorkspaceStore: ObservableObject {
         for (path, draft) in drafts where !savedPaths.contains(path) {
             try localNotes.saveNote(path: path, markdown: draft)
         }
-        if let savedAssets = try? notes.assets() {
+        if let savedAssets = try? notes.listAssets() {
             for asset in savedAssets {
-                try? localNotes.saveAsset(path: asset.path, bytes: asset.bytes)
+                if let localPath = try? notes.localAssetPath(path: asset.path) {
+                    _ = try? localNotes.importAssetFromFile(srcFilePath: localPath, targetAssetPath: asset.path)
+                }
             }
         }
         if local.profileStore.storageDirectory != profileStore.storageDirectory {
@@ -1291,6 +1317,7 @@ final class WorkspaceStore: ObservableObject {
         let currentRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
         let currentHiddenSignature = hiddenSettingsSignature
         if cachedIndexTick != revisionTick
+            || cachedIndexAssetTick != assetRevisionTick
             || cachedIndexRosterSignature != currentRosterSignature
             || cachedIndexHiddenSignature != currentHiddenSignature {
             let groupKey = settingsGroupKey
@@ -1314,6 +1341,7 @@ final class WorkspaceStore: ObservableObject {
                 pathCatalog: pathCatalog
             )
             cachedIndexTick = revisionTick
+            cachedIndexAssetTick = assetRevisionTick
             cachedIndexRosterSignature = currentRosterSignature
             cachedIndexHiddenSignature = currentHiddenSignature
         }
@@ -1353,44 +1381,88 @@ final class WorkspaceStore: ObservableObject {
         return modifiedAtByPath[path] ?? .distantPast
     }
 
-    func saveAsset(path rawPath: String, data: Data) throws {
-        guard let path = WorkspacePath.normalizeAsset(rawPath) else {
+    @discardableResult
+    func importAsset(fromFileURL fileURL: URL, atAssetPath rawPath: String) throws -> PeerAssetMeta {
+        guard let normalized = WorkspacePath.normalizeAsset(rawPath) else {
             throw WorkspaceError.Save
         }
-        try notes.saveAsset(path: path, bytes: data)
-        cachedAssets[path] = data
-        rebuildFolderIconIndex()
-        if let image = UIImage(data: data) {
-            WorkspaceMedia.storeCachedImage(image, for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path))
-        }
+        let meta = try notes.importAssetFromFile(srcFilePath: fileURL.path, targetAssetPath: normalized)
+        assetMetasByLowerPath[meta.path.lowercased()] = meta
+        WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: meta.path))
+        folderIconAssetByDirectory = (try? notes.folderIconAssets()) ?? folderIconAssetByDirectory
+        cachedNoteIconsAssetTick = -1
         assetRevisionTick += 1
         linkMetadataTick += 1
         didSave?()
+        return meta
     }
 
-    func assetData(for rawPath: String) -> Data? {
-        guard let path = WorkspacePath.normalizeAsset(rawPath) else { return nil }
-        if let cached = cachedAssets[path] { return cached }
-        let loaded = try? notes.readAsset(path: path)
-        if let loaded {
-            cachedAssets[path] = loaded
+    /// Streams a local file into the note's companion directory (`path1/photo.jpg`, root `/` -> `photo.jpg`),
+    /// reusing identical `(path, blake3_hash)` entries and disambiguating only on byte-different collisions.
+    func importAttachment(
+        fromFileURL fileURL: URL,
+        originalFilename: String,
+        forNotePath sourcePath: String
+    ) -> (assetPath: String, markdown: String)? {
+        guard let normalizedNote = WorkspacePath.normalize(sourcePath) else { return nil }
+        guard let contentHash = try? hashFileBlake3(filePath: fileURL.path) else { return nil }
+        let companionDir = pathCatalog.companionDirectory(forStorage: normalizedNote)
+        guard let proposedPath = proposeAssetPath(
+            companionDir: companionDir,
+            originalFilename: originalFilename,
+            existing: Array(assetMetasByLowerPath.values),
+            newBlake3Hash: contentHash
+        ) else {
+            return nil
         }
-        return loaded
+        do {
+            let meta = try importAsset(fromFileURL: fileURL, atAssetPath: proposedPath)
+            let label = WorkspacePath.attachmentKind(for: meta.path) == .image ? "Photo" : URL(fileURLWithPath: meta.path).lastPathComponent
+            let markdown = WorkspaceMedia.markdownAttachmentSyntax(
+                for: meta.path,
+                from: normalizedNote,
+                label: label
+            )
+            return (meta.path, markdown)
+        } catch {
+            return nil
+        }
+    }
+
+    func importPhoto(
+        _ image: UIImage,
+        originalFilename: String = "photo.jpg",
+        forNotePath sourcePath: String
+    ) -> (assetPath: String, markdown: String)? {
+        guard let jpeg = WorkspaceMedia.prepareJPEGData(from: image) else { return nil }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-photo-\(UUID().uuidString).jpg")
+        do {
+            try jpeg.write(to: tempURL, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            return importAttachment(
+                fromFileURL: tempURL,
+                originalFilename: originalFilename,
+                forNotePath: sourcePath
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    func localAssetURL(for rawPath: String) -> URL? {
+        guard let path = WorkspacePath.normalizeAsset(rawPath) else { return nil }
+        guard let localPath = try? notes.localAssetPath(path: path) else { return nil }
+        return URL(fileURLWithPath: localPath)
+    }
+
+    func assetMeta(for rawPath: String) -> PeerAssetMeta? {
+        guard let path = WorkspacePath.normalizeAsset(rawPath) else { return nil }
+        return assetMetasByLowerPath[path.lowercased()]
     }
 
     func resolveAssetPath(_ rawTarget: String, relativeTo sourcePath: String) -> String? {
-        if let relative = WorkspacePath.resolveAssetLink(rawTarget, from: sourcePath) {
-            if image(forNormalizedAssetPath: relative) != nil {
-                return relative
-            }
-            if let direct = WorkspacePath.normalizeAsset(rawTarget),
-               direct != relative,
-               image(forNormalizedAssetPath: direct) != nil {
-                return direct
-            }
-            return relative
-        }
-        return WorkspacePath.normalizeAsset(rawTarget)
+        pathCatalog.resolveEmbedAsset(rawTarget, from: sourcePath)
     }
 
     func image(for rawPath: String) -> UIImage? {
@@ -1399,27 +1471,14 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func image(for rawTarget: String, relativeTo sourcePath: String) -> UIImage? {
-        if let relative = WorkspacePath.resolveAssetLink(rawTarget, from: sourcePath) {
-            if let img = image(forNormalizedAssetPath: relative) {
-                return img
-            }
-            if let direct = WorkspacePath.normalizeAsset(rawTarget), direct != relative {
-                return image(forNormalizedAssetPath: direct)
-            }
-            return nil
-        }
-        guard let direct = WorkspacePath.normalizeAsset(rawTarget) else { return nil }
-        return image(forNormalizedAssetPath: direct)
+        guard let resolved = pathCatalog.resolveEmbedAsset(rawTarget, from: sourcePath) else { return nil }
+        return image(forNormalizedAssetPath: resolved)
     }
 
     private func image(forNormalizedAssetPath path: String) -> UIImage? {
         WorkspaceMedia.cachedImage(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: path)) {
-            if let cached = self.cachedAssets[path] { return cached }
-            let loaded = try? self.notes.readAsset(path: path)
-            if let loaded {
-                self.cachedAssets[path] = loaded
-            }
-            return loaded
+            guard let localPath = try? self.notes.localAssetPath(path: path) else { return nil }
+            return try? Data(contentsOf: URL(fileURLWithPath: localPath), options: .mappedIfSafe)
         }
     }
 
@@ -1432,8 +1491,8 @@ final class WorkspaceStore: ObservableObject {
         if let frontmatterIcon {
             let trimmed = frontmatterIcon.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            if WorkspacePath.isSupportedImagePath(trimmed) {
-                guard let resolved = WorkspacePath.resolveAssetLink(trimmed, from: path) else {
+            if WorkspacePath.attachmentKind(for: trimmed) == .image {
+                guard let resolved = index.pathCatalog.resolveEmbedAsset(trimmed, from: path) else {
                     return nil
                 }
                 return .imageAsset(resolved)
@@ -1492,38 +1551,6 @@ final class WorkspaceStore: ObservableObject {
             return image(forNormalizedAssetPath: assetPath) != nil
         case nil:
             return false
-        }
-    }
-
-    private func rebuildFolderIconIndex() {
-        var index: [String: String] = [:]
-        for path in cachedAssets.keys {
-            let fileName = path.split(separator: "/").last.map(String.init) ?? path
-            guard let dot = fileName.lastIndex(of: ".") else { continue }
-            let stem = String(fileName[..<dot]).lowercased()
-            let ext = String(fileName[fileName.index(after: dot)...]).lowercased()
-            guard stem == "icon", WorkspacePath.supportedImageExtensions.contains(ext) else { continue }
-            let dirKey = WorkspacePath.parentDirectory(of: path).lowercased()
-            if let existing = index[dirKey] {
-                if ext == "png" && !existing.lowercased().hasSuffix(".png") {
-                    index[dirKey] = path
-                }
-            } else {
-                index[dirKey] = path
-            }
-        }
-        folderIconAssetByDirectory = index
-        cachedNoteIconsAssetTick = -1
-    }
-
-    func savePhoto(_ image: UIImage, forNotePath sourcePath: String) -> String? {
-        guard let jpeg = WorkspaceMedia.prepareJPEGData(from: image) else { return nil }
-        let assetPath = WorkspaceMedia.makeAssetPath()
-        do {
-            try saveAsset(path: assetPath, data: jpeg)
-            return WorkspaceMedia.markdownImageSyntax(for: assetPath, from: sourcePath)
-        } catch {
-            return nil
         }
     }
 
@@ -1795,8 +1822,25 @@ final class WorkspaceStore: ObservableObject {
         }
         guard !resolved.isEmpty else { return }
 
-        // Catalog tombstones remove the live paths and retain the original document checkpoints.
-        try notes.applyWorkspaceChanges(writes: [], deletes: resolved.map(\.path))
+        // Catalog tombstones remove the live paths and unreferenced companion assets.
+        try notes.deleteNotesWithAssets(paths: resolved.map(\.path))
+        if let updatedAssets = try? notes.listAssets() {
+            var nextMetas: [String: PeerAssetMeta] = [:]
+            for asset in updatedAssets {
+                nextMetas[asset.path.lowercased()] = asset
+            }
+            var assetsRemoved = false
+            for (lower, prev) in assetMetasByLowerPath where nextMetas[lower] == nil {
+                WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: prev.path))
+                assetsRemoved = true
+            }
+            if assetsRemoved {
+                assetMetasByLowerPath = nextMetas
+                folderIconAssetByDirectory = (try? notes.folderIconAssets()) ?? folderIconAssetByDirectory
+                cachedNoteIconsAssetTick = -1
+                assetRevisionTick += 1
+            }
+        }
         for item in resolved {
             markdown.removeValue(forKey: item.path)
             createdAtByPath.removeValue(forKey: item.path)
@@ -2184,177 +2228,47 @@ final class WorkspaceStore: ObservableObject {
     func moveNode(_ node: WorkspaceSidebarNode, toDirectory rawDestination: String) -> WorkspaceMoveResult? {
         guard WorkspaceSidebarTree.canMove(node: node, toDirectory: rawDestination) else { return nil }
         let destDir = rawDestination.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let lowerExisting = Set(paths.map { $0.lowercased() })
-
-        var pathMapping: [String: String] = [:]
-        let primaryNewPath: String
-
+        let sourceDir: String?
+        let sourceNotePath: String
         if node.isDirectory {
-            let sourceDir = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !sourceDir.isEmpty else { return nil }
-            let baseFolderName = sourceDir.split(separator: "/").last.map(String.init) ?? sourceDir
-            let targetDir = availableDirectory(inDirectory: destDir, name: baseFolderName, existingLowerPaths: lowerExisting)
-            let prefix = "\(sourceDir.lowercased())/"
-            for existing in paths where existing.lowercased().hasPrefix(prefix) {
-                let suffix = String(existing.dropFirst(sourceDir.count + 1))
-                pathMapping[existing] = "\(targetDir)/\(suffix)"
-            }
-            guard !pathMapping.isEmpty else { return nil }
-            primaryNewPath = pathMapping[node.notePath] ?? "\(targetDir).md"
+            let trimmedDir = node.childDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !trimmedDir.isEmpty else { return nil }
+            sourceDir = trimmedDir
+            sourceNotePath = node.notePath
         } else {
-            guard let sourcePath = notePath(node.notePath), exists(sourcePath) else { return nil }
-            let pathCatalog = index.pathCatalog
-            let stem = WorkspacePath.fileStem(for: sourcePath, in: pathCatalog)
-            let oldCompanion = pathCatalog.companionDirectory(forStorage: sourcePath)
-            let companionPrefix = "\(oldCompanion.lowercased())/"
-            let childPaths = paths.filter { $0.lowercased().hasPrefix(companionPrefix) }
-
-            let newNotePath = availableNotePathForMove(
-                inDirectory: destDir,
-                stem: stem,
-                hasChildren: !childPaths.isEmpty,
-                existingLowerPaths: lowerExisting
-            )
-            pathMapping[sourcePath] = newNotePath
-            if !childPaths.isEmpty {
-                let destCatalog = LogicalPathCatalog(storagePaths: Array(Set(paths).union([newNotePath])))
-                let newCompanion = destCatalog.companionDirectory(forStorage: newNotePath)
-                for child in childPaths {
-                    let suffix = String(child.dropFirst(oldCompanion.count + 1))
-                    pathMapping[child] = newCompanion.isEmpty ? suffix : "\(newCompanion)/\(suffix)"
-                }
-            }
-            primaryNewPath = newNotePath
-        }
-
-        var writes: [String: String] = [:]
-        let deletes = Array(pathMapping.keys)
-        let movedOldLower = Set(deletes.map { $0.lowercased() })
-        let moveCatalog = index.pathCatalog
-
-        for (oldPath, newPath) in pathMapping {
-            let original = text(for: oldPath)
-            let rewritten = WorkspacePath.rewriteRelativeLinks(
-                in: original,
-                from: oldPath,
-                to: newPath,
-                movedPaths: pathMapping,
-                catalog: moveCatalog
-            )
-            writes[newPath] = rewritten
-        }
-
-        for otherPath in paths where !movedOldLower.contains(otherPath.lowercased()) {
-            let original = text(for: otherPath)
-            let rewritten = WorkspacePath.rewriteRelativeLinks(
-                in: original,
-                from: otherPath,
-                to: otherPath,
-                movedPaths: pathMapping,
-                catalog: moveCatalog
-            )
-            if rewritten != original {
-                writes[otherPath] = rewritten
-            }
+            guard let resolved = notePath(node.notePath), exists(resolved) else { return nil }
+            sourceDir = nil
+            sourceNotePath = resolved
         }
 
         let preMoveFingerprints = latestNoteFingerprints
         let preMoveUnseen = unseenPaths
 
+        let moveResult: PeerWorkspaceMoveResult
         do {
-            let peerWrites = writes.map { PeerNoteWrite(path: $0.key, markdown: $0.value) }
-            try notes.applyWorkspaceChanges(writes: peerWrites, deletes: deletes)
+            moveResult = try notes.moveNoteTree(
+                sourceNotePath: sourceNotePath,
+                sourceDir: sourceDir,
+                isDirectory: node.isDirectory,
+                destDir: destDir
+            )
         } catch {
             return nil
         }
 
-        let now = Date()
-        var preservedCreatedAtByNewPath: [String: Date] = [:]
-        var preservedLoroByNewPath: [String: [PathMetadataField]] = [:]
-        for (oldPath, newPath) in pathMapping {
-            if let oldCreated = createdAtByPath[oldPath] {
-                preservedCreatedAtByNewPath[newPath] = oldCreated
-            }
-            let oldLoro = pathMetadata.fields(for: oldPath).filter { $0.source == .loro }
-            if !oldLoro.isEmpty {
-                preservedLoroByNewPath[newPath] = oldLoro
-            }
-        }
-        for oldPath in deletes {
-            markdown.removeValue(forKey: oldPath)
-            createdAtByPath.removeValue(forKey: oldPath)
-            modifiedAtByPath.removeValue(forKey: oldPath)
-            pathMetadata.removePath(oldPath)
-            sidebarSignatureByPath.removeValue(forKey: oldPath)
+        let pathMapping = moveResult.noteMapping
+        for oldPath in pathMapping.keys {
             failedDrafts.removeValue(forKey: oldPath)
             failedLinkSaves.removeValue(forKey: oldPath)
-            pendingPaths.remove(oldPath)
         }
-        for (path, content) in writes {
-            markdown[path] = resolvedSavedText(for: path, fallback: content)
-            if let preserved = preservedCreatedAtByNewPath[path] {
-                createdAtByPath[path] = preserved
-            } else if createdAtByPath[path] == nil {
-                createdAtByPath[path] = now
-            }
-            modifiedAtByPath[path] = now
-            if let oldLoro = preservedLoroByNewPath[path] {
-                let creator = oldLoro.first(where: { $0.key == "created_by" })
-                let createdByID: UUID?
-                let createdByName: String?
-                if case .person(let id, let name)? = creator?.value {
-                    createdByID = id
-                    createdByName = name
-                } else {
-                    createdByID = nil
-                    createdByName = nil
-                }
-                let currentMember = roster?.currentMember
-                let currentName = currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                pathMetadata.update(
-                    path: path,
-                    source: .loro,
-                    fields: PathMetadataStore.loroFields(
-                        createdAt: createdAtByPath[path],
-                        createdByID: createdByID,
-                        createdByName: createdByName,
-                        updatedAt: now,
-                        updatedByID: currentMember?.id,
-                        updatedByName: currentName?.isEmpty == false ? currentName : nil
-                    )
-                )
-            }
-            sidebarSignatureByPath.removeValue(forKey: path)
-            failedDrafts.removeValue(forKey: path)
-            failedLinkSaves.removeValue(forKey: path)
-            pendingPaths.insert(path)
+        for (oldAsset, newAsset) in moveResult.assetMapping {
+            WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: oldAsset))
+            WorkspaceMedia.clearCache(for: WorkspaceMedia.cacheKey(namespace: cacheNamespace, assetPath: newAsset))
         }
-        paths = markdown.keys.sorted()
+
+        localWriteGeneration &+= 1
+        try? reload()
         if let savedAfter = try? notes.notes() {
-            for note in savedAfter where writes[note.path] != nil {
-                let resolvedCreatedAt: Date? = note.createdAtMs > 0
-                    ? Date(timeIntervalSince1970: TimeInterval(note.createdAtMs) / 1000.0)
-                    : createdAtByPath[note.path]
-                if let resolvedCreatedAt {
-                    createdAtByPath[note.path] = resolvedCreatedAt
-                }
-                let resolvedUpdatedAt: Date = note.updatedAtMs > 0
-                    ? Date(timeIntervalSince1970: TimeInterval(note.updatedAtMs) / 1000.0)
-                    : now
-                modifiedAtByPath[note.path] = resolvedUpdatedAt
-                pathMetadata.update(
-                    path: note.path,
-                    source: .loro,
-                    fields: PathMetadataStore.loroFields(
-                        createdAt: resolvedCreatedAt,
-                        createdByID: note.createdById.flatMap(UUID.init(uuidString:)),
-                        createdByName: note.createdByName,
-                        updatedAt: resolvedUpdatedAt,
-                        updatedByID: note.updatedById.flatMap(UUID.init(uuidString:)),
-                        updatedByName: note.updatedByName
-                    )
-                )
-            }
             let fingerprintsAfter = savedAfter.map {
                 SeenNoteFingerprint(
                     noteID: $0.noteId,
@@ -2384,63 +2298,10 @@ final class WorkspaceStore: ObservableObject {
                 unseenPaths = nextUnseen
             }
         }
-        sidebarRevisionTick += 1
-        todosRevisionTick += 1
-        linkMetadataTick += 1
-        pinnedViewSummariesTick += 1
-        revisionTick += 1
         didSave?()
         appleCalendarMirror.remapMovedPaths(pathMapping)
         reconcileAppleCalendarMirrorsIfNeeded()
-        return WorkspaceMoveResult(primaryNewPath: primaryNewPath, pathMapping: pathMapping)
-    }
-
-    private func availableDirectory(
-        inDirectory directory: String,
-        name: String,
-        existingLowerPaths: Set<String>
-    ) -> String {
-        let prefix = directory.isEmpty ? "" : "\(directory)/"
-        func collides(_ dir: String) -> Bool {
-            let lower = dir.lowercased()
-            let lowerPrefix = "\(lower)/"
-            return existingLowerPaths.contains("\(lower).md")
-                || existingLowerPaths.contains(where: { $0.hasPrefix(lowerPrefix) })
-        }
-        var candidate = "\(prefix)\(name)"
-        var suffix = 2
-        while collides(candidate) {
-            candidate = "\(prefix)\(name)-\(suffix)"
-            suffix += 1
-        }
-        return candidate
-    }
-
-    private func availableNotePathForMove(
-        inDirectory directory: String,
-        stem: String,
-        hasChildren: Bool,
-        existingLowerPaths: Set<String>
-    ) -> String {
-        let prefix = directory.isEmpty ? "" : "\(directory)/"
-        func collides(_ candidateStem: String) -> Bool {
-            let candidateFile = "\(prefix)\(candidateStem).md".lowercased()
-            if existingLowerPaths.contains(candidateFile) { return true }
-            if hasChildren {
-                let dirPrefix = "\(prefix)\(candidateStem)/".lowercased()
-                if existingLowerPaths.contains(where: { $0.hasPrefix(dirPrefix) }) {
-                    return true
-                }
-            }
-            return false
-        }
-        var candidateStem = stem
-        var suffix = 2
-        while collides(candidateStem) {
-            candidateStem = "\(stem)-\(suffix)"
-            suffix += 1
-        }
-        return "\(prefix)\(candidateStem).md"
+        return WorkspaceMoveResult(primaryNewPath: moveResult.primaryNewPath, pathMapping: pathMapping)
     }
 
     struct TodoBranchEdit {

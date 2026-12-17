@@ -679,7 +679,7 @@ struct WorkspaceSplitView: View {
             let iconWidth: CGFloat
             if crumb.iconImage != nil {
                 iconWidth = 14 + 5
-            } else if let icon = crumb.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+            } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
                 let measuredIcon = ceil((icon as NSString).size(withAttributes: [.font: emojiFont]).width)
                 iconWidth = max(18, measuredIcon) + 5
             } else {
@@ -699,7 +699,7 @@ struct WorkspaceSplitView: View {
                     .scaledToFit()
                     .frame(width: 14, height: 14)
                     .fixedSize()
-            } else if let icon = crumb.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+            } else if let icon = crumb.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
                 Text(icon)
                     .font(.system(size: 13))
                     .fixedSize()
@@ -1188,19 +1188,30 @@ struct WorkspaceSplitView: View {
             handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: sourcePaneID)
             return
         }
-        guard let resolved = store.index.pathCatalog.resolveMarkdownLink(target, from: fromPath) else { return }
-        let targetSelection: WorkspaceSidebarSelection = WorkspacePath.isRoot(resolved)
-            ? .home
-            : .note(path: resolved)
-        WorkspaceNavigator.execute(
-            selection: targetSelection,
-            disposition: disposition,
-            sourcePaneID: sourcePaneID,
-            controller: controller,
-            availableSize: macSplitContainerSize,
-            openExternalURL: { openURL($0) },
-            openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
-        )
+        guard let link = store.index.pathCatalog.resolveWorkspaceLink(target, from: fromPath) else { return }
+        switch link {
+        case .external(let rawURL):
+            if let url = URL(string: rawURL) { openURL(url) }
+            return
+        case .attachment(let assetPath, _):
+            if let localURL = store.localAssetURL(for: assetPath) {
+                openURL(localURL)
+            }
+            return
+        case .note(let resolved):
+            let targetSelection: WorkspaceSidebarSelection = WorkspacePath.isRoot(resolved)
+                ? .home
+                : .note(path: resolved)
+            WorkspaceNavigator.execute(
+                selection: targetSelection,
+                disposition: disposition,
+                sourcePaneID: sourcePaneID,
+                controller: controller,
+                availableSize: macSplitContainerSize,
+                openExternalURL: { openURL($0) },
+                openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
+            )
+        }
     }
 
     private func handleMacModifiedOpen(
@@ -1273,7 +1284,7 @@ struct WorkspaceSplitView: View {
             let path = WorkspacePath.rootStoragePath
             let rawIcon = store.index.entry(forPath: path)?.icon
             let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
-            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && !WorkspacePath.isSupportedImagePath($0) } == true) ? rawIcon : nil
+            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
             return ("house", emoji, img, rawIcon)
         case .agent:
             return ("sparkles", nil, nil, nil)
@@ -1285,7 +1296,7 @@ struct WorkspaceSplitView: View {
             }
             let rawIcon = store.index.entry(forPath: path)?.icon
             let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
-            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && !WorkspacePath.isSupportedImagePath($0) } == true) ? rawIcon : nil
+            let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
             return ("doc.text", emoji, img, rawIcon)
         case .newDraft:
             return ("doc.text", nil, nil, nil)

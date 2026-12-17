@@ -175,7 +175,7 @@ fn ffi_path_settings_project_prune_and_stay_invisible_to_notes_and_assets() {
     let note_paths: Vec<String> = local.notes().unwrap().into_iter().map(|n| n.path).collect();
     assert!(!note_paths.iter().any(|p| p.contains(".settings.json")));
     let asset_paths: Vec<String> = local
-        .assets()
+        .list_assets()
         .unwrap()
         .into_iter()
         .map(|a| a.path)

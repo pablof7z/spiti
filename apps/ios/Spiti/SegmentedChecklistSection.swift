@@ -1005,9 +1005,10 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
                 onCreatePage: { [weak self] in
                     self?.parent.toolbarActions.onCreatePage()
                 },
-                onInsertPhoto: { [weak self] in
-                    self?.parent.toolbarActions.onInsertPhoto()
-                }
+                onAttach: { [weak self] action in
+                    self?.parent.toolbarActions.onAttach(action)
+                },
+                canTakePhoto: parent.toolbarActions.canTakePhoto
             )
             return ScrollingKeyboardToolbar.makeEditorToolbar(state: state, actions: actions)
         }

@@ -171,8 +171,9 @@ fun SegmentedNoteEditorScreen(
     onSaveNote: (path: String, markdown: String) -> Unit,
     onSaveLinkedNote: (PromotedSubNoteResult) -> Unit,
     onCreateCompanion: (suspend (expectedParent: String, title: String, updateParent: (String) -> String) -> Boolean)? = null,
-    onSaveAsset: suspend (assetPath: String, bytes: ByteArray) -> Boolean,
     readAssetBytes: (assetPath: String) -> ByteArray?,
+    onImportAttachment: suspend (file: java.io.File, originalFilename: String, notePath: String) -> String?,
+    localAssetFile: ((String) -> java.io.File?)? = null,
     onEditingModeChange: (Boolean) -> Unit,
     onOpenNote: (path: String) -> Unit,
     onOpenTag: (tag: String) -> Unit,
@@ -204,8 +205,9 @@ fun SegmentedNoteEditorScreen(
             onSaveNote = onSaveNote,
             onSaveLinkedNote = onSaveLinkedNote,
             onCreateCompanion = onCreateCompanion,
-            onSaveAsset = onSaveAsset,
             readAssetBytes = readAssetBytes,
+            onImportAttachment = onImportAttachment,
+            localAssetFile = localAssetFile,
             onEditingModeChange = onEditingModeChange,
             onOpenNote = onOpenNote,
             onOpenTag = onOpenTag,
@@ -236,8 +238,9 @@ fun SegmentedNoteEditorScreen(
     onSaveNote: (path: String, markdown: String) -> Unit,
     onSaveLinkedNote: (PromotedSubNoteResult) -> Unit,
     onCreateCompanion: (suspend (expectedParent: String, title: String, updateParent: (String) -> String) -> Boolean)? = null,
-    onSaveAsset: suspend (assetPath: String, bytes: ByteArray) -> Boolean,
     readAssetBytes: (assetPath: String) -> ByteArray?,
+    onImportAttachment: suspend (file: java.io.File, originalFilename: String, notePath: String) -> String?,
+    localAssetFile: ((String) -> java.io.File?)? = null,
     onEditingModeChange: (Boolean) -> Unit,
     onOpenNote: (path: String) -> Unit,
     onOpenTag: (tag: String) -> Unit,
@@ -333,9 +336,10 @@ fun SegmentedNoteEditorScreen(
                         }
                     }
                 },
-                onSaveAsset = onSaveAsset,
                 onMediaError = { mediaError = it },
                 readAssetBytes = readAssetBytes,
+                onImportAttachment = onImportAttachment,
+                localAssetFile = localAssetFile,
                 onOpenLightbox = { assetPath, alt ->
                     lightboxPayload = PhotoLightboxPayload(assetPath = assetPath, alt = alt)
                 },
@@ -682,22 +686,27 @@ private fun LiveDocumentContent(
 
     val photoPicker = rememberPhotoAttachmentPicker(
         notePath = notePath,
-        onPhotoReady = { assetPath, jpegBytes, markdownSnippet ->
+        onFileReady = { file, originalFilename ->
             scope.launch {
-                if (latestReadOnly) return@launch
-                if (!onSaveAsset(assetPath, jpegBytes)) {
-                    onMediaError("Couldn't save photo attachment.")
-                    return@launch
-                }
-                if (!latestReadOnly) {
-                    if (editingProse != null) {
-                        editProse(MarkdownFormattingActions.insertSnippet(fieldValue, "\n\n$markdownSnippet\n"))
-                        focusManager.clearFocus()
-                    } else {
-                        val current = latestDocumentReader()
-                        val separator = if (current.body.endsWith("\n\n")) "" else "\n\n"
-                        onSourceChanged(current.replacingBody(current.body + separator + markdownSnippet + "\n"))
+                try {
+                    if (latestReadOnly) return@launch
+                    val markdownSnippet = onImportAttachment(file, originalFilename, notePath)
+                    if (markdownSnippet == null) {
+                        onMediaError("Couldn't save attachment.")
+                        return@launch
                     }
+                    if (!latestReadOnly) {
+                        if (editingProse != null) {
+                            editProse(MarkdownFormattingActions.insertSnippet(fieldValue, "\n\n$markdownSnippet\n"))
+                            focusManager.clearFocus()
+                        } else {
+                            val current = latestDocumentReader()
+                            val separator = if (current.body.endsWith("\n\n")) "" else "\n\n"
+                            onSourceChanged(current.replacingBody(current.body + separator + markdownSnippet + "\n"))
+                        }
+                    }
+                } finally {
+                    file.delete()
                 }
             }
         },
@@ -1057,6 +1066,7 @@ private fun LiveDocumentContent(
                                 assetRevision = assetRevision,
                                 readAssetBytes = readAssetBytes,
                                 onOpenLightbox = onOpenLightbox,
+                                localAssetFile = localAssetFile,
                             )
                         }
                     }
@@ -1705,7 +1715,7 @@ private fun LinkedCards(
                     .testTag("markdown-card-$index"),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    note?.icon?.takeUnless { WorkspacePath.isSupportedImagePath(it) }?.let {
+                    note?.icon?.takeUnless { WorkspaceMedia.isImagePath(it) }?.let {
                         Text(it, style = MaterialTheme.typography.titleMedium)
                     }
                     Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)

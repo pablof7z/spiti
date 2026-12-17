@@ -161,8 +161,8 @@ final class SegmentedEditorTests: XCTestCase {
             onOpenTag: onOpenTag,
             onPromoteLine: { _ in nil },
             onSpawnChecklist: onSpawnChecklist,
-            onInsertPhoto: {},
-            onInsertImages: { _, _, _ in },
+            onAttach: { _ in },
+            onInsertAttachments: { _, _, _ in },
             onBackspaceAtStart: { false }
         )
         let coord = view.makeCoordinator()
@@ -733,7 +733,8 @@ final class SegmentedEditorTests: XCTestCase {
             onToggleChecklist: {},
             onToggleBullet: {},
             onCreatePage: {},
-            onInsertPhoto: {}
+            onAttach: { _ in },
+            canTakePhoto: false
         )
         let proseState = SegmentedToolbarState(
             allowsDocumentEditing: true,
@@ -947,8 +948,8 @@ final class SegmentedEditorTests: XCTestCase {
             onOpenTag: { _ in },
             onPromoteLine: { _ in nil },
             onSpawnChecklist: { _, _, _ in },
-            onInsertPhoto: {},
-            onInsertImages: { _, _, _ in },
+            onAttach: { _ in },
+            onInsertAttachments: { _, _, _ in },
             onBackspaceAtStart: { false }
         )
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
@@ -2139,7 +2140,8 @@ final class SegmentedEditorTests: XCTestCase {
                 onOpenPendingSubNote: { _ in },
                 onOpenTag: { _ in },
                 onTapImage: { _, _ in },
-                onInsertPhoto: {},
+                onTapAttachmentFile: { _ in },
+                onAttach: { _ in },
                 onDismissKeyboard: { dismissCount += 1 },
                 onFocusChange: { _ in },
                 onSelectionChange: { _ in }
@@ -2212,14 +2214,16 @@ final class SegmentedEditorTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: tmp)
 
-        // 1. saveAsset bumps linkMetadataTick so linked icon overwrites trigger link-list reconfigure
+        // 1. importAsset bumps linkMetadataTick so linked icon overwrites trigger link-list reconfigure
         let redImg = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { ctx in
             UIColor.red.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
         }
+        let iconFile = tmp.appendingPathComponent("alpha-icon.png")
+        try XCTUnwrap(redImg.pngData()).write(to: iconFile)
         let tickBeforeAsset = store.linkMetadataTick
-        try store.saveAsset(path: "projects/alpha/icon.png", data: try XCTUnwrap(redImg.pngData()))
-        XCTAssertGreaterThan(store.linkMetadataTick, tickBeforeAsset, "saveAsset must bump linkMetadataTick")
+        _ = try store.importAsset(fromFileURL: iconFile, atAssetPath: "projects/alpha/icon.png")
+        XCTAssertGreaterThan(store.linkMetadataTick, tickBeforeAsset, "importAsset must bump linkMetadataTick")
 
         // 2. moveLinkListItem steps across hidden archived sibling
         store.edit("projects/alpha.md", text: "# Alpha\n")
@@ -2339,30 +2343,37 @@ final class SegmentedEditorTests: XCTestCase {
             ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
         }
 
-        let markdown = try XCTUnwrap(store.savePhoto(sampleImage, forNotePath: notePath))
-        XCTAssertTrue(
-            markdown.hasPrefix("![Photo](../../assets/"),
-            "Nested note should save relative asset link, got: \(markdown)"
+        let imported = try XCTUnwrap(store.importPhoto(sampleImage, forNotePath: notePath))
+        let markdown = imported.markdown
+        XCTAssertEqual(
+            imported.assetPath,
+            "projects/spiti/restart-ux-thing-sucks/photo.jpg",
+            "Nested note should save photo in its companion directory"
+        )
+        XCTAssertEqual(
+            markdown,
+            "![Photo](restart-ux-thing-sucks/photo.jpg)",
+            "Nested note should emit relative companion-dir asset link, got: \(markdown)"
         )
 
         let parsed = SegmentedDocumentCodec.parse(markdown)
-        guard case .image(_, let alt, let target) = parsed.blocks.first else {
-            return XCTFail("Expected parsed .image block from \(markdown)")
+        guard case .attachment(_, let alt, let target) = parsed.blocks.first else {
+            return XCTFail("Expected parsed .attachment block from \(markdown)")
         }
         XCTAssertEqual(alt, "Photo")
-        XCTAssertTrue(target.hasPrefix("../../assets/"))
+        XCTAssertEqual(target, "restart-ux-thing-sucks/photo.jpg")
 
         // Relative target resolves to normalized asset path and loads the UIImage.
         let resolvedAsset = store.resolveAssetPath(target, relativeTo: notePath)
-        XCTAssertNotNil(resolvedAsset)
-        XCTAssertTrue(resolvedAsset?.hasPrefix("assets/") == true)
+        XCTAssertEqual(resolvedAsset, "projects/spiti/restart-ux-thing-sucks/photo.jpg")
         XCTAssertNotNil(
             store.image(for: target, relativeTo: notePath),
             "Relative image target in nested note must load the saved image"
         )
-        // Direct normalized asset path also continues to work.
+        // Direct normalized asset path and root-relative link both load the image.
         if let resolvedAsset {
-            XCTAssertNotNil(store.image(for: resolvedAsset, relativeTo: notePath))
+            XCTAssertNotNil(store.image(for: resolvedAsset))
+            XCTAssertNotNil(store.image(for: "/\(resolvedAsset)", relativeTo: notePath))
         }
     }
 
@@ -2437,31 +2448,46 @@ final class SegmentedEditorTests: XCTestCase {
             ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
         }
 
+        let img1File = dir.appendingPathComponent("img1.jpg")
+        let img2File = dir.appendingPathComponent("img2.jpg")
+        try XCTUnwrap(WorkspaceMedia.prepareJPEGData(from: img1)).write(to: img1File)
+        try XCTUnwrap(WorkspaceMedia.prepareJPEGData(from: img2)).write(to: img2File)
+
         // 1. Insert by splitting prose between First and Second paragraph.
-        session.insertImages(
-            [img1],
+        session.insertAttachments(
+            WorkspaceMedia.AttachmentExtractionResult(
+                attachments: [WorkspaceMedia.StagedAttachment(fileURL: img1File, originalFilename: "img1.jpg", isTemporary: false)],
+                rejectedMarkdownOrDirectory: false
+            ),
             at: .splittingProse(blockID: proseID, before: "First paragraph", after: "Second paragraph")
         )
         XCTAssertEqual(session.parsed.blocks.count, 3)
         if case .prose(_, let firstText) = session.parsed.blocks[0],
-           case .image(_, _, let midTarget) = session.parsed.blocks[1],
+           case .attachment(_, _, let midTarget) = session.parsed.blocks[1],
            case .prose(_, let secondText) = session.parsed.blocks[2] {
             XCTAssertEqual(firstText, "First paragraph")
             XCTAssertEqual(secondText, "Second paragraph")
             XCTAssertNotNil(store.image(for: midTarget, relativeTo: notePath))
         } else {
-            XCTFail("Expected [prose, image, prose] after splitting prose, got: \(session.parsed.blocks)")
+            XCTFail("Expected [prose, attachment, prose] after splitting prose, got: \(session.parsed.blocks)")
         }
 
         // 2. Insert at block index 0 (e.g. dropped at top of document).
-        session.insertImages([img2], at: .atBlockIndex(0))
+        session.insertAttachments(
+            WorkspaceMedia.AttachmentExtractionResult(
+                attachments: [WorkspaceMedia.StagedAttachment(fileURL: img2File, originalFilename: "img2.jpg", isTemporary: false)],
+                rejectedMarkdownOrDirectory: false
+            ),
+            at: .atBlockIndex(0)
+        )
         XCTAssertEqual(session.parsed.blocks.count, 4)
-        if case .image(_, _, let topTarget) = session.parsed.blocks[0] {
+        if case .attachment(_, _, let topTarget) = session.parsed.blocks[0] {
             XCTAssertNotNil(store.image(for: topTarget, relativeTo: notePath))
         } else {
-            XCTFail("Expected image at block index 0")
+            XCTFail("Expected attachment at block index 0")
         }
-        XCTAssertTrue(persisted.contains("![Photo](../../assets/"))
+        XCTAssertTrue(persisted.contains("![Photo](dnd-test/img1.jpg)"))
+        XCTAssertTrue(persisted.contains("![Photo](dnd-test/img2.jpg)"))
     }
 
     func testCanAcceptImageDropFiltersPlainText() {
@@ -2473,8 +2499,8 @@ final class SegmentedEditorTests: XCTestCase {
         let imageProvider = NSItemProvider(object: image)
         let textProvider = NSItemProvider(object: "checklist-item-id" as NSString)
 
-        XCTAssertTrue(WorkspaceMedia.canAcceptImageDrop([imageProvider]))
-        XCTAssertFalse(WorkspaceMedia.canAcceptImageDrop([textProvider]))
+        XCTAssertTrue(WorkspaceMedia.canAcceptAttachmentDrop([imageProvider]))
+        XCTAssertFalse(WorkspaceMedia.canAcceptAttachmentDrop([textProvider]))
     }
 
     @MainActor

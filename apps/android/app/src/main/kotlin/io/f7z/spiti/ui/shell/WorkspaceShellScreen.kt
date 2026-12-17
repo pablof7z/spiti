@@ -95,7 +95,10 @@ import io.f7z.spiti.ui.editor.PendingSubNote
 import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.LocalLinkRowArchive
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
+import io.f7z.spiti.ui.editor.LocalResolveEmbedAsset
+import io.f7z.spiti.ui.editor.WorkspaceMedia
 import io.f7z.spiti.ui.views.ContactDetailScreen
+import uniffi.notes_peer.ResolvedWorkspaceLink
 import io.f7z.spiti.ui.views.ViewScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -727,14 +730,16 @@ private fun ShellMainContent(
                             onCancel = { pendingSubNote = null },
                         )
                     } else if (!isUnwritten && draftDestination == null && parsedDoc.isContact && (!editingContact || !state.canMutateGroupSettings)) {
-                        ContactDetailScreen(
-                            notePath = currentPath,
-                            state = state,
-                            readAssetBytes = store::readAssetBytes,
-                            onOpenNote = { store.openNote(it) },
-                            onOpenTag = onOpenSearchTag,
-                            onEdit = { editingContact = true },
-                        )
+                        CompositionLocalProvider(LocalResolveEmbedAsset provides store::resolveEmbedAsset) {
+                            ContactDetailScreen(
+                                notePath = currentPath,
+                                state = state,
+                                readAssetBytes = store::readAssetBytes,
+                                onOpenNote = { store.openNote(it) },
+                                onOpenTag = onOpenSearchTag,
+                                onEdit = { editingContact = true },
+                            )
+                        }
                     } else {
                         val archiveLinkedNote: ((String) -> Unit)? = if (state.canMutateGroupSettings) {
                             { path -> store.setArchived(path, archived = true) }
@@ -742,6 +747,7 @@ private fun ShellMainContent(
                         CompositionLocalProvider(
                             LocalQuickActionPropertyChoices provides propertyChoices,
                             LocalLinkRowArchive provides archiveLinkedNote,
+                            LocalResolveEmbedAsset provides store::resolveEmbedAsset,
                         ) {
                             SegmentedNoteEditorScreen(
                                 notePath = currentPath,
@@ -751,14 +757,34 @@ private fun ShellMainContent(
                                 onCreateCompanion = if (isUnwritten) null else { expectedParent, title, updateParent ->
                                     store.createLinkedCompanion(state.activeGroupId, currentPath, expectedParent, title, updateParent)
                                 },
-                                onSaveAsset = { assetPath, bytes -> store.saveAsset(assetPath, bytes) },
                                 readAssetBytes = { assetPath -> store.readAssetBytes(assetPath) },
+                                onImportAttachment = { file, originalFilename, rawNotePath ->
+                                    val committedPath = if (isUnwritten) {
+                                        val draftMarkdown = draftDestination?.draft?.initialMarkdown ?: "# Attachment\n"
+                                        store.saveNote(rawNotePath, draftMarkdown)
+                                        rawNotePath
+                                    } else {
+                                        rawNotePath
+                                    }
+                                    store.importAttachmentFromFile(file, originalFilename, committedPath)?.second
+                                },
+                                localAssetFile = store::localAssetFile,
                                 onEditingModeChange = { editing ->
                                     store.setEditingMode(editing) {
                                         if (!editing) editingContact = false
                                     }
                                 },
-                                onOpenNote = { path -> store.openNote(path) },
+                                onOpenNote = { target ->
+                                    when (val resolved = store.resolveWorkspaceLink(target, currentPath)) {
+                                        is ResolvedWorkspaceLink.Attachment -> {
+                                            store.localAssetFile(resolved.assetPath)?.let { file ->
+                                                WorkspaceMedia.openFileWithOsViewer(context, file)
+                                            }
+                                        }
+                                        is ResolvedWorkspaceLink.Note -> store.openNote(resolved.storagePath)
+                                        else -> store.openNote(target)
+                                    }
+                                },
                                 onOpenTag = onOpenSearchTag,
                                 onOpenPendingSubNote = { pending -> pendingSubNote = pending },
                                 editorIdentity = editorIdentity,

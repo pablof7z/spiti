@@ -270,10 +270,10 @@ fn cli_attach_promotes_checkbox_and_keeps_photo_in_its_linked_note() {
     assert!(!list.contains("!["), "{list}");
     let target = "home/groceries/evaporated-milk.md";
     let child = d.read_disk(target).unwrap();
-    let asset = format!("assets/{}.png", blake3::hash(&image));
-    let image_ref = format!("![Product label (front)](../../{asset})");
-    assert!(child.contains(&image_ref), "{child}");
-    assert_eq!(std::fs::read(d.markdown_dir.join(&asset)).unwrap(), image);
+    let asset = "home/groceries/evaporated-milk/product-label-front.png";
+    let image_ref = "![Product label (front)](evaporated-milk/product-label-front.png)";
+    assert!(child.contains(image_ref), "{child}");
+    assert_eq!(std::fs::read(d.markdown_dir.join(asset)).unwrap(), image);
     assert!(
         d.note_change_session_ids(target)
             .contains(&Some("telegram-photo".into()))
@@ -281,7 +281,7 @@ fn cli_attach_promotes_checkbox_and_keeps_photo_in_its_linked_note() {
 
     let (code, stdout, stderr) = d.run_spiti(&args, None, None);
     assert_eq!(code, 0, "{stdout}\n{stderr}");
-    assert_eq!(d.read_disk(target).unwrap().matches(&image_ref).count(), 1);
+    assert_eq!(d.read_disk(target).unwrap().matches(image_ref).count(), 1);
     let mut missing = args;
     missing[1] = "/home/groceries/typo";
     let (code, stdout, stderr) = d.run_spiti(&missing, None, None);

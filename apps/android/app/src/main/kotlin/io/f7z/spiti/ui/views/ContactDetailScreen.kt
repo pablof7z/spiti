@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.sp
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.ui.editor.LocalResolveEmbedAsset
+import io.f7z.spiti.ui.editor.WorkspaceMedia
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.editor.ContactMessagingUri
@@ -163,8 +165,9 @@ fun ContactDetailScreen(
     }
     val appearance = state.resolvedAppearance(notePath)
     val typography = remember(appearance) { buildSpitiTypography(appearance) }
-    val avatarPath = remember(document, notePath) {
-        document.propertyValue("icon")?.let { WorkspacePath.resolveAssetLink(it, notePath) }
+    val resolveEmbedAsset = LocalResolveEmbedAsset.current
+    val avatarPath = remember(document, notePath, resolveEmbedAsset) {
+        WorkspaceMedia.resolveIconAsset(document.propertyValue("icon"), notePath, resolveEmbedAsset)
     }
     val avatar = remember(avatarPath, state.assetRevision) { avatarPath?.let(readAssetBytes) }
     var launchError by remember { mutableStateOf<String?>(null) }

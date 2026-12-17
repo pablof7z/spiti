@@ -7,7 +7,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,10 +32,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -43,12 +52,18 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -74,8 +89,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.notes_peer.PeerAttachmentKind
+import uniffi.notes_peer.classifyAttachmentKind
+import uniffi.notes_peer.formatMarkdownDestination
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
@@ -91,21 +110,29 @@ import kotlin.math.roundToInt
  * - Filenames formatted as `assets/yyyyMMdd-<8hex>.jpg`
  * - Markdown links generated directory-relative (`assets/...` at root, `../assets/...` nested)
  */
+val LocalResolveEmbedAsset = staticCompositionLocalOf<(rawTarget: String, fromSourcePath: String) -> String?> {
+    { rawTarget, _ -> WorkspacePath.normalizeAsset(rawTarget) }
+}
+
 object WorkspaceMedia {
     const val MAX_DIMENSION = 1600
     const val MAX_BYTES = 900_000
-    const val HARD_MAX_BYTES = 6 * 1024 * 1024
 
-    private val DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd", Locale.US)
+    fun isImagePath(path: String): Boolean =
+        classifyAttachmentKind(path) == PeerAttachmentKind.IMAGE
 
-    fun makeAssetPath(
-        date: LocalDate = LocalDate.now(),
-        id: UUID = UUID.randomUUID(),
-    ): String {
-        val day = date.format(DAY_FORMATTER)
-        val shortId = id.toString().replace("-", "").take(8).lowercase(Locale.ROOT)
-        return "${WorkspacePath.ASSETS_DIRECTORY}/$day-$shortId.jpg"
+    fun resolveIconAsset(
+        rawIcon: String?,
+        sourcePath: String,
+        resolveEmbedAsset: (rawTarget: String, fromSourcePath: String) -> String?,
+    ): String? {
+        val trimmed = rawIcon?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!isImagePath(trimmed)) return null
+        return resolveEmbedAsset(trimmed, sourcePath)
     }
+
+    fun attachmentKind(path: String): PeerAttachmentKind =
+        classifyAttachmentKind(path)
 
     fun markdownImageSyntax(
         assetPath: String,
@@ -113,9 +140,53 @@ object WorkspaceMedia {
         alt: String = "Photo",
     ): String {
         val relative = WorkspacePath.relativeAssetLink(assetPath = assetPath, fromSourcePath = fromSourcePath)
+        val dest = formatMarkdownDestination(relative)
         val safeAlt = alt.replace("[", "").replace("]", "")
-        return "![$safeAlt]($relative)"
+        return "![$safeAlt]($dest)"
     }
+
+    fun queryDisplayName(context: Context, uri: Uri, fallback: String): String {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = cursor.getString(idx)?.trim()
+                    if (!name.isNullOrEmpty()) return name
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
+    fun copyUriToTempFile(context: Context, uri: Uri, originalFilename: String): File? = runCatching {
+        val ext = originalFilename.substringAfterLast('.', "").takeIf { it.isNotEmpty() && it.length <= 12 }
+        val suffix = if (ext != null) ".$ext" else ".bin"
+        val out = File.createTempFile("spiti-import-", suffix, context.cacheDir)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            out.outputStream().use { output -> input.copyTo(output) }
+        } ?: run {
+            out.delete()
+            return null
+        }
+        out
+    }.getOrNull()
+
+    fun openFileWithOsViewer(context: Context, file: File): Boolean = runCatching {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+        val ext = file.extension.lowercase(Locale.ROOT)
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
 
     fun downscaleBitmap(
         bitmap: Bitmap,
@@ -149,8 +220,7 @@ object WorkspaceMedia {
         val smaller = downscaleBitmap(resized, maxDimension = smallerMax)
         val out = ByteArrayOutputStream()
         if (smaller.compress(Bitmap.CompressFormat.JPEG, 45, out)) {
-            val bytes = out.toByteArray()
-            if (bytes.size <= HARD_MAX_BYTES) return bytes
+            return out.toByteArray()
         }
         return null
     }
@@ -174,16 +244,14 @@ data class PhotoLightboxPayload(
 class PhotoAttachmentPickerState(
     private val onPickLibrary: () -> Unit,
     private val onLaunchCamera: () -> Unit,
+    private val onRecordVoiceNote: () -> Unit,
+    private val onChooseFile: () -> Unit,
     val hasCamera: Boolean,
 ) {
     var showSourceChooser by mutableStateOf(false)
 
     fun openPicker() {
-        if (hasCamera) {
-            showSourceChooser = true
-        } else {
-            onPickLibrary()
-        }
+        showSourceChooser = true
     }
 
     fun chooseLibrary() {
@@ -195,18 +263,29 @@ class PhotoAttachmentPickerState(
         showSourceChooser = false
         onLaunchCamera()
     }
+
+    fun chooseVoiceNote() {
+        showSourceChooser = false
+        onRecordVoiceNote()
+    }
+
+    fun chooseFile() {
+        showSourceChooser = false
+        onChooseFile()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun rememberPhotoAttachmentPicker(
     notePath: String,
-    onPhotoReady: (assetPath: String, jpegBytes: ByteArray, markdownSnippet: String) -> Unit,
+    onFileReady: (file: File, originalFilename: String) -> Unit,
     onError: (String) -> Unit = {},
 ): PhotoAttachmentPickerState {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var showingVoiceRecorder by remember { mutableStateOf(false) }
 
     val hasCamera = remember(context) {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
@@ -221,9 +300,11 @@ fun rememberPhotoAttachmentPicker(
                 onError("Couldn't process that photo. Try another image.")
                 return@launch
             }
-            val assetPath = WorkspaceMedia.makeAssetPath()
-            val snippet = WorkspaceMedia.markdownImageSyntax(assetPath = assetPath, fromSourcePath = notePath)
-            onPhotoReady(assetPath, bytes, snippet)
+            val tempFile = withContext(Dispatchers.IO) {
+                File.createTempFile("spiti-photo-", ".jpg", context.cacheDir).apply { writeBytes(bytes) }
+            }
+            val filename = WorkspaceMedia.queryDisplayName(context, uri, "photo.jpg")
+            onFileReady(tempFile, filename)
         }
     }
 
@@ -232,6 +313,28 @@ fun rememberPhotoAttachmentPicker(
     ) { uri ->
         if (uri != null) {
             processCapturedUri(uri)
+        }
+    }
+
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val filename = WorkspaceMedia.queryDisplayName(context, uri, "attachment.bin")
+                if (filename.lowercase(Locale.ROOT).endsWith(".md")) {
+                    onError("Markdown files cannot be attached to a note.")
+                    return@launch
+                }
+                val tempFile = withContext(Dispatchers.IO) {
+                    WorkspaceMedia.copyUriToTempFile(context, uri, filename)
+                }
+                if (tempFile == null) {
+                    onError("Couldn't read that file.")
+                    return@launch
+                }
+                onFileReady(tempFile, filename)
+            }
         }
     }
 
@@ -271,6 +374,16 @@ fun rememberPhotoAttachmentPicker(
         }
     }
 
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            showingVoiceRecorder = true
+        } else {
+            onError("Microphone permission is required to record a voice note.")
+        }
+    }
+
     val state = remember(notePath, hasCamera) {
         PhotoAttachmentPickerState(
             onPickLibrary = {
@@ -289,6 +402,20 @@ fun rememberPhotoAttachmentPicker(
                     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                 }
             },
+            onRecordVoiceNote = {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    showingVoiceRecorder = true
+                } else {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            },
+            onChooseFile = {
+                openDocumentLauncher.launch(arrayOf("*/*"))
+            },
             hasCamera = hasCamera,
         )
     }
@@ -303,12 +430,12 @@ fun rememberPhotoAttachmentPicker(
                     .padding(bottom = 24.dp),
             ) {
                 Text(
-                    text = "Insert Photo",
+                    text = "Attach",
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
                 ListItem(
-                    headlineContent = { Text("Choose from Library") },
+                    headlineContent = { Text("Photo Library") },
                     leadingContent = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
                     modifier = Modifier
                         .clickable { state.chooseLibrary() }
@@ -323,11 +450,135 @@ fun rememberPhotoAttachmentPicker(
                             .testTag("photo-source-camera"),
                     )
                 }
+                ListItem(
+                    headlineContent = { Text("Record Voice Note") },
+                    leadingContent = { Icon(Icons.Default.Mic, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable { state.chooseVoiceNote() }
+                        .testTag("attach-source-voice"),
+                )
+                ListItem(
+                    headlineContent = { Text("Choose File") },
+                    leadingContent = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable { state.chooseFile() }
+                        .testTag("attach-source-file"),
+                )
             }
         }
     }
 
+    if (showingVoiceRecorder) {
+        VoiceNoteRecorderDialog(
+            onFinish = { file ->
+                showingVoiceRecorder = false
+                onFileReady(file, file.name)
+            },
+            onDismiss = {
+                showingVoiceRecorder = false
+            },
+            onError = { msg ->
+                showingVoiceRecorder = false
+                onError(msg)
+            },
+        )
+    }
+
     return state
+}
+
+@Composable
+private fun VoiceNoteRecorderDialog(
+    onFinish: (File) -> Unit,
+    onDismiss: () -> Unit,
+    onError: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var outputFile by remember { mutableStateOf<File?>(null) }
+
+    DisposableEffect(Unit) {
+        val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmmss", Locale.US)
+        val stamp = java.time.LocalDateTime.now().format(formatter)
+        val target = File(context.cacheDir, "voice-note-$stamp.m4a")
+        val rec = runCatching {
+            MediaRecorder(context).apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(64_000)
+                setAudioSamplingRate(44_100)
+                setOutputFile(target.absolutePath)
+                prepare()
+                start()
+            }
+        }.getOrNull()
+        if (rec == null) {
+            target.delete()
+            onError("Couldn't start voice recording.")
+        } else {
+            outputFile = target
+            recorder = rec
+        }
+        onDispose {
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            recorder = null
+        }
+    }
+
+    LaunchedEffect(recorder) {
+        while (recorder != null) {
+            delay(1000)
+            elapsedSeconds += 1
+        }
+    }
+
+    val mins = elapsedSeconds / 60
+    val secs = elapsedSeconds % 60
+    AlertDialog(
+        onDismissRequest = {
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            recorder = null
+            outputFile?.delete()
+            onDismiss()
+        },
+        title = { Text("Voice Note") },
+        text = { Text(String.format(Locale.US, "Recording %d:%02d", mins, secs)) },
+        confirmButton = {
+            TextButton(onClick = {
+                val rec = recorder
+                recorder = null
+                runCatching { rec?.stop() }
+                runCatching { rec?.release() }
+                val file = outputFile
+                outputFile = null
+                if (file != null && file.exists() && file.length() > 0L) {
+                    onFinish(file)
+                } else {
+                    file?.delete()
+                    onDismiss()
+                }
+            }) {
+                Text("Stop & Attach")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                val rec = recorder
+                recorder = null
+                runCatching { rec?.stop() }
+                runCatching { rec?.release() }
+                outputFile?.delete()
+                outputFile = null
+                onDismiss()
+            }) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable
@@ -339,10 +590,31 @@ fun InlinePhotoCard(
     readAssetBytes: (String) -> ByteArray?,
     onOpenLightbox: (assetPath: String, alt: String) -> Unit,
     modifier: Modifier = Modifier,
+    localAssetFile: ((String) -> File?)? = null,
 ) {
-    val resolvedPath = remember(relativePath, sourcePath) {
-        WorkspacePath.resolveAssetLink(relativePath, sourcePath)
+    val resolveEmbedAsset = LocalResolveEmbedAsset.current
+    val resolvedPath = remember(relativePath, sourcePath, resolveEmbedAsset) {
+        resolveEmbedAsset(relativePath, sourcePath)
     }
+    val kind = remember(resolvedPath, relativePath) {
+        WorkspaceMedia.attachmentKind(resolvedPath ?: relativePath)
+    }
+    val localFile = remember(resolvedPath, assetRevision, localAssetFile) {
+        resolvedPath?.let { localAssetFile?.invoke(it) }
+    }
+    val filename = remember(resolvedPath, relativePath, altText) {
+        (resolvedPath ?: relativePath).substringAfterLast('/').ifBlank { altText.ifBlank { "Attachment" } }
+    }
+
+    if (kind == PeerAttachmentKind.AUDIO && localFile != null) {
+        InlineAudioAttachmentCard(file = localFile, filename = filename, modifier = modifier)
+        return
+    }
+    if (kind == PeerAttachmentKind.FILE && localFile != null) {
+        FileAttachmentChipCard(file = localFile, filename = filename, modifier = modifier)
+        return
+    }
+
     val rawBytes = remember(resolvedPath, assetRevision) {
         resolvedPath?.let { readAssetBytes(it) }
     }
@@ -593,6 +865,170 @@ fun FullScreenPhotoViewerDialog(
             text = { Text(shareError!!) },
             confirmButton = {
                 TextButton(onClick = { shareError = null }) {
+                    Text("OK")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun InlineAudioAttachmentCard(
+    file: File,
+    filename: String,
+    modifier: Modifier = Modifier,
+) {
+    var isPlaying by remember(file.absolutePath) { mutableStateOf(false) }
+    var positionMs by remember(file.absolutePath) { mutableIntStateOf(0) }
+    var durationMs by remember(file.absolutePath) { mutableIntStateOf(1) }
+    var player by remember(file.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(file.absolutePath) {
+        onDispose {
+            runCatching { player?.stop() }
+            runCatching { player?.release() }
+            player = null
+            isPlaying = false
+        }
+    }
+
+    LaunchedEffect(isPlaying, player) {
+        while (isPlaying && player != null) {
+            positionMs = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
+            delay(250)
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("inline-audio-card"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            IconButton(
+                onClick = {
+                    val existing = player
+                    if (existing != null) {
+                        if (existing.isPlaying) {
+                            existing.pause()
+                            isPlaying = false
+                        } else {
+                            existing.start()
+                            isPlaying = true
+                        }
+                    } else {
+                        val created = runCatching {
+                            MediaPlayer().apply {
+                                setDataSource(file.absolutePath)
+                                prepare()
+                                setOnCompletionListener {
+                                    isPlaying = false
+                                    positionMs = 0
+                                }
+                            }
+                        }.getOrNull()
+                        if (created != null) {
+                            durationMs = max(1, created.duration)
+                            player = created
+                            created.start()
+                            isPlaying = true
+                        }
+                    }
+                },
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause $filename" else "Play $filename",
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = filename,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Slider(
+                    value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
+                    onValueChange = { next ->
+                        positionMs = next.toInt()
+                        runCatching { player?.seekTo(positionMs) }
+                    },
+                    valueRange = 0f..durationMs.toFloat(),
+                    enabled = player != null,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun FileAttachmentChipCard(
+    file: File,
+    filename: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var openError by remember { mutableStateOf<String?>(null) }
+    val sizeLabel = remember(file.absolutePath) {
+        android.text.format.Formatter.formatShortFileSize(context, file.length())
+    }
+
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable {
+                if (!WorkspaceMedia.openFileWithOsViewer(context, file)) {
+                    openError = "No app installed to open $filename."
+                }
+            }
+            .testTag("inline-file-chip"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = filename,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = sizeLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
+    if (openError != null) {
+        AlertDialog(
+            onDismissRequest = { openError = null },
+            title = { Text("Open Attachment") },
+            text = { Text(openError!!) },
+            confirmButton = {
+                TextButton(onClick = { openError = null }) {
                     Text("OK")
                 }
             },

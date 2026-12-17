@@ -91,11 +91,15 @@ final class MultiHouseholdTests: XCTestCase {
         let dataA = try XCTUnwrap(makeSolidJPEG(color: .systemRed, size: CGSize(width: 40, height: 20)))
         let dataB = try XCTUnwrap(makeSolidJPEG(color: .systemBlue, size: CGSize(width: 24, height: 48)))
 
-        try storeA.saveAsset(path: "assets/shared.jpg", data: dataA)
-        try storeB.saveAsset(path: "assets/shared.jpg", data: dataB)
+        let tmpA = dirA.appendingPathComponent("shared-a.jpg")
+        let tmpB = dirB.appendingPathComponent("shared-b.jpg")
+        try dataA.write(to: tmpA)
+        try dataB.write(to: tmpB)
+        _ = try storeA.importAsset(fromFileURL: tmpA, atAssetPath: "shared.jpg")
+        _ = try storeB.importAsset(fromFileURL: tmpB, atAssetPath: "shared.jpg")
 
-        let imageA = try XCTUnwrap(storeA.image(for: "assets/shared.jpg"))
-        let imageB = try XCTUnwrap(storeB.image(for: "assets/shared.jpg"))
+        let imageA = try XCTUnwrap(storeA.image(for: "shared.jpg"))
+        let imageB = try XCTUnwrap(storeB.image(for: "shared.jpg"))
 
         XCTAssertEqual(Int(imageA.size.width), 40)
         XCTAssertEqual(Int(imageA.size.height), 20)

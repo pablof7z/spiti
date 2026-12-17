@@ -1212,20 +1212,19 @@ async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Resul
 async fn run_attach(args: AttachArgs) -> Result<()> {
     let socket = args.socket.resolve_socket_path()?;
     let group = args.group.resolved();
-    let limit = spiti::tree_edit::MAX_ATTACHMENT_BYTES;
     let mut bytes = Vec::new();
     if args.file.as_os_str() == "-" {
-        stdin().take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        stdin().read_to_end(&mut bytes)?;
     } else {
         ensure!(
             fs::metadata(&args.file)?.is_file(),
             "photo must be a regular file"
         );
-        let file =
+        let mut file =
             fs::File::open(&args.file).with_context(|| format!("open {}", args.file.display()))?;
-        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        file.read_to_end(&mut bytes)?;
     }
-    ensure!(bytes.len() <= limit, "photo must be at most 3 MiB");
+    ensure!(!bytes.is_empty(), "photo must not be empty");
     let response = rpc_call(
         &socket,
         &ControlRequest::Attach {

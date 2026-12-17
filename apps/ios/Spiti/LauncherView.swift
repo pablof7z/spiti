@@ -642,7 +642,7 @@ struct LauncherView: View {
                 return .image(image)
             }
         }
-        if let frontmatterIcon, !frontmatterIcon.isEmpty, !WorkspacePath.isSupportedImagePath(frontmatterIcon) {
+        if let frontmatterIcon, !frontmatterIcon.isEmpty, WorkspacePath.attachmentKind(for: frontmatterIcon) != .image {
             return .emoji(frontmatterIcon)
         }
         return nil

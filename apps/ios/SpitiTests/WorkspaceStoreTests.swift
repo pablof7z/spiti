@@ -536,7 +536,9 @@ final class WorkspaceStoreTests: XCTestCase {
             let storeA = try WorkspaceStore(rootDirectory: stateDir, folder: folderA)
             storeA.edit("README.md", text: "# Home\nPreserved across folder switch\n")
             storeA.edit("projects/kitchen.md", text: "# Kitchen\n- [ ] Tiles\n")
-            try storeA.saveAsset(path: "assets/photo.jpg", data: assetBytes)
+            let tmpPhoto = stateDir.appendingPathComponent("seed-photo.jpg")
+            try assetBytes.write(to: tmpPhoto)
+            _ = try storeA.importAsset(fromFileURL: tmpPhoto, atAssetPath: "assets/photo.jpg")
             XCTAssertEqual(
                 try String(contentsOf: folderAURL.appendingPathComponent("README.md"), encoding: .utf8),
                 "# Home\nPreserved across folder switch\n"
@@ -552,7 +554,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let storeB = try WorkspaceStore(rootDirectory: stateDir, folder: folderB)
         XCTAssertEqual(storeB.text(for: "README.md"), "# Home\nPreserved across folder switch\n")
         XCTAssertEqual(storeB.text(for: "projects/kitchen.md"), "# Kitchen\n- [ ] Tiles\n")
-        XCTAssertEqual(storeB.assetData(for: "assets/photo.jpg"), assetBytes)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(storeB.localAssetURL(for: "assets/photo.jpg"))), assetBytes)
         XCTAssertEqual(
             try String(contentsOf: folderBURL.appendingPathComponent("README.md"), encoding: .utf8),
             "# Home\nPreserved across folder switch\n"
@@ -571,7 +573,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let appNotesURL = stateDir.appendingPathComponent("notes", isDirectory: true)
         XCTAssertEqual(appStore.text(for: "README.md"), "# Home\nPreserved across folder switch\n")
         XCTAssertEqual(appStore.text(for: "projects/kitchen.md"), "# Kitchen\n- [ ] Tiles\n")
-        XCTAssertEqual(appStore.assetData(for: "assets/photo.jpg"), assetBytes)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(appStore.localAssetURL(for: "assets/photo.jpg"))), assetBytes)
         XCTAssertEqual(
             try String(contentsOf: appNotesURL.appendingPathComponent("README.md"), encoding: .utf8),
             "# Home\nPreserved across folder switch\n"
@@ -835,9 +837,9 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(ViewEvaluator.matchesPathPrefix("solo/README.md", prefix: "/solo", catalog: catalog))
 
         // Link resolution handles both storage `.md` links and logical `/path` links.
-        XCTAssertEqual(catalog.resolveMarkdownLink("/solo", from: "README.md"), "solo/README.md")
-        XCTAssertEqual(catalog.resolveMarkdownLink("both/README.md", from: "README.md"), "both/README.md")
-        XCTAssertEqual(catalog.resolveMarkdownLink("/projects/workout.md", from: "README.md"), "projects/workout.md.md")
+        XCTAssertEqual(catalog.resolveNoteLink("/solo", from: "README.md"), "solo/README.md")
+        XCTAssertEqual(catalog.resolveNoteLink("both/README.md", from: "README.md"), "both/README.md")
+        XCTAssertEqual(catalog.resolveNoteLink("/projects/workout.md", from: "README.md"), "projects/workout.md.md")
 
         // Sidebar tree nests `both/README/nested.md` under `both/README.md` beneath `both.md`,
         // and preserves literal `.md` logical paths on nodes (`projects/workout.md.md` -> `/projects/workout.md`).
@@ -913,7 +915,7 @@ final class WorkspaceStoreTests: XCTestCase {
         for round in 0..<4 {
             for i in 0..<500 {
                 let target = round.isMultiple(of: 2) ? "work/note-\(i).md" : "/projects/spiti/work/note-\(i)"
-                let resolved = catalog.resolveMarkdownLink(target, from: "projects/spiti/README.md")
+                let resolved = catalog.resolveNoteLink(target, from: "projects/spiti/README.md")
                 XCTAssertEqual(resolved, "projects/spiti/work/note-\(i).md")
             }
         }
@@ -948,8 +950,10 @@ final class WorkspaceStoreTests: XCTestCase {
             UIColor.red.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
         }
-        try store.saveAsset(path: "projects/alpha/icon.png", data: pngData)
-        try store.saveAsset(path: "projects/gamma/assets/custom.png", data: pngData)
+        let pngFile = dir.appendingPathComponent("seed-icon.png")
+        try pngData.write(to: pngFile)
+        _ = try store.importAsset(fromFileURL: pngFile, atAssetPath: "projects/alpha/icon.png")
+        _ = try store.importAsset(fromFileURL: pngFile, atAssetPath: "projects/gamma/assets/custom.png")
 
         // Folder icon.png fallback for folder README
         XCTAssertTrue(store.hasNoteIcon(forPath: "projects/alpha/README.md", frontmatterIcon: nil))

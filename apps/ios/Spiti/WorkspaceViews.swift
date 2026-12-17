@@ -2387,14 +2387,16 @@ struct WorkspaceDocumentScreen: View {
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
 
-    // Photo capture & insertion state
-    @State private var showingPhotoOptions = false
+    // Attachment capture & insertion state
     @State private var showingPhotosPicker = false
     @State private var showingCamera = false
+    @State private var showingVoiceRecorder = false
+    @State private var showingFileImporter = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
     @State private var lightboxItem: PhotoLightboxItem?
+    @State private var quickLookItem: QuickLookPreviewItem?
 
     @Environment(\.workspaceRunQuickAction) private var runQuickAction
     @Environment(\.workspaceConsumeAutoFocus) private var consumeAutoFocus
@@ -2883,7 +2885,7 @@ struct WorkspaceDocumentScreen: View {
             guard pageIconImage == nil,
                   let icon = document.icon,
                   !icon.isEmpty,
-                  !WorkspacePath.isSupportedImagePath(icon) else {
+                  WorkspacePath.attachmentKind(for: icon) != .image else {
                 return nil
             }
             return icon
@@ -3250,18 +3252,42 @@ struct WorkspaceDocumentScreen: View {
         } message: {
             Text(noteActionIssue ?? "")
         }
-        .confirmationDialog("Insert Photo", isPresented: $showingPhotoOptions, titleVisibility: .visible) {
-            Button("Choose from Library") { showingPhotosPicker = true }
-            if canCapturePhotoWithCamera {
-                Button("Take Photo") { showingCamera = true }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
         .photosPicker(isPresented: $showingPhotosPicker, selection: $selectedPhotoItem, matching: .images)
         .onChange(of: selectedPhotoItem) { _, item in
             guard let item else { return }
             selectedPhotoItem = nil
             loadSelectedPhoto(item)
+        }
+        .sheet(isPresented: $showingVoiceRecorder) {
+            VoiceNoteRecorderSheet { url, filename in
+                attachFile(from: url, originalFilename: filename, cleanupAfter: true)
+            }
+        }
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                var rejectedAny = false
+                for url in urls {
+                    if WorkspaceMedia.isRejectedAttachmentFileURL(url) {
+                        rejectedAny = true
+                        continue
+                    }
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer {
+                        if accessed { url.stopAccessingSecurityScopedResource() }
+                    }
+                    attachFile(from: url, originalFilename: url.lastPathComponent, cleanupAfter: false)
+                }
+                if rejectedAny {
+                    noteActionIssue = "Markdown files and folders cannot be attached to a note."
+                }
+            case .failure(let error):
+                noteActionIssue = error.localizedDescription
+            }
         }
         #if !targetEnvironment(macCatalyst)
         .fullScreenCover(isPresented: $showingCamera) {
@@ -3273,6 +3299,10 @@ struct WorkspaceDocumentScreen: View {
         #endif
         .fullScreenCover(item: $lightboxItem) { item in
             PhotoLightboxView(image: store.image(for: item.assetPath), title: item.alt)
+        }
+        .sheet(item: $quickLookItem) { item in
+            QuickLookPreview(url: item.url)
+                .ignoresSafeArea()
         }
         .onReceive(NotificationCenter.default.publisher(for: .spitiFlushBeforeRestart)) { _ in
             editorFlushHandle.flush?()
@@ -3482,7 +3512,7 @@ struct WorkspaceDocumentScreen: View {
                 onNavigate(.file(path: targetPath, autoFocus: false))
             },
             onOpenCreatedPage: { target in
-                guard let resolved = store.index.pathCatalog.resolveMarkdownLink(target, from: effectivePath) else { return }
+                guard let resolved = store.index.pathCatalog.resolveNoteLink(target, from: effectivePath) else { return }
                 onNavigate(.file(path: resolved, autoFocus: true))
             },
             onOpenPendingSubNote: handleCreateOrOpenSubNote,
@@ -3503,13 +3533,32 @@ struct WorkspaceDocumentScreen: View {
                 let resolved = store.resolveAssetPath(target, relativeTo: effectivePath) ?? target
                 lightboxItem = PhotoLightboxItem(assetPath: resolved, alt: alt)
             },
-            onInsertPhoto: {
-                commitDraftIfReady(force: true)
-                if canCapturePhotoWithCamera {
-                    showingPhotoOptions = true
-                } else {
+            onTapAttachmentFile: { url in
+                quickLookItem = QuickLookPreviewItem(url: url)
+            },
+            onAttach: { action in
+                _ = ensureNotePathForAttachment()
+                switch action {
+                case .photoLibrary:
                     showingPhotosPicker = true
+                case .takePhoto:
+                    if canCapturePhotoWithCamera {
+                        showingCamera = true
+                    } else {
+                        showingPhotosPicker = true
+                    }
+                case .recordVoiceNote:
+                    showingVoiceRecorder = true
+                case .chooseFile:
+                    showingFileImporter = true
                 }
+            },
+            canTakePhoto: canCapturePhotoWithCamera,
+            ensureNotePathForAttachment: {
+                ensureNotePathForAttachment()
+            },
+            onAttachmentRejected: {
+                noteActionIssue = "Markdown files and folders cannot be attached to a note."
             },
             onDismissKeyboard: {
                 if isEditing {
@@ -3583,7 +3632,20 @@ struct WorkspaceDocumentScreen: View {
         catch { noteActionIssue = error.localizedDescription }
     }
 
-    private func attachImage(_ image: UIImage) {
+    private func ensureNotePathForAttachment() -> String {
+        if let pendingSubNote, isDraft {
+            let target = store.proposedSubNotePath(for: pendingSubNote)
+            activePath = target
+            isEditing = true
+            store.promotePendingSubNote(
+                parentPath: pendingSubNote.parentPath,
+                block: pendingSubNote.block,
+                targetPath: target,
+                initialText: draftSource.isEmpty ? pendingSubNote.initialBody : draftSource
+            )
+            hasEditedSinceLastExplicitSave = true
+            return target
+        }
         if isDraft && pendingSubNote == nil {
             commitDraftIfReady(force: true)
             if activePath == nil {
@@ -3594,12 +3656,33 @@ struct WorkspaceDocumentScreen: View {
                     sync.showNote(created, editing: isEditorFocused)
                     onDraftCommitted?(created)
                 } else {
-                    activePath = store.createNote(inDirectory: currentDirectory, title: "Photo", body: NoteDocument(draftSource).body)
+                    activePath = store.createNote(inDirectory: currentDirectory, title: "Attachment", body: NoteDocument(draftSource).body)
                 }
             }
         }
-        guard let markdown = store.savePhoto(image, forNotePath: effectivePath) else { return }
-        pendingInsertText = markdown
+        return effectivePath
+    }
+
+    private func attachImage(_ image: UIImage) {
+        let targetPath = ensureNotePathForAttachment()
+        guard let imported = store.importPhoto(image, forNotePath: targetPath) else { return }
+        pendingInsertText = imported.markdown
+        pendingInsertToken += 1
+    }
+
+    private func attachFile(from url: URL, originalFilename: String, cleanupAfter: Bool) {
+        defer {
+            if cleanupAfter {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        let targetPath = ensureNotePathForAttachment()
+        guard let imported = store.importAttachment(
+            fromFileURL: url,
+            originalFilename: originalFilename,
+            forNotePath: targetPath
+        ) else { return }
+        pendingInsertText = imported.markdown
         pendingInsertToken += 1
     }
 
@@ -3710,14 +3793,27 @@ struct WorkspaceDocumentScreen: View {
             openURL(url)
             return
         }
-        guard let resolved = store.index.pathCatalog.resolveMarkdownLink(target, from: effectivePath) else { return }
-        let exists = store.exists(resolved)
-        let isSynthesizedDirectory = !exists && !store.index.directoryCards(
-            forDocumentPath: resolved,
-            excludingLinkedInBody: nil,
-            includeHidden: store.showHiddenPaths
-        ).isEmpty
-        onNavigate(.file(path: resolved, autoFocus: !exists && !isSynthesizedDirectory))
+        guard let link = store.index.pathCatalog.resolveWorkspaceLink(target, from: effectivePath) else { return }
+        switch link {
+        case .external(let rawURL):
+            if let url = URL(string: rawURL) {
+                openURL(url)
+            }
+        case .attachment(let assetPath, _):
+            if let localURL = store.localAssetURL(for: assetPath) {
+                quickLookItem = QuickLookPreviewItem(url: localURL)
+            } else {
+                noteActionIssue = "This attachment is still downloading."
+            }
+        case .note(let resolved):
+            let exists = store.exists(resolved)
+            let isSynthesizedDirectory = !exists && !store.index.directoryCards(
+                forDocumentPath: resolved,
+                excludingLinkedInBody: nil,
+                includeHidden: store.showHiddenPaths
+            ).isEmpty
+            onNavigate(.file(path: resolved, autoFocus: !exists && !isSynthesizedDirectory))
+        }
     }
 
     private var saveFailureBanner: some View {

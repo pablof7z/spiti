@@ -1,3 +1,4 @@
+pub mod blobs;
 pub mod checkpoint;
 pub use checkpoint::{RoomChangeLog, RoomDelta};
 mod ffi;
@@ -9,12 +10,14 @@ pub use history::{
     NoteMetadata, USER_SAVE_COMMIT_MESSAGE, extract_note_metadata, note_created_at_ms,
     note_last_saved_ms, note_updated_at_ms,
 };
+pub mod link_rewrite;
 pub mod logical_path;
 pub mod markdown;
 pub mod pairing;
 pub use ffi::{
-    LocalNotes, PeerDevice, PeerInviteInfo, PeerNoteChange, PeerNoteWrite, WorkspaceError,
-    inspect_invite, linked_devices_at_state_path, remove_device_at_state_path,
+    LocalNotes, PeerAssetMeta, PeerAttachmentKind, PeerDevice, PeerInviteInfo, PeerNoteChange,
+    PeerNoteWrite, PeerWorkspaceMoveResult, ResolvedWorkspaceLink, WorkspaceError, inspect_invite,
+    linked_devices_at_state_path, remove_device_at_state_path,
 };
 pub use pairing::{
     DevicePairingHost, PairedGroupResult, PairingTransferResult, is_valid_pairing_token,
@@ -26,4 +29,5 @@ pub mod session;
 pub mod transport;
 uniffi::setup_scaffolding!();
 pub mod workspace;
+pub mod workspace_ops;
 pub mod workspace_path;

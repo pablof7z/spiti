@@ -721,7 +721,7 @@ enum ViewEvaluator {
                 var assignedMemberIDs = item.assignedMemberIDs
                 var mentionedMemberIDs = item.effectiveMentionedMemberIDs
                 if let linkTarget = item.linkTarget,
-                   let resolvedChild = context.index.pathCatalog.resolveMarkdownLink(linkTarget, from: pageGroup.pagePath),
+                   let resolvedChild = context.index.pathCatalog.resolveNoteLink(linkTarget, from: pageGroup.pagePath),
                    let childEntry = context.index.entry(forPath: resolvedChild) {
                     assignedMemberIDs.formUnion(childEntry.assignedMemberIDs)
                     mentionedMemberIDs.formUnion(childEntry.mentionedMemberIDs)

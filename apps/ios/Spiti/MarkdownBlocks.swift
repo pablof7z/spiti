@@ -340,13 +340,13 @@ enum MarkdownBlocks {
         let effectiveCatalog = catalog ?? .empty
         for match in anyMarkdownLinkRegex.matches(in: body, range: all) {
             let target = ns.substring(with: match.range(at: 2))
-            if let resolved = effectiveCatalog.resolveMarkdownLink(target, from: sourcePath) {
+            if let resolved = effectiveCatalog.resolveNoteLink(target, from: sourcePath) {
                 linked.insert(resolved)
             }
         }
         for match in anyBareFileLinkRegex.matches(in: body, range: all) {
             let target = ns.substring(with: match.range(at: 1))
-            if let resolved = effectiveCatalog.resolveMarkdownLink(target, from: sourcePath) {
+            if let resolved = effectiveCatalog.resolveNoteLink(target, from: sourcePath) {
                 linked.insert(resolved)
             }
         }
@@ -357,7 +357,7 @@ enum MarkdownBlocks {
                 .flatMap { $0.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first }
                 .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
             guard !rawTarget.isEmpty, !rawTarget.contains(":") else { continue }
-            if let resolved = effectiveCatalog.resolveMarkdownLink(rawTarget, from: sourcePath) {
+            if let resolved = effectiveCatalog.resolveNoteLink(rawTarget, from: sourcePath) {
                 linked.insert(resolved)
             }
         }

@@ -1947,7 +1947,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             let effectiveSystemImage: String? = (isPlaceholder && self.isPinnedSectionDropTargeted) ? "pin.fill" : systemImage
             if let customIconImage {
                 content.image = Self.scaledSidebarIcon(customIconImage, pointSize: isAccessibility ? 20 : 16)
-            } else if let icon, !WorkspacePath.isSupportedImagePath(icon) {
+            } else if let icon, WorkspacePath.attachmentKind(for: icon) != .image {
                 content.image = Self.emojiImage(icon, pointSize: isAccessibility ? 20 : 15)
             } else if let effectiveSystemImage {
                 content.image = UIImage(systemName: effectiveSystemImage)

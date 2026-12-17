@@ -1,5 +1,6 @@
 package io.f7z.spiti.domain.markdown
 
+import io.f7z.spiti.domain.workspace.WorkspacePath
 import java.util.Locale
 import java.util.UUID
 import java.util.regex.Pattern
@@ -114,52 +115,6 @@ internal object MarkdownPathUtil {
         val spaced = stem.replace('-', ' ').replace('_', ' ')
         if (spaced.isEmpty()) return "Untitled"
         return spaced.first().uppercaseChar() + spaced.substring(1)
-    }
-
-    fun resolveLink(rawTarget: String, fromSourcePath: String): String? {
-        var target = rawTarget.trim()
-        if (target.isEmpty() || isExternalUrl(target)) return null
-        if (target.startsWith("<") && target.endsWith(">") && target.length >= 2) {
-            target = target.substring(1, target.length - 1)
-        }
-        val hashIdx = target.indexOf('#')
-        if (hashIdx >= 0) target = target.substring(0, hashIdx)
-        val queryIdx = target.indexOf('?')
-        if (queryIdx >= 0) target = target.substring(0, queryIdx)
-        target = percentDecode(target)
-        if (target.isEmpty() || target.contains('\\') || target.contains('\u0000')) return null
-
-        val isRootRelative = target.startsWith("/")
-        val stack = if (isRootRelative) {
-            mutableListOf()
-        } else {
-            parentDirectory(fromSourcePath).split('/').filter { it.isNotEmpty() }.toMutableList()
-        }
-
-        val trailingSlash = target.endsWith("/")
-        val parts = target.split('/').filter { it.isNotEmpty() }
-        for (part in parts) {
-            if (part == ".") continue
-            if (part == "..") {
-                if (stack.isEmpty()) return null
-                stack.removeAt(stack.lastIndex)
-            } else {
-                if (part.startsWith(".") || part.contains(':')) return null
-                stack.add(part)
-            }
-        }
-
-        if (stack.isEmpty()) return "README.md"
-        val last = stack.removeAt(stack.lastIndex)
-        if (trailingSlash) {
-            stack.add(last)
-            stack.add("README.md")
-        } else if (!last.lowercase(Locale.ROOT).endsWith(".md")) {
-            stack.add("$last.md")
-        } else {
-            stack.add(last)
-        }
-        return normalizeNotePath(stack.joinToString("/"))
     }
 
     private fun normalizeNotePath(raw: String): String? {
@@ -304,6 +259,7 @@ sealed interface LeadNoteEdit {
 }
 
 object SegmentedDocumentCodec {
+    private val STANDALONE_ANGLE_ATTACHMENT_REGEX = Regex("""^!\[([^\[\]\r\n]*)\]\(<([^>\r\n]+)>\)$""")
     private val STANDALONE_IMAGE_REGEX = Regex("""^!\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)$""")
     private val MENTION_REGEX = Pattern.compile("""(?:^|\s)@([^\s@#]+)""")
 
@@ -499,7 +455,7 @@ object SegmentedDocumentCodec {
                     }
                 }
                 is StandaloneImageSegment -> {
-                    sections.add("![${segment.altText}](${segment.relativePath})")
+                    sections.add(formatStandaloneAttachmentLine(segment.altText, segment.relativePath))
                 }
             }
         }
@@ -1035,7 +991,7 @@ object SegmentedDocumentCodec {
     private fun markdown(forSegment: NoteSegment): String = when (forSegment) {
         is ProseSegment -> forSegment.markdown
         is ChecklistSegment -> forSegment.items.joinToString("\n") { it.toMarkdownLine() }
-        is StandaloneImageSegment -> "![${forSegment.altText}](${forSegment.relativePath})"
+        is StandaloneImageSegment -> formatStandaloneAttachmentLine(forSegment.altText, forSegment.relativePath)
     }
 
     private fun updatingChecklistLine(
@@ -1074,8 +1030,20 @@ object SegmentedDocumentCodec {
         return result
     }
 
+    private fun formatMarkdownDestination(rawPath: String): String {
+        val trimmed = rawPath.trim()
+        val needsAngles = trimmed.any { it.isWhitespace() || it == '(' || it == ')' }
+        return if (needsAngles) "<$trimmed>" else trimmed
+    }
+
+    private fun formatStandaloneAttachmentLine(label: String, target: String): String =
+        "![$label](${formatMarkdownDestination(target)})"
+
     private fun parseStandaloneImageLine(line: String): Pair<String, String>? {
         val trimmed = line.trim()
+        STANDALONE_ANGLE_ATTACHMENT_REGEX.matchEntire(trimmed)?.let { match ->
+            return match.groupValues[1] to match.groupValues[2]
+        }
         val match = STANDALONE_IMAGE_REGEX.matchEntire(trimmed) ?: return null
         return match.groupValues[1] to match.groupValues[2]
     }
@@ -1553,12 +1521,12 @@ object MarkdownBlocks {
         val mdMatcher = ANY_MARKDOWN_LINK_REGEX.matcher(fromBody)
         while (mdMatcher.find()) {
             val target = mdMatcher.group(2)
-            MarkdownPathUtil.resolveLink(target, sourcePath)?.let { linked.add(it) }
+            WorkspacePath.resolveLink(target, sourcePath)?.let { linked.add(it) }
         }
         val bareMatcher = ANY_BARE_FILE_LINK_REGEX.matcher(fromBody)
         while (bareMatcher.find()) {
             val target = bareMatcher.group(1)
-            MarkdownPathUtil.resolveLink(target, sourcePath)?.let { linked.add(it) }
+            WorkspacePath.resolveLink(target, sourcePath)?.let { linked.add(it) }
         }
         return linked
     }

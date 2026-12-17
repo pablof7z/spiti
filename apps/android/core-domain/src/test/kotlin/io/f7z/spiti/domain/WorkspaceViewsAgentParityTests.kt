@@ -817,20 +817,8 @@ class WorkspaceViewsAgentParityTests {
                 val asset = o["asset"]!!.jsonPrimitive.content
                 val rel = WorkspacePath.relativeAssetLink(asset, from)
                 assertEquals(o["expectedRelative"]!!.jsonPrimitive.content, rel)
-                assertEquals(o["expectedResolved"]!!.jsonPrimitive.content, WorkspacePath.resolveAssetLink(rel, from))
-            } else {
-                val rawTarget = o["rawTarget"]!!.jsonPrimitive.content
-                assertNull("Expected null for $from -> $rawTarget", WorkspacePath.resolveAssetLink(rawTarget, from))
             }
         }
-
-        val rewritten = WorkspacePath.rewriteRelativeLinks(
-            source = "See [Athens](athens.md) and ![photo](../assets/pic.png)",
-            fromOldSourcePath = "trips/plan.md",
-            toNewSourcePath = "README.md",
-            movedPaths = mapOf("trips/athens.md" to "archive/athens.md")
-        )
-        assertEquals("See [Athens](archive/athens.md) and ![photo](assets/pic.png)", rewritten)
 
         // Sidebar tree absorption, hidden checklist leaf, unseen dots
         val treeCase = fixture["sidebarTreeCase"]!!.jsonObject

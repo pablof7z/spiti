@@ -18,13 +18,13 @@ struct LogicalPathCatalog {
         }
 
         private let lock = OSAllocatedUnfairLock()
-        private var values: [Key: String?] = [:]
+        private var values: [Key: ResolvedWorkspaceLink?] = [:]
 
         func getOrCompute(
             rawTarget: String,
             from sourceStoragePath: String,
-            compute: () -> String?
-        ) -> String? {
+            compute: () -> ResolvedWorkspaceLink?
+        ) -> ResolvedWorkspaceLink? {
             let key = Key(rawTarget: rawTarget, sourceStoragePath: sourceStoragePath)
             if let cached = lock.withLock({ values[key] }) {
                 return cached
@@ -37,23 +37,28 @@ struct LogicalPathCatalog {
         }
     }
 
-    static let empty = LogicalPathCatalog(storagePaths: [])
+    static let empty = LogicalPathCatalog(storagePaths: [], assetPaths: [])
 
     let storagePaths: [String]
+    let assetPaths: [String]
     private let resolver: LogicalPathResolver?
     private let byLowerStorage: [String: Entry]
     private let storageByLowerLogical: [String: String]
     private let linkCache = LinkResolutionCache()
 
-    init(storagePaths: [String]) {
+    init(storagePaths: [String], assetPaths: [String] = []) {
         self.storagePaths = storagePaths
-        if storagePaths.isEmpty {
+        self.assetPaths = assetPaths
+        if storagePaths.isEmpty && assetPaths.isEmpty {
             self.resolver = nil
             self.byLowerStorage = [:]
             self.storageByLowerLogical = [:]
             return
         }
-        let resolver = LogicalPathResolver(existingStoragePaths: storagePaths)
+        let resolver = LogicalPathResolver(
+            existingStoragePaths: storagePaths,
+            existingAssetPaths: assetPaths
+        )
         self.resolver = resolver
         let mappings = resolver.mappings()
         var byStorage: [String: Entry] = [:]
@@ -126,28 +131,51 @@ struct LogicalPathCatalog {
         return resolveLogicalNotePath(logicalPath: normalized, existingStoragePaths: storagePaths)
     }
 
-    func resolveMarkdownLink(_ rawTarget: String, from sourceStoragePath: String) -> String? {
+    func resolveWorkspaceLink(_ rawTarget: String, from sourceStoragePath: String) -> ResolvedWorkspaceLink? {
         linkCache.getOrCompute(rawTarget: rawTarget, from: sourceStoragePath) {
             if let resolver {
-                return resolver.resolveMarkdownLink(
+                return resolver.resolveWorkspaceLink(
                     rawTarget: rawTarget,
                     fromStoragePath: sourceStoragePath
                 )
             }
-            return NotesPeer.resolveMarkdownLink(
+            return NotesPeer.resolveWorkspaceLink(
                 rawTarget: rawTarget,
                 fromStoragePath: sourceStoragePath,
-                existingStoragePaths: []
+                existingStoragePaths: storagePaths,
+                existingAssetPaths: assetPaths
             )
         }
+    }
+
+    func resolveNoteLink(_ rawTarget: String, from sourceStoragePath: String) -> String? {
+        guard case .note(let storagePath) = resolveWorkspaceLink(rawTarget, from: sourceStoragePath) else {
+            return nil
+        }
+        return storagePath
+    }
+
+    func resolveEmbedAsset(_ rawTarget: String, from sourceStoragePath: String) -> String? {
+        if let resolver {
+            return resolver.resolveEmbedAsset(
+                rawTarget: rawTarget,
+                fromStoragePath: sourceStoragePath
+            )
+        }
+        let temp = LogicalPathResolver(
+            existingStoragePaths: storagePaths,
+            existingAssetPaths: assetPaths
+        )
+        return temp.resolveEmbedAsset(
+            rawTarget: rawTarget,
+            fromStoragePath: sourceStoragePath
+        )
     }
 }
 
 enum WorkspacePath {
     static let rootLogicalPath = "/"
     static let rootStoragePath = "README.md"
-    static let assetsDirectory = "assets"
-    static let supportedImageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "heic"]
     static let blankBrowserURLString = "about:blank"
     static let blankBrowserURL = URL(string: blankBrowserURLString)!
 
@@ -167,46 +195,12 @@ enum WorkspacePath {
         normalizeAssetPath(path: input)
     }
 
-    static func isSupportedImagePath(_ path: String) -> Bool {
-        guard let dot = path.lastIndex(of: ".") else { return false }
-        let ext = String(path[path.index(after: dot)...]).lowercased()
-        return supportedImageExtensions.contains(ext)
+    static func attachmentKind(for path: String) -> PeerAttachmentKind {
+        classifyAttachmentKind(path: path)
     }
 
-    static func resolveAssetLink(_ rawTarget: String, from sourcePath: String) -> String? {
-        var target = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, !isExternalURL(target) else { return nil }
-        if target.hasPrefix("<"), target.hasSuffix(">"), target.count >= 2 {
-            target = String(target.dropFirst().dropLast())
-        }
-        if let hash = target.firstIndex(of: "#") {
-            target = String(target[..<hash])
-        }
-        if let query = target.firstIndex(of: "?") {
-            target = String(target[..<query])
-        }
-        target = target.removingPercentEncoding ?? target
-        guard !target.isEmpty, !target.contains("\\"), !target.contains("\0") else { return nil }
-
-        let isRootRelative = target.hasPrefix("/")
-        var stack: [String] = isRootRelative
-            ? []
-            : parentDirectory(of: sourcePath).split(separator: "/").map(String.init)
-        let parts = target.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        for part in parts {
-            if part == "." { continue }
-            if part == ".." {
-                guard !stack.isEmpty else { return nil }
-                stack.removeLast()
-            } else {
-                if part.hasPrefix(".") || part.contains(":") { return nil }
-                stack.append(part)
-            }
-        }
-        guard !stack.isEmpty else { return nil }
-        let joined = stack.joined(separator: "/")
-        guard isSupportedImagePath(joined) else { return nil }
-        return normalizeAsset(joined)
+    static func markdownDestination(for relativePath: String) -> String {
+        formatMarkdownDestination(relativePath: relativePath)
     }
 
     fileprivate static func isReadme(_ path: String) -> Bool {
@@ -454,77 +448,5 @@ enum WorkspacePath {
             suffix += 1
         }
         return path
-    }
-
-    private static let markdownLinkTargetRegex = try! NSRegularExpression(
-        pattern: #"(!?\[[^\[\]\r\n]*\]\()([^)\r\n]+)(\))"#
-    )
-
-    /// Rewrites relative workspace note and asset links inside a document when files move.
-    static func rewriteRelativeLinks(
-        in source: String,
-        from oldSourcePath: String,
-        to newSourcePath: String,
-        movedPaths: [String: String],
-        catalog: LogicalPathCatalog
-    ) -> String {
-        let doc = NoteDocument(source)
-        let body = doc.body
-        let ns = body as NSString
-        let matches = markdownLinkTargetRegex.matches(
-            in: body,
-            range: NSRange(location: 0, length: ns.length)
-        )
-        guard !matches.isEmpty else { return source }
-
-        let movedByLower = Dictionary(
-            movedPaths.map { ($0.key.lowercased(), $0.value) },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        let mutable = NSMutableString(string: body)
-        var changed = false
-
-        for match in matches.reversed() {
-            let prefix = ns.substring(with: match.range(at: 1))
-            let rawTarget = ns.substring(with: match.range(at: 2))
-            let trimmed = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !isExternalURL(trimmed) else { continue }
-
-            let isAngleWrapped = trimmed.hasPrefix("<") && trimmed.hasSuffix(">") && trimmed.count >= 2
-            let unwrapped = isAngleWrapped ? String(trimmed.dropFirst().dropLast()) : trimmed
-
-            var suffix = ""
-            var pathPart = unwrapped
-            if let hashIdx = pathPart.firstIndex(of: "#") {
-                suffix = String(pathPart[hashIdx...])
-                pathPart = String(pathPart[..<hashIdx])
-            }
-            if let queryIdx = pathPart.firstIndex(of: "?") {
-                suffix = String(pathPart[queryIdx...]) + suffix
-                pathPart = String(pathPart[..<queryIdx])
-            }
-            guard !pathPart.isEmpty else { continue }
-
-            let isImage = prefix.hasPrefix("!")
-            let updatedRelative: String
-            if isImage {
-                guard let resolvedAsset = resolveAssetLink(pathPart, from: oldSourcePath) else { continue }
-                updatedRelative = relativeLink(from: newSourcePath, to: resolvedAsset)
-            } else {
-                guard let resolvedNote = catalog.resolveMarkdownLink(pathPart, from: oldSourcePath) else { continue }
-                let finalTarget = movedByLower[resolvedNote.lowercased()] ?? resolvedNote
-                updatedRelative = relativeLink(from: newSourcePath, to: finalTarget)
-            }
-
-            let rebuiltTarget = isAngleWrapped
-                ? "<\(updatedRelative)\(suffix)>"
-                : "\(updatedRelative)\(suffix)"
-            if rebuiltTarget != rawTarget {
-                mutable.replaceCharacters(in: match.range(at: 2), with: rebuiltTarget)
-                changed = true
-            }
-        }
-
-        return changed ? doc.replacingBody(with: mutable as String) : source
     }
 }

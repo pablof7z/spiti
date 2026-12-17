@@ -1,8 +1,30 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use notes_peer::{logical_path::PathResolver, workspace_path::WorkspacePath};
+use crate::{
+    logical_path::{PathResolver, WorkspaceLinkTarget},
+    workspace_path::{AssetPath, WorkspacePath},
+};
 
-use crate::outline::relative_posix_path;
+pub fn relative_posix_path(from_file: &str, to_file: &str) -> String {
+    let from_dir = from_file.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let from_parts: Vec<&str> = from_dir.split('/').filter(|p| !p.is_empty()).collect();
+    let to_parts: Vec<&str> = to_file.split('/').filter(|p| !p.is_empty()).collect();
+    let mut common = 0;
+    while common < from_parts.len()
+        && common < to_parts.len().saturating_sub(1)
+        && from_parts[common] == to_parts[common]
+    {
+        common += 1;
+    }
+    let mut out = Vec::new();
+    for _ in 0..(from_parts.len() - common) {
+        out.push("..");
+    }
+    for part in &to_parts[common..] {
+        out.push(*part);
+    }
+    out.join("/")
+}
 
 /// Splits a raw Markdown document into `(frontmatter_prefix, body)` without re-serializing YAML.
 /// Preserves exact bytes of frontmatter so moves never alter frontmatter formatting.
@@ -152,7 +174,10 @@ fn strip_md_for_extensionless(rel: &str, is_folder_readme: bool) -> String {
 }
 
 fn format_target(path_part: &str, suffix: &str, angle_wrapped: bool) -> String {
-    let needs_angles = angle_wrapped || path_part.contains(' ');
+    let needs_angles = angle_wrapped
+        || path_part
+            .chars()
+            .any(|c| c.is_whitespace() || c == '(' || c == ')');
     if needs_angles {
         format!("<{path_part}{suffix}>")
     } else {
@@ -202,6 +227,8 @@ fn rewrite_note_target(
     old_source: &WorkspacePath,
     new_source: &WorkspacePath,
     moved_paths: &HashMap<String, WorkspacePath>,
+    moved_assets: &HashMap<String, AssetPath>,
+    live_assets: &HashMap<String, AssetPath>,
     pre_move_resolver: &PathResolver,
     post_move_resolver: &PathResolver,
 ) -> Option<String> {
@@ -223,49 +250,101 @@ fn rewrite_note_target(
 
     let moved_self = old_source != new_source;
 
-    // For non-image links, resolve against the pre-move note catalog FIRST so notes whose
-    // logical name contains a dot (e.g. `/projects/v1.0`, `/docs/config.json`) are rewritten
-    // as notes rather than misclassified as non-.md assets.
-    if !is_image
-        && let Some(resolved) = pre_move_resolver.resolve_markdown_link(path_part, old_source)
+    if is_image {
+        let resolved_asset =
+            pre_move_resolver.resolve_embed_asset(path_part, old_source, live_assets)?;
+        let mapped_asset = moved_assets.get(&resolved_asset.comparison_key());
+        if mapped_asset.is_none() && (!moved_self || path_part.starts_with('/')) {
+            return None;
+        }
+        let final_asset = mapped_asset.unwrap_or(&resolved_asset);
+        let new_path = if path_part.starts_with('/') {
+            format!("/{}", final_asset.as_str())
+        } else {
+            relative_posix_path(new_source.as_str(), final_asset.as_str())
+        };
+        if new_path == path_part {
+            return None;
+        }
+        return Some(format!(
+            "{}{title_part}",
+            format_target(&new_path, suffix, angle_wrapped)
+        ));
+    }
+
+    if let Some(target) =
+        pre_move_resolver.resolve_workspace_link(path_part, old_source, live_assets)
     {
-        let is_known_note = moved_paths.contains_key(&resolved.comparison_key())
-            || pre_move_resolver
-                .resolve_existing(&pre_move_resolver.logical_for_storage(&resolved))
-                .as_ref()
-                .is_some_and(|p| p.comparison_key() == resolved.comparison_key());
-        if is_known_note || !has_non_markdown_extension(path_part) {
-            let mapped = moved_paths.get(&resolved.comparison_key());
-            if mapped.is_none() && !moved_self {
-                return None;
+        match target {
+            WorkspaceLinkTarget::External(_) => return None,
+            WorkspaceLinkTarget::Attachment { path, .. } => {
+                let mapped_asset = moved_assets.get(&path.comparison_key());
+                if mapped_asset.is_none() && (!moved_self || path_part.starts_with('/')) {
+                    return None;
+                }
+                let final_asset = mapped_asset.unwrap_or(&path);
+                let new_path = if path_part.starts_with('/') {
+                    format!("/{}", final_asset.as_str())
+                } else {
+                    relative_posix_path(new_source.as_str(), final_asset.as_str())
+                };
+                if new_path == path_part {
+                    return None;
+                }
+                return Some(format!(
+                    "{}{title_part}",
+                    format_target(&new_path, suffix, angle_wrapped)
+                ));
             }
-            let final_target = mapped.unwrap_or(&resolved);
-            let new_path_part = rewrite_resolved_note_path(
-                path_part,
-                &resolved,
-                final_target,
-                new_source,
-                pre_move_resolver,
-                post_move_resolver,
-            );
-            if new_path_part == path_part {
-                return None;
+            WorkspaceLinkTarget::Note(resolved) => {
+                let is_known_note = moved_paths.contains_key(&resolved.comparison_key())
+                    || pre_move_resolver
+                        .resolve_existing(&pre_move_resolver.logical_for_storage(&resolved))
+                        .as_ref()
+                        .is_some_and(|p| p.comparison_key() == resolved.comparison_key());
+                if is_known_note || !has_non_markdown_extension(path_part) {
+                    let mapped = moved_paths.get(&resolved.comparison_key());
+                    if mapped.is_none() && !moved_self {
+                        return None;
+                    }
+                    let final_target = mapped.unwrap_or(&resolved);
+                    let new_path_part = rewrite_resolved_note_path(
+                        path_part,
+                        &resolved,
+                        final_target,
+                        new_source,
+                        pre_move_resolver,
+                        post_move_resolver,
+                    );
+                    if new_path_part == path_part {
+                        return None;
+                    }
+                    return Some(format!(
+                        "{}{title_part}",
+                        format_target(&new_path_part, suffix, angle_wrapped)
+                    ));
+                }
             }
-            return Some(format!(
-                "{}{title_part}",
-                format_target(&new_path_part, suffix, angle_wrapped)
-            ));
         }
     }
 
-    // Images and non-.md asset links stay at their original asset path; only re-relativize when
-    // the note itself changed directory depth.
-    if is_image || has_non_markdown_extension(path_part) {
-        if !moved_self || path_part.starts_with('/') {
+    if has_non_markdown_extension(path_part) {
+        let resolved_asset = resolve_relative_posix(old_source.as_str(), path_part)?;
+        let asset_key = AssetPath::parse(&resolved_asset)
+            .ok()
+            .map(|a| a.comparison_key());
+        let mapped_asset = asset_key.as_deref().and_then(|k| moved_assets.get(k));
+        if mapped_asset.is_none() && (!moved_self || path_part.starts_with('/')) {
             return None;
         }
-        let resolved_asset = resolve_relative_posix(old_source.as_str(), path_part)?;
-        let new_rel = relative_posix_path(new_source.as_str(), &resolved_asset);
+        let final_str = mapped_asset
+            .map(|a| a.as_str())
+            .unwrap_or(resolved_asset.as_str());
+        let new_rel = if path_part.starts_with('/') {
+            format!("/{final_str}")
+        } else {
+            relative_posix_path(new_source.as_str(), final_str)
+        };
         if new_rel == path_part {
             return None;
         }
@@ -283,6 +362,7 @@ fn rewrite_wikilink_inner(
     old_source: &WorkspacePath,
     new_source: &WorkspacePath,
     moved_paths: &HashMap<String, WorkspacePath>,
+    live_assets: &HashMap<String, AssetPath>,
     pre_move_resolver: &PathResolver,
     post_move_resolver: &PathResolver,
 ) -> Option<String> {
@@ -298,7 +378,11 @@ fn rewrite_wikilink_inner(
     if path_part.is_empty() {
         return None;
     }
-    let resolved = pre_move_resolver.resolve_markdown_link(path_part, old_source)?;
+    let Some(WorkspaceLinkTarget::Note(resolved)) =
+        pre_move_resolver.resolve_workspace_link(path_part, old_source, live_assets)
+    else {
+        return None;
+    };
     let mapped = moved_paths.get(&resolved.comparison_key());
     let moved_self = old_source != new_source;
     if mapped.is_none() && !moved_self {
@@ -369,7 +453,7 @@ fn inside_fenced_code(line: &str, open: &mut Option<(u8, usize)>) -> bool {
 }
 
 /// Finds where to insert a standalone image, or returns None when it is already visible.
-pub(crate) fn image_insertion_offset(markdown: &str, target: &str) -> Option<usize> {
+pub fn image_insertion_offset(markdown: &str, target: &str) -> Option<usize> {
     let (frontmatter, body) = split_verbatim_frontmatter(markdown);
     let mut open = None;
     let mut opening_offset = None;
@@ -504,6 +588,8 @@ fn rewrite_inline_line(
     old_source: &WorkspacePath,
     new_source: &WorkspacePath,
     moved_paths: &HashMap<String, WorkspacePath>,
+    moved_assets: &HashMap<String, AssetPath>,
+    live_assets: &HashMap<String, AssetPath>,
     pre_move_resolver: &PathResolver,
     post_move_resolver: &PathResolver,
 ) -> String {
@@ -556,6 +642,7 @@ fn rewrite_inline_line(
                         old_source,
                         new_source,
                         moved_paths,
+                        live_assets,
                         pre_move_resolver,
                         post_move_resolver,
                     ) {
@@ -588,6 +675,8 @@ fn rewrite_inline_line(
                                 old_source,
                                 new_source,
                                 moved_paths,
+                                moved_assets,
+                                live_assets,
                                 pre_move_resolver,
                                 post_move_resolver,
                             )
@@ -600,6 +689,8 @@ fn rewrite_inline_line(
                             old_source,
                             new_source,
                             moved_paths,
+                            moved_assets,
+                            live_assets,
                             pre_move_resolver,
                             post_move_resolver,
                         );
@@ -632,6 +723,8 @@ fn rewrite_inline_line(
                         old_source,
                         new_source,
                         moved_paths,
+                        moved_assets,
+                        live_assets,
                         pre_move_resolver,
                         post_move_resolver,
                     ) {
@@ -653,14 +746,17 @@ fn rewrite_inline_line(
     out
 }
 
-/// Rewrites note and relative asset links in `markdown` when notes in `moved_paths` are moved
-/// (and/or when this note itself moved from `old_source` to `new_source`).
+/// Rewrites note and relative asset links in `markdown` when notes in `moved_paths`
+/// and/or companion-directory assets in `moved_assets` are moved (and/or when this note
+/// itself moved from `old_source` to `new_source`).
 /// Skips YAML frontmatter, fenced code blocks, and inline code spans.
 pub fn rewrite_links_for_move(
     markdown: &str,
     old_source: &WorkspacePath,
     new_source: &WorkspacePath,
     moved_paths: &HashMap<String, WorkspacePath>,
+    moved_assets: &HashMap<String, AssetPath>,
+    live_assets: &HashMap<String, AssetPath>,
     pre_move_resolver: &PathResolver,
     post_move_resolver: &PathResolver,
 ) -> String {
@@ -687,6 +783,8 @@ pub fn rewrite_links_for_move(
                 old_source,
                 new_source,
                 moved_paths,
+                moved_assets,
+                live_assets,
                 pre_move_resolver,
                 post_move_resolver,
             );
@@ -698,6 +796,104 @@ pub fn rewrite_links_for_move(
     }
 
     out
+}
+
+/// Returns the comparison keys of all live workspace assets referenced in the Markdown
+/// body of `markdown` (via either `![label](target)` or `[label](target)`), skipping
+/// YAML frontmatter, fenced code blocks, and inline code spans.
+pub fn referenced_asset_keys_in_body(
+    markdown: &str,
+    from_source: &WorkspacePath,
+    resolver: &PathResolver,
+    live_assets: &HashMap<String, AssetPath>,
+) -> HashSet<String> {
+    let (_, body) = split_verbatim_frontmatter(markdown);
+    let mut refs = HashSet::new();
+    let mut open_fence: Option<(u8, usize)> = None;
+    for raw_line in body.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if inside_fenced_code(line, &mut open_fence) {
+            continue;
+        }
+        collect_asset_refs_in_line(line, from_source, resolver, live_assets, &mut refs);
+    }
+    refs
+}
+
+fn collect_asset_refs_in_line(
+    line: &str,
+    from_source: &WorkspacePath,
+    resolver: &PathResolver,
+    live_assets: &HashMap<String, AssetPath>,
+    out: &mut HashSet<String>,
+) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let mut ticks = 0;
+            while i < bytes.len() && bytes[i] == b'`' {
+                ticks += 1;
+                i += 1;
+            }
+            let mut j = i;
+            let mut found = None;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let mut close_ticks = 0;
+                    while j < bytes.len() && bytes[j] == b'`' {
+                        close_ticks += 1;
+                        j += 1;
+                    }
+                    if close_ticks == ticks {
+                        found = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(end) = found {
+                i = end;
+            }
+            continue;
+        }
+        let is_image = i + 1 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[';
+        if is_image || bytes[i] == b'[' {
+            let bracket_start = if is_image { i + 1 } else { i };
+            if let Some(close_bracket) = find_matching_bracket(line, bracket_start)
+                && close_bracket + 1 < bytes.len()
+                && bytes[close_bracket + 1] == b'('
+                && let Some(close_paren) = find_matching_paren(line, close_bracket + 1)
+            {
+                let raw_target = &line[close_bracket + 2..close_paren];
+                let (dest_part, _) = split_destination_and_title(raw_target);
+                let trimmed = dest_part.trim();
+                let inner = trimmed
+                    .strip_prefix('<')
+                    .and_then(|s| s.strip_suffix('>'))
+                    .unwrap_or(trimmed);
+                let (path_part, _) = split_target_suffix(inner);
+                if !path_part.is_empty() && !is_external_or_special_target(path_part) {
+                    if is_image {
+                        if let Some(asset) =
+                            resolver.resolve_embed_asset(path_part, from_source, live_assets)
+                        {
+                            out.insert(asset.comparison_key());
+                        }
+                    } else if let Some(WorkspaceLinkTarget::Attachment { path, .. }) =
+                        resolver.resolve_workspace_link(path_part, from_source, live_assets)
+                    {
+                        out.insert(path.comparison_key());
+                    }
+                }
+                i = close_paren + 1;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
 }
 
 #[cfg(test)]
@@ -738,7 +934,17 @@ mod tests {
         moved.insert(src.comparison_key(), dst.clone());
 
         let md = "---\nlink: item-2.md\n---\n# Work\n\n- [Templates](item-2.md)\n- [Templates#sec](item-2.md#sec)\n- [[item-2|T]]\n- [item-2.md]\n- `code [Templates](item-2.md)`\n```md\n[Templates](item-2.md)\n```\n";
-        let got = rewrite_links_for_move(md, &work, &work, &moved, &pre, &post);
+        let empty_assets = HashMap::new();
+        let got = rewrite_links_for_move(
+            md,
+            &work,
+            &work,
+            &moved,
+            &empty_assets,
+            &empty_assets,
+            &pre,
+            &post,
+        );
         assert!(got.starts_with("---\nlink: item-2.md\n---\n"));
         assert!(got.contains("- [Templates](../ideas/templates.md)\n"));
         assert!(got.contains("- [Templates#sec](../ideas/templates.md#sec)\n"));
@@ -760,7 +966,17 @@ mod tests {
         moved.insert(src.comparison_key(), dst.clone());
 
         let md = "# Templates\n\n![shot](img.png)\nSee [other](other.md) and [site](https://example.com).\n";
-        let got = rewrite_links_for_move(md, &src, &dst, &moved, &pre, &post);
+        let empty_assets = HashMap::new();
+        let got = rewrite_links_for_move(
+            md,
+            &src,
+            &dst,
+            &moved,
+            &empty_assets,
+            &empty_assets,
+            &pre,
+            &post,
+        );
         assert!(got.contains("![shot](../../work/img.png)\n"));
         assert!(
             got.contains("See [other](../../work/other.md) and [site](https://example.com).\n")
@@ -779,7 +995,17 @@ mod tests {
         moved.insert(src.comparison_key(), dst.clone());
 
         let md = "See [t](/projects/spiti/work/item-2) and [[/projects/spiti/work/item-2]].\n";
-        let got = rewrite_links_for_move(md, &other, &other, &moved, &pre, &post);
+        let empty_assets = HashMap::new();
+        let got = rewrite_links_for_move(
+            md,
+            &other,
+            &other,
+            &moved,
+            &empty_assets,
+            &empty_assets,
+            &pre,
+            &post,
+        );
         assert_eq!(
             got,
             "See [t](/projects/spiti/ideas/templates) and [[/projects/spiti/ideas/templates]].\n"
@@ -823,7 +1049,17 @@ mod tests {
             "Coexisting: [Readme](spiti/README)\n",
             "[v1.0.md]: https://example.com\n",
         );
-        let got = rewrite_links_for_move(md, &index, &index_dst, &moved, &pre, &post);
+        let empty_assets = HashMap::new();
+        let got = rewrite_links_for_move(
+            md,
+            &index,
+            &index_dst,
+            &moved,
+            &empty_assets,
+            &empty_assets,
+            &pre,
+            &post,
+        );
         assert!(
             got.contains("```foo``` and [Release](../archive/v1.0) and [Root](/archive/v1.0)\n"),
             "dotted note or triple-backtick inline code failed: {got}"

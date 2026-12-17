@@ -102,6 +102,7 @@ import io.f7z.spiti.domain.views.KanbanColumnColor
 import io.f7z.spiti.domain.views.KanbanPropertyRule
 import io.f7z.spiti.domain.views.KanbanRuleKind
 import io.f7z.spiti.domain.views.KanbanRuleTarget
+import io.f7z.spiti.ui.editor.WorkspaceMedia
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import java.util.UUID
 import kotlinx.coroutines.launch
@@ -436,7 +437,7 @@ private fun KanbanCard(
 private fun KanbanChildTitle(child: KanbanChildCard, modifier: Modifier = Modifier) {
     val style = MaterialTheme.typography.bodySmall
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        child.entry.icon?.takeUnless(WorkspacePath::isSupportedImagePath)?.let {
+        child.entry.icon?.takeUnless(WorkspaceMedia::isImagePath)?.let {
             Text(it, Modifier.clearAndSetSemantics {}, style = style)
         }
         Text(child.entry.title, style = style, maxLines = 2, overflow = TextOverflow.Ellipsis)

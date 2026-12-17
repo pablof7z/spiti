@@ -45,7 +45,8 @@ class NotesPeerAndroidInstrumentedTest {
             alice.setDeviceMetadata(UUID.randomUUID().toString(), "Pixel Alice", "android")
             alice.saveNote("README.md", "# Welcome\n\n- [ ] Buy milk #groceries\n")
             val assetBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
-            alice.saveAsset("assets/20261214-deadbeef.jpg", assetBytes)
+            val aliceAssetFile = File(aliceDb.parentFile, "deadbeef.jpg").apply { writeBytes(assetBytes) }
+            alice.importAssetFromFile(aliceAssetFile.absolutePath, "assets/20261214-deadbeef.jpg")
 
             alice.startSync()
             alice.startPresence()
@@ -61,9 +62,9 @@ class NotesPeerAndroidInstrumentedTest {
             var synced = false
             repeat(50) {
                 val notes = bob.notes()
-                val assets = bob.assets()
+                val assets = bob.listAssets()
                 if (notes.any { it.path == "README.md" && it.markdown.contains("Buy milk") } &&
-                    assets.any { it.path == "assets/20261214-deadbeef.jpg" }
+                    assets.any { it.path == "assets/20261214-deadbeef.jpg" && it.localPath != null }
                 ) {
                     synced = true
                     return@repeat
@@ -71,7 +72,8 @@ class NotesPeerAndroidInstrumentedTest {
                 delay(100)
             }
             assertTrue("Expected Bob to sync README.md and binary asset from Alice", synced)
-            assertEquals(assetBytes.toList(), bob.readAsset("assets/20261214-deadbeef.jpg")?.toList())
+            val bobLocalPath = bob.localAssetPath("assets/20261214-deadbeef.jpg")
+            assertEquals(assetBytes.toList(), bobLocalPath?.let { File(it).readBytes().toList() })
 
             // Presence check
             alice.setOpenNote("README.md", "Alice", true, 0u, 5u)

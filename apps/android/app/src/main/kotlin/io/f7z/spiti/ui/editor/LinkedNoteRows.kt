@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.ItemLink
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.ui.editor.WorkspaceMedia
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -399,7 +400,7 @@ internal fun LinkedNoteRows(
                 linkedPath != null -> { { onOpenNote(linkedPath) } }
                 else -> null
             }
-            val icon = linked?.icon?.takeUnless(WorkspacePath::isSupportedImagePath)
+            val icon = linked?.icon?.takeUnless(WorkspaceMedia::isImagePath)
             val active = editor?.takeIf { it.index == index }
             if (active == null) {
                 var titleLayout by remember { mutableStateOf<TextLayoutResult?>(null) }

@@ -14,6 +14,25 @@ use crate::{
     workspace_path::{AssetPath, SettingsPath, WorkspacePath},
 };
 
+pub const NOTE_CONTENT_TEXT: &str = "content";
+
+/// Reads the canonical Markdown text from a Loro note room document.
+pub fn read_note_content(doc: &LoroDoc) -> String {
+    doc.get_text(NOTE_CONTENT_TEXT).to_string()
+}
+
+/// Updates the canonical Markdown text in a Loro note room document and commits if changed.
+pub fn write_note_content(doc: &LoroDoc, markdown: &str) -> Result<bool> {
+    let text = doc.get_text(NOTE_CONTENT_TEXT);
+    if text.to_string() == markdown {
+        return Ok(false);
+    }
+    text.update(markdown, Default::default())
+        .context("update note content")?;
+    doc.commit();
+    Ok(true)
+}
+
 #[doc(hidden)]
 pub mod perf_counters {
     use super::*;
@@ -110,6 +129,8 @@ pub const ASSETS_ROOM: &str = "assets";
 pub const SETTINGS_ROOM: &str = "settings";
 const SETTINGS_ROOT_MAP: &str = "settings";
 const PATHS: &str = "paths";
+const HASHES: &str = "hashes";
+const SIZES: &str = "sizes";
 const TOMBSTONES: &str = "tombstones";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -288,10 +309,27 @@ impl Catalog {
 pub struct AssetEntry {
     pub document: Uuid,
     pub path: AssetPath,
+    pub blake3_hash: [u8; 32],
+    pub byte_len: u64,
+}
+
+impl AssetEntry {
+    pub fn blake3_hex(&self) -> String {
+        blake3::Hash::from_bytes(self.blake3_hash)
+            .to_hex()
+            .to_string()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AssetRecord {
+    path: AssetPath,
+    blake3_hash: [u8; 32],
+    byte_len: u64,
 }
 
 pub struct AssetsCatalog {
-    paths: BTreeMap<Uuid, AssetPath>,
+    records: BTreeMap<Uuid, AssetRecord>,
     tombstones: BTreeSet<Uuid>,
 }
 
@@ -300,8 +338,21 @@ impl AssetsCatalog {
         contains_active_id(document, id)
     }
 
-    pub(crate) fn record_insert(&mut self, id: Uuid, path: AssetPath) {
-        self.paths.insert(id, path);
+    pub(crate) fn record_insert(
+        &mut self,
+        id: Uuid,
+        path: AssetPath,
+        blake3_hash: [u8; 32],
+        byte_len: u64,
+    ) {
+        self.records.insert(
+            id,
+            AssetRecord {
+                path,
+                blake3_hash,
+                byte_len,
+            },
+        );
     }
 
     pub(crate) fn record_tombstone(&mut self, id: Uuid) {
@@ -313,19 +364,15 @@ impl AssetsCatalog {
         let LoroValue::Map(paths) = document.get_map(PATHS).get_deep_value() else {
             bail!("invalid assets catalog");
         };
+        let LoroValue::Map(hashes) = document.get_map(HASHES).get_deep_value() else {
+            bail!("invalid assets hashes");
+        };
+        let LoroValue::Map(sizes) = document.get_map(SIZES).get_deep_value() else {
+            bail!("invalid assets sizes");
+        };
         let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
             bail!("invalid assets tombstones");
         };
-        let paths = paths
-            .iter()
-            .map(|(key, value)| {
-                let id = canonical_id(key)?;
-                let LoroValue::String(path) = value else {
-                    bail!("invalid asset catalog entry");
-                };
-                Ok((id, AssetPath::parse(path)?))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
         let tombstones = tombstones
             .iter()
             .map(|(key, value)| {
@@ -334,7 +381,39 @@ impl AssetsCatalog {
                 Ok(id)
             })
             .collect::<Result<BTreeSet<_>>>()?;
-        Ok(Self { paths, tombstones })
+        let mut records = BTreeMap::new();
+        for (key, value) in paths.iter() {
+            let id = canonical_id(key)?;
+            let LoroValue::String(path) = value else {
+                bail!("invalid asset catalog entry");
+            };
+            let path = AssetPath::parse(path)?;
+            let is_tombstoned = tombstones.contains(&id);
+            let blake3_hash = match hashes.get(key) {
+                Some(LoroValue::String(hex)) => *blake3::Hash::from_hex(hex.as_str())
+                    .map_err(|_| anyhow::anyhow!("invalid asset blake3 hash"))?
+                    .as_bytes(),
+                None if is_tombstoned => [0u8; 32],
+                _ => bail!("missing or invalid asset blake3 hash for {id}"),
+            };
+            let byte_len = match sizes.get(key) {
+                Some(LoroValue::I64(len)) if *len >= 0 => *len as u64,
+                None if is_tombstoned => 0,
+                _ => bail!("missing or invalid asset byte_len for {id}"),
+            };
+            records.insert(
+                id,
+                AssetRecord {
+                    path,
+                    blake3_hash,
+                    byte_len,
+                },
+            );
+        }
+        Ok(Self {
+            records,
+            tombstones,
+        })
     }
 
     pub fn validate_successor(&self, candidate: &Self) -> Result<()> {
@@ -342,51 +421,74 @@ impl AssetsCatalog {
             self.tombstones.is_subset(&candidate.tombstones),
             "assets catalog removed a tombstone"
         );
-        for (id, path) in &self.paths {
+        for (id, rec) in &self.records {
+            let next = candidate
+                .records
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("assets catalog removed an existing entry"))?;
             ensure!(
-                candidate.paths.get(id) == Some(path),
+                next.path == rec.path,
                 "assets catalog changed an existing path"
             );
+            if !self.tombstones.contains(id) {
+                ensure!(
+                    next.blake3_hash == rec.blake3_hash && next.byte_len == rec.byte_len,
+                    "assets catalog mutated an existing entry digest"
+                );
+            }
         }
         Ok(())
     }
 
-    pub fn insert(&self, document: &LoroDoc, id: Uuid, path: &AssetPath) -> Result<()> {
+    pub fn insert(
+        &self,
+        document: &LoroDoc,
+        id: Uuid,
+        path: &AssetPath,
+        blake3_hash: [u8; 32],
+        byte_len: u64,
+    ) -> Result<()> {
         ensure!(
-            !self.paths.contains_key(&id) && !self.tombstones.contains(&id),
+            !self.records.contains_key(&id) && !self.tombstones.contains(&id),
             "asset ID is already in use"
         );
-        document
-            .get_map(PATHS)
-            .insert(&id.to_string(), path.as_str())?;
+        let key = id.to_string();
+        let hex = blake3::Hash::from_bytes(blake3_hash).to_hex().to_string();
+        document.get_map(PATHS).insert(&key, path.as_str())?;
+        document.get_map(HASHES).insert(&key, hex.as_str())?;
+        document.get_map(SIZES).insert(&key, byte_len as i64)?;
         document.commit();
         Ok(())
     }
 
     pub fn tombstone(&self, document: &LoroDoc, id: Uuid) -> Result<()> {
-        ensure!(self.paths.contains_key(&id), "unknown asset ID");
+        ensure!(self.records.contains_key(&id), "unknown asset ID");
         document.get_map(TOMBSTONES).insert(&id.to_string(), true)?;
         document.commit();
         Ok(())
     }
 
     pub fn entries(&self) -> impl Iterator<Item = AssetEntry> + '_ {
-        self.paths
+        self.records
             .iter()
             .filter(|(id, _)| !self.tombstones.contains(id))
-            .map(|(id, path)| AssetEntry {
+            .map(|(id, rec)| AssetEntry {
                 document: *id,
-                path: path.clone(),
+                path: rec.path.clone(),
+                blake3_hash: rec.blake3_hash,
+                byte_len: rec.byte_len,
             })
     }
 
     pub fn tombstoned_entries(&self) -> impl Iterator<Item = AssetEntry> + '_ {
-        self.paths
+        self.records
             .iter()
             .filter(|(id, _)| self.tombstones.contains(id))
-            .map(|(id, path)| AssetEntry {
+            .map(|(id, rec)| AssetEntry {
                 document: *id,
-                path: path.clone(),
+                path: rec.path.clone(),
+                blake3_hash: rec.blake3_hash,
+                byte_len: rec.byte_len,
             })
     }
 

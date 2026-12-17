@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 use loro::{LoroValue, VersionVector};
 use notes_peer::{
     checkpoint::{CheckpointStore, FileProjection, RoomCheckpoint, RoomStore},
-    folder::{FolderProjection, prepare_asset},
+    folder::{FolderProjection, prepare_blob_asset},
     markdown::MarkdownRoot,
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath},
@@ -168,14 +168,17 @@ pub(crate) fn commit_staged_writes(
     }
     let prepared_asset = attachment
         .map(|(path, bytes)| {
-            files.validate_writable_asset(path, bytes)?;
+            files.validate_writable_asset_path(path)?;
+            let expected_hash = blake3::hash(bytes);
             ensure!(
                 files
-                    .read_bytes(path)?
-                    .is_none_or(|existing| existing == bytes),
+                    .fingerprint_asset(path)?
+                    .is_none_or(|(existing, _)| existing == expected_hash),
                 "asset path is occupied by a different file"
             );
-            prepare_asset(store, path, bytes)
+            let mut cursor = std::io::Cursor::new(bytes);
+            let (hash, byte_len) = store.blob_store().ingest_reader(&mut cursor)?;
+            prepare_blob_asset(store, path, hash, byte_len)
         })
         .transpose()?;
     let ts = now_ms();
@@ -375,9 +378,13 @@ pub(crate) fn commit_staged_writes(
         cp_refs.extend(asset.checkpoints());
     }
     store.save_with_projections(&cp_refs, &projections)?;
-    if let (Some(asset), Some((path, bytes))) = (&prepared_asset, attachment) {
+    if let (Some(asset), Some((path, _))) = (&prepared_asset, attachment) {
         // The SQLite transaction is authoritative. Reconciliation repairs failed disk projection.
-        let _ = FolderProjection::new(store, files).project_asset_room(&asset.room, path, bytes);
+        let _ = FolderProjection::new(store, files).project_blob_asset(
+            asset.id,
+            path,
+            asset.blake3_hash,
+        );
     }
 
     // Always project deletes before writes so case-only renames on case-insensitive filesystems

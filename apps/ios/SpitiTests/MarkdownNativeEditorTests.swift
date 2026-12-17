@@ -1181,7 +1181,8 @@ final class MarkdownNativeEditorTests: XCTestCase {
             onOpenPendingSubNote: { _ in },
             onOpenTag: { _ in },
             onTapImage: { _, _ in },
-            onInsertPhoto: {},
+            onTapAttachmentFile: { _ in },
+            onAttach: { _ in },
             onDismissKeyboard: {},
             onFocusChange: { _ in },
             onSelectionChange: { _ in }
@@ -1277,7 +1278,8 @@ final class MarkdownNativeEditorTests: XCTestCase {
                     onOpenPendingSubNote: { _ in },
                     onOpenTag: { _ in },
                     onTapImage: { _, _ in },
-                    onInsertPhoto: {},
+                    onTapAttachmentFile: { _ in },
+                    onAttach: { _ in },
                     onDismissKeyboard: {},
                     onFocusChange: { _ in },
                     onSelectionChange: { _ in }
@@ -1420,7 +1422,8 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 onOpenPendingSubNote: { _ in },
                 onOpenTag: { _ in },
                 onTapImage: { _, _ in },
-                onInsertPhoto: {},
+                onTapAttachmentFile: { _ in },
+                onAttach: { _ in },
                 onDismissKeyboard: {},
                 onFocusChange: { _ in },
                 onSelectionChange: { _ in }
@@ -1696,8 +1699,8 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 onOpenTag: { _ in },
                 onPromoteLine: { _ in nil },
                 onSpawnChecklist: onSpawnChecklist,
-                onInsertPhoto: {},
-                onInsertImages: { _, _, _ in },
+                onAttach: { _ in },
+                onInsertAttachments: { _, _, _ in },
                 onBackspaceAtStart: { false }
             )
         }

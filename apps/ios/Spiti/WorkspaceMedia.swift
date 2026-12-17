@@ -113,18 +113,10 @@ enum WorkspaceMedia {
         }
     }
 
-    static func makeAssetPath(date: Date = Date(), id: UUID = UUID()) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd"
-        let day = formatter.string(from: date)
-        let shortID = id.uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased()
-        return "\(WorkspacePath.assetsDirectory)/\(day)-\(shortID).jpg"
-    }
-
-    static func markdownImageSyntax(for assetPath: String, from sourcePath: String, alt: String = "Photo") -> String {
+    static func markdownAttachmentSyntax(for assetPath: String, from sourcePath: String, label: String) -> String {
         let relative = WorkspacePath.relativeLink(from: sourcePath, to: assetPath)
-        return "![\(alt)](\(relative))"
+        let dest = WorkspacePath.markdownDestination(for: relative)
+        return "![\(label)](\(dest))"
     }
 
     static func cacheKey(namespace: String, assetPath: String) -> String {
@@ -157,127 +149,236 @@ enum WorkspaceMedia {
         cache.removeAllObjects()
     }
 
-    // MARK: - Pasteboard & Drag-and-Drop Image Extraction
+    // MARK: - Universal Pasteboard & Drag-and-Drop Attachment Extraction
+
+    struct StagedAttachment: Sendable {
+        let fileURL: URL
+        let originalFilename: String
+        let isTemporary: Bool
+
+        func cleanupIfTemporary() {
+            guard isTemporary else { return }
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    struct AttachmentExtractionResult: Sendable {
+        let attachments: [StagedAttachment]
+        let rejectedMarkdownOrDirectory: Bool
+    }
+
+    static let acceptedDropTypes: [UTType] = [
+        .fileURL, .image, .audio, .pdf, .movie, .archive
+    ]
 
     private static let pasteboardImageTypes: [UTType] = [
         .png, .jpeg, .heic, .gif, .webP, .tiff, .image
     ]
 
-    static func pasteboardHasImage(in pasteboard: UIPasteboard = .general) -> Bool {
-        if pasteboard.hasImages {
+    private static let directFileTypes: [(UTType, String)] = [
+        (.audio, "audio.m4a"),
+        (.pdf, "document.pdf"),
+        (.movie, "video.mov"),
+        (.archive, "archive.zip")
+    ]
+
+    static func isRejectedAttachmentFileURL(_ url: URL) -> Bool {
+        guard url.isFileURL else { return true }
+        if url.pathExtension.lowercased() == "md" {
             return true
         }
-        if let urls = pasteboard.urls,
-           urls.contains(where: { $0.isFileURL && WorkspacePath.isSupportedImagePath($0.lastPathComponent) }) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        if let values = try? url.resourceValues(forKeys: [.isDirectoryKey]),
+           values.isDirectory == true {
+            return true
+        }
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
             return true
         }
         return false
     }
 
-    static func pasteboardImage(from pasteboard: UIPasteboard = .general) -> UIImage? {
-        // Prefer local image file URLs first (on Mac Catalyst, Finder Cmd+C on an image file
-        // can populate pasteboard.image with a low-res file icon while pasteboard.urls has the real file).
-        if let urls = pasteboard.urls {
-            for url in urls where url.isFileURL && WorkspacePath.isSupportedImagePath(url.lastPathComponent) {
-                if let image = loadImage(fromFileURL: url) {
-                    return image
-                }
+    static func pasteboardHasAttachment(in pasteboard: UIPasteboard = .general) -> Bool {
+        if let urls = pasteboard.urls, urls.contains(where: \.isFileURL) {
+            return true
+        }
+        if pasteboard.hasImages {
+            return true
+        }
+        for type in pasteboardImageTypes {
+            if pasteboard.contains(pasteboardTypes: [type.identifier]) {
+                return true
             }
         }
-        if let image = pasteboard.image {
-            return image
+        for (type, _) in directFileTypes {
+            if pasteboard.contains(pasteboardTypes: [type.identifier]) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func extractPasteboardAttachments(from pasteboard: UIPasteboard = .general) -> AttachmentExtractionResult {
+        // Check local file URLs first (on Mac Catalyst, Finder Cmd+C on any file or folder
+        // populates pasteboard.image with a Finder icon while pasteboard.urls has the real file).
+        if let urls = pasteboard.urls {
+            let localURLs = urls.filter(\.isFileURL)
+            if !localURLs.isEmpty {
+                var staged: [StagedAttachment] = []
+                var rejected = false
+                for url in localURLs {
+                    if isRejectedAttachmentFileURL(url) {
+                        rejected = true
+                        continue
+                    }
+                    if let item = stageCopyOfFileURL(url) {
+                        staged.append(item)
+                    }
+                }
+                // Short-circuit: never fall through to pasteboard.image when local file URLs were present.
+                return AttachmentExtractionResult(attachments: staged, rejectedMarkdownOrDirectory: rejected)
+            }
+        }
+        if let image = pasteboard.image,
+           let item = stageJPEG(from: image, filename: "pasted-image.jpg") {
+            return AttachmentExtractionResult(attachments: [item], rejectedMarkdownOrDirectory: false)
         }
         for type in pasteboardImageTypes {
             if let data = pasteboard.data(forPasteboardType: type.identifier),
-               let image = UIImage(data: data) {
-                return image
+               let image = UIImage(data: data),
+               let item = stageJPEG(from: image, filename: "pasted-image.jpg") {
+                return AttachmentExtractionResult(attachments: [item], rejectedMarkdownOrDirectory: false)
             }
         }
-        return nil
+        for (type, fallbackName) in directFileTypes {
+            if let data = pasteboard.data(forPasteboardType: type.identifier),
+               let item = stageData(data, filename: fallbackName) {
+                return AttachmentExtractionResult(attachments: [item], rejectedMarkdownOrDirectory: false)
+            }
+        }
+        return AttachmentExtractionResult(attachments: [], rejectedMarkdownOrDirectory: false)
     }
 
-    static func canAcceptImageDrop(_ providers: [NSItemProvider]) -> Bool {
+    static func canAcceptAttachmentDrop(_ providers: [NSItemProvider]) -> Bool {
         providers.contains { provider in
             if provider.canLoadObject(ofClass: UIImage.self) {
                 return true
             }
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                return true
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
-               let suggestedName = provider.suggestedName,
-               WorkspacePath.isSupportedImagePath(suggestedName) {
-                return true
+            for type in acceptedDropTypes {
+                if provider.hasItemConformingToTypeIdentifier(type.identifier) {
+                    return true
+                }
             }
             return false
         }
     }
 
-    static func loadImages(
+    static func loadAttachments(
         from providers: [NSItemProvider],
-        completion: @escaping @MainActor ([UIImage]) -> Void
+        completion: @escaping @MainActor (AttachmentExtractionResult) -> Void
     ) {
         guard !providers.isEmpty else {
-            Task { @MainActor in completion([]) }
+            Task { @MainActor in
+                completion(AttachmentExtractionResult(attachments: [], rejectedMarkdownOrDirectory: false))
+            }
             return
         }
         let group = DispatchGroup()
         let lock = NSLock()
-        var indexed: [Int: UIImage] = [:]
+        var indexed: [Int: StagedAttachment] = [:]
+        var rejectedAny = false
 
         for (index, provider) in providers.enumerated() {
             group.enter()
-            loadSingleImage(from: provider) { image in
-                if let image {
-                    lock.lock()
-                    indexed[index] = image
-                    lock.unlock()
+            loadSingleAttachment(from: provider) { staged, rejected in
+                lock.lock()
+                if let staged {
+                    indexed[index] = staged
                 }
+                if rejected {
+                    rejectedAny = true
+                }
+                lock.unlock()
                 group.leave()
             }
         }
 
         group.notify(queue: .main) {
             let ordered = indexed.keys.sorted().compactMap { indexed[$0] }
+            let rejected = rejectedAny
             Task { @MainActor in
-                completion(ordered)
+                completion(AttachmentExtractionResult(attachments: ordered, rejectedMarkdownOrDirectory: rejected))
             }
         }
     }
 
-    private static func loadSingleImage(
+    private static func loadSingleAttachment(
         from provider: NSItemProvider,
-        completion: @escaping @Sendable (UIImage?) -> Void
+        completion: @escaping @Sendable (StagedAttachment?, Bool) -> Void
     ) {
-        // 1. Check local file URL first when it's an image file (Finder drags on Mac Catalyst).
+        // 1. Check local file URL first (Finder drags on Mac Catalyst).
         if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                if let url = extractFileURL(from: item),
-                   WorkspacePath.isSupportedImagePath(url.lastPathComponent),
-                   let image = loadImage(fromFileURL: url) {
-                    completion(image)
+                if let url = extractFileURL(from: item) {
+                    if isRejectedAttachmentFileURL(url) {
+                        // Short-circuit: never fall through to loadDirectImage on .md or folder drops.
+                        completion(nil, true)
+                        return
+                    }
+                    if let staged = stageCopyOfFileURL(url) {
+                        completion(staged, false)
+                        return
+                    }
+                    completion(nil, false)
                     return
                 }
-                loadDirectImage(from: provider, completion: completion)
+                loadDirectAttachment(from: provider, completion: completion)
             }
             return
         }
-        loadDirectImage(from: provider, completion: completion)
+        loadDirectAttachment(from: provider, completion: completion)
     }
 
-    private static func loadDirectImage(
+    private static func loadDirectAttachment(
         from provider: NSItemProvider,
-        completion: @escaping @Sendable (UIImage?) -> Void
+        completion: @escaping @Sendable (StagedAttachment?, Bool) -> Void
     ) {
+        for (type, fallbackName) in directFileTypes {
+            if provider.hasItemConformingToTypeIdentifier(type.identifier) {
+                provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                    if let url, !isRejectedAttachmentFileURL(url), let staged = stageCopyOfFileURL(url) {
+                        completion(staged, false)
+                        return
+                    }
+                    provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                        if let data {
+                            let name = provider.suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName
+                            completion(stageData(data, filename: name), false)
+                        } else {
+                            completion(nil, false)
+                        }
+                    }
+                }
+                return
+            }
+        }
         if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                if let data, let image = UIImage(data: data) {
-                    completion(image)
+            provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+                if let url, !isRejectedAttachmentFileURL(url), let staged = stageCopyOfFileURL(url) {
+                    completion(staged, false)
                     return
                 }
-                provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
-                    if let url, let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
-                        completion(image)
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    if let data, let image = UIImage(data: data) {
+                        let baseName = provider.suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? "dropped-image"
+                        let name = baseName.contains(".") ? baseName : "\(baseName).jpg"
+                        completion(stageJPEG(from: image, filename: name), false)
                         return
                     }
                     loadObjectImage(from: provider, completion: completion)
@@ -290,14 +391,61 @@ enum WorkspaceMedia {
 
     private static func loadObjectImage(
         from provider: NSItemProvider,
-        completion: @escaping @Sendable (UIImage?) -> Void
+        completion: @escaping @Sendable (StagedAttachment?, Bool) -> Void
     ) {
         guard provider.canLoadObject(ofClass: UIImage.self) else {
-            completion(nil)
+            completion(nil, false)
             return
         }
+        let suggested = provider.suggestedName
         provider.loadObject(ofClass: UIImage.self) { object, _ in
-            completion(object as? UIImage)
+            guard let image = object as? UIImage else {
+                completion(nil, false)
+                return
+            }
+            let baseName = suggested.flatMap { $0.isEmpty ? nil : $0 } ?? "dropped-image"
+            let name = baseName.contains(".") ? baseName : "\(baseName).jpg"
+            completion(stageJPEG(from: image, filename: name), false)
+        }
+    }
+
+    private static func stageCopyOfFileURL(_ url: URL) -> StagedAttachment? {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        let originalFilename = url.lastPathComponent.isEmpty ? "attachment.bin" : url.lastPathComponent
+        let ext = url.pathExtension
+        let tempName = ext.isEmpty
+            ? "spiti-stage-\(UUID().uuidString)"
+            : "spiti-stage-\(UUID().uuidString).\(ext)"
+        let destURL = FileManager.default.temporaryDirectory.appendingPathComponent(tempName)
+        do {
+            try FileManager.default.copyItem(at: url, to: destURL)
+            return StagedAttachment(fileURL: destURL, originalFilename: originalFilename, isTemporary: true)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func stageJPEG(from image: UIImage, filename: String) -> StagedAttachment? {
+        guard let jpeg = prepareJPEGData(from: image) else { return nil }
+        return stageData(jpeg, filename: filename)
+    }
+
+    private static func stageData(_ data: Data, filename: String) -> StagedAttachment? {
+        let ext = URL(fileURLWithPath: filename).pathExtension
+        let tempName = ext.isEmpty
+            ? "spiti-stage-\(UUID().uuidString)"
+            : "spiti-stage-\(UUID().uuidString).\(ext)"
+        let destURL = FileManager.default.temporaryDirectory.appendingPathComponent(tempName)
+        do {
+            try data.write(to: destURL, options: .atomic)
+            return StagedAttachment(fileURL: destURL, originalFilename: filename, isTemporary: true)
+        } catch {
+            return nil
         }
     }
 
@@ -318,16 +466,5 @@ enum WorkspaceMedia {
             return url
         }
         return nil
-    }
-
-    private static func loadImage(fromFileURL url: URL) -> UIImage? {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return UIImage(data: data)
     }
 }

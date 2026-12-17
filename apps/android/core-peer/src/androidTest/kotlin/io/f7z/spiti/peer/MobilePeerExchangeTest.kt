@@ -61,11 +61,12 @@ class MobilePeerExchangeTest {
                     awaitExchange("iPhone's Markdown, settings and asset") {
                         notes.notes().firstOrNull { it.path == notePath }?.markdown == original &&
                             notes.pathSettings()["/"]?.let(Json::parseToJsonElement) == iPhoneSettings &&
-                            notes.readAsset(assetPath)?.contentEquals(iPhoneAsset) == true
+                            notes.localAssetPath(assetPath)?.let { File(it).readBytes() }?.contentEquals(iPhoneAsset) == true
                     }
 
                     notes.saveNote(notePath, edited)
-                    notes.saveAsset(assetPath, androidAsset)
+                    val androidAssetFile = File(workspace, "android-asset.jpg").apply { writeBytes(androidAsset) }
+                    notes.importAssetFromFile(androidAssetFile.absolutePath, assetPath)
                     notes.setPathSettings("/", androidSettings)
                     notes.nudgeSync()
 

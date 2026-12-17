@@ -1,4 +1,5 @@
 import Foundation
+import NotesPeer
 
 struct SegmentedChecklistItem: Identifiable, Equatable, Hashable {
     var id: UUID = UUID()
@@ -132,7 +133,7 @@ enum SegmentedBlock: Identifiable, Equatable {
     case table(id: UUID = UUID(), table: SegmentedTable)
     case cards(id: UUID = UUID(), rawCode: String, fence: String = "```")
     case inlineView(id: UUID = UUID(), rawCode: String, fence: String = "```")
-    case image(id: UUID = UUID(), alt: String, target: String)
+    case attachment(id: UUID = UUID(), label: String, target: String)
 
     var id: UUID {
         switch self {
@@ -142,7 +143,7 @@ enum SegmentedBlock: Identifiable, Equatable {
         case .table(let id, _): return id
         case .cards(let id, _, _): return id
         case .inlineView(let id, _, _): return id
-        case .image(let id, _, _): return id
+        case .attachment(let id, _, _): return id
         }
     }
 }
@@ -155,9 +156,6 @@ struct SegmentedDocument: Equatable {
 }
 
 enum SegmentedDocumentCodec {
-    private static let standaloneImageRegex = try! NSRegularExpression(
-        pattern: #"^!\[([^\[\]\r\n]*)\]\(([^)\r\n]+)\)$"#
-    )
 
     static func removingProseLines(
         from body: String,
@@ -339,7 +337,7 @@ enum SegmentedDocumentCodec {
                     flushChecklist()
                     flushLinkList()
                     flushProse()
-                    blocks.append(.image(alt: img.alt, target: img.target))
+                    blocks.append(.attachment(label: img.alt, target: img.target))
                     blockRanges.append(range)
                     previousLineWasBlank = false
                     previousLineWasNonLinkBullet = false
@@ -501,7 +499,8 @@ enum SegmentedDocumentCodec {
             return Self.formatFencedBlock(language: "cards", rawCode: rawCode, preferredFence: fence)
         case .inlineView(_, let rawCode, let fence):
             return Self.formatFencedBlock(language: ViewDocument.fenceLanguage, rawCode: rawCode, preferredFence: fence)
-        case .image(_, let alt, let target): return "![\(alt)](\(target))"
+        case .attachment(_, let label, let target):
+            return "![\(label)](\(WorkspacePath.markdownDestination(for: target)))"
         }
     }
 
@@ -591,13 +590,13 @@ enum SegmentedDocumentCodec {
             case .table: return .table
             case .cards: return .cards
             case .inlineView: return .inlineView
-            case .image: return .image
+            case .attachment: return .image
             }
         }
         func sameContent(_ a: SegmentedBlock, _ b: SegmentedBlock) -> Bool {
             switch (a, b) {
             case (.prose(_, let t1), .prose(_, let t2)): return t1 == t2
-            case (.image(_, let a1, let t1), .image(_, let a2, let t2)): return a1 == a2 && t1 == t2
+            case (.attachment(_, let a1, let t1), .attachment(_, let a2, let t2)): return a1 == a2 && t1 == t2
             case (.checklist(_, let i1), .checklist(_, let i2)):
                 return i1.map(\.title) == i2.map(\.title) && i1.map(\.linkTarget) == i2.map(\.linkTarget)
             case (.linkList(_, let i1), .linkList(_, let i2)):
@@ -670,8 +669,8 @@ enum SegmentedDocumentCodec {
                 return .cards(id: id, rawCode: rawCode, fence: fence)
             case (.inlineView(let id, _, _), .inlineView(_, let rawCode, let fence)):
                 return .inlineView(id: id, rawCode: rawCode, fence: fence)
-            case (.image(let id, _, _), .image(_, let alt, let target)):
-                return .image(id: id, alt: alt, target: target)
+            case (.attachment(let id, _, _), .attachment(_, let label, let target)):
+                return .attachment(id: id, label: label, target: target)
             default:
                 return newBlock
             }
@@ -1017,15 +1016,8 @@ enum SegmentedDocumentCodec {
     }
 
     private static func parseStandaloneImageLine(_ line: String) -> (alt: String, target: String)? {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ns = trimmed as NSString
-        guard let match = standaloneImageRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
-              match.numberOfRanges == 3 else {
-            return nil
-        }
-        let alt = ns.substring(with: match.range(at: 1))
-        let target = ns.substring(with: match.range(at: 2))
-        return (alt, target)
+        guard let parsed = parseStandaloneAttachmentLine(line: line) else { return nil }
+        return (parsed.label, parsed.target)
     }
 
     /// Updates or inserts the leading `# H1` title in a note's raw source (preserving YAML frontmatter).

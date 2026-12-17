@@ -164,7 +164,7 @@ private struct ContactListRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            if let icon = contact.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+            if let icon = contact.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
                 Text(icon)
                     .font(.title3)
                     .frame(width: 34, height: 34)
@@ -433,7 +433,7 @@ struct ContactDetailView: View {
                     .frame(width: 72, height: 72)
                     .clipShape(Circle())
                     .accessibilityHidden(true)
-            } else if let icon = document.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+            } else if let icon = document.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
                 Text(icon)
                     .font(.system(size: 48))
                     .frame(width: 72, height: 72)

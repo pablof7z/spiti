@@ -5,7 +5,59 @@ use anyhow::{Result, bail, ensure};
 use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::workspace_path::WorkspacePath;
+use crate::workspace_path::{AssetPath, AttachmentKind, WorkspacePath};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorkspaceLinkTarget {
+    External(String),
+    Attachment {
+        path: AssetPath,
+        kind: AttachmentKind,
+    },
+    Note(WorkspacePath),
+}
+
+/// Formats a relative Markdown destination, wrapping in `<...>` whenever it contains
+/// whitespace or parentheses so CommonMark parsers preserve the full path.
+pub fn format_markdown_destination(relative_path: &str) -> String {
+    if relative_path
+        .chars()
+        .any(|c| c.is_whitespace() || c == '(' || c == ')')
+    {
+        format!("<{relative_path}>")
+    } else {
+        relative_path.to_owned()
+    }
+}
+
+/// Parses a standalone Markdown attachment line `![label](target)` or `![label](<target>)`,
+/// returning `(label, unwrapped_target)`.
+pub fn parse_standalone_attachment_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    let rest = trimmed.strip_prefix("![")?;
+    let close_bracket = rest.find(']')?;
+    let label = &rest[..close_bracket];
+    if label.contains('[') || label.contains('\n') || label.contains('\r') {
+        return None;
+    }
+    let after_bracket = &rest[close_bracket + 1..];
+    let inner = after_bracket.strip_prefix('(')?.strip_suffix(')')?;
+    if inner.is_empty() || inner.contains('\n') || inner.contains('\r') {
+        return None;
+    }
+    let target = if let Some(angled) = inner.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+        if angled.is_empty() || angled.contains('>') {
+            return None;
+        }
+        angled
+    } else {
+        if inner.contains(')') {
+            return None;
+        }
+        inner
+    };
+    Some((label.to_owned(), target.to_owned()))
+}
 
 /// Canonical extensionless, slash-prefixed logical note address (`"/"`, `"/path1"`, `"/path1/path2"`).
 ///
@@ -284,16 +336,20 @@ impl PathResolver {
             .is_some_and(|rest| rest.starts_with('/'))
     }
 
-    /// Resolves a Markdown link target (either storage-valid `.md` link or extensionless logical
-    /// link) from `from_storage` to a storage `WorkspacePath`.
-    pub fn resolve_markdown_link(
+    /// Single unified Markdown link resolver across notes, live attachments, and external URLs.
+    /// Checks external URLs first, then live workspace attachments, then logical/storage notes.
+    pub fn resolve_workspace_link(
         &self,
         raw_target: &str,
         from_storage: &WorkspacePath,
-    ) -> Option<WorkspacePath> {
+        live_assets_by_key: &HashMap<String, AssetPath>,
+    ) -> Option<WorkspaceLinkTarget> {
         let mut target = raw_target.trim();
-        if target.is_empty() || is_external_url(target) {
+        if target.is_empty() {
             return None;
+        }
+        if is_external_url(target) {
+            return Some(WorkspaceLinkTarget::External(target.to_owned()));
         }
         if target.starts_with('<') && target.ends_with('>') && target.len() >= 2 {
             target = &target[1..target.len() - 1];
@@ -339,9 +395,10 @@ impl PathResolver {
 
         if stack.is_empty() {
             let root = LogicalPath::root();
-            return self
+            let note = self
                 .resolve_existing(&root)
-                .or_else(|| WorkspacePath::parse("README.md").ok());
+                .or_else(|| WorkspacePath::parse("README.md").ok())?;
+            return Some(WorkspaceLinkTarget::Note(note));
         }
 
         let joined = stack.join("/");
@@ -349,34 +406,120 @@ impl PathResolver {
             last.len() >= 3 && last[last.len() - 3..].eq_ignore_ascii_case(".md")
         });
 
+        if !trailing_slash && !ends_with_md {
+            let key: String = joined.as_str().case_fold().nfc().collect();
+            if let Some(asset) = live_assets_by_key.get(&key) {
+                return Some(WorkspaceLinkTarget::Attachment {
+                    kind: asset.kind(),
+                    path: asset.clone(),
+                });
+            }
+        }
+
         if trailing_slash {
             let logical = LogicalPath::parse(&joined).ok()?;
-            return self
+            let note = self
                 .resolve_existing(&logical)
-                .or_else(|| logical.storage_path_for_create().ok());
+                .or_else(|| logical.storage_path_for_create().ok())?;
+            return Some(WorkspaceLinkTarget::Note(note));
         }
 
         if ends_with_md {
-            // 1. Storage-valid `.md` link (e.g. `projects/spiti/README.md` or `projects/spiti.md`).
             if let Ok(as_storage) = WorkspacePath::parse_normalized(&joined)
                 && let Some(found) = self.storage_by_key.get(&as_storage.comparison_key())
             {
-                return Some(found.clone());
+                return Some(WorkspaceLinkTarget::Note(found.clone()));
             }
-            // 2. Literal `.md` logical note (e.g. `/projects/workout.md` -> `projects/workout.md.md`).
             if let Ok(as_logical) = LogicalPath::parse(&joined)
                 && let Some(found) = self.resolve_existing(&as_logical)
             {
-                return Some(found);
+                return Some(WorkspaceLinkTarget::Note(found));
             }
-            // 3. Non-existent storage `.md` link fallback.
-            return WorkspacePath::parse_normalized(&joined).ok();
+            return WorkspacePath::parse_normalized(&joined)
+                .ok()
+                .map(WorkspaceLinkTarget::Note);
         }
 
-        // Extensionless logical link (e.g. `/projects/spiti` or `spiti`).
         let logical = LogicalPath::parse(&joined).ok()?;
-        self.resolve_existing(&logical)
-            .or_else(|| logical.storage_path_for_create().ok())
+        let note = self
+            .resolve_existing(&logical)
+            .or_else(|| logical.storage_path_for_create().ok())?;
+        Some(WorkspaceLinkTarget::Note(note))
+    }
+
+    /// Resolves an embedded attachment target `![label](target)` to a canonical `AssetPath`
+    /// without appending `.md` (even if the blob has not yet synced locally).
+    /// Resolves a Markdown link when the caller only accepts workspace notes.
+    pub fn resolve_note_link(
+        &self,
+        raw_target: &str,
+        from_storage: &WorkspacePath,
+    ) -> Option<WorkspacePath> {
+        let empty = HashMap::new();
+        match self.resolve_workspace_link(raw_target, from_storage, &empty)? {
+            WorkspaceLinkTarget::Note(path) => Some(path),
+            WorkspaceLinkTarget::External(_) | WorkspaceLinkTarget::Attachment { .. } => None,
+        }
+    }
+
+    pub fn resolve_embed_asset(
+        &self,
+        raw_target: &str,
+        from_storage: &WorkspacePath,
+        live_assets_by_key: &HashMap<String, AssetPath>,
+    ) -> Option<AssetPath> {
+        let mut target = raw_target.trim();
+        if target.is_empty() || is_external_url(target) {
+            return None;
+        }
+        if target.starts_with('<') && target.ends_with('>') && target.len() >= 2 {
+            target = &target[1..target.len() - 1];
+        }
+        if let Some((before, _)) = target.split_once('#') {
+            target = before;
+        }
+        if let Some((before, _)) = target.split_once('?') {
+            target = before;
+        }
+        let decoded = percent_decode(target);
+        let target = decoded.as_str();
+        if target.is_empty() || target.contains('\\') || target.contains('\0') {
+            return None;
+        }
+
+        let is_root_relative = target.starts_with('/');
+        let mut stack: Vec<String> = if is_root_relative {
+            Vec::new()
+        } else {
+            let parent = from_storage.parent_dir();
+            if parent.is_empty() {
+                Vec::new()
+            } else {
+                parent.split('/').map(ToOwned::to_owned).collect()
+            }
+        };
+        for part in target.split('/').filter(|p| !p.is_empty()) {
+            if part == "." {
+                continue;
+            }
+            if part == ".." {
+                stack.pop()?;
+            } else {
+                if part.starts_with('.') || part.contains(':') {
+                    return None;
+                }
+                stack.push(part.to_owned());
+            }
+        }
+        if stack.is_empty() {
+            return None;
+        }
+        let joined: String = stack.join("/").nfc().collect();
+        let key: String = joined.as_str().case_fold().nfc().collect();
+        if let Some(existing) = live_assets_by_key.get(&key) {
+            return Some(existing.clone());
+        }
+        AssetPath::parse(&joined).ok()
     }
 }
 

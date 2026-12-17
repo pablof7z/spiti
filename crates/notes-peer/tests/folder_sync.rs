@@ -11,6 +11,28 @@ use notes_peer::{
     workspace_path::WorkspacePath,
 };
 use tempfile::tempdir;
+
+fn import_bytes(
+    notes: &LocalNotes,
+    scratch: &std::path::Path,
+    target_path: &str,
+    bytes: &[u8],
+) -> Result<(), WorkspaceError> {
+    let tmp = scratch.join(format!("import-{}.bin", uuid::Uuid::new_v4()));
+    fs::write(&tmp, bytes).map_err(|_| WorkspaceError::Save)?;
+    let res = notes
+        .import_asset_from_file(tmp.to_string_lossy().into_owned(), target_path.to_owned())
+        .map(|_| ());
+    let _ = fs::remove_file(&tmp);
+    res
+}
+
+fn read_local_bytes(notes: &LocalNotes, target_path: &str) -> Result<Option<Vec<u8>>> {
+    let Some(local) = notes.local_asset_path(target_path.to_owned())? else {
+        return Ok(None);
+    };
+    Ok(Some(fs::read(local)?))
+}
 use uuid::Uuid;
 
 #[test]
@@ -334,7 +356,7 @@ async fn switching_folders_projects_crdt_instead_of_tombstoning_catalog() -> Res
     alex.synchronize().await?;
     alex.save_note("README.md".into(), "# Home\n".into())?;
     alex.save_note("groceries.md".into(), "- Milk\n".into())?;
-    alex.save_asset("photo.bin".into(), vec![1, 2, 3, 4])?;
+    import_bytes(&alex, fixture.path(), "photo.bin", &[1, 2, 3, 4])?;
 
     let invite = alex.issue_invite("Casey".into())?;
     let casey = LocalNotes::open_with_folder(
@@ -376,7 +398,10 @@ async fn switching_folders_projects_crdt_instead_of_tombstoning_catalog() -> Res
     // Syncing back to Alex preserves all original notes and delivers local-only.md.
     casey.synchronize().await?;
     assert_eq!(alex.notes()?.len(), 3);
-    assert_eq!(alex.read_asset("photo.bin".into())?, Some(vec![1, 2, 3, 4]));
+    assert_eq!(
+        read_local_bytes(&alex, "photo.bin")?,
+        Some(vec![1, 2, 3, 4])
+    );
 
     // Reopening the SAME folder_b after deleting a file still tombstones it as expected.
     casey.pause().await;
@@ -412,7 +437,7 @@ async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_c
     alex.create_group("Household".into(), "Alex".into(), true)?;
     alex.synchronize().await?;
     alex.save_note("README.md".into(), "Old stale note\n".into())?;
-    alex.save_asset("logo.bin".into(), b"old-bytes".to_vec())?;
+    import_bytes(&alex, fixture.path(), "logo.bin", b"old-bytes")?;
 
     let invite = alex.issue_invite("Casey".into())?;
     let casey = LocalNotes::open_with_folder(
@@ -439,7 +464,7 @@ async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_c
     fs::remove_file(alex_folder.join("logo.bin"))?;
     assert!(alex.reconcile_folder()?);
     alex.save_note("README.md".into(), "Fresh recreated note\n".into())?;
-    alex.save_asset("logo.bin".into(), b"fresh-bytes".to_vec())?;
+    import_bytes(&alex, fixture.path(), "logo.bin", b"fresh-bytes")?;
 
     // Sync to Casey and reconcile Casey's folder.
     alex.synchronize().await?;
@@ -461,7 +486,7 @@ async fn delete_and_recreate_same_path_note_and_asset_does_not_resurrect_stale_c
     );
     assert_eq!(fs::read(casey_folder.join("logo.bin"))?, b"fresh-bytes");
     assert_eq!(
-        casey.read_asset("logo.bin".into())?,
+        read_local_bytes(&casey, "logo.bin")?,
         Some(b"fresh-bytes".to_vec())
     );
 
@@ -542,15 +567,15 @@ async fn save_note_projection_failure_does_not_commit_to_sqlite_or_sync_to_peers
     assert!(!outside.path().join("leak.md").exists());
     assert!(!alex.notes()?.iter().any(|n| n.path == "escape/leak.md"));
 
-    let asset_err = alex.save_asset("escape/leak.bin".into(), b"secret".to_vec());
+    let asset_err = import_bytes(&alex, fixture.path(), "escape/leak.bin", b"secret");
     assert!(matches!(asset_err, Err(WorkspaceError::Save)));
     assert!(!outside.path().join("leak.bin").exists());
-    assert_eq!(alex.read_asset("escape/leak.bin".into())?, None);
+    assert_eq!(read_local_bytes(&alex, "escape/leak.bin")?, None);
 
     alex.synchronize().await?;
     casey.synchronize().await?;
     assert!(!casey.notes()?.iter().any(|n| n.path == "escape/leak.md"));
-    assert_eq!(casey.read_asset("escape/leak.bin".into())?, None);
+    assert_eq!(read_local_bytes(&casey, "escape/leak.bin")?, None);
 
     alex.pause().await;
     casey.pause().await;
@@ -571,15 +596,15 @@ fn save_asset_projects_to_disk_and_zero_byte_disk_asset_converges() -> Result<()
         folder.to_string_lossy().into_owned(),
     )?;
 
-    local.save_asset("images/icon.bin".into(), vec![1, 2, 3, 4])?;
+    import_bytes(&local, fixture.path(), "images/icon.bin", &[1, 2, 3, 4])?;
     assert_eq!(fs::read(folder.join("images/icon.bin"))?, vec![1, 2, 3, 4]);
     assert!(!local.reconcile_folder()?);
 
-    // Truncating the asset on disk to 0 bytes must converge into CRDT instead of diverging.
+    // Truncating the asset on disk to 0 bytes must converge cleanly.
     fs::write(folder.join("images/icon.bin"), b"")?;
     assert!(local.reconcile_folder()?);
     assert_eq!(
-        local.read_asset("images/icon.bin".into())?,
+        read_local_bytes(&local, "images/icon.bin")?,
         Some(Vec::new())
     );
     assert_eq!(fs::read(folder.join("images/icon.bin"))?, Vec::<u8>::new());
@@ -680,7 +705,7 @@ fn nfd_filename_on_disk_is_imported_and_reconciled_as_nfc() -> Result<()> {
         .expect("NFD markdown file must be imported as NFC");
     assert_eq!(note.markdown, "# Espresso\n");
     assert_eq!(
-        local.read_asset("R\u{00e9}sum\u{00e9}.bin".into())?,
+        read_local_bytes(&local, "R\u{00e9}sum\u{00e9}.bin")?,
         Some(b"pdf-bytes".to_vec())
     );
     assert!(!local.reconcile_folder()?);
@@ -804,8 +829,8 @@ async fn concurrent_asset_creation_and_delete_does_not_resurrect_zombie_asset() 
     alex.synchronize().await?;
 
     // Concurrent asset creation at the same path on both peers.
-    alex.save_asset("photo.bin".into(), b"alex-photo".to_vec())?;
-    casey.save_asset("photo.bin".into(), b"casey-photo".to_vec())?;
+    import_bytes(&alex, fixture.path(), "photo.bin", b"alex-photo")?;
+    import_bytes(&casey, fixture.path(), "photo.bin", b"casey-photo")?;
 
     alex.synchronize().await?;
     casey.synchronize().await?;
@@ -815,7 +840,7 @@ async fn concurrent_asset_creation_and_delete_does_not_resurrect_zombie_asset() 
     fs::remove_file(alex_folder.join("photo.bin"))?;
     assert!(alex.reconcile_folder()?);
     assert!(!alex_folder.join("photo.bin").exists());
-    assert_eq!(alex.read_asset("photo.bin".into())?, None);
+    assert_eq!(read_local_bytes(&alex, "photo.bin")?, None);
     assert!(!alex.reconcile_folder()?);
     assert!(!alex_folder.join("photo.bin").exists());
 
@@ -932,17 +957,9 @@ async fn asset_size_limit_aligned_with_sync_batch_limit() -> Result<()> {
     alex.create_group("Household".into(), "Alex".into(), true)?;
     alex.synchronize().await?;
 
-    // An asset exceeding the aligned 6 MiB limit must be rejected locally.
-    let oversized = vec![0xABu8; 7 * 1024 * 1024];
-    assert!(matches!(
-        alex.save_asset("too-big.bin".into(), oversized),
-        Err(WorkspaceError::Save)
-    ));
-    assert_eq!(alex.read_asset("too-big.bin".into())?, None);
-
-    // A max-sized 6 MiB asset must be accepted locally and sync cleanly to a second peer.
-    let max_ok = vec![0xCDu8; 6 * 1024 * 1024];
-    alex.save_asset("max-ok.bin".into(), max_ok.clone())?;
+    // Disk-backed streaming blobs have no 6 MiB cap: a 10 MiB binary transfers cleanly.
+    let large_blob = vec![0xABu8; 10 * 1024 * 1024];
+    import_bytes(&alex, fixture.path(), "large-video.bin", &large_blob)?;
 
     let invite = alex.issue_invite("Casey".into())?;
     let casey = LocalNotes::open_with_folder(
@@ -957,7 +974,10 @@ async fn asset_size_limit_aligned_with_sync_batch_limit() -> Result<()> {
     casey.synchronize().await?;
     alex.synchronize().await?;
 
-    assert_eq!(casey.read_asset("max-ok.bin".into())?, Some(max_ok));
+    assert_eq!(
+        read_local_bytes(&casey, "large-video.bin")?,
+        Some(large_blob)
+    );
 
     alex.pause().await;
     casey.pause().await;

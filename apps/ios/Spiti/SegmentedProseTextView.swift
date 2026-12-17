@@ -328,7 +328,7 @@ final class MarkdownInputTextView: UITextView {
     var onCodeShiftTab: (() -> Void)?
     var canExitCodeBlockDown: (() -> Bool)?
     var onCodeExitDown: (() -> Void)?
-    var onPasteImage: ((UIImage) -> Void)?
+    var onPasteAttachments: ((WorkspaceMedia.AttachmentExtractionResult) -> Void)?
     var onPasteText: ((String) -> Bool)?
     var isAutocompleteVisible: (() -> Bool)?
     var onAutocompleteMove: ((Int) -> Void)?
@@ -633,16 +633,16 @@ final class MarkdownInputTextView: UITextView {
     #endif
 
     private static var cachedPasteboardChangeCount: Int = -1
-    private static var cachedPasteboardHasImages: Bool = false
+    private static var cachedPasteboardHasAttachments: Bool = false
 
-    private static func pasteboardHasImagesCached() -> Bool {
+    private static func pasteboardHasAttachmentsCached() -> Bool {
         let pasteboard = UIPasteboard.general
         let count = pasteboard.changeCount
         if count != cachedPasteboardChangeCount {
             cachedPasteboardChangeCount = count
-            cachedPasteboardHasImages = WorkspaceMedia.pasteboardHasImage(in: pasteboard)
+            cachedPasteboardHasAttachments = WorkspaceMedia.pasteboardHasAttachment(in: pasteboard)
         }
-        return cachedPasteboardHasImages
+        return cachedPasteboardHasAttachments
     }
 
     override func target(forAction action: Selector, withSender sender: Any?) -> Any? {
@@ -667,16 +667,19 @@ final class MarkdownInputTextView: UITextView {
         }
         if action == #selector(UIResponderStandardEditActions.paste(_:)),
            isEditable,
-           Self.pasteboardHasImagesCached() {
+           Self.pasteboardHasAttachmentsCached() {
             return true
         }
         return false
     }
 
     override func paste(_ sender: Any?) {
-        if isEditable, let image = WorkspaceMedia.pasteboardImage() {
-            onPasteImage?(image)
-            return
+        if isEditable, WorkspaceMedia.pasteboardHasAttachment() {
+            let result = WorkspaceMedia.extractPasteboardAttachments()
+            if !result.attachments.isEmpty || result.rejectedMarkdownOrDirectory {
+                onPasteAttachments?(result)
+                return
+            }
         }
         if isEditable, let text = UIPasteboard.general.string, onPasteText?(text) == true { return }
         super.paste(sender)
@@ -700,8 +703,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onPromoteLine: (String) -> String?
     var onOpenCreatedPage: (String) -> Void = { _ in }
     let onSpawnChecklist: (String, String, String) -> Void
-    let onInsertPhoto: () -> Void
-    let onInsertImages: ([UIImage], String, String) -> Void
+    let onAttach: (EditorAttachmentAction) -> Void
+    var canTakePhoto: Bool = false
+    let onInsertAttachments: (WorkspaceMedia.AttachmentExtractionResult, String, String) -> Void
     let onBackspaceAtStart: () -> Bool
     var onForwardDeleteWhenEmpty: () -> Bool = { false }
     var onForwardDeleteAtEnd: () -> Bool = { false }
@@ -804,8 +808,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.onCodeExitDown = { [weak coord = context.coordinator] in
             coord?.handleCodeExitDown()
         }
-        tv.onPasteImage = { [weak coord = context.coordinator] image in
-            coord?.insertPastedImage(image)
+        tv.onPasteAttachments = { [weak coord = context.coordinator] result in
+            coord?.insertPastedAttachments(result)
         }
         tv.onPasteText = { [weak coordinator = context.coordinator] text in
             coordinator?.pasteURL(text) ?? false
@@ -1454,16 +1458,19 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         // MARK: - Source edits and Undo
 
-        func insertPastedImage(_ image: UIImage) {
-            guard parent.isEditable else { return }
+        func insertPastedAttachments(_ result: WorkspaceMedia.AttachmentExtractionResult) {
+            guard parent.isEditable else {
+                for item in result.attachments { item.cleanupIfTemporary() }
+                return
+            }
             let split = SegmentedDocumentCodec.splitProseForBlockInsertion(
                 projection.source,
                 atUTF16Offset: sourceSelection.location
             )
-            parent.onInsertImages([image], split.before, split.after)
+            parent.onInsertAttachments(result, split.before, split.after)
         }
 
-        // MARK: - UITextDropDelegate (Image Drag & Drop)
+        // MARK: - UITextDropDelegate (Attachment Drag & Drop)
 
         func textDroppableView(
             _ textDroppableView: UIView & UITextDroppable,
@@ -1480,7 +1487,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 return UITextDropProposal(operation: .forbidden)
             }
             let providers = drop.dropSession.items.map(\.itemProvider)
-            if WorkspaceMedia.canAcceptImageDrop(providers) {
+            if WorkspaceMedia.canAcceptAttachmentDrop(providers) {
                 let proposal = UITextDropProposal(operation: .copy)
                 proposal.dropAction = .insert
                 proposal.dropPerformer = .delegate
@@ -1496,7 +1503,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         ) {
             guard parent.isEditable else { return }
             let providers = drop.dropSession.items.map(\.itemProvider)
-            guard WorkspaceMedia.canAcceptImageDrop(providers) else { return }
+            guard WorkspaceMedia.canAcceptAttachmentDrop(providers) else { return }
             let displayOffset: Int
             if let tv = textView {
                 let raw = tv.offset(from: tv.beginningOfDocument, to: drop.dropPosition)
@@ -1511,9 +1518,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 projection.source,
                 atUTF16Offset: sourceOffset
             )
-            WorkspaceMedia.loadImages(from: providers) { [weak self] images in
-                guard let self, !images.isEmpty else { return }
-                self.parent.onInsertImages(images, split.before, split.after)
+            WorkspaceMedia.loadAttachments(from: providers) { [weak self] result in
+                guard let self else {
+                    for item in result.attachments { item.cleanupIfTemporary() }
+                    return
+                }
+                guard !result.attachments.isEmpty || result.rejectedMarkdownOrDirectory else { return }
+                self.parent.onInsertAttachments(result, split.before, split.after)
             }
         }
 
@@ -3377,9 +3388,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 onCreatePage: { [weak self] in
                     self?.perform(action: .createPageFromSelection)
                 },
-                onInsertPhoto: { [weak self] in
-                    self?.parent.onInsertPhoto()
-                }
+                onAttach: { [weak self] action in
+                    self?.parent.onAttach(action)
+                },
+                canTakePhoto: parent.canTakePhoto
             )
             let bar = ScrollingKeyboardToolbar.makeEditorToolbar(state: initial, actions: actions)
             keyboardToolbar = bar
@@ -3416,8 +3428,9 @@ extension SegmentedProseTextView {
         self.onOpenTag = onOpenTag
         self.onPromoteLine = { _ in nil }
         self.onSpawnChecklist = { _, _, _ in }
-        self.onInsertPhoto = {}
-        self.onInsertImages = { _, _, _ in }
+        self.onAttach = { _ in }
+        self.canTakePhoto = false
+        self.onInsertAttachments = { _, _, _ in }
         self.onBackspaceAtStart = { false }
         self.liveMarkers = liveMarkers
         self.liveHighlights = liveHighlights

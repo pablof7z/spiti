@@ -8,8 +8,6 @@ import java.util.Locale
 
 object WorkspacePath {
     const val ROOT_README = "README.md"
-    const val ASSETS_DIRECTORY = "assets"
-    val SUPPORTED_IMAGE_EXTENSIONS: Set<String> = setOf("jpg", "jpeg", "png", "webp", "heic")
 
     private val externalSchemes: Set<String> = setOf(
         "http", "https", "mailto", "tel", "sms", "household-member", "spiti"
@@ -24,7 +22,6 @@ object WorkspacePath {
         "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00B9", "\u00B2", "\u00B3"
     )
     private val leadingIsoDatePattern = Regex("""^(\d{4}-\d{2}(?:-\d{2})?)(?:[-_]+(.*))?$""")
-    private val markdownLinkTargetRegex = Regex("""(!?\[[^\[\]\r\n]*\]\()([^)\r\n]+)(\))""")
     private val diacriticMarkRegex = Regex("""\p{Mn}+""")
 
     private const val MAX_PATH_BYTES = 1024
@@ -79,52 +76,6 @@ object WorkspacePath {
             else -> return false
         }
         return number in reservedNumberSuffixes
-    }
-
-    fun isSupportedImagePath(path: String): Boolean {
-        val dot = path.lastIndexOf('.')
-        if (dot < 0 || dot == path.length - 1) return false
-        val ext = path.substring(dot + 1).lowercase()
-        return ext in SUPPORTED_IMAGE_EXTENSIONS
-    }
-
-    fun resolveAssetLink(rawTarget: String, fromSourcePath: String): String? {
-        var target = rawTarget.trim()
-        if (target.isEmpty() || isExternalURL(target)) return null
-        if (target.startsWith("<") && target.endsWith(">") && target.length >= 2) {
-            target = target.substring(1, target.length - 1)
-        }
-        val hashIdx = target.indexOf('#')
-        if (hashIdx >= 0) target = target.substring(0, hashIdx)
-        val queryIdx = target.indexOf('?')
-        if (queryIdx >= 0) target = target.substring(0, queryIdx)
-        target = percentDecodePreservingPlus(target)
-        if (target.isEmpty() || target.contains('\\') || target.contains('\u0000')) return null
-
-        val isRootRelative = target.startsWith("/")
-        val stack = if (isRootRelative) {
-            mutableListOf()
-        } else {
-            parentDirectory(fromSourcePath).split('/').filter { it.isNotEmpty() }.toMutableList()
-        }
-        val parts = target.split('/').filter { it.isNotEmpty() }
-        for (part in parts) {
-            when (part) {
-                "." -> continue
-                ".." -> {
-                    if (stack.isEmpty()) return null
-                    stack.removeAt(stack.lastIndex)
-                }
-                else -> {
-                    if (part.startsWith(".") || part.contains(':')) return null
-                    stack.add(part)
-                }
-            }
-        }
-        if (stack.isEmpty()) return null
-        val joined = stack.joinToString("/")
-        if (!isSupportedImagePath(joined)) return null
-        return normalizeAsset(joined)
     }
 
     fun relativeAssetLink(assetPath: String, fromSourcePath: String): String {
@@ -409,69 +360,6 @@ object WorkspacePath {
         }
         trail.add(canonicalTarget)
         return trail
-    }
-
-    fun rewriteRelativeLinks(
-        source: String,
-        fromOldSourcePath: String,
-        toNewSourcePath: String,
-        movedPaths: Map<String, String>
-    ): String {
-        val doc = NoteDocument(source)
-        val body = doc.body
-        val matches = markdownLinkTargetRegex.findAll(body).toList()
-        if (matches.isEmpty()) return source
-
-        val movedByLower = movedPaths.entries.associate { (k, v) -> k.lowercase() to v }
-        val sb = StringBuilder(body)
-        var changed = false
-
-        for (match in matches.asReversed()) {
-            val prefix = match.groupValues[1]
-            val targetGroup = match.groups[2] ?: continue
-            val rawTarget = targetGroup.value
-            val trimmed = rawTarget.trim()
-            if (trimmed.isEmpty() || isExternalURL(trimmed)) continue
-
-            val isAngleWrapped = trimmed.startsWith("<") && trimmed.endsWith(">") && trimmed.length >= 2
-            val unwrapped = if (isAngleWrapped) trimmed.substring(1, trimmed.length - 1) else trimmed
-
-            var suffix = ""
-            var pathPart = unwrapped
-            val hashIdx = pathPart.indexOf('#')
-            if (hashIdx >= 0) {
-                suffix = pathPart.substring(hashIdx)
-                pathPart = pathPart.substring(0, hashIdx)
-            }
-            val queryIdx = pathPart.indexOf('?')
-            if (queryIdx >= 0) {
-                suffix = pathPart.substring(queryIdx) + suffix
-                pathPart = pathPart.substring(0, queryIdx)
-            }
-            if (pathPart.isEmpty()) continue
-
-            val isImage = prefix.startsWith("!")
-            val updatedRelative = if (isImage) {
-                val resolvedAsset = resolveAssetLink(pathPart, fromOldSourcePath) ?: continue
-                relativeLink(toNewSourcePath, resolvedAsset)
-            } else {
-                val resolvedNote = resolveLink(pathPart, fromOldSourcePath) ?: continue
-                val finalTarget = movedByLower[resolvedNote.lowercase()] ?: resolvedNote
-                relativeLink(toNewSourcePath, finalTarget)
-            }
-
-            val rebuiltTarget = if (isAngleWrapped) {
-                "<$updatedRelative$suffix>"
-            } else {
-                "$updatedRelative$suffix"
-            }
-            if (rebuiltTarget != rawTarget) {
-                sb.replace(targetGroup.range.first, targetGroup.range.last + 1, rebuiltTarget)
-                changed = true
-            }
-        }
-
-        return if (changed) doc.replacingBody(sb.toString()) else source
     }
 
     private fun percentDecodePreservingPlus(raw: String): String {

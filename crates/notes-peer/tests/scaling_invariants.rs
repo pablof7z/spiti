@@ -254,7 +254,7 @@ fn read_apis_decode_catalog_at_most_once() -> Result<()> {
     );
 
     let before = perf_counters::snapshot();
-    let assets = local.assets()?;
+    let assets = local.list_assets()?;
     let delta = perf_counters::snapshot().since(before);
     assert_eq!(assets.len(), 30);
     assert!(

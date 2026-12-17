@@ -158,7 +158,7 @@ class EditorAndHistoryUiTest {
                         latestSaved = updated
                     },
                     onSaveLinkedNote = {},
-                    onSaveAsset = { _, _ -> true },
+                    onImportAttachment = { _, _, _ -> null },
                     readAssetBytes = { path -> if (path == "assets/20261214-abcdef12.jpg") photoBytes else null },
                     onEditingModeChange = { isEditing = it },
                     onOpenNote = { openedNote = it },
@@ -257,7 +257,7 @@ class EditorAndHistoryUiTest {
                         saved = updated
                     },
                     onSaveLinkedNote = {},
-                    onSaveAsset = { _, _ -> true },
+                    onImportAttachment = { _, _, _ -> null },
                     readAssetBytes = { null },
                     onEditingModeChange = {},
                     onOpenNote = {},
@@ -316,7 +316,7 @@ class EditorAndHistoryUiTest {
                     notesMap = notes,
                     onSaveNote = { _, _ -> },
                     onSaveLinkedNote = {},
-                    onSaveAsset = { _, _ -> true },
+                    onImportAttachment = { _, _, _ -> null },
                     readAssetBytes = { null },
                     onEditingModeChange = {},
                     onOpenNote = {},
@@ -358,7 +358,7 @@ class EditorAndHistoryUiTest {
                         markdown = updated
                         saved = updated
                     },
-                    onSaveLinkedNote = {}, onSaveAsset = { _, _ -> true }, readAssetBytes = { null },
+                    onSaveLinkedNote = {}, onImportAttachment = { _, _, _ -> null }, readAssetBytes = { null },
                     onEditingModeChange = {}, onOpenNote = {}, onOpenTag = {},
                 )
             }
@@ -475,7 +475,7 @@ class EditorAndHistoryUiTest {
                                 (result.childPath to result.childMarkdown)
                             latestParent = result.parentMarkdown
                         },
-                        onSaveAsset = { _, _ -> true },
+                        onImportAttachment = { _, _, _ -> null },
                         readAssetBytes = { null },
                         onEditingModeChange = {},
                         onOpenNote = {},
@@ -569,7 +569,7 @@ class EditorAndHistoryUiTest {
                     notesMap = mapOf("contact.md" to contactMarkdown),
                     onSaveNote = { _, _ -> },
                     onSaveLinkedNote = {},
-                    onSaveAsset = { _, _ -> true },
+                    onImportAttachment = { _, _, _ -> null },
                     readAssetBytes = { null },
                     onEditingModeChange = {},
                     onOpenNote = {},

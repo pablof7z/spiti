@@ -429,6 +429,7 @@ pub struct CheckpointStore {
     author: u64,
     access: watch::Sender<()>,
     changes: Arc<RoomChangeLog>,
+    blobs: crate::blobs::LocalBlobStore,
 }
 
 pub struct RoomCheckpoint {
@@ -512,12 +513,20 @@ impl CheckpointStore {
                 .ok()
                 .context("invalid local Loro peer ID")?,
         ) & i64::MAX as u64;
-        Ok(Self {
+        let blobs = crate::blobs::LocalBlobStore::for_state_path(path);
+        let mut store = Self {
             db,
             author,
             access: watch::Sender::new(()),
             changes: Arc::new(RoomChangeLog::default()),
-        })
+            blobs: blobs.clone(),
+        };
+        crate::blobs::migrate_checkpoint_store_if_needed(&mut store, &blobs)?;
+        Ok(store)
+    }
+
+    pub fn blob_store(&self) -> &crate::blobs::LocalBlobStore {
+        &self.blobs
     }
 
     pub fn author(&self) -> u64 {
@@ -719,6 +728,25 @@ impl CheckpointStore {
 
     pub fn save_all(&mut self, checkpoints: &[(&str, &RoomCheckpoint)]) -> Result<()> {
         self.save_with_projection(checkpoints, None)
+    }
+
+    pub fn has_rooms_with_prefix(&self, prefix: &str) -> Result<bool> {
+        let pattern = format!("{prefix}%");
+        let count: i64 = self.db.query_row(
+            "SELECT COUNT(1) FROM room_checkpoint WHERE room LIKE ?",
+            [&pattern],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn delete_rooms_with_prefix(&mut self, prefix: &str) -> Result<usize> {
+        let pattern = format!("{prefix}%");
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM file_projection WHERE room LIKE ?", [&pattern])?;
+        let removed = tx.execute("DELETE FROM room_checkpoint WHERE room LIKE ?", [&pattern])?;
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn projection(&self, room: &str) -> Result<Option<FileProjection>> {

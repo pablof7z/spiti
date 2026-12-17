@@ -48,6 +48,31 @@ pub const SETTINGS_FILE_NAME: &str = ".settings.json";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspacePath(String);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum AttachmentKind {
+    Image,
+    Audio,
+    File,
+}
+
+impl AttachmentKind {
+    pub fn from_path(path: &str) -> Self {
+        let leaf = path.rsplit_once('/').map_or(path, |(_, l)| l);
+        let Some((_, ext)) = leaf.rsplit_once('.') else {
+            return Self::File;
+        };
+        match ext.to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" | "png" | "webp" | "heic" | "heif" | "gif" => Self::Image,
+            "m4a" | "mp3" | "wav" | "aac" | "ogg" | "opus" | "caf" | "flac" => Self::Audio,
+            _ => Self::File,
+        }
+    }
+
+    pub fn is_image(self) -> bool {
+        matches!(self, Self::Image)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AssetPath(String);
 
@@ -202,6 +227,149 @@ impl AssetPath {
 
     pub fn comparison_key(&self) -> String {
         self.0.as_str().case_fold().nfc().collect()
+    }
+
+    pub fn parent_dir(&self) -> &str {
+        self.0.rsplit_once('/').map_or("", |(dir, _)| dir)
+    }
+
+    pub fn file_name(&self) -> &str {
+        self.0.rsplit_once('/').map_or(self.0.as_str(), |(_, l)| l)
+    }
+
+    pub fn kind(&self) -> AttachmentKind {
+        AttachmentKind::from_path(&self.0)
+    }
+
+    /// Sanitizes an OS-supplied filename into a portable, NFC-normalized asset filename,
+    /// preserving readable spaces/parentheses and extension. Rejects `.md` files.
+    pub fn sanitize_filename(raw: &str) -> Option<String> {
+        let leaf = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+        let nfc: String = leaf.nfc().collect();
+        let mut cleaned = String::with_capacity(nfc.len());
+        for ch in nfc.chars() {
+            if ch.is_control() || r#"\<>:"|?*"#.contains(ch) {
+                cleaned.push('-');
+            } else {
+                cleaned.push(ch);
+            }
+        }
+        let trimmed = cleaned.trim_start_matches('.').trim_end_matches(['.', ' ']);
+        if trimmed.is_empty() {
+            return None;
+        }
+
+        let (raw_stem, raw_ext) = match trimmed.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() && !e.is_empty() => {
+                (s.trim_end_matches(['.', ' ']), Some(e))
+            }
+            _ => (trimmed, None),
+        };
+        if raw_ext.is_some_and(|e| e.eq_ignore_ascii_case("md")) {
+            return None;
+        }
+        let mut stem = if raw_stem.is_empty() {
+            "attachment".to_owned()
+        } else {
+            raw_stem.to_owned()
+        };
+        if reserved_device_name(&stem) {
+            stem.push_str("-file");
+        }
+
+        let ext_suffix = raw_ext.map(|e| format!(".{e}")).unwrap_or_default();
+        let max_stem_bytes = MAX_COMPONENT_BYTES.saturating_sub(ext_suffix.len());
+        if stem.len() > max_stem_bytes {
+            let mut end = max_stem_bytes;
+            while end > 0 && !stem.is_char_boundary(end) {
+                end -= 1;
+            }
+            stem.truncate(end);
+            stem = stem.trim_end_matches(['.', ' ']).to_owned();
+            if stem.is_empty() {
+                stem = "attachment".to_owned();
+            }
+        }
+
+        let candidate = format!("{stem}{ext_suffix}");
+        if validate_portable_path(&candidate).is_ok() {
+            Some(candidate)
+        } else {
+            None
+        }
+    }
+
+    /// Proposes a companion-directory asset path for `original_filename`, reusing an existing
+    /// path when `(path, blake3_hash)` matches and disambiguating (`-2`, `-3`, ...) only on
+    /// byte-different collisions.
+    pub fn propose_in_dir(
+        companion_dir: &str,
+        original_filename: &str,
+        existing: &[(String, String)],
+        new_blake3_hash: &str,
+    ) -> Result<Self> {
+        let dir_nfc: String = companion_dir.trim().trim_matches('/').nfc().collect();
+        let filename = Self::sanitize_filename(original_filename)
+            .ok_or_else(|| anyhow::anyhow!("invalid or unsupported attachment filename"))?;
+
+        let (stem, ext_suffix) = match filename.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_owned(), format!(".{e}")),
+            _ => (filename.clone(), String::new()),
+        };
+
+        let existing_by_key: std::collections::HashMap<String, (String, String)> = existing
+            .iter()
+            .map(|(p, h)| {
+                let key: String = p.as_str().case_fold().nfc().collect();
+                (key, (p.clone(), h.to_ascii_lowercase()))
+            })
+            .collect();
+        let target_hash = new_blake3_hash.to_ascii_lowercase();
+
+        let make_candidate = |name: String| -> Result<Self> {
+            let full = if dir_nfc.is_empty() {
+                name
+            } else {
+                format!("{dir_nfc}/{name}")
+            };
+            Self::parse(&full)
+        };
+
+        let first = make_candidate(filename)?;
+        match existing_by_key.get(&first.comparison_key()) {
+            None => return Ok(first),
+            Some((existing_path, existing_hash))
+                if !target_hash.is_empty() && *existing_hash == target_hash =>
+            {
+                return Self::parse(existing_path);
+            }
+            Some(_) => {}
+        }
+
+        for n in 2..=10_000 {
+            let suffix = format!("-{n}{ext_suffix}");
+            let max_stem = MAX_COMPONENT_BYTES.saturating_sub(suffix.len());
+            let mut base = stem.clone();
+            if base.len() > max_stem {
+                let mut end = max_stem;
+                while end > 0 && !base.is_char_boundary(end) {
+                    end -= 1;
+                }
+                base.truncate(end);
+                base = base.trim_end_matches(['.', ' ']).to_owned();
+            }
+            let candidate = make_candidate(format!("{base}{suffix}"))?;
+            match existing_by_key.get(&candidate.comparison_key()) {
+                None => return Ok(candidate),
+                Some((existing_path, existing_hash))
+                    if !target_hash.is_empty() && *existing_hash == target_hash =>
+                {
+                    return Self::parse(existing_path);
+                }
+                Some(_) => {}
+            }
+        }
+        anyhow::bail!("could not allocate unique asset path for {original_filename:?}")
     }
 }
 

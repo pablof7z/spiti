@@ -305,7 +305,7 @@ private struct CardLinkPickerSheet: View {
                             dismiss()
                         } label: {
                             HStack(spacing: 10) {
-                                if let icon = entry.icon, !icon.isEmpty, !WorkspacePath.isSupportedImagePath(icon) {
+                                if let icon = entry.icon, !icon.isEmpty, WorkspacePath.attachmentKind(for: icon) != .image {
                                     Text(icon)
                                 } else {
                                     Image(systemName: "doc.text")

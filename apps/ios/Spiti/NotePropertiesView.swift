@@ -1949,7 +1949,7 @@ struct NotePropertiesInspectorView: View {
 
     private var iconText: String? {
         pageIcon.flatMap {
-            $0.isEmpty || WorkspacePath.isSupportedImagePath($0) ? nil : $0
+            $0.isEmpty || WorkspacePath.attachmentKind(for: $0) == .image ? nil : $0
         }
     }
 

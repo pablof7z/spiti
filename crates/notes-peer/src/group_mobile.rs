@@ -19,12 +19,13 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    blobs::{LocalBlobStore, fetch_blob_from_peer, push_blob_to_peer, serve_blob_connection},
     checkpoint::{CheckpointStore, RoomCheckpoint, RoomDelta, RoomStore},
     ffi::{PeerNoteDownload, WorkspaceError},
     group::{self, Group, GroupInvite, PEOPLE_ROOM, People},
     presence::{self, Presence},
     session::{RoomDeclined, accept_join, accept_next_join, exchange, receive_document},
-    transport::{ALPN, PeerNetwork},
+    transport::{ALPN, BLOB_ALPN, PeerNetwork},
     workspace::{
         ASSETS_ROOM, AssetsCatalog, CATALOG_ROOM, Catalog, SETTINGS_ROOM, SettingsCatalog,
     },
@@ -305,6 +306,7 @@ pub(crate) struct GroupMobile {
     active: tokio::sync::Mutex<Activation>,
     pub presence: Arc<Presence>,
     pub sync: Arc<SyncHub>,
+    pub blobs: LocalBlobStore,
 }
 
 #[derive(Default)]
@@ -333,7 +335,7 @@ impl Drop for ActivePeer {
 }
 
 impl GroupMobile {
-    pub fn new(store: &CheckpointStore) -> Result<Self> {
+    pub fn new(store: &CheckpointStore, blobs: LocalBlobStore) -> Result<Self> {
         let bytes = store.insert_setting(ENDPOINT_KEY, &SecretKey::generate().to_bytes())?;
         let key = SecretKey::from_bytes(
             &bytes
@@ -348,6 +350,7 @@ impl GroupMobile {
             active: tokio::sync::Mutex::default(),
             presence,
             sync: Arc::new(SyncHub::default()),
+            blobs,
         })
     }
 
@@ -596,6 +599,7 @@ impl GroupMobile {
                         &store,
                         group_id,
                         Some(self.sync.clone()),
+                        self.blobs.clone(),
                     )
                 })
                 .collect::<FuturesUnordered<_>>();
@@ -689,6 +693,7 @@ impl GroupMobile {
                 group_id,
                 self.presence.clone(),
                 self.sync.clone(),
+                self.blobs.clone(),
                 matches!(network, PeerNetwork::Loopback),
             ));
             active.peer = Some(ActivePeer {
@@ -713,6 +718,7 @@ impl GroupMobile {
                 store,
                 group_id,
                 self.sync.clone(),
+                self.blobs.clone(),
             )));
         }
         Ok(active.endpoint.clone())
@@ -773,28 +779,45 @@ async fn join_with(
 async fn synchronize_with(
     endpoint: &Endpoint,
     address: EndpointAddr,
-    store: &Mutex<CheckpointStore>,
+    store: &Arc<Mutex<CheckpointStore>>,
     group_id: Uuid,
     sync: Option<Arc<SyncHub>>,
+    blobs: LocalBlobStore,
 ) -> Result<()> {
-    let conn = dial(endpoint, address).await?;
-    catch_up(&conn, endpoint.id(), store, group_id, sync).await
+    let conn = dial(endpoint, address.clone()).await?;
+    catch_up(
+        &conn,
+        endpoint,
+        address,
+        endpoint.id(),
+        store,
+        group_id,
+        sync,
+        blobs,
+        true,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn catch_up(
     conn: &Connection,
+    endpoint: &Endpoint,
+    peer_addr: EndpointAddr,
     own: EndpointId,
-    store: &Mutex<CheckpointStore>,
+    store: &Arc<Mutex<CheckpointStore>>,
     group_id: Uuid,
     sync: Option<Arc<SyncHub>>,
+    blobs: LocalBlobStore,
+    await_blobs: bool,
 ) -> Result<()> {
     let remote = conn.remote_id();
     let mut rooms = SharedRooms {
-        store,
+        store: store.as_ref(),
         group_id,
         joining: None,
         remote_peer: Some(remote),
-        sync,
+        sync: sync.clone(),
     };
     let auth = group_id.as_bytes();
     exchange(conn, PEOPLE_ROOM, auth, false, &mut rooms).await?;
@@ -823,21 +846,29 @@ async fn catch_up(
     }
     exchange(conn, ASSETS_ROOM, auth, true, &mut rooms).await?;
     let assets = AssetsCatalog::load(&rooms.load_room(ASSETS_ROOM)?.document)?;
+    let mut missing_blobs = Vec::new();
+    let mut local_blobs = Vec::new();
     for asset in assets.entries() {
-        if let Err(err) = exchange(
-            conn,
-            &format!("asset/{}", asset.document),
-            auth,
-            true,
-            &mut rooms,
-        )
-        .await
-        {
-            if is_approval_required(&err) {
-                // Asset may have been tombstoned/deduplicated on the remote peer after ASSETS_ROOM sync.
-                continue;
-            }
-            return Err(err);
+        if blobs.has_blob(&asset.blake3_hash) {
+            local_blobs.push((asset.blake3_hash, asset.byte_len));
+        } else {
+            missing_blobs.push((asset.blake3_hash, asset.byte_len));
+        }
+    }
+    if !missing_blobs.is_empty() || !local_blobs.is_empty() {
+        let fut = sync_blobs_with_peer(
+            endpoint.clone(),
+            peer_addr,
+            store.clone(),
+            blobs,
+            sync.clone(),
+            missing_blobs,
+            local_blobs,
+        );
+        if await_blobs {
+            fut.await;
+        } else {
+            tokio::spawn(fut);
         }
     }
     match exchange(conn, SETTINGS_ROOM, auth, true, &mut rooms).await {
@@ -930,6 +961,7 @@ async fn maintain_sync(
     store: Arc<Mutex<CheckpointStore>>,
     group_id: Uuid,
     sync: Arc<SyncHub>,
+    blobs: LocalBlobStore,
 ) {
     let own = endpoint.id();
     let Ok(mut changed) = lock(&store).map(|store| store.access_changes()) else {
@@ -963,6 +995,7 @@ async fn maintain_sync(
                     store.clone(),
                     group_id,
                     sync.clone(),
+                    blobs.clone(),
                 ));
                 (address, job)
             });
@@ -980,6 +1013,7 @@ async fn sync_with_peer(
     store: Arc<Mutex<CheckpointStore>>,
     group_id: Uuid,
     sync: Arc<SyncHub>,
+    blobs: LocalBlobStore,
 ) {
     let own = endpoint.id();
     let remote = address.id;
@@ -1031,7 +1065,19 @@ async fn sync_with_peer(
         }
         sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
         let mut last_seq = change_log.current_seq();
-        if let Err(err) = catch_up(&conn, own, &store, group_id, Some(sync.clone())).await {
+        if let Err(err) = catch_up(
+            &conn,
+            &endpoint,
+            address.clone(),
+            own,
+            &store,
+            group_id,
+            Some(sync.clone()),
+            blobs.clone(),
+            false,
+        )
+        .await
+        {
             let msg = format!("{err:#}");
             if last_err.as_deref() != Some(msg.as_str()) {
                 eprintln!(
@@ -1074,8 +1120,18 @@ async fn sync_with_peer(
                 RoomDelta::FullSync { next_seq } => {
                     last_seq = next_seq;
                     sync.set_peer_state(remote, PeerLinkState::CatchingUp, &store);
-                    if let Err(err) =
-                        catch_up(&conn, own, &store, group_id, Some(sync.clone())).await
+                    if let Err(err) = catch_up(
+                        &conn,
+                        &endpoint,
+                        address.clone(),
+                        own,
+                        &store,
+                        group_id,
+                        Some(sync.clone()),
+                        blobs.clone(),
+                        false,
+                    )
+                    .await
                     {
                         approval_required = is_approval_required(&err);
                         break;
@@ -1098,8 +1154,18 @@ async fn sync_with_peer(
                 result = nudge_rx.changed() => {
                     if result.is_err() { return; }
                     let seq_before = change_log.current_seq();
-                    if let Err(err) =
-                        catch_up(&conn, own, &store, group_id, Some(sync.clone())).await
+                    if let Err(err) = catch_up(
+                        &conn,
+                        &endpoint,
+                        address.clone(),
+                        own,
+                        &store,
+                        group_id,
+                        Some(sync.clone()),
+                        blobs.clone(),
+                        false,
+                    )
+                    .await
                     {
                         approval_required = is_approval_required(&err);
                         break;
@@ -1373,11 +1439,13 @@ async fn accept_peers(
     group_id: Uuid,
     presence: Arc<Presence>,
     sync: Arc<SyncHub>,
+    blobs: LocalBlobStore,
     loopback: bool,
 ) {
     let handshakes = Arc::new(Semaphore::new(8));
     let documents = Arc::new(Semaphore::new(8));
     let live = Arc::new(Semaphore::new(8));
+    let blob_permits = Arc::new(Semaphore::new(8));
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -1387,15 +1455,24 @@ async fn accept_peers(
                 let storage = store.clone();
                 let presence = presence.clone();
                 let sync = sync.clone();
+                let blobs = blobs.clone();
                 let own = endpoint.id();
                 let documents = documents.clone();
                 let live = live.clone();
+                let blob_permits = blob_permits.clone();
                 connections.spawn(async move {
-                    let (connection, join) = timeout(Duration::from_secs(5), async {
-                        let connection = incoming.await?;
-                        let join = accept_join(&connection).await?;
-                        Ok::<_, anyhow::Error>((connection, join))
-                    }).await??;
+                    let connection = timeout(Duration::from_secs(5), incoming).await??;
+                    if connection.alpn() == BLOB_ALPN {
+                        drop(handshake);
+                        let _permit = blob_permits.try_acquire_owned()?;
+                        ensure!(
+                            group_presence_allowed(&storage, group_id, own, connection.remote_id()),
+                            "unauthorized blob peer"
+                        );
+                        serve_blob_connection(connection, blobs).await;
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    let join = timeout(Duration::from_secs(5), accept_join(&connection)).await??;
                     drop(handshake);
                     if join.crdt == CrdtType::LoroEphemeralStore {
                         let _permit = live.try_acquire_owned()?;
@@ -1407,6 +1484,42 @@ async fn accept_peers(
                 });
             }
             _ = connections.join_next(), if !connections.is_empty() => {}
+        }
+    }
+}
+
+async fn sync_blobs_with_peer(
+    endpoint: Endpoint,
+    peer_addr: EndpointAddr,
+    store: Arc<Mutex<CheckpointStore>>,
+    blobs: LocalBlobStore,
+    sync: Option<Arc<SyncHub>>,
+    missing: Vec<([u8; 32], u64)>,
+    local: Vec<([u8; 32], u64)>,
+) {
+    let Ok(Ok(conn)) = timeout(
+        Duration::from_secs(10),
+        endpoint.connect(peer_addr, BLOB_ALPN),
+    )
+    .await
+    else {
+        return;
+    };
+    let mut downloaded_any = false;
+    for (hash, len) in missing {
+        if blobs.has_blob(&hash) {
+            continue;
+        }
+        if let Ok(true) = fetch_blob_from_peer(&conn, &blobs, hash, len).await {
+            downloaded_any = true;
+        }
+    }
+    for (hash, len) in local {
+        let _ = push_blob_to_peer(&conn, &blobs, hash, len).await;
+    }
+    if downloaded_any {
+        if let Some(sync) = sync {
+            sync.note_remote_data(&store, false);
         }
     }
 }
@@ -1504,18 +1617,6 @@ fn room_permission(
         }
         return Ok(
             Catalog::contains_active(&storage.load(CATALOG_ROOM)?.document, id)
-                .then_some(Permission::Write),
-        );
-    }
-    if let Some(id) = room
-        .strip_prefix("asset/")
-        .and_then(|id| Uuid::parse_str(id).ok())
-    {
-        if room != format!("asset/{id}") {
-            return Ok(None);
-        }
-        return Ok(
-            AssetsCatalog::contains_active(&storage.load(ASSETS_ROOM)?.document, id)
                 .then_some(Permission::Write),
         );
     }
@@ -1810,12 +1911,15 @@ mod tests {
         assert_eq!(phone.roster()?.unwrap().members.len(), 2);
 
         let sample_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 0xFF, 0xD9];
-        phone.save_asset("assets/20261207-demo.jpg".into(), sample_jpeg.clone())?;
+        let tmp_photo = temp.path().join("demo.jpg");
+        std::fs::write(&tmp_photo, &sample_jpeg)?;
+        phone
+            .import_asset_from_file(tmp_photo.to_string_lossy().into_owned(), "demo.jpg".into())?;
         phone.synchronize().await?;
-        assert_eq!(
-            folder.read_asset("assets/20261207-demo.jpg".into())?,
-            Some(sample_jpeg)
-        );
+        let folder_asset_path = folder
+            .local_asset_path("demo.jpg".into())?
+            .expect("synced blob materialized locally");
+        assert_eq!(std::fs::read(&folder_asset_path)?, sample_jpeg);
 
         phone.start_presence().await?;
         phone.set_open_note(
@@ -2232,12 +2336,14 @@ mod tests {
 
         let sender = Arc::new(Presence::default());
         let receiver = Arc::new(Presence::default());
+        let b_blobs = b_store.blob_store().clone();
         let listener = tokio::spawn(accept_peers(
             b.clone(),
             Arc::new(Mutex::new(b_store)),
             invite.group.id,
             receiver.clone(),
             Arc::new(SyncHub::default()),
+            b_blobs,
             false,
         ));
         let b_id = b.id();

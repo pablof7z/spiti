@@ -13,6 +13,7 @@ use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 pub const ALPN: &[u8] = b"household/notes/loro/1";
+pub const BLOB_ALPN: &[u8] = b"household/notes/blobs/1";
 pub const PAIRING_ALPN: &[u8] = b"household/notes/pair/1";
 const FRAME_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -24,10 +25,19 @@ pub enum PeerNetwork {
 
 impl PeerNetwork {
     pub async fn bind(&self, key: SecretKey, port: u16) -> Result<Endpoint> {
-        self.bind_with_alpn(key, port, ALPN).await
+        self.bind_with_alpns(key, port, &[ALPN, BLOB_ALPN]).await
     }
 
     pub async fn bind_with_alpn(&self, key: SecretKey, port: u16, alpn: &[u8]) -> Result<Endpoint> {
+        self.bind_with_alpns(key, port, &[alpn]).await
+    }
+
+    pub async fn bind_with_alpns(
+        &self,
+        key: SecretKey,
+        port: u16,
+        alpns: &[&[u8]],
+    ) -> Result<Endpoint> {
         let builder = match self {
             Self::Loopback => Endpoint::builder(presets::Minimal)
                 .clear_ip_transports()
@@ -39,7 +49,7 @@ impl PeerNetwork {
         let builder = builder.ca_tls_config(iroh::tls::CaTlsConfig::embedded());
         Ok(builder
             .secret_key(key)
-            .alpns(vec![alpn.to_vec()])
+            .alpns(alpns.iter().map(|a| a.to_vec()).collect())
             .bind()
             .await?)
     }
