@@ -34,6 +34,9 @@ struct LauncherView: View {
         pinStore: LauncherPinStore,
         historyStore: LauncherHistoryStore,
         activeFolder: String?,
+        initialTab: LauncherTab = .recent,
+        initialQuery: String = "",
+        initialScope: LauncherScope? = nil,
         onOpenNote: @escaping (String) -> Void,
         onCreateNote: @escaping (String) -> Void,
         globalCommandsProvider: @escaping (_ includeViewOpenCommands: Bool) -> [LauncherCommand],
@@ -54,6 +57,9 @@ struct LauncherView: View {
         self.onRunCommand = onRunCommand
         self.onDismiss = onDismiss
 
+        _selectedTab = State(initialValue: initialTab)
+        _query = State(initialValue: initialQuery)
+        _scope = State(initialValue: initialScope)
         _showHiddenPaths = State(initialValue: store.showHiddenPaths)
         _pinnedKeysSnapshot = State(initialValue: pinStore.pinnedKeys())
         _historySnapshot = State(initialValue: historyStore.allEntries())
@@ -175,9 +181,10 @@ struct LauncherView: View {
         let globalDescriptorsWithoutViews = globalWithoutViews.map(\.descriptor)
         let scopedDescriptors = scopedCmds.map(\.descriptor)
 
+        let isCommandPrefix = LauncherRanker.parseCommandPrefix(query).isCommandMode
         var nextByTab: [LauncherTab: [LauncherItem]] = [:]
         for tab in LauncherTab.allCases {
-            let globalsForTab = (tab == .commands) ? globalDescriptorsWithViews : globalDescriptorsWithoutViews
+            let globalsForTab = (tab == .commands || isCommandPrefix) ? globalDescriptorsWithViews : globalDescriptorsWithoutViews
             nextByTab[tab] = LauncherRanker.rank(
                 tab: tab,
                 query: query,
@@ -510,7 +517,9 @@ struct LauncherView: View {
     // MARK: - Actions & Navigation
 
     private func selectTab(_ tab: LauncherTab) {
-        guard selectedTab != tab else { return }
+        let nextScope = LauncherScope.resolvedScope(forSwitchingTo: tab, current: scope)
+        guard selectedTab != tab || scope != nextScope else { return }
+        scope = nextScope
         selectedTab = tab
     }
 
@@ -580,7 +589,14 @@ struct LauncherView: View {
 
     private func togglePin(for item: LauncherItem) {
         guard let key = item.pinKey else { return }
-        pinStore.togglePin(key)
+        let aliasKeys: [LauncherItemKey]
+        if let notePath = item.notePath {
+            let companionDir = store.index.pathCatalog.companionDirectory(forStorage: notePath)
+            aliasKeys = companionDir.isEmpty ? [] : [.folderDirectory(companionDir)]
+        } else {
+            aliasKeys = []
+        }
+        pinStore.togglePin(primaryKey: key, aliasKeys: aliasKeys)
         pinnedKeysSnapshot = pinStore.pinnedKeys()
         refreshAllTabs(resetSelection: false)
     }
@@ -1086,6 +1102,17 @@ struct QuickOpenTextField: UIViewRepresentable {
                    return key.modifierFlags.subtracting(.shift).isEmpty
                }) {
                 handlers?.cancel()
+                return
+            }
+            if markedTextRange == nil,
+               handlers?.parent.onTogglePin != nil,
+               let pinBinding = MainActor.assumeIsolated({ HotkeysStore.shared.binding(for: .launcherTogglePin) }),
+               presses.contains(where: { press in
+                   guard let key = press.key,
+                         let pressedKey = HotkeyKey.from(uiKey: key) else { return false }
+                   return HotkeyBinding(key: pressedKey, modifiers: HotkeyModifiers(uiFlags: key.modifierFlags)) == pinBinding
+               }) {
+                handlers?.togglePin()
                 return
             }
             super.pressesBegan(presses, with: event)

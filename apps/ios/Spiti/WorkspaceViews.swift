@@ -261,7 +261,6 @@ extension Notification.Name {
     static let spitiCreateNewNote = Notification.Name("app.pfer.spiti.createNewNote")
     static let spitiToggleSidebar = Notification.Name("app.pfer.spiti.toggleSidebar")
     static let spitiToggleProperties = Notification.Name("app.pfer.spiti.toggleProperties")
-    static let spitiOpenCommandPalette = Notification.Name("app.pfer.spiti.openCommandPalette")
     static let spitiSaveActiveNote = Notification.Name("app.pfer.spiti.saveActiveNote")
 }
 
@@ -446,7 +445,7 @@ struct WorkspaceRootView: View {
                 compactNavPath = []
                 navigateSidebar(to: .home)
             },
-            showAgent: agentStore.isEnabled ? {
+            showAgent: (!showingLauncher && agentStore.isEnabled) ? {
                 if usesSidebarNavigation {
                     splitDetailNavPath = []
                     navigateSidebar(to: .agent)
@@ -487,6 +486,7 @@ struct WorkspaceRootView: View {
                 store.toggleShowHiddenPaths()
             },
             isShowingHiddenPaths: store.showHiddenPaths,
+            isLauncherOpen: showingLauncher,
             focusLocationBar: macFocusLocationBarAction
         )
         let focusedCommands = FocusedWorkspaceCommands(box: commandActionsBox, actions: commandActions)
@@ -848,20 +848,6 @@ struct WorkspaceRootView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(commandPaletteAlertMessage ?? "")
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .spitiOpenCommandPalette)) { _ in
-            #if targetEnvironment(macCatalyst)
-            if let windowSceneID {
-                let keySceneID = UIApplication.shared.connectedScenes
-                    .compactMap { $0 as? UIWindowScene }
-                    .first(where: { $0.activationState == .foregroundActive && $0.windows.contains(where: \.isKeyWindow) })?
-                    .session.persistentIdentifier
-                if let keySceneID, keySceneID != windowSceneID {
-                    return
-                }
-            }
-            #endif
-            showingLauncher.toggle()
         }
         .overlay {
             floatingPaletteOverlay
@@ -1387,7 +1373,7 @@ struct WorkspaceRootView: View {
 
     private var macSelectTabAtIndexAction: ((Int) -> Void)? {
         #if targetEnvironment(macCatalyst)
-        layoutController.hasMultipleTabs ? { index in
+        (!showingLauncher && layoutController.hasMultipleTabs) ? { index in
             layoutController.selectTab(at: index)
             sidebarSelection = layoutController.activeSelection
         } : nil
@@ -2442,17 +2428,28 @@ struct WorkspaceRootView: View {
             return buildGlobalLauncherCommands(includeViewOpenCommands: true)
                 .first(where: { $0.pinKey == key })
         case .scopedCommand(_, let scopeDirectory):
-            let logical = scopeDirectory.isEmpty ? WorkspacePath.rootLogicalPath : "/\(scopeDirectory)"
+            let canonicalDir = LauncherRanker.canonicalDirectoryPath(
+                for: scopeDirectory,
+                entries: store.index.entries,
+                pathCatalog: store.index.pathCatalog
+            )
+            let logical = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
             let notePath = store.index.pathCatalog.resolveStoragePath(forLogical: logical)
             return buildPathTargetCommands(
-                scopeDirectory: scopeDirectory,
+                scopeDirectory: canonicalDir,
                 scopeNotePath: notePath,
                 isActiveNote: false,
                 includeScopedCreation: true
             ).first(where: { $0.pinKey == key })
         case .quickAction(let definedAt, let actionID, let anchor):
+            let canonicalDir = LauncherRanker.canonicalDirectoryPath(
+                for: anchor,
+                entries: store.index.entries,
+                pathCatalog: store.index.pathCatalog
+            )
+            let canonicalAnchor = canonicalDir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(canonicalDir)"
             let resolvedList = store.resolvedQuickActions(
-                forScopePath: anchor,
+                forScopePath: canonicalAnchor,
                 surface: .commandPalette
             )
             guard let resolved = resolvedList.first(where: {

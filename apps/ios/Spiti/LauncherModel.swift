@@ -130,13 +130,19 @@ final class LauncherPinStore {
 
     @discardableResult
     func togglePin(_ key: LauncherItemKey) -> Bool {
+        togglePin(primaryKey: key, aliasKeys: [])
+    }
+
+    @discardableResult
+    func togglePin(primaryKey: LauncherItemKey, aliasKeys: [LauncherItemKey]) -> Bool {
         var keys = pinnedKeys()
-        if let index = keys.firstIndex(of: key) {
-            keys.remove(at: index)
+        let matching = Set([primaryKey] + aliasKeys)
+        if keys.contains(where: { matching.contains($0) }) {
+            keys.removeAll(where: { matching.contains($0) })
             save(keys)
             return false
         } else {
-            keys.insert(key, at: 0)
+            keys.insert(primaryKey, at: 0)
             save(keys)
             return true
         }
@@ -580,6 +586,17 @@ struct LauncherScope: Equatable, Hashable {
         guard let lastDir = slice.last?.directoryPath else { return nil }
         return LauncherScope(directoryPath: lastDir, breadcrumbs: slice)
     }
+
+    /// Switching to Pinned (`⌘1`) or Recent (`⌘2`) exits any active path scope;
+    /// Commands (`⌘3`) and Paths (`⌘4`) preserve it.
+    static func resolvedScope(forSwitchingTo tab: LauncherTab, current: LauncherScope?) -> LauncherScope? {
+        switch tab {
+        case .pinned, .recent:
+            return nil
+        case .commands, .paths:
+            return current
+        }
+    }
 }
 
 /// Human-readable target for a bound command or quick action (e.g. `[pod0-icon] Pod0`).
@@ -875,6 +892,51 @@ enum LauncherRanker {
         return Array(item.breadcrumbs.dropFirst(prefixCount))
     }
 
+    /// Recovers canonical mixed-case directory path from workspace entries / path catalog
+    /// when resolving lowercased persistent keys (pinned / MRU bound commands and quick actions).
+    static func canonicalDirectoryPath(
+        for rawDirectory: String,
+        entries: [WorkspaceEntrySummary],
+        pathCatalog existingCatalog: LogicalPathCatalog? = nil
+    ) -> String {
+        let trimmed = rawDirectory
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return "" }
+        let catalog = existingCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
+        if let ownerPath = catalog.resolveStoragePath(forLogical: "/\(trimmed)") {
+            let companionDir = catalog.companionDirectory(forStorage: ownerPath)
+            if !companionDir.isEmpty {
+                return companionDir
+            }
+        }
+        let lowerPrefix = trimmed.lowercased() + "/"
+        if let sample = entries.first(where: { $0.path.lowercased().hasPrefix(lowerPrefix) }) {
+            return String(sample.path.prefix(trimmed.count))
+        }
+        return trimmed
+    }
+
+    /// Returns all pin keys that identify a note (its direct note key plus its companion folder key,
+    /// in case the folder was pinned before gaining a README/owning note).
+    static func pinKeys(
+        forNotePath path: String,
+        pathCatalog: LogicalPathCatalog
+    ) -> [LauncherItemKey] {
+        let noteKey = LauncherItemKey.notePath(path)
+        let companionDir = pathCatalog.companionDirectory(forStorage: path)
+        guard !companionDir.isEmpty else { return [noteKey] }
+        return [noteKey, .folderDirectory(companionDir)]
+    }
+
+    static func isPinnedNote(
+        path: String,
+        in pinnedSet: Set<LauncherItemKey>,
+        pathCatalog: LogicalPathCatalog
+    ) -> Bool {
+        pinKeys(forNotePath: path, pathCatalog: pathCatalog).contains(where: { pinnedSet.contains($0) })
+    }
+
     /// Resolves a human-readable `LauncherBoundTarget` for a workspace directory or note path.
     static func resolveTarget(
         forDirectory rawDirectory: String,
@@ -1115,7 +1177,7 @@ enum LauncherRanker {
                     openCount: history[key]?.useCount ?? 0
                 ),
                 breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
-                isLauncherPinned: pinnedSet.contains(key),
+                isLauncherPinned: isPinnedNote(path: entry.path, in: pinnedSet, pathCatalog: pathCatalog),
                 isHidden: entry.isHidden
             )
 
@@ -1146,9 +1208,10 @@ enum LauncherRanker {
             if !includeHidden && folderHidden { return nil }
             // Preserve original casing from workspace paths.
             let casedDir = String(sampleEntry.path.prefix(lowerDir.count))
+            let parentDir = WorkspacePath.parentDirectory(of: casedDir)
             return LauncherItem(
                 kind: .folder(path: casedDir + "/"),
-                breadcrumbs: makeBreadcrumbs(forDirectory: casedDir, readmeByDir: readmeByDir),
+                breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
                 isLauncherPinned: pinnedSet.contains(key),
                 isHidden: folderHidden
             )
@@ -1464,7 +1527,7 @@ enum LauncherRanker {
                     openCount: history[key]?.useCount ?? 0
                 ),
                 breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
-                isLauncherPinned: pinnedSet.contains(key),
+                isLauncherPinned: isPinnedNote(path: entry.path, in: pinnedSet, pathCatalog: pathCatalog),
                 isHidden: entry.isHidden
             )
         }
@@ -1506,7 +1569,7 @@ enum LauncherRanker {
                         openCount: history[key]?.useCount ?? 0
                     ),
                     breadcrumbs: scopeBreadcrumbs,
-                    isLauncherPinned: pinnedSet.contains(key),
+                    isLauncherPinned: isPinnedNote(path: ownerEntry.path, in: pinnedSet, pathCatalog: pathCatalog),
                     isHidden: ownerEntry.isHidden
                 ))
             } else {
@@ -1697,6 +1760,7 @@ enum LauncherRanker {
             let hist = history[key]
             let entryFolder = WorkspacePath.parentDirectory(of: entry.path).lowercased()
             let inActive = !activeFolder.isEmpty && entryFolder == activeFolder
+            let isPinnedInLauncher = isPinnedNote(path: entry.path, in: pinnedSet, pathCatalog: pathCatalog)
             let item = LauncherItem(
                 kind: .note(
                     path: entry.path,
@@ -1706,14 +1770,14 @@ enum LauncherRanker {
                 ),
                 breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
                 matchedTitleIndices: titleMatchIndices,
-                isLauncherPinned: pinnedSet.contains(key),
+                isLauncherPinned: isPinnedInLauncher,
                 isHidden: entry.isHidden
             )
             scored.append(ScoredCandidate(
                 item: item,
                 tier: tier,
                 fuzzyScore: fuzzyScore,
-                isPinned: pinnedSet.contains(key) || entry.isPinned,
+                isPinned: isPinnedInLauncher || entry.isPinned,
                 openCount: hist?.useCount ?? 0,
                 lastOpenedAt: hist?.lastUsedAt ?? .distantPast,
                 isInActiveFolder: inActive,
@@ -1787,9 +1851,10 @@ enum LauncherRanker {
             }()
             let key = LauncherItemKey.folderDirectory(folderDir)
             let hist = history[key]
+            let parentDir = WorkspacePath.parentDirectory(of: folderDir)
             let item = LauncherItem(
                 kind: .folder(path: folder),
-                breadcrumbs: makeBreadcrumbs(forDirectory: folderDir, readmeByDir: readmeByDir),
+                breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: readmeByDir),
                 matchedTitleIndices: folderTitleIndices,
                 isLauncherPinned: pinnedSet.contains(key),
                 isHidden: folderHidden

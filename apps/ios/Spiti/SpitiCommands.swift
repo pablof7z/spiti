@@ -28,6 +28,7 @@ struct WorkspaceCommandActions {
     var toggleProperties: (() -> Void)? = nil
     var toggleHiddenPaths: (() -> Void)? = nil
     var isShowingHiddenPaths: Bool = false
+    var isLauncherOpen: Bool = false
     var focusLocationBar: (() -> Void)? = nil
 }
 
@@ -206,6 +207,7 @@ struct FocusedWorkspaceCommands: Equatable {
     let hasToggleProperties: Bool
     let hasToggleHiddenPaths: Bool
     let isShowingHiddenPaths: Bool
+    let isLauncherOpen: Bool
     let hasFocusLocationBar: Bool
     private let box: WorkspaceCommandActionsBox
 
@@ -230,6 +232,7 @@ struct FocusedWorkspaceCommands: Equatable {
         self.hasToggleProperties = actions.toggleProperties != nil
         self.hasToggleHiddenPaths = actions.toggleHiddenPaths != nil
         self.isShowingHiddenPaths = actions.isShowingHiddenPaths
+        self.isLauncherOpen = actions.isLauncherOpen
         self.hasFocusLocationBar = actions.focusLocationBar != nil
     }
 
@@ -256,6 +259,7 @@ struct FocusedWorkspaceCommands: Equatable {
             && lhs.hasToggleProperties == rhs.hasToggleProperties
             && lhs.hasToggleHiddenPaths == rhs.hasToggleHiddenPaths
             && lhs.isShowingHiddenPaths == rhs.isShowingHiddenPaths
+            && lhs.isLauncherOpen == rhs.isLauncherOpen
             && lhs.hasFocusLocationBar == rhs.hasFocusLocationBar
     }
 }
@@ -406,19 +410,19 @@ struct SpitiCommands: Commands {
                 actions?.showHome()
             }
             .hotkeyShortcut(hotkeys.activeShortcut(for: .goHome))
-            .disabled(actions == nil)
+            .disabled(actions == nil || actions?.isLauncherOpen == true)
 
             Button("Agent") {
                 actions?.showAgent?()
             }
             .hotkeyShortcut(hotkeys.activeShortcut(for: .goAgent))
-            .disabled(actions?.showAgent == nil)
+            .disabled(actions?.showAgent == nil || actions?.isLauncherOpen == true)
 
             Button("Search") {
                 actions?.showSearch()
             }
             .hotkeyShortcut(hotkeys.activeShortcut(for: .goSearch))
-            .disabled(actions == nil)
+            .disabled(actions == nil || actions?.isLauncherOpen == true)
 
             Divider()
 
@@ -511,7 +515,7 @@ struct SpitiCommands: Commands {
                     actions?.selectTabAtIndex?(index)
                 }
                 .hotkeyShortcut(HotkeyAction.selectTab(index: index).flatMap { hotkeys.activeShortcut(for: $0) })
-                .disabled(actions?.selectTabAtIndex == nil)
+                .disabled(actions?.selectTabAtIndex == nil || actions?.isLauncherOpen == true)
             }
             #endif
         }

@@ -660,4 +660,540 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(store.exists("projects/Kitchen-Plan.md"))
         XCTAssertTrue(store.text(for: "projects/Kitchen-Plan.md").contains("# Kitchen Plan"))
     }
+
+    // MARK: - Interrogate Regression Tests
+
+    func testSwitchingTabClearsScopeForPinnedAndRecentOnly() {
+        let scope = LauncherScope(
+            directoryPath: "Projects/Pod0",
+            breadcrumbs: [
+                QuickOpenBreadcrumb(directoryPath: "Projects", title: "Projects", icon: "🛠"),
+                QuickOpenBreadcrumb(directoryPath: "Projects/Pod0", title: "Pod0", icon: "🟣"),
+            ]
+        )
+
+        XCTAssertNil(LauncherScope.resolvedScope(forSwitchingTo: .pinned, current: scope))
+        XCTAssertNil(LauncherScope.resolvedScope(forSwitchingTo: .recent, current: scope))
+        XCTAssertEqual(LauncherScope.resolvedScope(forSwitchingTo: .commands, current: scope), scope)
+        XCTAssertEqual(LauncherScope.resolvedScope(forSwitchingTo: .paths, current: scope), scope)
+    }
+
+    func testCanonicalDirectoryPathPreservesMixedCasingForPinnedAndMRUKeys() {
+        let entries = [
+            makeEntry(path: "Projects/Pod0/README.md", title: "Pod0", icon: "🟣"),
+            makeEntry(path: "Projects/Pod0/Ideas/Agent/README.md", title: "Agent", icon: "🤖"),
+            makeEntry(path: "Archive/Former Contacts/n.md", title: "n"),
+        ]
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+
+        XCTAssertEqual(
+            LauncherRanker.canonicalDirectoryPath(for: "projects/pod0", entries: entries, pathCatalog: catalog),
+            "Projects/Pod0"
+        )
+        XCTAssertEqual(
+            LauncherRanker.canonicalDirectoryPath(for: "/projects/pod0/ideas/agent", entries: entries, pathCatalog: catalog),
+            "Projects/Pod0/Ideas/Agent"
+        )
+        XCTAssertEqual(
+            LauncherRanker.canonicalDirectoryPath(for: "archive/former contacts", entries: entries, pathCatalog: catalog),
+            "Archive/Former Contacts"
+        )
+        XCTAssertEqual(
+            LauncherRanker.canonicalDirectoryPath(for: "/", entries: entries, pathCatalog: catalog),
+            ""
+        )
+    }
+
+    @MainActor
+    func testOptionPPressesBeganTogglesPinWithoutInsertingPi() {
+        final class SyntheticUIKey: UIKey {
+            private let _keyCode: UIKeyboardHIDUsage
+            private let _characters: String
+            private let _charactersIgnoringModifiers: String
+            private let _modifierFlags: UIKeyModifierFlags
+
+            init(
+                keyCode: UIKeyboardHIDUsage,
+                characters: String,
+                charactersIgnoringModifiers: String,
+                modifierFlags: UIKeyModifierFlags
+            ) {
+                self._keyCode = keyCode
+                self._characters = characters
+                self._charactersIgnoringModifiers = charactersIgnoringModifiers
+                self._modifierFlags = modifierFlags
+                super.init()
+            }
+
+            required init?(coder: NSCoder) { fatalError("init(coder:) not implemented") }
+            override var keyCode: UIKeyboardHIDUsage { _keyCode }
+            override var characters: String { _characters }
+            override var charactersIgnoringModifiers: String { _charactersIgnoringModifiers }
+            override var modifierFlags: UIKeyModifierFlags { _modifierFlags }
+        }
+
+        final class SyntheticUIPress: UIPress {
+            private let _key: UIKey?
+            init(key: UIKey?) {
+                self._key = key
+                super.init()
+            }
+            override var key: UIKey? { _key }
+        }
+
+        var pinCount = 0
+        var query = ""
+        let textField = QuickOpenTextField(
+            text: Binding(get: { query }, set: { query = $0 }),
+            placeholder: "Search…",
+            onMoveUp: {},
+            onMoveDown: {},
+            onSubmit: {},
+            onTogglePin: { pinCount += 1 },
+            onCancel: {}
+        )
+        let coordinator = textField.makeCoordinator()
+        let uiTextField = QuickOpenTextField.KeyCommandTextField()
+        uiTextField.handlers = coordinator
+
+        let optionPKey = SyntheticUIKey(
+            keyCode: .keyboardP,
+            characters: "π",
+            charactersIgnoringModifiers: "p",
+            modifierFlags: .alternate
+        )
+        uiTextField.pressesBegan([SyntheticUIPress(key: optionPKey)], with: nil)
+
+        XCTAssertEqual(pinCount, 1)
+        XCTAssertEqual(uiTextField.text ?? "", "")
+    }
+
+    func testGreaterThanPrefixMatchesViewOpenCommands() {
+        let entries = [
+            makeEntry(path: "projects/board-notes.md", title: "Board Notes"),
+        ]
+        var commands = makeSampleGlobalCommands()
+        commands.append(LauncherCommandDescriptor(
+            id: "view-open.projects/board.md",
+            title: "Open Board",
+            subtitle: "Kanban view",
+            category: .views,
+            systemImage: "rectangle.grid.1x2",
+            keywords: ["view", "open", "board"]
+        ))
+
+        let parsed = LauncherRanker.parseCommandPrefix("> board")
+        XCTAssertTrue(parsed.isCommandMode)
+        XCTAssertEqual(parsed.query, "board")
+
+        let results = LauncherRanker.rank(
+            tab: .recent,
+            query: "> board",
+            entries: entries,
+            globalCommands: commands
+        )
+        XCTAssertTrue(results.allSatisfy(\.isCommand))
+        XCTAssertEqual(results.first?.commandDescriptor?.id, "view-open.projects/board.md")
+    }
+
+    func testFolderBreadcrumbsExcludeOwnFolderName() {
+        let entries = [
+            makeEntry(path: "Archive/README.md", title: "Archive"),
+            makeEntry(path: "Archive/Former Contacts/_a.md", title: "_a"),
+            makeEntry(path: "Archive/Former Contacts/n.md", title: "n"),
+            makeEntry(path: "LooseFolder/item.md", title: "Item"),
+        ]
+
+        // Search result folder breadcrumbs should only contain parent ("Archive"), not "Former Contacts"
+        let searchRanked = LauncherRanker.rank(tab: .paths, query: "former", entries: entries)
+        let folderResult = searchRanked.first(where: \.isFolder)
+        XCTAssertEqual(folderResult?.displayTitle, "Former Contacts")
+        XCTAssertEqual(folderResult?.breadcrumbs.map(\.title), ["Archive"])
+
+        // Top-level folder without parent has empty breadcrumbs
+        let topFolderRanked = LauncherRanker.rank(tab: .paths, query: "loose", entries: entries)
+        let topFolder = topFolderRanked.first(where: \.isFolder)
+        XCTAssertEqual(topFolder?.displayTitle, "LooseFolder")
+        XCTAssertEqual(topFolder?.breadcrumbs, [])
+
+        // Pinned folder resolved via resolveKey also excludes own folder name
+        let pinnedRanked = LauncherRanker.rank(
+            tab: .pinned,
+            query: "",
+            entries: entries,
+            pinnedKeys: [.folderDirectory("Archive/Former Contacts")]
+        )
+        XCTAssertEqual(pinnedRanked.first?.displayTitle, "Former Contacts")
+        XCTAssertEqual(pinnedRanked.first?.breadcrumbs.map(\.title), ["Archive"])
+    }
+
+    func testUnpinningFolderThatLaterGainedReadmeRemovesFolderPinKey() {
+        let suiteName = "spiti.launcherFolderReadmePin.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let pinStore = LauncherPinStore(namespace: "test-folder-readme", defaults: defaults)
+        let folderKey = LauncherItemKey.folderDirectory("Projects/Pod0")
+        pinStore.togglePin(folderKey)
+        XCTAssertTrue(pinStore.isPinned(folderKey))
+
+        // Folder later gains a README.md owning note
+        let entries = [
+            makeEntry(path: "Projects/README.md", title: "Projects", icon: "🛠"),
+            makeEntry(path: "Projects/Pod0/README.md", title: "Pod0", icon: "🟣"),
+            makeEntry(path: "Projects/Pod0/notes.md", title: "Notes"),
+        ]
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+
+        let pinnedBefore = LauncherRanker.rank(
+            tab: .pinned,
+            query: "",
+            entries: entries,
+            pinnedKeys: pinStore.pinnedKeys(),
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(pinnedBefore.count, 1)
+        XCTAssertEqual(pinnedBefore.first?.notePath, "Projects/Pod0/README.md")
+        XCTAssertEqual(pinnedBefore.first?.isLauncherPinned, true)
+        XCTAssertTrue(
+            LauncherRanker.isPinnedNote(
+                path: "Projects/Pod0/README.md",
+                in: pinStore.pinnedKeySet(),
+                pathCatalog: catalog
+            )
+        )
+
+        // Toggling pin on the resolved note item removes the underlying .folder pin key
+        let notePath = pinnedBefore[0].notePath!
+        let companionDir = catalog.companionDirectory(forStorage: notePath)
+        let didPin = pinStore.togglePin(
+            primaryKey: .notePath(notePath),
+            aliasKeys: companionDir.isEmpty ? [] : [.folderDirectory(companionDir)]
+        )
+        XCTAssertFalse(didPin)
+        XCTAssertFalse(pinStore.isPinned(folderKey))
+        XCTAssertFalse(pinStore.isPinned(.notePath(notePath)))
+        XCTAssertTrue(pinStore.pinnedKeys().isEmpty)
+
+        let pinnedAfter = LauncherRanker.rank(
+            tab: .pinned,
+            query: "",
+            entries: entries,
+            pinnedKeys: pinStore.pinnedKeys(),
+            pathCatalog: catalog
+        )
+        XCTAssertTrue(pinnedAfter.isEmpty)
+    }
+
+    // MARK: - Opt-in Real Rendered Screenshot Capture
+
+    @MainActor
+    func testCaptureRealLauncherScreenshotsWhenEnabled() throws {
+        guard let rawDir = ProcessInfo.processInfo.environment["SPITI_CAPTURE_LAUNCHER_SHOTS"],
+              !rawDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+
+        let outputDir = URL(fileURLWithPath: rawDir, isDirectory: true)
+        try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-shots-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+        let seedNotes: [(path: String, content: String)] = [
+            ("Projects/README.md", "---\nicon: 🛠\n---\n# Projects\n"),
+            ("Projects/Pod0/README.md", "---\nicon: 🟣\n---\n# Pod0\n"),
+            ("Projects/Pod0/Ideas/README.md", "---\nicon: 💡\n---\n# Ideas\n"),
+            ("Projects/Pod0/Ideas/Agent/README.md", "---\nicon: 🤖\n---\n# Agent\n"),
+            ("Projects/Pod0/Ideas/Agent/Open-Questions.md", "# Open Questions\n\n- How should scoped actions rank?\n"),
+            ("Projects/Spiti/Unified-Launcher.md", "---\nicon: ⚡\n---\n# Unified Launcher\n"),
+            ("Finance/Monthly-Budget.md", "---\nicon: 💰\n---\n# Monthly Budget\n"),
+        ]
+        for note in seedNotes {
+            store.edit(note.path, text: note.content)
+        }
+        try store.reload()
+
+        let newItemAction = PathQuickAction(
+            id: "new-item",
+            name: "New Item",
+            icon: "plus.circle",
+            scope: .descendants,
+            targetPath: ""
+        )
+        let projectsTarget = SettingsPathTarget(scopePath: "/Projects", isDirectory: true, displayTitle: "Projects")
+        let settingsUpdate = LayeredSettingsResolver.updatedSharedDirectoryNodeForQuickActions(
+            [newItemAction],
+            target: projectsTarget,
+            shared: store.sharedPathSettings
+        )
+        try store.notes.setPathSettings(
+            path: settingsUpdate.directoryPath,
+            settingsJson: settingsUpdate.node?.jsonString()
+        )
+        try store.reload()
+
+        let pod0ResolvedQA = try XCTUnwrap(
+            store.resolvedQuickActions(forScopePath: "/Projects/Pod0", surface: .commandPalette).first
+        )
+        let pod0Target = LauncherRanker.resolveTarget(
+            forDirectory: "Projects/Pod0",
+            entries: store.index.entries,
+            pathCatalog: store.index.pathCatalog
+        )
+        let pod0QACommand = LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: "quick-action.\(pod0ResolvedQA.definedAtScopePath).\(pod0ResolvedQA.action.id)",
+                pinKey: .quickAction(resolved: pod0ResolvedQA),
+                title: pod0ResolvedQA.action.name,
+                subtitle: nil,
+                category: .quickActions,
+                systemImage: pod0ResolvedQA.action.icon,
+                keywords: ["new", "item", "pod0", "quick action"],
+                acceptsTypedTitle: true,
+                boundTarget: pod0Target,
+                footerVerb: "create"
+            )
+        ) { _ in }
+
+        let globalCommands: [LauncherCommand] = [
+            LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "open-settings",
+                    title: "Open Settings",
+                    subtitle: "Preferences, sync, and hotkeys",
+                    category: .settings,
+                    systemImage: "gearshape",
+                    keywords: ["preferences", "hotkeys"],
+                    hotkeyAction: .settings
+                )
+            ) { _ in },
+            LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "split-right",
+                    title: "Split Right",
+                    subtitle: "Open active note in a vertical split",
+                    category: .window,
+                    systemImage: "rectangle.split.2x1",
+                    keywords: ["vertical", "pane"],
+                    hotkeyAction: .splitVertically
+                )
+            ) { _ in },
+            LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "copy-relative-path",
+                    title: "Copy Relative File Path",
+                    subtitle: "Copy workspace-relative path to clipboard",
+                    category: .clipboard,
+                    systemImage: "doc.on.doc",
+                    keywords: ["copy", "path"]
+                )
+            ) { _ in },
+            LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "toggle-hidden-paths",
+                    title: "Show Hidden Paths",
+                    subtitle: "Toggle visibility of hidden folders and notes",
+                    category: .navigation,
+                    systemImage: "eye",
+                    keywords: ["hidden", "paths"],
+                    hotkeyAction: .toggleHiddenPaths
+                )
+            ) { _ in },
+        ]
+
+        func scopedCommands(for dir: String) -> [LauncherCommand] {
+            let target = LauncherRanker.resolveTarget(
+                forDirectory: dir,
+                entries: store.index.entries,
+                pathCatalog: store.index.pathCatalog
+            )
+            var list: [LauncherCommand] = []
+            for resolved in store.resolvedQuickActions(forScopePath: "/\(dir)", surface: .commandPalette) {
+                list.append(LauncherCommand(
+                    descriptor: LauncherCommandDescriptor(
+                        id: "quick-action.\(resolved.definedAtScopePath).\(resolved.action.id)",
+                        pinKey: .quickAction(resolved: resolved),
+                        title: resolved.action.name,
+                        subtitle: nil,
+                        category: .quickActions,
+                        systemImage: resolved.action.icon,
+                        keywords: ["new", "item", "open", "quick action"],
+                        acceptsTypedTitle: true,
+                        boundTarget: target,
+                        footerVerb: "create"
+                    )
+                ) { _ in })
+            }
+            list.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "open-new-window",
+                    pinKey: .boundCommand(id: "open-new-window", scopeDirectory: dir),
+                    title: "Open in New Window",
+                    subtitle: nil,
+                    category: .window,
+                    systemImage: "macwindow.badge.plus",
+                    keywords: ["open", "window"],
+                    boundTarget: target,
+                    footerVerb: "open"
+                )
+            ) { _ in })
+            list.append(LauncherCommand(
+                descriptor: LauncherCommandDescriptor(
+                    id: "open-split-right",
+                    pinKey: .boundCommand(id: "open-split-right", scopeDirectory: dir),
+                    title: "Open in Split Right",
+                    subtitle: nil,
+                    category: .window,
+                    systemImage: "rectangle.split.2x1",
+                    keywords: ["open", "split", "right"],
+                    boundTarget: target,
+                    footerVerb: "open"
+                )
+            ) { _ in })
+            return list
+        }
+
+        let suiteName = "spiti.launcherRealShots.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let pinStore = LauncherPinStore(namespace: "shots", defaults: defaults)
+        pinStore.togglePin(.globalCommand(id: "open-settings"))
+        pinStore.togglePin(.notePath("Projects/Spiti/Unified-Launcher.md"))
+        pinStore.togglePin(pod0QACommand.pinKey)
+
+        let now = Date()
+        let historyStore = LauncherHistoryStore(namespace: "shots", defaults: defaults)
+        historyStore.recordUse(key: .notePath("Projects/Pod0/Ideas/Agent/README.md"), at: now.addingTimeInterval(-240))
+        historyStore.recordUse(key: .notePath("Projects/Spiti/Unified-Launcher.md"), at: now.addingTimeInterval(-180))
+        historyStore.recordUse(key: .globalCommand(id: "open-settings"), at: now.addingTimeInterval(-120))
+        historyStore.recordUse(key: .notePath("Finance/Monthly-Budget.md"), at: now.addingTimeInterval(-60))
+        historyStore.recordUse(key: pod0QACommand.pinKey, at: now)
+
+        func makeLauncherView(
+            tab: LauncherTab,
+            query: String = "",
+            scope: LauncherScope? = nil
+        ) -> LauncherView {
+            LauncherView(
+                store: store,
+                pinStore: pinStore,
+                historyStore: historyStore,
+                activeFolder: "Projects/Pod0",
+                initialTab: tab,
+                initialQuery: query,
+                initialScope: scope,
+                onOpenNote: { _ in },
+                onCreateNote: { _ in },
+                globalCommandsProvider: { _ in globalCommands },
+                scopedCommandsProvider: { dir, _ in scopedCommands(for: dir) },
+                resolveCommandForKey: { key in
+                    if key == pod0QACommand.pinKey { return pod0QACommand }
+                    return globalCommands.first(where: { $0.pinKey == key })
+                },
+                onRunCommand: { _, _ in },
+                onDismiss: {}
+            )
+        }
+
+        func capture<V: View>(
+            _ rootView: V,
+            size: CGSize,
+            compact: Bool = false,
+            filename: String
+        ) throws {
+            let host = UIHostingController(rootView: rootView)
+            host.overrideUserInterfaceStyle = .dark
+            host.traitOverrides.horizontalSizeClass = compact ? .compact : .regular
+
+            let activeScene = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first
+            let targetWindow: UIWindow
+            let container = UIView(frame: CGRect(origin: .zero, size: size))
+            container.overrideUserInterfaceStyle = .dark
+            container.backgroundColor = .systemBackground
+            container.clipsToBounds = true
+
+            if let existingWindow = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first,
+               let parentVC = existingWindow.rootViewController {
+                targetWindow = existingWindow
+                parentVC.view.addSubview(container)
+                parentVC.addChild(host)
+                host.view.frame = container.bounds
+                host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                container.addSubview(host.view)
+                host.didMove(toParent: parentVC)
+            } else {
+                let fallbackWindow = UIWindow(frame: CGRect(origin: .zero, size: size))
+                fallbackWindow.overrideUserInterfaceStyle = .dark
+                fallbackWindow.backgroundColor = .systemBackground
+                fallbackWindow.rootViewController = host
+                fallbackWindow.makeKeyAndVisible()
+                targetWindow = fallbackWindow
+            }
+
+            container.setNeedsLayout()
+            container.layoutIfNeeded()
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2.0
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            let image = renderer.image { ctx in
+                if !container.drawHierarchy(in: container.bounds, afterScreenUpdates: true) {
+                    container.layer.render(in: ctx.cgContext)
+                }
+            }
+            let png = try XCTUnwrap(image.pngData())
+            let url = outputDir.appendingPathComponent(filename)
+            try png.write(to: url)
+            XCTAssertGreaterThan(png.count, 1024, "Expected non-empty PNG for \(filename)")
+
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            container.removeFromSuperview()
+            if targetWindow.rootViewController === host {
+                targetWindow.isHidden = true
+            }
+        }
+
+        let macSize = CGSize(width: 900, height: 640)
+        func macOverlay(tab: LauncherTab, query: String = "", scope: LauncherScope? = nil) -> some View {
+            ZStack {
+                Color(uiColor: .secondarySystemBackground).ignoresSafeArea()
+                FloatingPaletteOverlay(idealWidth: 600, idealHeight: 480, onDismiss: {}) {
+                    makeLauncherView(tab: tab, query: query, scope: scope)
+                }
+            }
+            .environment(\.colorScheme, .dark)
+            .environment(\.horizontalSizeClass, .regular)
+        }
+
+        let agentEntry = try XCTUnwrap(
+            store.index.entries.first(where: { $0.path == "Projects/Pod0/Ideas/Agent/README.md" })
+        )
+        let agentItem = LauncherItem(kind: .note(path: agentEntry.path, title: agentEntry.title, icon: agentEntry.icon, openCount: 0))
+        let agentScope = try XCTUnwrap(
+            LauncherRanker.scopeForTab(item: agentItem, entries: store.index.entries, pathCatalog: store.index.pathCatalog)
+        )
+
+        try capture(macOverlay(tab: .pinned), size: macSize, filename: "01-mac-cmd1-pinned.png")
+        try capture(macOverlay(tab: .recent), size: macSize, filename: "02-mac-cmd2-recent.png")
+        try capture(macOverlay(tab: .commands), size: macSize, filename: "03-mac-cmd3-commands.png")
+        try capture(macOverlay(tab: .paths, query: "open", scope: agentScope), size: macSize, filename: "04-mac-cmd4-scoped-agent-open.png")
+
+        let compactView = makeLauncherView(tab: .recent)
+            .environment(\.colorScheme, .dark)
+            .environment(\.horizontalSizeClass, .compact)
+        try capture(compactView, size: CGSize(width: 393, height: 760), compact: true, filename: "05-iphone-recent.png")
+    }
 }
