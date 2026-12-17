@@ -126,6 +126,29 @@ def check_no_note_lock_mode(errors: list[str]) -> None:
                 )
 
 
+def check_no_new_legacy_compat(errors: list[str]) -> None:
+    legacy_re = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
+    ceilings: dict[str, int] = {
+        "apps/android/app/src/main/kotlin/io/f7z/spiti/state/WorkspaceStore.kt": 4,
+        "apps/android/core-domain/src/main/kotlin/io/f7z/spiti/domain/views/SavedViewQueryWire.kt": 1,
+        "apps/android/core-domain/src/test/kotlin/io/f7z/spiti/domain/FileBackedSavedViewTests.kt": 2,
+        "apps/android/core-domain/src/test/kotlin/io/f7z/spiti/domain/KanbanParityTests.kt": 4,
+    }
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        rel = kt.relative_to(REPO_ROOT).as_posix()
+        hits = [
+            idx
+            for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1)
+            if legacy_re.search(line)
+        ]
+        ceiling = ceilings.get(rel, 0)
+        if len(hits) > ceiling:
+            errors.append(
+                f"[no-new-legacy-compat] {rel}:{hits[-1]} has {len(hits)} legacy/backwards-compat reference(s) "
+                f"(ceiling {ceiling}); Spiti+ has ZERO backwards compatibility — migrate callers and delete shims instead"
+            )
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -136,6 +159,7 @@ def main() -> int:
     check_no_secret_logging(errors)
     check_no_unicode_character_class_flag(errors)
     check_no_note_lock_mode(errors)
+    check_no_new_legacy_compat(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)

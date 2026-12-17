@@ -20,6 +20,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   16. no-readme-outside-path-layer: keep all `README.md` special-casing inside `apps/ios/Spiti/WorkspacePath.swift`; use `LogicalPathCatalog` / logical paths (`WorkspacePath.isRoot`, `WorkspacePath.rootLogicalPath`, `WorkspacePath.rootStoragePath`, `companionDirectory`, `isFolderReadme`) everywhere else.
   17. no-note-lock-mode: note/path lock mode (`isLocked`, `lockedBy`, `locked_by`, `settingLocked`, `canBeUnlocked`, `note-lock-toggle`) was removed as YAGNI; never re-introduce it.
   18. no-hardcoded-property-skips: do not hardcode frontmatter key-name skips (e.g. `if canon == "views"`) in `crates/notes-peer/src/search_index.rs`; parse YAML blocks structurally.
+  19. no-new-legacy-compat: Spiti+ has zero backwards compatibility; per-file ceiling ratchet blocks any new `legacy*` / `backward(s)-compat` / `compat-shim` lines in Swift, Rust, or backend code both locally and in CI.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -556,6 +557,57 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
                     "Do not hardcode frontmatter key-name skips in search_index.rs; handle multi-line YAML blocks structurally so all scalar properties index uniformly.",
                     today,
                     errors,
+                )
+
+    # Rule 19: no-new-legacy-compat — per-file ceiling ratchet across Swift, Rust, and backend.
+    # Ceiling counts may only decrease (delete legacy shims on sight; never add new ones).
+    legacy_re = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
+    legacy_ceilings: dict[str, int] = {
+        "apps/backend/search-engine/Tests/SavedQueryTests.swift": 3,
+        "apps/ios/Spiti/AgentStore.swift": 20,
+        "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
+        "apps/ios/Spiti/DevicePairingCoordinator.swift": 3,
+        "apps/ios/Spiti/GroupRegistry.swift": 9,
+        "apps/ios/Spiti/SavedViewEvaluator.swift": 2,
+        "apps/ios/Spiti/SavedViewModels.swift": 23,
+        "apps/ios/Spiti/SpitiApp.swift": 1,
+        "apps/ios/Spiti/UserProfile.swift": 3,
+        "apps/ios/Spiti/WorkspacePool.swift": 10,
+        "apps/ios/Spiti/WorkspaceSearchIndex.swift": 1,
+        "apps/ios/Spiti/WorkspaceStore.swift": 1,
+        "crates/notes-peer/src/history.rs": 4,
+        "crates/notes-peer/src/pairing.rs": 3,
+        "crates/notes-peer/tests/groups.rs": 7,
+        "crates/notes-peer/tests/history.rs": 6,
+        "crates/notes-peer/tests/unseen_metadata.rs": 3,
+    }
+    skip_dirs = {"build", ".build", "target", ".gradle", ".swiftpm", "node_modules", ".git"}
+    source_exts = {".swift", ".rs", ".c", ".h", ".m", ".mm"}
+    for rel_root in ("apps/ios/Spiti", "crates", "apps/backend"):
+        scan_root = root / rel_root
+        if not scan_root.is_dir():
+            continue
+        for src_file in sorted(scan_root.rglob("*")):
+            if not src_file.is_file() or src_file.suffix.lower() not in source_exts:
+                continue
+            rel_str = src_file.relative_to(root).as_posix()
+            if any(part in skip_dirs for part in pathlib.PurePosixPath(rel_str).parts):
+                continue
+            hits: list[tuple[int, str]] = []
+            for lineno, line in enumerate(src_file.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                if legacy_re.search(line):
+                    allowed, allow_err = is_allowed(line, "no-new-legacy-compat", today)
+                    if allow_err:
+                        errors.append(f"{rel_str}:{lineno}: [no-new-legacy-compat] {allow_err}")
+                    elif not allowed:
+                        hits.append((lineno, line.strip()))
+            ceiling = legacy_ceilings.get(rel_str, 0)
+            if len(hits) > ceiling:
+                sample_line = hits[-1][0]
+                errors.append(
+                    f"{rel_str}:{sample_line}: [no-new-legacy-compat] "
+                    f"Found {len(hits)} legacy/backwards-compat reference(s) (ceiling {ceiling}). "
+                    "Spiti+ has ZERO backwards compatibility — migrate callers to the canonical representation and delete legacy shims instead of adding compat code."
                 )
 
     return errors
