@@ -107,11 +107,10 @@ final class SegmentedEditorTests: XCTestCase {
     func testRemovingRenderedBulletPreservesSurroundingMarkdown() throws {
         let body = "# Plan\n\n- [[🧰 kit.md|Tool kit]]\n  - Extra parts\n- Keep this\n\n* [X] Done"
         let document = SegmentedDocumentCodec.parse(body)
-        guard case .prose(_, let text) = document.blocks.first,
-              case .unorderedList(_, let items) = MarkdownProseParser.parseReadBlocks(text).first else {
+        guard case .prose(_, let text) = document.blocks.first else {
             return XCTFail("Missing rendered bullets")
         }
-        let lines = try XCTUnwrap(items.first?.sourceLines)
+        let lines = 0..<2
         let range = try XCTUnwrap(document.blockRanges.first)
         XCTAssertEqual(
             SegmentedDocumentCodec.removingProseLines(from: body, blockRange: range, expectedSource: text, lines: lines),
@@ -485,13 +484,6 @@ final class SegmentedEditorTests: XCTestCase {
         )
         let linked = try XCTUnwrap(index.entry(forPath: "projects/spiti.md"))
         let original = "- [[projects/spiti.md]]"
-        let readBlocks = MarkdownProseParser.parseReadBlocks(original)
-        guard case .unorderedList(_, let items) = readBlocks.first,
-              case .paragraph(_, let inlines) = items.first?.blocks.first,
-              case .link(let target, _, _, true, _) = inlines.first else {
-            return XCTFail("Expected standalone bullet wikilink in read mode")
-        }
-        XCTAssertEqual(target, "projects/spiti.md")
         let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: linked)
         XCTAssertEqual(descriptions.short, "Household notes")
         XCTAssertEqual(
@@ -1050,11 +1042,8 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertNotEqual(secondRange.location, NSNotFound)
         XCTAssertNotNil(styled.attributedText.attribute(.segmentedPillColor, at: secondRange.location, effectiveRange: nil))
 
-        // 2. Read-block parser: both @Pablo mentions parse as `.mention`.
-        let blocks = MarkdownProseParser.parseReadBlocks(md, roster: roster)
-        guard case .paragraph(_, let inlines)? = blocks.first else {
-            return XCTFail("Expected paragraph block")
-        }
+        // 2. Inline-node parser: both @Pablo mentions parse as `.mention`.
+        let inlines = MarkdownProseParser.parseInlineNodes(md, roster: roster)
         let mentionInlines = inlines.filter {
             if case .mention = $0 { return true }
             return false
@@ -1062,7 +1051,7 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(mentionInlines.count, 2)
     }
 
-    func testReadModeBackslashEscapePreservesPlainMentionSlicing() {
+    func testInlineNodesBackslashEscapePreservesPlainMentionSlicing() {
         let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
         let roster = HouseholdRoster(
             currentMemberID: pabloID,
@@ -1070,10 +1059,7 @@ final class SegmentedEditorTests: XCTestCase {
         )
 
         for md in [#"hello \*world\* @Pablo and friends"#, #"hello \*world\* @Pablo"#] {
-            let blocks = MarkdownProseParser.parseReadBlocks(md, roster: roster)
-            guard case .paragraph(_, let inlines)? = blocks.first else {
-                return XCTFail("Expected paragraph block for \(md)")
-            }
+            let inlines = MarkdownProseParser.parseInlineNodes(md, roster: roster)
             let mentions = inlines.compactMap { inline -> String? in
                 if case .mention(let display, _) = inline { return display }
                 return nil

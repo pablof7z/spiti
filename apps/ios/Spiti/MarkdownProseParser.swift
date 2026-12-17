@@ -12,23 +12,9 @@ struct MarkdownInlineTraits: OptionSet, Equatable, Hashable {
     static let strikethrough = MarkdownInlineTraits(rawValue: 1 << 2)
 }
 
-// MARK: - Read-Mode AST Models
+// MARK: - Inline AST Model (used by table cells)
 
-struct MarkdownReadTableCell: Equatable, Identifiable {
-    let id: Int
-    let inlines: [MarkdownReadInline]
-    let colspan: Int
-    let rowspan: Int
-}
-
-struct MarkdownReadListItem: Equatable, Identifiable {
-    let id: Int
-    let blocks: [MarkdownReadBlock]
-    var sourceLines: Range<Int>? = nil
-    var extraLeadingBlankLines: Int = 0
-}
-
-enum MarkdownReadInline: Equatable {
+enum MarkdownInlineNode: Equatable {
     case text(String, traits: MarkdownInlineTraits)
     case code(String)
     case link(target: String, label: String, explicitAlias: String?, usesWikilink: Bool, traits: MarkdownInlineTraits)
@@ -36,35 +22,6 @@ enum MarkdownReadInline: Equatable {
     case hashtag(tag: String, displayText: String, traits: MarkdownInlineTraits)
     case softBreak
     case lineBreak
-}
-
-enum MarkdownReadBlock: Equatable, Identifiable {
-    case heading(id: Int, level: Int, inlines: [MarkdownReadInline])
-    case paragraph(id: Int, inlines: [MarkdownReadInline])
-    case blockquote(id: Int, children: [MarkdownReadBlock])
-    case unorderedList(id: Int, items: [MarkdownReadListItem])
-    case orderedList(id: Int, startIndex: Int, items: [MarkdownReadListItem])
-    case table(id: Int, alignments: [MarkdownTableAlignment], header: [MarkdownReadTableCell], rows: [[MarkdownReadTableCell]])
-    case codeBlock(id: Int, language: String?, code: String)
-    case thematicBreak(id: Int)
-    case rawHTML(id: Int, text: String)
-    case blankLines(id: Int, count: Int)
-
-    var id: Int {
-        switch self {
-        case .heading(let id, _, _),
-             .paragraph(let id, _),
-             .blockquote(let id, _),
-             .unorderedList(let id, _),
-             .orderedList(let id, _, _),
-             .table(let id, _, _, _),
-             .codeBlock(let id, _, _),
-             .thematicBreak(let id),
-             .rawHTML(let id, _),
-             .blankLines(let id, _):
-            return id
-        }
-    }
 }
 
 // MARK: - UTF-8 Byte Column to UTF-16 NSRange Mapper
@@ -352,7 +309,7 @@ enum MarkdownProseParser {
         pattern: #"SPITIWIKILINK(\d+)END"#
     )
 
-    static func parseReadBlocks(_ markdown: String, roster: HouseholdRoster? = nil) -> [MarkdownReadBlock] {
+    static func parseInlineNodes(_ markdown: String, roster: HouseholdRoster? = nil) -> [MarkdownInlineNode] {
         guard !markdown.isEmpty else { return [] }
 
         let prepared = prepare(markdown)
@@ -374,142 +331,8 @@ enum MarkdownProseParser {
             return map
         }()
 
-        let sourceLines = splitLines(normalizedSource)
-
-        var nextID = 0
-        func makeID() -> Int {
-            defer { nextID += 1 }
-            return nextID
-        }
-
-        func convertBlocks(_ children: MarkupChildren, insideBlockQuote: Bool = false) -> [MarkdownReadBlock] {
-            var blocks: [MarkdownReadBlock] = []
-            var previousChild: Markup?
-            for child in children {
-                if let previous = previousChild {
-                    let extra = extraBlankLines(
-                        after: previous,
-                        before: child,
-                        in: sourceLines,
-                        insideBlockQuote: insideBlockQuote
-                    )
-                    if extra > 0 {
-                        blocks.append(.blankLines(id: makeID(), count: extra))
-                    }
-                }
-                previousChild = child
-                switch child {
-                case let heading as Heading:
-                    let inlines = convertInlines(heading.children, traits: [])
-                    blocks.append(.heading(id: makeID(), level: heading.level, inlines: inlines))
-
-                case let paragraph as Paragraph:
-                    let inlines = convertInlines(paragraph.children, traits: [])
-                    blocks.append(.paragraph(id: makeID(), inlines: inlines))
-
-                case let quote as BlockQuote:
-                    let nested = convertBlocks(quote.children, insideBlockQuote: true)
-                    blocks.append(.blockquote(id: makeID(), children: nested))
-
-                case let list as UnorderedList:
-                    var items: [MarkdownReadListItem] = []
-                    var previousItem: ListItem?
-                    for item in list.listItems {
-                        let extra = previousItem.map {
-                            extraBlankLines(
-                                after: $0,
-                                before: item,
-                                in: sourceLines,
-                                insideBlockQuote: insideBlockQuote
-                            )
-                        } ?? 0
-                        previousItem = item
-                        items.append(MarkdownReadListItem(
-                            id: makeID(),
-                            blocks: convertBlocks(item.children, insideBlockQuote: insideBlockQuote),
-                            sourceLines: item.range.map { ($0.lowerBound.line - 1)..<$0.upperBound.line },
-                            extraLeadingBlankLines: extra
-                        ))
-                    }
-                    blocks.append(.unorderedList(id: makeID(), items: items))
-
-                case let list as OrderedList:
-                    var items: [MarkdownReadListItem] = []
-                    var previousItem: ListItem?
-                    for item in list.listItems {
-                        let extra = previousItem.map {
-                            extraBlankLines(
-                                after: $0,
-                                before: item,
-                                in: sourceLines,
-                                insideBlockQuote: insideBlockQuote
-                            )
-                        } ?? 0
-                        previousItem = item
-                        items.append(MarkdownReadListItem(
-                            id: makeID(),
-                            blocks: convertBlocks(item.children, insideBlockQuote: insideBlockQuote),
-                            extraLeadingBlankLines: extra
-                        ))
-                    }
-                    blocks.append(.orderedList(id: makeID(), startIndex: Int(list.startIndex), items: items))
-
-                case let table as Table:
-                    let alignments: [MarkdownTableAlignment] = table.columnAlignments.map { alignment in
-                        switch alignment {
-                        case .center: return .center
-                        case .right: return .right
-                        case .left, .none: return .left
-                        }
-                    }
-                    let headerCells = convertTableCells(table.head.cells)
-                    let bodyRows: [[MarkdownReadTableCell]] = table.body.rows.map { row in
-                        convertTableCells(row.cells)
-                    }
-                    blocks.append(.table(id: makeID(), alignments: alignments, header: headerCells, rows: bodyRows))
-
-                case let codeBlock as CodeBlock:
-                    let trimmedCode = codeBlock.code.hasSuffix("\n")
-                        ? String(codeBlock.code.dropLast())
-                        : codeBlock.code
-                    let rawLang = codeBlock.language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let firstToken = rawLang.prefix { !$0.isWhitespace }
-                    let lang = firstToken.isEmpty ? nil : String(firstToken)
-                    blocks.append(.codeBlock(id: makeID(), language: lang, code: trimmedCode))
-
-                case is ThematicBreak:
-                    blocks.append(.thematicBreak(id: makeID()))
-
-                case let html as HTMLBlock:
-                    blocks.append(.rawHTML(id: makeID(), text: html.rawHTML.trimmingCharacters(in: .newlines)))
-
-                default:
-                    let text = child.format().trimmingCharacters(in: .newlines)
-                    if !text.isEmpty {
-                        blocks.append(.paragraph(id: makeID(), inlines: [.text(text, traits: [])]))
-                    }
-                }
-            }
-            return blocks
-        }
-
-        func convertTableCells(_ cells: LazyMapSequence<MarkupChildren, Table.Cell>) -> [MarkdownReadTableCell] {
-            var result: [MarkdownReadTableCell] = []
-            for cell in cells {
-                // Skip phantom merged cells emitted by CMARK_OPT_TABLE_SPANS (colspan == 0 or rowspan == 0)
-                guard cell.colspan > 0 && cell.rowspan > 0 else { continue }
-                result.append(MarkdownReadTableCell(
-                    id: makeID(),
-                    inlines: convertInlines(cell.children, traits: []),
-                    colspan: Int(cell.colspan),
-                    rowspan: Int(cell.rowspan)
-                ))
-            }
-            return result
-        }
-
-        func convertInlines(_ children: MarkupChildren, traits: MarkdownInlineTraits) -> [MarkdownReadInline] {
-            var result: [MarkdownReadInline] = []
+        func convertInlines(_ children: MarkupChildren, traits: MarkdownInlineTraits) -> [MarkdownInlineNode] {
+            var result: [MarkdownInlineNode] = []
             for child in children {
                 switch child {
                 case let text as Markdown.Text:
@@ -573,7 +396,7 @@ enum MarkdownProseParser {
             _ text: String,
             nodeSourceRange: NSRange?,
             traits: MarkdownInlineTraits
-        ) -> [MarkdownReadInline] {
+        ) -> [MarkdownInlineNode] {
             guard !text.isEmpty else { return [] }
 
             // Collect wikilink placeholder matches inside this leaf Text node
@@ -585,7 +408,7 @@ enum MarkdownProseParser {
                 return splitTagsAndAutolinks(text, nodeSourceRange: nodeSourceRange, localOffsetInNode: 0, traits: traits)
             }
 
-            var out: [MarkdownReadInline] = []
+            var out: [MarkdownInlineNode] = []
             var cursor = 0
             for match in wikiMatches {
                 if match.range.location > cursor {
@@ -629,14 +452,14 @@ enum MarkdownProseParser {
             nodeSourceRange: NSRange?,
             localOffsetInNode: Int,
             traits: MarkdownInlineTraits
-        ) -> [MarkdownReadInline] {
+        ) -> [MarkdownInlineNode] {
             guard !text.isEmpty else { return [] }
             let ns = text as NSString
             let full = NSRange(location: 0, length: ns.length)
 
             struct SpanToken {
                 let range: NSRange
-                let inline: MarkdownReadInline
+                let inline: MarkdownInlineNode
             }
 
             var tokens: [SpanToken] = []
@@ -694,7 +517,7 @@ enum MarkdownProseParser {
             }
 
             tokens.sort { $0.range.location < $1.range.location }
-            var out: [MarkdownReadInline] = []
+            var out: [MarkdownInlineNode] = []
             var cursor = 0
             for token in tokens {
                 if token.range.location < cursor { continue }
@@ -710,67 +533,10 @@ enum MarkdownProseParser {
             return out
         }
 
-        return convertBlocks(document.children)
-    }
-
-    private static func splitLines(_ source: String) -> [Substring] {
-        var lines: [Substring] = []
-        var start = source.startIndex
-        var index = start
-        while index < source.endIndex {
-            let ch = source[index]
-            if ch == "\r\n" || ch == "\n" || ch == "\r" {
-                lines.append(source[start..<index])
-                index = source.index(after: index)
-                start = index
-            } else {
-                index = source.index(after: index)
-            }
-        }
-        lines.append(source[start..<source.endIndex])
-        return lines
-    }
-
-    private static func isBlankSourceLine(_ line: Substring, insideBlockQuote: Bool) -> Bool {
-        if insideBlockQuote {
-            return line.allSatisfy { $0 == " " || $0 == "\t" || $0 == ">" }
-        }
-        return line.allSatisfy { $0 == " " || $0 == "\t" }
-    }
-
-    private static func extraBlankLines(
-        after previous: Markup,
-        before current: Markup,
-        in lines: [Substring],
-        insideBlockQuote: Bool
-    ) -> Int {
-        guard !lines.isEmpty,
-              let prevRange = previous.range,
-              let currRange = current.range else {
-            return 0
-        }
-        let prevStart = max(1, min(prevRange.lowerBound.line, lines.count))
-        var prevEnd = max(prevStart, min(prevRange.upperBound.line, lines.count))
-        let currStart = max(1, min(currRange.lowerBound.line, lines.count))
-
-        while prevEnd > prevStart && isBlankSourceLine(lines[prevEnd - 1], insideBlockQuote: insideBlockQuote) {
-            prevEnd -= 1
-        }
-        guard currStart > prevEnd + 1 else { return 0 }
-
-        var maxRun = 0
-        var currentRun = 0
-        for lineNum in (prevEnd + 1)..<currStart {
-            if isBlankSourceLine(lines[lineNum - 1], insideBlockQuote: insideBlockQuote) {
-                currentRun += 1
-                if currentRun > maxRun {
-                    maxRun = currentRun
-                }
-            } else {
-                currentRun = 0
-            }
-        }
-        return max(0, maxRun - 1)
+        return document.children.compactMap { child -> [MarkdownInlineNode]? in
+            guard let paragraph = child as? Paragraph else { return nil }
+            return convertInlines(paragraph.children, traits: [])
+        }.flatMap { $0 }
     }
 
     // MARK: - Wikilink Masking Outside Code Spans & Fences

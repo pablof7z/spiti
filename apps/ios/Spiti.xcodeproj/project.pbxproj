@@ -13,7 +13,6 @@
 		04E59A629AB7D6465A1B48B3 /* NoteChangesWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56CC53478F2F1496FC599709 /* NoteChangesWorkflowTests.swift */; };
 		052C0414C3E4958EFF8C2880 /* WorkspaceLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2EC7BD6B90B04C833232FD /* WorkspaceLayoutTests.swift */; };
 		064032042D623779668D346C /* WorkspaceMentionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B15C423DDBA1F08BE97545B /* WorkspaceMentionsTests.swift */; };
-		0696ED627FF32F0909E5B25C /* MarkdownReadParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF58304AC01A4DBCB1DC9DC6 /* MarkdownReadParserTests.swift */; };
 		07FA5B5C599E9543458DA40F /* SpitiTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED91714E6D34989984CBC46D /* SpitiTheme.swift */; };
 		08AC7260C106F5C3A365C57A /* WorkspacePluginContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A69AB57AFEDA53155C280DFA /* WorkspacePluginContentView.swift */; };
 		0A6DE97AB66397D639C8C3A4 /* TodosTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E35AF766B0B81AFBFD57D03 /* TodosTests.swift */; };
@@ -392,7 +391,6 @@
 		E9E96B9B46D8E9B78E4CBD81 /* ViewsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewsTests.swift; sourceTree = "<group>"; };
 		ED91714E6D34989984CBC46D /* SpitiTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiTheme.swift; sourceTree = "<group>"; };
 		EEB064282B427E1666C119F1 /* SegmentedAutocompletePopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedAutocompletePopover.swift; sourceTree = "<group>"; };
-		EF58304AC01A4DBCB1DC9DC6 /* MarkdownReadParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownReadParserTests.swift; sourceTree = "<group>"; };
 		F069AF5B81F702FA6CE3728B /* MacAppCommandServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAppCommandServer.swift; sourceTree = "<group>"; };
 		F14B3A1DF90A3F475E1EDD0F /* MosaicoPluginTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MosaicoPluginTests.swift; sourceTree = "<group>"; };
 		F637B57BE5F021E564D161C1 /* MultiDeviceIdentityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiDeviceIdentityTests.swift; sourceTree = "<group>"; };
@@ -583,7 +581,6 @@
 				BCC0B3FF0FA7EE9F7871C0D1 /* MarkdownBlocksTests.swift */,
 				BAFE42033C70F35279E560AB /* MarkdownEditingProjectionTests.swift */,
 				A220563CECC9A6B1D9F8D36F /* MarkdownNativeEditorTests.swift */,
-				EF58304AC01A4DBCB1DC9DC6 /* MarkdownReadParserTests.swift */,
 				D97AB3C7D11095DC428A7DC4 /* MobilePeerExchangeTests.swift */,
 				F637B57BE5F021E564D161C1 /* MultiDeviceIdentityTests.swift */,
 				6127DC774F7CDCEAF80E9102 /* MultiHouseholdTests.swift */,
@@ -839,7 +836,6 @@
 				83966468500F1C59C17E7AEE /* MarkdownBlocksTests.swift in Sources */,
 				83DC6B649CA0D99E7F9C900D /* MarkdownEditingProjectionTests.swift in Sources */,
 				86486722C13F78B1681EAA28 /* MarkdownNativeEditorTests.swift in Sources */,
-				0696ED627FF32F0909E5B25C /* MarkdownReadParserTests.swift in Sources */,
 				37B364A2ABE4F3DF052F9179 /* MobilePeerExchangeTests.swift in Sources */,
 				6087827F362A8455EFD75AA6 /* MosaicoPluginTests.swift in Sources */,
 				AD0DFEFFDDEDA739B5D89E5A /* MultiDeviceIdentityTests.swift in Sources */,

@@ -489,11 +489,7 @@ private struct MarkdownInlineCellView: View {
             textStyle: .subheadline,
             fontSize: appearance.fontSize
         )
-        let blocks = MarkdownProseParser.parseReadBlocks(markdown, roster: roster)
-        let inlines: [MarkdownReadInline] = blocks.compactMap { block -> [MarkdownReadInline]? in
-            if case .paragraph(_, let items) = block { return items }
-            return nil
-        }.flatMap { $0 }
+        let inlines = MarkdownProseParser.parseInlineNodes(markdown, roster: roster)
 
         guard !inlines.isEmpty else {
             var plain = AttributedString(markdown)
