@@ -205,7 +205,7 @@ final class SettingsTests: XCTestCase {
             "Hidden members must not auto-match @mention assignment"
         )
         let presence = hiddenRoster.deduplicatedPresence([
-            PeerPresence(endpoint: hiddenKind2.endpoints.first ?? "ep-kind2", name: "Kind2", editing: true, selectionStart: 0, selectionEnd: 0)
+            PeerPresence(endpoint: hiddenKind2.endpoints.first ?? "ep-kind2", presentity: .member, name: "Kind2", editing: true, activity: .editing, selectionStart: 0, selectionEnd: 0)
         ])
         if !hiddenKind2.endpoints.isEmpty {
             XCTAssertTrue(presence.isEmpty, "Hidden members must not appear in live presence")

@@ -15,6 +15,12 @@ private struct MemberInput: Decodable {
     let hidden: Bool?
 }
 
+private struct PresenceInput: Decodable {
+    let path: String
+    let activeCount: Int
+    let lastSeenMs: Int64
+}
+
 private struct Request: Decodable {
     let view: SavedView?
     let viewPath: String?
@@ -22,6 +28,7 @@ private struct Request: Decodable {
     let notes: [Note]
     let memberId: UUID?
     let members: [MemberInput]?
+    let presence: [PresenceInput]?
     let timeZone: String?
     let nowMs: Int64?
 }
@@ -174,11 +181,21 @@ private func evaluate(_ request: Request) throws -> Response {
         } },
         roster: roster
     )
+    var presenceByPath: [String: NotePresenceInfo] = [:]
+    if let presence = request.presence {
+        for item in presence where item.lastSeenMs > 0 {
+            presenceByPath[item.path] = NotePresenceInfo(
+                activeCount: item.activeCount,
+                lastSeenAt: date(milliseconds: item.lastSeenMs)
+            )
+        }
+    }
     let context = SavedViewEvaluator.Context(
         index: index,
         textForPath: textForPath,
         currentMemberID: request.memberId,
         roster: roster,
+        presenceByPath: presenceByPath,
         now: request.nowMs.map(date(milliseconds:)) ?? Date()
     )
     let activeView: SavedView

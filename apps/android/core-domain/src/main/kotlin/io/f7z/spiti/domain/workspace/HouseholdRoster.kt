@@ -91,7 +91,9 @@ data class PresenceInput(
     val name: String,
     val editing: Boolean,
     val selectionStart: Int? = null,
-    val selectionEnd: Int? = null
+    val selectionEnd: Int? = null,
+    val externalSystem: String? = null,
+    val externalId: String? = null,
 )
 
 data class HouseholdRoster(
@@ -163,16 +165,23 @@ data class HouseholdRoster(
         for (peer in rawPeers) {
             val resolved = memberForEndpoint(peer.endpoint)
             if (resolved != null && (!resolved.active || resolved.hidden)) continue
-            if (currentMemberId != null && resolved?.id?.equals(currentMemberId, ignoreCase = true) == true) {
+            val isExternal = peer.externalSystem != null && peer.externalId != null
+            if (!isExternal && currentMemberId != null && resolved?.id?.equals(currentMemberId, ignoreCase = true) == true) {
                 continue
             }
-            val key = resolved?.id?.lowercase() ?: "endpoint:${peer.endpoint}"
+            val key = if (isExternal) {
+                "ext:${peer.endpoint}:${peer.externalSystem}:${peer.externalId}"
+            } else {
+                resolved?.id?.lowercase() ?: "endpoint:${peer.endpoint}"
+            }
             val normalized = PresenceInput(
                 endpoint = key,
-                name = resolved?.name ?: peer.name,
+                name = if (isExternal) peer.name else (resolved?.name ?: peer.name),
                 editing = peer.editing,
                 selectionStart = peer.selectionStart,
-                selectionEnd = peer.selectionEnd
+                selectionEnd = peer.selectionEnd,
+                externalSystem = peer.externalSystem,
+                externalId = peer.externalId,
             )
             val existing = bestByKey[key]
             if (existing != null) {

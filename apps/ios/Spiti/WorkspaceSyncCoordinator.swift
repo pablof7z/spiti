@@ -42,6 +42,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     private var running: Task<Void, Never>?
     private var pausing: Task<Void, Never>?
     private var presenceUpdates: Task<Void, Never>?
+    private var groupPresenceUpdates: Task<Void, Never>?
     private var openPath: String?
     private var editing = false
     private var selectionRange: Range<Int>?
@@ -65,6 +66,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     deinit {
         running?.cancel()
         presenceUpdates?.cancel()
+        groupPresenceUpdates?.cancel()
     }
 
     var canIssueInvite: Bool {
@@ -369,6 +371,32 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         liveHighlights = highlightsState.ranges
     }
 
+    private func applyGroupPresence(from notes: LocalNotes) {
+        let rawNotes = (try? notes.groupPresence()) ?? []
+        if let roster = store.roster {
+            let filtered = roster.filteredGroupPresence(rawNotes)
+            store.updateGroupPresence(
+                infoByPath: filtered.infoByPath,
+                activeByPath: filtered.activeByPath
+            )
+        } else {
+            var infoByPath: [String: NotePresenceInfo] = [:]
+            var activeByPath: [String: [PeerPresence]] = [:]
+            for note in rawNotes {
+                if !note.active.isEmpty {
+                    activeByPath[note.path] = note.active
+                }
+                if !note.active.isEmpty || note.lastSeenMs > 0 {
+                    infoByPath[note.path] = NotePresenceInfo(
+                        activeCount: note.active.count,
+                        lastSeenAt: Date(timeIntervalSince1970: Double(note.lastSeenMs) / 1000.0)
+                    )
+                }
+            }
+            store.updateGroupPresence(infoByPath: infoByPath, activeByPath: activeByPath)
+        }
+    }
+
     private func applyPresence(from notes: LocalNotes) {
         guard openPath != nil, reviewOverridePath == nil || reviewOverridePath != openPath else { return }
         let rawPeers = notes.collaborators()
@@ -418,8 +446,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         collaborators = savedReviewMarkers.map {
             PeerPresence(
                 endpoint: $0.endpoint,
+                presentity: .member,
                 name: $0.name,
                 editing: $0.editing,
+                activity: $0.editing ? .editing : .viewing,
                 selectionStart: UInt32($0.range.lowerBound),
                 selectionEnd: UInt32($0.range.upperBound)
             )
@@ -440,12 +470,14 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     private func restart() {
         running?.cancel()
         presenceUpdates?.cancel()
+        groupPresenceUpdates?.cancel()
         download.clear()
         refreshActivity()
         guard sharingEnabled, active, store.roster?.currentMember != nil else {
             collaborators = []
             liveMarkers = []
             lastPeerSelection.removeAll()
+            store.updateGroupPresence(infoByPath: [:], activeByPath: [:])
             return
         }
         let notes = store.notes
@@ -470,6 +502,19 @@ final class WorkspaceSyncCoordinator: ObservableObject {
                 // UniFFI's suspended Rust future needs an explicit wake on cancellation.
                 revision = await withTaskCancellationHandler {
                     await notes.waitForPresenceChange(after: revision)
+                } onCancel: {
+                    notes.interruptPresenceWait()
+                }
+            }
+        }
+        groupPresenceUpdates = Task { [weak self] in
+            await previousPause?.value
+            guard !Task.isCancelled else { return }
+            var revision: UInt64 = 0
+            while !Task.isCancelled {
+                self?.applyGroupPresence(from: notes)
+                revision = await withTaskCancellationHandler {
+                    await notes.waitForGroupPresenceChange(after: revision)
                 } onCancel: {
                     notes.interruptPresenceWait()
                 }

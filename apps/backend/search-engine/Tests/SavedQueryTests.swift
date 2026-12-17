@@ -237,4 +237,50 @@ final class SavedQueryTests: XCTestCase {
         // Invalid archived value fails canonical decode.
         XCTAssertThrowsError(try cli.decode(SavedView.self, from: Data(#"{"viewAs":"notes","archived":"invalid"}"#.utf8)))
     }
+
+    func testPresenceAndLastPresenceFilters() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let texts: [String: String] = [
+            "active.md": "# Active\n",
+            "recent.md": "# Recent\n",
+            "stale.md": "# Stale\n",
+            "never.md": "# Never\n",
+        ]
+        let read: (String) -> String = { texts[$0] ?? "" }
+        let index = WorkspaceIndex.build(
+            paths: texts.keys.sorted(),
+            textForPath: read,
+            modifiedAtForPath: { _ in now }
+        )
+        let presenceByPath: [String: NotePresenceInfo] = [
+            "active.md": NotePresenceInfo(activeCount: 1, lastSeenAt: now),
+            "recent.md": NotePresenceInfo(activeCount: 0, lastSeenAt: now.addingTimeInterval(-180)),
+            "stale.md": NotePresenceInfo(activeCount: 0, lastSeenAt: now.addingTimeInterval(-900)),
+        ]
+        let context = SavedViewEvaluator.Context(
+            index: index,
+            textForPath: read,
+            currentMemberID: nil,
+            presenceByPath: presenceByPath,
+            now: now
+        )
+
+        let cli = JSONDecoder()
+        cli.userInfo[.requireCanonicalSavedQuery] = true
+
+        let activeNow = try cli.decode(SavedView.self, from: Data(#"{"viewAs":"notes","where":["presence","exists"]}"#.utf8))
+        XCTAssertEqual(
+            SavedViewEvaluator.evaluate(view: activeNow, context: context).matchingNotePaths,
+            Set(["active.md"])
+        )
+
+        let pastFiveMinutes = try cli.decode(
+            SavedView.self,
+            from: Data(#"{"viewAs":"notes","where":["last_presence",">=",[5,"minutes","ago"]]}"#.utf8)
+        )
+        XCTAssertEqual(
+            SavedViewEvaluator.evaluate(view: pastFiveMinutes, context: context).matchingNotePaths,
+            Set(["active.md", "recent.md"])
+        )
+    }
 }

@@ -136,6 +136,11 @@ struct FilterCriterionEditorState: Equatable {
             self.relativeAmountText = "7"
             self.relativeUnit = .days
             self.relativeDirection = .ago
+        case .lastPresence:
+            self.dateComparisonOp = .greaterThanOrEqual
+            self.relativeAmountText = "5"
+            self.relativeUnit = .minutes
+            self.relativeDirection = .ago
         default:
             self.dateComparisonOp = .greaterThanOrEqual
             self.relativeAmountText = "7"
@@ -231,6 +236,14 @@ struct FilterCriterionEditorState: Equatable {
             return FilterRule(field: .createdAt, op: .equals, value: .none)
         case .updatedAt:
             return FilterRule(field: .updatedAt, op: .equals, value: .none)
+        case .presence:
+            return FilterRule(field: .presence, op: .exists, value: .none)
+        case .lastPresence:
+            return FilterRule(
+                field: .lastPresence,
+                op: .greaterThanOrEqual,
+                value: .date(.relative(amount: 5, unit: .minutes, direction: .ago))
+            )
         case .date:
             return FilterRule(field: .date, op: .equals, value: .none)
         case .dateRange:
@@ -333,7 +346,14 @@ struct FilterCriterionEditorState: Equatable {
                 op: isNegated ? .notEquals : .contains,
                 value: .string(trimmed)
             )
-        case .due, .date, .dateRange, .createdAt, .updatedAt:
+        case .presence:
+            return FilterRule(
+                id: ruleID,
+                field: .presence,
+                op: isNegated ? .isEmpty : .exists,
+                value: .none
+            )
+        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
             return nil
         case .property:
             let trimmedValues = selectedValues
@@ -371,6 +391,8 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
     case due
     case createdAt
     case updatedAt
+    case presence
+    case lastPresence
     case text
     case archived
 
@@ -388,6 +410,8 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         case .due: return .due
         case .createdAt: return .createdAt
         case .updatedAt: return .updatedAt
+        case .presence: return .presence
+        case .lastPresence: return .lastPresence
         case .text: return .text
         case .archived: return nil
         }
@@ -405,6 +429,8 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         case .due: return "Due date"
         case .createdAt: return "Created date"
         case .updatedAt: return "Updated date"
+        case .presence: return "Active presence"
+        case .lastPresence: return "Last presence"
         case .text: return "Contains text"
         case .archived: return "Archived"
         }
@@ -422,6 +448,8 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         case .due: return "calendar.badge.clock"
         case .createdAt: return "clock"
         case .updatedAt: return "clock.arrow.circlepath"
+        case .presence: return "person.wave.2"
+        case .lastPresence: return "clock.badge.checkmark"
         case .text: return "text.magnifyingglass"
         case .archived: return "archivebox"
         }
@@ -1847,7 +1875,9 @@ struct FilterCriterionEditorView: View {
             } else {
                 propertyPickerSection(forKey: key)
             }
-        case .due, .date, .dateRange, .createdAt, .updatedAt:
+        case .presence:
+            EmptyView()
+        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
             datePickerSection
         }
     }
@@ -2182,6 +2212,12 @@ struct FilterCriterionEditorView: View {
                 DateQuickPreset(id: "last24h", title: "Last 24 hours", op: .greaterThanOrEqual, amount: 24, unit: .hours, direction: .ago),
                 DateQuickPreset(id: "last7d", title: "Last 7 days", op: .greaterThanOrEqual, amount: 7, unit: .days, direction: .ago),
                 DateQuickPreset(id: "last30d", title: "Last 30 days", op: .greaterThanOrEqual, amount: 30, unit: .days, direction: .ago),
+            ]
+        case .lastPresence:
+            return [
+                DateQuickPreset(id: "last5m", title: "Last 5 minutes", op: .greaterThanOrEqual, amount: 5, unit: .minutes, direction: .ago),
+                DateQuickPreset(id: "last15m", title: "Last 15 minutes", op: .greaterThanOrEqual, amount: 15, unit: .minutes, direction: .ago),
+                DateQuickPreset(id: "last1h", title: "Last hour", op: .greaterThanOrEqual, amount: 1, unit: .hours, direction: .ago),
             ]
         default:
             return [

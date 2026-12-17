@@ -945,6 +945,8 @@ extension WorkspaceSearchIndex {
             return planDateRule(op: rule.op, value: rule.value, index: tables.createdAt, context: context)
         case .updatedAt:
             return planDateRule(op: rule.op, value: rule.value, index: tables.updatedAt, context: context)
+        case .presence, .lastPresence:
+            return .unindexed
         case .text:
             return planTextRule(op: rule.op, value: rule.value, tables: tables)
         }

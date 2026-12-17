@@ -79,9 +79,9 @@ final class MultiDeviceIdentityTests: XCTestCase {
         )
 
         let raw = [
-            PeerPresence(endpoint: "alice-mac", name: "Alice", editing: true, selectionStart: 10, selectionEnd: 10),
-            PeerPresence(endpoint: "bob-phone", name: "Bob", editing: false, selectionStart: nil, selectionEnd: nil),
-            PeerPresence(endpoint: "bob-ipad", name: "Bob", editing: true, selectionStart: 5, selectionEnd: 8),
+            PeerPresence(endpoint: "alice-mac", presentity: .member, name: "Alice", editing: true, activity: .editing, selectionStart: 10, selectionEnd: 10),
+            PeerPresence(endpoint: "bob-phone", presentity: .member, name: "Bob", editing: false, activity: .viewing, selectionStart: nil, selectionEnd: nil),
+            PeerPresence(endpoint: "bob-ipad", presentity: .member, name: "Bob", editing: true, activity: .editing, selectionStart: 5, selectionEnd: 8),
         ]
 
         let deduplicated = roster.deduplicatedPresence(raw)
@@ -90,5 +90,35 @@ final class MultiDeviceIdentityTests: XCTestCase {
         XCTAssertTrue(deduplicated[0].editing)
         XCTAssertEqual(deduplicated[0].selectionStart, 5)
         XCTAssertEqual(deduplicated[0].selectionEnd, 8)
+    }
+
+    func testExternalPresenceAllowsOwnDaemonBlocksHiddenAndScopesByTransportPeer() {
+        let aliceID = UUID()
+        let bobID = UUID()
+        let hiddenID = UUID()
+        let roster = HouseholdRoster(
+            currentMemberID: aliceID,
+            members: [
+                HouseholdMember(id: aliceID, name: "Alice", detail: nil, active: true, endpoints: ["alice-daemon"]),
+                HouseholdMember(id: bobID, name: "Bob", detail: nil, active: true, endpoints: ["bob-daemon"]),
+                HouseholdMember(id: hiddenID, name: "Kind2", detail: nil, active: true, hidden: true, endpoints: ["hidden-daemon"]),
+            ]
+        )
+
+        let raw = [
+            // Own daemon emitting Member presence is still hidden (self-device).
+            PeerPresence(endpoint: "alice-daemon", presentity: .member, name: "Alice", editing: true, activity: .editing, selectionStart: nil, selectionEnd: nil),
+            // Own daemon emitting External agent presence IS visible.
+            PeerPresence(endpoint: "alice-daemon", presentity: .external(system: "mosaico", id: "gale-agy", name: "gale-agy"), name: "gale-agy", editing: true, activity: .working(status: "Running turn"), selectionStart: nil, selectionEnd: nil),
+            // Hidden peer attempting to bypass hiding via External IS still blocked.
+            PeerPresence(endpoint: "hidden-daemon", presentity: .external(system: "mosaico", id: "sneaky", name: "sneaky"), name: "sneaky", editing: true, activity: .working(status: nil), selectionStart: nil, selectionEnd: nil),
+            // Another peer using the same (system, id) stays distinct (cannot hijack/shadow).
+            PeerPresence(endpoint: "bob-daemon", presentity: .external(system: "mosaico", id: "gale-agy", name: "gale-agy"), name: "gale-agy", editing: true, activity: .working(status: nil), selectionStart: nil, selectionEnd: nil),
+        ]
+
+        let deduplicated = roster.deduplicatedPresence(raw)
+        XCTAssertEqual(deduplicated.count, 2)
+        XCTAssertEqual(deduplicated[0].endpoint, "ext:alice-daemon:mosaico:gale-agy")
+        XCTAssertEqual(deduplicated[1].endpoint, "ext:bob-daemon:mosaico:gale-agy")
     }
 }

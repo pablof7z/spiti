@@ -62,6 +62,27 @@ final class WorkspaceStore: ObservableObject {
     private var hasPendingReconcile = false
     private var pendingReconcileForceReload = false
     private var pendingReconcileNotifyExternalEdit = false
+    @Published private(set) var presenceByPath: [String: NotePresenceInfo] = [:]
+    @Published private(set) var activePresenceByPath: [String: [PeerPresence]] = [:]
+    @Published private(set) var groupPresenceTick = 0
+
+    func updateGroupPresence(
+        infoByPath: [String: NotePresenceInfo],
+        activeByPath: [String: [PeerPresence]]
+    ) {
+        let infoChanged = presenceByPath != infoByPath
+        let activeChanged = activePresenceByPath != activeByPath
+        guard infoChanged || activeChanged else { return }
+        if infoChanged {
+            presenceByPath = infoByPath
+            pinnedViewSummariesTick += 1
+        }
+        if activeChanged {
+            activePresenceByPath = activeByPath
+        }
+        groupPresenceTick += 1
+    }
+
     private var markdown: [String: String] = [:]
     private var createdAtByPath: [String: Date] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
@@ -2585,6 +2606,7 @@ final class WorkspaceStore: ObservableObject {
             roster: roster,
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: unseenPaths,
+            presenceByPath: presenceByPath,
             now: now,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }
@@ -2957,6 +2979,7 @@ final class WorkspaceStore: ObservableObject {
             roster: roster,
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: key.unseenPaths,
+            presenceByPath: presenceByPath,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }
         )

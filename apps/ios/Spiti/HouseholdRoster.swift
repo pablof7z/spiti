@@ -140,26 +140,39 @@ struct HouseholdRoster: Codable, Equatable {
         return nil
     }
 
-    /// Filters out any presence originating from the current user's own other linked devices,
-    /// and collapses multiple simultaneous devices of any other member to at most one entry
-    /// (preferring an actively editing device, then one with a cursor selection, then stable order).
+    /// Filters out any presence originating from hidden/revoked transport peers or from
+    /// the current user's own other linked devices (for Member presentities), collapses
+    /// multiple simultaneous devices of any other member to at most one entry, and scopes
+    /// delegated External presentities by `(endpoint, system, id)` without hiding valid
+    /// daemons linked to the current user.
     func deduplicatedPresence(_ rawPeers: [PeerPresence]) -> [PeerPresence] {
         var bestByKey: [String: PeerPresence] = [:]
         var keyOrder: [String] = []
 
         for peer in rawPeers {
             let resolved = member(forEndpoint: peer.endpoint)
-            if let currentMemberID, resolved?.id == currentMemberID {
-                continue
-            }
             if resolved?.hidden == true {
                 continue
             }
-            let key = resolved?.id.uuidString ?? "endpoint:\(peer.endpoint)"
+            let key: String
+            let displayName: String
+            switch peer.presentity {
+            case .member:
+                if let currentMemberID, resolved?.id == currentMemberID {
+                    continue
+                }
+                key = resolved?.id.uuidString ?? "endpoint:\(peer.endpoint)"
+                displayName = resolved?.name ?? peer.name
+            case .external(let system, let id, let name):
+                key = "ext:\(peer.endpoint):\(system):\(id)"
+                displayName = name
+            }
             let normalized = PeerPresence(
                 endpoint: key,
-                name: resolved?.name ?? peer.name,
+                presentity: peer.presentity,
+                name: displayName,
                 editing: peer.editing,
+                activity: peer.activity,
                 selectionStart: peer.selectionStart,
                 selectionEnd: peer.selectionEnd
             )
@@ -178,5 +191,42 @@ struct HouseholdRoster: Codable, Equatable {
             }
         }
         return keyOrder.compactMap { bestByKey[$0] }
+    }
+
+    func filteredGroupPresence(
+        _ rawNotes: [PeerNotePresence]
+    ) -> (infoByPath: [String: NotePresenceInfo], activeByPath: [String: [PeerPresence]]) {
+        var infoByPath: [String: NotePresenceInfo] = [:]
+        var activeByPath: [String: [PeerPresence]] = [:]
+        for note in rawNotes {
+            let active = deduplicatedPresence(note.active)
+            let lastResolved = member(forEndpoint: note.lastEndpoint)
+            let lastAllowed: Bool = {
+                if lastResolved?.hidden == true {
+                    return false
+                }
+                switch note.lastPresentity {
+                case .member:
+                    if let currentMemberID, lastResolved?.id == currentMemberID {
+                        return false
+                    }
+                    return true
+                case .external:
+                    return true
+                }
+            }()
+            guard !active.isEmpty || (lastAllowed && note.lastSeenMs > 0) else {
+                continue
+            }
+            if !active.isEmpty {
+                activeByPath[note.path] = active
+            }
+            let lastSeenDate = Date(timeIntervalSince1970: Double(note.lastSeenMs) / 1000.0)
+            infoByPath[note.path] = NotePresenceInfo(
+                activeCount: active.count,
+                lastSeenAt: lastSeenDate
+            )
+        }
+        return (infoByPath, activeByPath)
     }
 }

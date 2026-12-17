@@ -558,6 +558,11 @@ enum FilterMatchMode: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
+struct NotePresenceInfo: Equatable, Hashable, Sendable {
+    let activeCount: Int
+    let lastSeenAt: Date
+}
+
 enum FilterField: Codable, Equatable, Hashable, Sendable {
     case type
     case status
@@ -570,6 +575,8 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
     case dateRange
     case createdAt
     case updatedAt
+    case presence
+    case lastPresence
     case text
     case property(String)
 
@@ -586,18 +593,20 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case .dateRange: return "Date Range"
         case .createdAt: return "Created"
         case .updatedAt: return "Updated"
+        case .presence: return "Active Presence"
+        case .lastPresence: return "Last Presence"
         case .text: return "Text"
         case .property(let key): return key
         }
     }
 
     static var standardFields: [FilterField] {
-        [.type, .status, .assigned, .mentions, .path, .tags, .due, .date, .createdAt, .updatedAt, .text]
+        [.type, .status, .assigned, .mentions, .path, .tags, .due, .date, .createdAt, .updatedAt, .presence, .lastPresence, .text]
     }
 
     var isDateField: Bool {
         switch self {
-        case .due, .date, .dateRange, .createdAt, .updatedAt:
+        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
             return true
         default:
             return false
@@ -610,6 +619,8 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case .assigned, .mentions, .tags, .path: return .inList
         case .text: return .contains
         case .due, .date, .dateRange, .createdAt, .updatedAt: return .lessThanOrEqual
+        case .presence: return .exists
+        case .lastPresence: return .greaterThanOrEqual
         case .property: return .equals
         }
     }
@@ -626,7 +637,9 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
             return [.inList, .notInList, .startsWith, .notEquals]
         case .text:
             return [.contains, .notEquals]
-        case .due, .date, .dateRange, .createdAt, .updatedAt:
+        case .presence:
+            return [.exists, .isEmpty]
+        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
             return [.lessThanOrEqual, .lessThan, .greaterThanOrEqual, .greaterThan, .equals, .exists, .isEmpty]
         case .property:
             return [.equals, .notEquals, .inList, .notInList, .contains, .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual, .exists, .isEmpty]
@@ -679,6 +692,8 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case .dateRange: return "date_range"
         case .createdAt: return "created_at"
         case .updatedAt: return "updated_at"
+        case .presence: return "presence"
+        case .lastPresence: return "last_presence"
         case .text: return "text"
         case .property(let key): return "property:\(key)"
         }
@@ -697,6 +712,8 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         case "date_range", "daterange", "date-range": return .dateRange
         case "created_at", "createdat": return .createdAt
         case "updated_at", "updatedat": return .updatedAt
+        case "presence", "active_presence": return .presence
+        case "last_presence", "lastpresence", "presence_at": return .lastPresence
         case "text": return .text
         default:
             if raw.lowercased().hasPrefix("property:") {
@@ -2444,13 +2461,17 @@ enum SavedViewRuleFormatter {
             guard !query.isEmpty else { return isNegated ? "Doesn't contain text" : "Contains text" }
             return isNegated ? "Doesn't contain \"\(query)\"" : "Contains \"\(query)\""
 
-        case .due, .date, .dateRange, .createdAt, .updatedAt:
+        case .presence:
+            return rule.op == .isEmpty ? "No active presence" : "Has active presence"
+
+        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
             let fieldName: String = switch rule.field {
             case .due: "Due"
             case .date: "Date"
             case .dateRange: "Date"
             case .createdAt: "Created"
             case .updatedAt: "Updated"
+            case .lastPresence: "Last presence"
             default: rule.field.label
             }
             if rule.op == .exists { return "Has \(fieldName.lowercased()) date" }

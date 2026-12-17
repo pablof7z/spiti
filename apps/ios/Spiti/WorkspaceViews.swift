@@ -4154,19 +4154,42 @@ struct WorkspaceDocumentScreen: View {
     private var peopleMenu: some View {
         let peers = sync.collaborators
         let avatarFor: (PeerPresence) -> UIImage? = { peer in
+            guard case .member = peer.presentity else { return nil }
             let data = store.roster?.avatarData(forPeerEndpoint: peer.endpoint, fallbackName: peer.name)
             return WorkspaceMedia.avatarImage(for: data)
+        }
+        let labelFor: (PeerPresence) -> String = { peer in
+            switch peer.presentity {
+            case .member:
+                return peer.editing ? "\(peer.name), editing" : peer.name
+            case .external(let system, _, let name):
+                switch peer.activity {
+                case .working(let status):
+                    if let status, !status.isEmpty {
+                        return "@\(name) (\(system)) — \(status)"
+                    }
+                    return "@\(name) (\(system)), working"
+                case .editing:
+                    return "@\(name) (\(system)), editing"
+                case .viewing:
+                    return "@\(name) (\(system))"
+                }
+            }
         }
         let participants = peers.prefix(2).map { (name: $0.name, avatar: avatarFor($0)) }
         return Menu {
             ForEach(peers, id: \.endpoint) { peer in
                 Label {
-                    Text(peer.editing ? "\(peer.name), editing" : peer.name)
+                    Text(labelFor(peer))
                 } icon: {
-                    Image(uiImage: CollaboratorColor.swatchImage(
-                        for: peer.name,
-                        avatar: avatarFor(peer)
-                    ))
+                    if case .external = peer.presentity {
+                        Image(systemName: "sparkles")
+                    } else {
+                        Image(uiImage: CollaboratorColor.swatchImage(
+                            for: peer.name,
+                            avatar: avatarFor(peer)
+                        ))
+                    }
                 }
             }
         } label: {

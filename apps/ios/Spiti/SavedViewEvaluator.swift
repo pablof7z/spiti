@@ -119,6 +119,7 @@ enum SavedViewEvaluator {
         let roster: HouseholdRoster?
         let currentMemberNames: Set<String>
         let unseenPaths: Set<String>
+        let presenceByPath: [String: NotePresenceInfo]
         let now: Date
         let calendar: Calendar
         let includeHidden: Bool
@@ -131,6 +132,7 @@ enum SavedViewEvaluator {
             roster: HouseholdRoster? = nil,
             currentMemberNames: Set<String> = [],
             unseenPaths: Set<String> = [],
+            presenceByPath: [String: NotePresenceInfo] = [:],
             now: Date = Date(),
             calendar: Calendar = .current,
             includeHidden: Bool = false,
@@ -146,6 +148,12 @@ enum SavedViewEvaluator {
                     .filter { !$0.isEmpty }
             )
             self.unseenPaths = Set(unseenPaths.map { $0.lowercased() })
+            var normalizedPresence: [String: NotePresenceInfo] = [:]
+            normalizedPresence.reserveCapacity(presenceByPath.count)
+            for (path, info) in presenceByPath {
+                normalizedPresence[path.lowercased()] = info
+            }
+            self.presenceByPath = normalizedPresence
             self.now = now
             self.calendar = calendar
             self.includeHidden = includeHidden
@@ -1139,6 +1147,17 @@ enum SavedViewEvaluator {
             return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.createdAt, context: context)
         case .updatedAt:
             return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.updatedAt, context: context)
+        case .presence:
+            let active = (context.presenceByPath[target.path.lowercased()]?.activeCount ?? 0) > 0
+            switch rule.op {
+            case .isEmpty, .notEquals:
+                return !active
+            default:
+                return active
+            }
+        case .lastPresence:
+            let candidate = context.presenceByPath[target.path.lowercased()]?.lastSeenAt
+            return evaluateDateRule(op: rule.op, value: rule.value, candidate: candidate, context: context)
         case .text:
             return evaluateTextRule(op: rule.op, value: rule.value, target: target, context: context, typoCache: typoCache)
         case .property(let key):
