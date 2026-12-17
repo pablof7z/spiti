@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -35,6 +35,7 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
     users: [
       { telegramUserId: 101, memberId: 'member-pablo', groupId: group.groupId, isOperator: true },
       { telegramUserId: 102, memberId: 'member-marina', groupId: group.groupId, isOperator: false },
+      { telegramUserId: 103, memberId: 'member-eleni', groupId: group.groupId, isOperator: false, captureChatIds: [-1006056286750] },
     ],
   };
 
@@ -251,6 +252,30 @@ test('TelegramBridge routes DM, @mention, reply continuation, /new, Brain dump, 
       ...groupMessage, message_id: 24, text: '@transparent_agent_bot EDIT_NOTE compare kitchen tiles',
     } }]);
     assert.equal(sent.at(-1)?.text, 'Updated projects/kitchen.md');
+
+    tgConfig.groceryTopicIds = [1];
+    const shoppingMessage = {
+      date: 1765280012,
+      chat: { id: -1006056286750, type: 'supergroup' },
+      from: { id: 103, is_bot: false },
+    };
+    const sentBeforeCapture = sent.length;
+    await bridge.handleBatch([{ update_id: 25, message: {
+      ...shoppingMessage, message_id: 25, caption: 'EDIT_NOTE two cans of milk',
+    } }]);
+    await bridge.handleBatch([{ update_id: 26, message: {
+      ...shoppingMessage, message_id: 26, is_topic_message: true, message_thread_id: 5,
+      text: '@transparent_agent_bot EDIT_NOTE preserve the shed options',
+    } }]);
+    await bridge.handleBatch([{ update_id: 27, message: {
+      ...shoppingMessage, message_id: 27, chat: { id: 103, type: 'private' }, text: 'Not enabled for DMs',
+    } }]);
+    const captures = store.listSessions(group.groupId, 'member-eleni');
+    assert.equal(captures.length, 2);
+    const prompts = captures.map((capture) => readFileSync(capture.pi_session_path, 'utf8'));
+    assert.ok(prompts.some((prompt) => prompt.includes('two cans of milk') && prompt.includes('existing /home/groceries note')));
+    assert.ok(prompts.some((prompt) => prompt.includes('shed options') && prompt.includes('non-grocery shopping topic')));
+    assert.equal(sent.length, sentBeforeCapture);
   } finally {
     pi.shutdownAll();
     store.close();

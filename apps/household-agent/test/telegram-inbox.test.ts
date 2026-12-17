@@ -14,18 +14,19 @@ test('debounces per topic, delivers tagged messages over WebSocket, and falls ba
   const inbox = createTelegramInbox(':memory:', {
     webhookSecret: 'telegram-test', workerToken: 'delivery-test', botId: 99,
     botUsername: 'transparent_bot', chatIds: [-100], userIds: [9],
+    captureUsers: { 8: [-100] },
   }, quietMs);
   t.after(() => inbox.close());
   inbox.server.listen(0, '127.0.0.1');
   await once(inbox.server, 'listening');
   const base = `http://127.0.0.1:${(inbox.server.address() as AddressInfo).port}/telegram`;
-  const post = (id: number, text: string, user = 9, topic = 2, wireId = id) => fetch(`${base}/webhook`, {
+  const post = (id: number, text: string, user = 9, topic = 2, wireId = id, chatId = -100) => fetch(`${base}/webhook`, {
     method: 'POST',
     headers: { 'x-telegram-bot-api-secret-token': 'telegram-test' },
     body: JSON.stringify({
       update_id: wireId, message: {
-        chat: { id: -100, type: 'supergroup' }, message_id: id, date: 1, message_thread_id: topic,
-        from: { id: user, is_bot: false }, text,
+        chat: { id: chatId, type: chatId > 0 ? 'private' : 'supergroup' }, message_id: id, date: 1, message_thread_id: topic,
+        from: { id: user, is_bot: false }, caption: text,
       },
     }),
   });
@@ -52,6 +53,9 @@ test('debounces per topic, delivers tagged messages over WebSocket, and falls ba
   await delay(200);
   await post(2, 'Buy pears');
   await post(3, 'Unmapped actor', 7);
+  await post(31, 'Unapproved chat', 8, 2, 31, -200);
+  await post(32, 'Unapproved direct message', 8, 2, 32, 8);
+  await post(33, '/pause@transparent_bot', 8);
   await post(4, '@transparent_bot Capture this immediately');
   await check([[4]]);
   await post(7, '/stop@transparent_bot');
@@ -69,7 +73,7 @@ test('debounces per topic, delivers tagged messages over WebSocket, and falls ba
   await post(4, '@transparent_bot Duplicate', 9, 2, 45);
   await post(1, 'Duplicate', 9, 2, 46);
   await post(6, '@transparent_bot Test deferred delivery');
-  await post(5, 'Fallback note', 9, 3);
+  await post(5, 'Fallback note', 8, 3);
   await check([[4], [7], [1, 2], [6], [5]]);
   await delay(150);
   assert.deepEqual(handled, [[4], [7], [1, 2], [6], [5]]);

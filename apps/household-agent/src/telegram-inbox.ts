@@ -17,6 +17,7 @@ export type InboxConfig = {
   botUsername: string;
   chatIds: number[];
   userIds: number[];
+  captureUsers?: Record<string, number[]>;
   channelAuthors?: Record<string, number>;
 };
 
@@ -79,17 +80,27 @@ export function createTelegramInbox(dbPath: string, config: InboxConfig, quietMs
     const message = update.message ?? update.channel_post;
     if (!message || !Number.isSafeInteger(message.chat?.id) || !Number.isSafeInteger(message.message_id)) return;
     const chatId = message.chat.id;
+    let captureOnly = false;
     if (update.channel_post) {
       if (message.chat.type !== 'channel' || !allowedUsers.has(config.channelAuthors?.[String(chatId)] ?? 0)) return;
     } else {
-      if (message.sender_chat !== undefined || message.from?.is_bot !== false || !allowedUsers.has(message.from.id)) return;
-      if (message.chat.type !== 'private' && !allowedChats.has(chatId)) return;
+      const { chat, from } = message;
+      const inGroup = chat.type === 'group' || chat.type === 'supergroup';
+      if (message.sender_chat !== undefined || from?.is_bot !== false) return;
+      if (chat.type !== 'private' && (!inGroup || !allowedChats.has(chatId))) return;
+      captureOnly = inGroup && config.captureUsers?.[String(from.id)]?.includes(chatId) === true;
+      if (!allowedUsers.has(from.id) && !captureOnly) {
+        if (inGroup) console.info(JSON.stringify({ event: 'telegram_sender_unmapped', chatId, messageId: message.message_id }));
+        return;
+      }
     }
     if (!telegramText(message) && !message.voice?.file_id) return;
 
     const key = telegramMessageKey(chatId, message.message_id);
     const lane = `${chatId}:${message.message_thread_id ?? 0}:${message.from?.id ?? 0}`;
-    const priority = update.message && isTelegramControl(message, config.botUsername) ? 2
+    const control = update.message && isTelegramControl(message, config.botUsername);
+    if (captureOnly && control) return;
+    const priority = control ? 2
       : Number(isExplicitTelegramMessage(message, config.botUsername, config.botId));
     const immediate = priority !== 0;
     const now = Date.now();

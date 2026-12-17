@@ -25,7 +25,14 @@ locally.
   bot token, inbox credential, allowed chat routes, and the Spitimas member
   binding. The worker uses local ffmpeg and Whisper for Telegram voice notes.
 - Telegram rooms verified for Transparent are Household Mgmt, Brain dump, and
-  Shopping. To add a Telegram broadcast channel, verify bot membership and set
+  Shopping. For capture-only household members, map the Telegram user ID to
+  approved chat IDs in the inbox's `captureUsers` and add a worker user binding
+  with the same `captureChatIds` and their Spitimas member ID. This allows group
+  capture without DM, operator, or group reply access.
+- Configure `groceryTopicIds` to route only the Groceries topic to
+  `/home/groceries`. General counts as topic `1`. Other Shopping topics route
+  to the relevant household or project note.
+- To add a Telegram broadcast channel, verify bot membership and set
   `channelAuthors` in both configs to map that channel ID to an existing
   authorized Telegram user ID. Forum topics inside configured chats use the
   chat ID and keep independent debounce windows.

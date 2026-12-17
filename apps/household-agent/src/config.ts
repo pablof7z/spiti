@@ -25,6 +25,7 @@ export type TelegramUserBinding = {
   memberId: string;
   groupId: string;
   isOperator: boolean;
+  captureChatIds?: number[];
 };
 
 export type TelegramConfig = {
@@ -35,6 +36,7 @@ export type TelegramConfig = {
   householdGroupChatId?: number;
   brainDumpChatId?: number;
   groceryChatIds?: number[];
+  groceryTopicIds?: number[];
   channelAuthors?: Record<string, number>;
   inbox?: { url: string; token: string };
   whisperBin?: string;
@@ -61,6 +63,14 @@ function assertAbsolutePath(value: unknown, field: string): string {
     throw new AgentError('invalid_config', `${field} must be an absolute path`);
   }
   return resolve(value);
+}
+
+function optionalTelegramIds(value: unknown, field: string): number[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.length || !value.every(Number.isSafeInteger)) {
+    throw new AgentError('invalid_config', `${field} must be a non-empty array of Telegram IDs`);
+  }
+  return value;
 }
 
 function assertNonEmptyString(value: unknown, field: string): string {
@@ -148,6 +158,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
         memberId,
         groupId,
         isOperator: rec.isOperator === true,
+        captureChatIds: optionalTelegramIds(rec.captureChatIds, `telegram.users[${idx}].captureChatIds`),
       };
     });
     const groceryChatIds = Array.isArray(t.groceryChatIds)
@@ -171,6 +182,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
       householdGroupChatId: typeof t.householdGroupChatId === 'number' ? t.householdGroupChatId : undefined,
       brainDumpChatId: typeof t.brainDumpChatId === 'number' ? t.brainDumpChatId : undefined,
       groceryChatIds: groceryChatIds && groceryChatIds.length > 0 ? groceryChatIds : undefined,
+      groceryTopicIds: optionalTelegramIds(t.groceryTopicIds, 'telegram.groceryTopicIds'),
       channelAuthors: t.channelAuthors as TelegramConfig['channelAuthors'],
       inbox,
       whisperBin: typeof t.whisperBin === 'string' ? t.whisperBin : undefined,
