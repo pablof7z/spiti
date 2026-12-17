@@ -542,24 +542,6 @@ final class WorkspaceLayoutTests: XCTestCase {
         { "kind": "futurePlugin", "path": "/virtual/foo" }
         """.data(using: .utf8)!
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceSidebarSelection.self, from: unknownKindJSON), .home)
-
-        // Verify legacy PersistedSplitNode JSON with title nested inside selection still restores webTitle
-        let legacyLeafID = UUID()
-        let legacyWebLeafJSON = """
-        {
-          "kind": "leaf",
-          "id": "\(legacyLeafID.uuidString)",
-          "selection": {
-            "kind": "web",
-            "url": "https://example.com/legacy",
-            "title": "Legacy Title"
-          }
-        }
-        """.data(using: .utf8)!
-        let decodedLegacyLeaf = try JSONDecoder().decode(PersistedSplitNode.self, from: legacyWebLeafJSON)
-        let liveLegacyNode = decodedLegacyLeaf.toSplitNode()
-        XCTAssertEqual(liveLegacyNode.pane(id: legacyLeafID)?.selection, .web(url: "https://example.com/legacy"))
-        XCTAssertEqual(liveLegacyNode.pane(id: legacyLeafID)?.webTitle, "Legacy Title")
     }
 
     func testLegacyAttachedViewIDIgnoredOnDecodeAndSplitAutoFocus() throws {

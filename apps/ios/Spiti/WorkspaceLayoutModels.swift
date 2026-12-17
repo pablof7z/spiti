@@ -66,8 +66,7 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
                 self = .home
             }
         default:
-            // Unknown or removed pane kinds (such as legacy "savedView") degrade cleanly to .home
-            // instead of throwing and discarding the user's entire saved window layout.
+            // Unknown pane kinds degrade cleanly to .home instead of discarding the window layout.
             self = .home
         }
     }
@@ -583,10 +582,6 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         case second
     }
 
-    private struct LegacyWebTitleEnvelope: Decodable {
-        let title: String?
-    }
-
     private enum Kind: String, Codable {
         case leaf
         case split
@@ -646,13 +641,10 @@ indirect enum PersistedSplitNode: Codable, Equatable {
         case .leaf:
             let selection = try container.decode(WorkspaceSidebarSelection.self, forKey: .selection)
             let directTitle = try container.decodeIfPresent(String.self, forKey: .webTitle)
-            let legacyTitle = directTitle == nil
-                ? (try? container.decode(LegacyWebTitleEnvelope.self, forKey: .selection).title)
-                : nil
             self = .leaf(
                 id: id,
                 selection: selection,
-                webTitle: Self.cleanedWebTitle(directTitle ?? legacyTitle, for: selection)
+                webTitle: Self.cleanedWebTitle(directTitle, for: selection)
             )
         case .split:
             let axis = try container.decode(SplitAxis.self, forKey: .axis)
