@@ -14,7 +14,7 @@ Spawn a **fresh, zero-context read-only subagent** (for example `research` or an
 >
 > Fail the plan if it introduces ANY of these six architectural defects:
 > 1. **Hardcoded exceptions / special-case lists:** Branching on literal names or paths (e.g., `README.md`, `"views"`, `"lock"`, special-case directory prefixes like `asset/{uuid}`, or consumer-side forks for note vs. view vs. virtual path) outside the single boundary layer that owns that mapping.
-> 2. **SRP / layer leaks:** Exposing internal IDs/UUIDs in user or agent interfaces, dumping filesystem/history metadata into user content/frontmatter, routing binary blobs through text/CRDT layers, or spawning duplicate processes instead of IPC.
+> 2. **SRP / layer & opaque-boundary leaks:** Exposing internal IDs/UUIDs in user or agent interfaces, callers inspecting, trimming, or synthesizing a boundary's internal string/path format instead of passing opaque boundary values, dumping filesystem/history metadata into user content/frontmatter, routing binary blobs through text/CRDT layers, or spawning duplicate processes instead of IPC.
 > 3. **Dual paths / legacy shims:** Keeping an old mechanism alongside a new one, preserving compatibility layers when there are no external callers, or bolting a workaround onto an obsolete model instead of fixing the owning boundary.
 > 4. **Wrong owner:** Placing a neighboring system's policy inside this repo/layer (e.g., Mosaico orchestration lifecycle inside Spiti+, UI rules inside storage, storage rules inside UI).
 > 5. **YAGNI from examples:** Building viewers, caps, or extra machinery for illustrative examples rather than the stated requirement.
