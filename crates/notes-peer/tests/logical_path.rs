@@ -211,3 +211,44 @@ fn markdown_link_resolution_supports_storage_and_logical_targets() {
         Some(wp("fresh.md"))
     );
 }
+
+#[test]
+fn contentless_directory_ancestors_create_zero_files_and_merge_conflict_free() {
+    let existing = vec![
+        wp("projects/spiti/Product/Docs/CLI.md"),
+        wp("projects/spiti/Product/Specs/API.md"),
+    ];
+    let resolver = PathResolver::new(&existing);
+
+    // Neither Product nor Docs nor Specs has a materialized file in the catalog.
+    assert_eq!(
+        resolver.resolve_existing(&lp("/projects/spiti/Product/Docs/CLI")),
+        Some(wp("projects/spiti/Product/Docs/CLI.md"))
+    );
+    assert_eq!(
+        resolver.resolve_existing(&lp("/projects/spiti/Product/Specs/API")),
+        Some(wp("projects/spiti/Product/Specs/API.md"))
+    );
+    assert_eq!(
+        resolver.resolve_existing(&lp("/projects/spiti/Product")),
+        None
+    );
+    assert_eq!(
+        resolver.resolve_existing(&lp("/projects/spiti/Product/Docs")),
+        None
+    );
+
+    // Materializing any content-less ancestor later resolves to canonical `<path>.md` (never README.md).
+    assert_eq!(
+        resolver
+            .resolve_for_write(&lp("/projects/spiti/Product"))
+            .unwrap(),
+        ResolvedWrite::Create(wp("projects/spiti/Product.md"))
+    );
+    assert_eq!(
+        resolver
+            .resolve_for_write(&lp("/projects/spiti/Product/Docs"))
+            .unwrap(),
+        ResolvedWrite::Create(wp("projects/spiti/Product/Docs.md"))
+    );
+}
