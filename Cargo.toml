@@ -1,5 +1,11 @@
 [workspace]
-members = ["apps/backend", "crates/notes-peer"]
+members = [
+    "apps/backend",
+    "crates/notes-peer",
+    "crates/spiti-plugin-api",
+    "plugins/echo-test/rust",
+    "plugins/mosaico/rust",
+]
 resolver = "3"
 
 [workspace.package]

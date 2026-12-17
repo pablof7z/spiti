@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 
 enum WorkspaceHierarchyTarget: Hashable {
     case note(path: String)
@@ -303,6 +304,83 @@ enum WorkspaceSidebarTree {
             parentChecklistLinks: rootChecklistLinks,
             isHiddenDirectory: isHiddenDirectory
         )
+    }
+
+    /// Inserts materialized plugin mount points into the sidebar tree purely in memory (zero I/O).
+    static func insertingPluginMounts(
+        _ mounts: [PluginMountPoint],
+        into nodes: [WorkspaceSidebarNode]
+    ) -> [WorkspaceSidebarNode] {
+        guard !mounts.isEmpty else { return nodes }
+        var result = nodes
+        for mount in mounts {
+            let mountNode = WorkspaceSidebarNode(
+                id: "plugin-mount:\(mount.logicalPath)",
+                title: mount.title,
+                notePath: mount.logicalPath,
+                logicalPath: mount.logicalPath,
+                childDirectory: "",
+                isDirectory: false,
+                iconKind: .document,
+                icon: "🔌",
+                isInsideChecklist: false,
+                isHidden: false,
+                children: nil
+            )
+            if !insertMount(mountNode, underParentLogicalPath: mount.parentLogicalPath, in: &result) {
+                result.append(mountNode)
+            }
+        }
+        return result
+    }
+
+    private static func insertMount(
+        _ mountNode: WorkspaceSidebarNode,
+        underParentLogicalPath parentLogical: String,
+        in nodes: inout [WorkspaceSidebarNode]
+    ) -> Bool {
+        guard parentLogical != "/" else { return false }
+        for idx in nodes.indices {
+            let cur = nodes[idx]
+            if cur.logicalPath == parentLogical {
+                var children = cur.children ?? []
+                if !children.contains(where: { $0.logicalPath == mountNode.logicalPath }) {
+                    children.append(mountNode)
+                    nodes[idx] = WorkspaceSidebarNode(
+                        id: cur.id,
+                        title: cur.title,
+                        notePath: cur.notePath,
+                        logicalPath: cur.logicalPath,
+                        childDirectory: cur.childDirectory,
+                        isDirectory: cur.isDirectory,
+                        iconKind: cur.iconKind,
+                        icon: cur.icon,
+                        isInsideChecklist: cur.isInsideChecklist,
+                        isHidden: cur.isHidden,
+                        children: children
+                    )
+                }
+                return true
+            }
+            if var children = cur.children,
+               insertMount(mountNode, underParentLogicalPath: parentLogical, in: &children) {
+                nodes[idx] = WorkspaceSidebarNode(
+                    id: cur.id,
+                    title: cur.title,
+                    notePath: cur.notePath,
+                    logicalPath: cur.logicalPath,
+                    childDirectory: cur.childDirectory,
+                    isDirectory: cur.isDirectory,
+                    iconKind: cur.iconKind,
+                    icon: cur.icon,
+                    isInsideChecklist: cur.isInsideChecklist,
+                    isHidden: cur.isHidden,
+                    children: children
+                )
+                return true
+            }
+        }
+        return false
     }
 
     static func canMove(node: WorkspaceSidebarNode, toDirectory rawDestination: String) -> Bool {

@@ -2115,6 +2115,18 @@ struct WorkspaceRootView: View {
         }
         #endif
 
+        for cmd in store.pluginHost.launcherCommands() {
+            add(
+                cmd.id,
+                title: cmd.title,
+                subtitle: cmd.subtitle,
+                category: .navigation,
+                systemImage: cmd.systemImage,
+                keywords: ["plugin", cmd.title],
+                perform: cmd.perform
+            )
+        }
+
         return commands
     }
 

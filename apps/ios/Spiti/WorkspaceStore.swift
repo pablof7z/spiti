@@ -109,6 +109,7 @@ final class WorkspaceStore: ObservableObject {
     private var createdAtByPath: [String: Date] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
     private(set) var pathMetadata = PathMetadataStore()
+    let pluginHost = SpitiPluginHost()
     private(set) var assetMetasByLowerPath: [String: PeerAssetMeta] = [:]
     enum ResolvedNoteIcon: Equatable {
         case imageAsset(String)
@@ -231,6 +232,7 @@ final class WorkspaceStore: ObservableObject {
         self.displayName = migratedProfile.displayName
         self.avatarData = migratedProfile.avatarData
         try reload()
+        self.pluginHost.attach(store: self, openPathHandler: { _ in })
         let watcher = FolderWatcher(rootURL: markdownFolderURL) { [weak self] in
             self?.scheduleReconcileFolder()
         }
@@ -881,6 +883,7 @@ final class WorkspaceStore: ObservableObject {
     func reload() throws {
         let snapshot = try Self.fetchReloadSnapshot(notes: notes)
         applyReloadSnapshot(snapshot)
+        pluginHost.refreshFromStore()
     }
 
     private var localWriteGeneration: UInt64 = 0
@@ -898,6 +901,7 @@ final class WorkspaceStore: ObservableObject {
             guard !Task.isCancelled else { return }
             if localWriteGeneration == startGen {
                 applyReloadSnapshot(snapshot)
+                pluginHost.refreshFromStore()
                 return
             }
         }
@@ -1352,7 +1356,7 @@ final class WorkspaceStore: ObservableObject {
         if cachedSidebarTick != sidebarRevisionTick {
             let includeHidden = showHiddenPaths
             let hasAnyHidden = hasAnyHiddenPaths
-            cachedSidebarTree = WorkspaceSidebarTree.build(
+            let baseTree = WorkspaceSidebarTree.build(
                 from: index.entries,
                 pathCatalog: index.pathCatalog,
                 textForPath: { self.text(for: $0) },
@@ -1360,6 +1364,10 @@ final class WorkspaceStore: ObservableObject {
                 isHiddenDirectory: hasAnyHidden ? { dir in
                     self.isHidden(scopePath: "/\(dir)")
                 } : nil
+            )
+            cachedSidebarTree = WorkspaceSidebarTree.insertingPluginMounts(
+                pluginHost.mountPoints,
+                into: baseTree
             )
             cachedSidebarTick = sidebarRevisionTick
         }

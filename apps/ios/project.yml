@@ -11,6 +11,10 @@ packages:
     from: 0.7.3
   NotesPeer:
     path: ../../build/notes-peer/NotesPeer
+  SpitiPluginKit:
+    path: SpitiPluginKit
+  SpitiMosaicoPlugin:
+    path: ../../plugins/mosaico/ios
 configs:
   Debug: debug
   Release: release
@@ -30,6 +34,10 @@ targets:
         product: Markdown
       - package: NotesPeer
         product: NotesPeer
+      - package: SpitiPluginKit
+        product: SpitiPluginKit
+      - package: SpitiMosaicoPlugin
+        product: SpitiMosaicoPlugin
     info:
       path: Spiti/Info.plist
       properties:
@@ -76,11 +84,17 @@ targets:
   SpitiTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [SpitiTests]
+    sources:
+      - path: SpitiTests
+      - path: ../../plugins/mosaico/ios/Tests/SpitiMosaicoPluginTests
     dependencies:
       - target: Spiti
       - package: NotesPeer
         product: NotesPeer
+      - package: SpitiPluginKit
+        product: SpitiPluginKit
+      - package: SpitiMosaicoPlugin
+        product: SpitiMosaicoPlugin
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

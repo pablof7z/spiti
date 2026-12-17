@@ -1152,6 +1152,22 @@ struct GroupSettingsView: View {
                 .accessibilityIdentifier("group-members-row")
 
                 NavigationLink {
+                    GroupPluginsSettingsView(pluginHost: store.pluginHost)
+                } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemImage: "puzzlepiece.extension.fill", color: .orange, size: 26)
+                        Text("Plugins")
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        Spacer(minLength: 8)
+                        Text("\(store.pluginHost.enabledPluginIDs.count)")
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                    }
+                }
+                .accessibilityIdentifier("group-plugins-row")
+
+                NavigationLink {
                     PathAppearanceContentView(
                         store: store,
                         sync: sync,

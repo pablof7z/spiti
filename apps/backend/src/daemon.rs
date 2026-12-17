@@ -298,25 +298,29 @@ impl GroupManager {
             }
         });
 
-        let hook_handle = if self.hooks_enabled && !self.hooks.is_empty() {
-            let log_path = self
-                .hooks_log_path
-                .clone()
-                .unwrap_or_else(|| group_dir.join("hooks.log.jsonl"));
-            Some(spawn_group_hook_watcher(
-                group_id,
-                name_lock.clone(),
-                markdown_dir.clone(),
-                workspace.clone(),
-                peer.clone(),
-                self.hooks.clone(),
-                log_path,
-                self.hook_semaphore.clone(),
-                stop_tx.subscribe(),
-            ))
-        } else {
-            None
-        };
+        let has_plugin_subscribers = !notes_peer::plugins::PluginRegistry::from_compiled()
+            .hook_subscribers()
+            .is_empty();
+        let hook_handle =
+            if self.hooks_enabled && (!self.hooks.is_empty() || has_plugin_subscribers) {
+                let log_path = self
+                    .hooks_log_path
+                    .clone()
+                    .unwrap_or_else(|| group_dir.join("hooks.log.jsonl"));
+                Some(spawn_group_hook_watcher(
+                    group_id,
+                    name_lock.clone(),
+                    markdown_dir.clone(),
+                    workspace.clone(),
+                    peer.clone(),
+                    self.hooks.clone(),
+                    log_path,
+                    self.hook_semaphore.clone(),
+                    stop_tx.subscribe(),
+                ))
+            } else {
+                None
+            };
 
         let entry = Arc::new(RunningGroup {
             group_id,

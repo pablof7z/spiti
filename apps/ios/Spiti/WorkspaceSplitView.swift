@@ -207,6 +207,16 @@ struct WorkspaceSplitView: View {
         } message: {
             Text(switchGroupErrorMessage ?? "")
         }
+        .onAppear {
+            store.pluginHost.attach(store: store) { nextPath in
+                onSelectHistoryTarget(.note(path: nextPath))
+            }
+        }
+        .onChange(of: store.groupID) { _, _ in
+            store.pluginHost.attach(store: store) { nextPath in
+                onSelectHistoryTarget(.note(path: nextPath))
+            }
+        }
     }
 
     private func inspectorPresentedBinding(isActive: Bool = true) -> Binding<Bool> {
@@ -219,29 +229,52 @@ struct WorkspaceSplitView: View {
         )
     }
 
+    @State private var selectedInspectorTabID: String = "info"
+
     @ViewBuilder
     private var propertiesInspectorContent: some View {
         if let target = propertiesInspector.activeTarget {
-            NotePropertiesInspectorView(
-                source: target.source,
-                roster: store.roster,
-                isContact: target.isContact,
-                allowsArchiving: target.allowsArchiving,
-                pageIcon: target.pageIcon,
-                pageIconImage: target.pageIconImage,
-                workspacePropertyKeys: store.index.allPropertyKeys,
-                allowedPropertyValues: store.allowedPropertyValues(
-                    forNotePath: target.path,
-                    noteType: target.noteType
-                ),
-                readOnlyMetadataFields: store.readOnlyMetadataFields(for: target.path),
-                isSheetPresentation: false,
-                onSaveIcon: target.onSaveIcon,
-                onChange: target.onChange,
-                onDismiss: {
-                    propertiesInspector.setPresented(false)
+            let logicalPath = store.index.pathCatalog.logicalPath(forStorage: target.path)
+            let pluginTabs = store.pluginHost.inspectorTabs(for: logicalPath)
+            VStack(spacing: 0) {
+                if !pluginTabs.isEmpty {
+                    Picker("Inspector", selection: $selectedInspectorTabID) {
+                        Text("Info").tag("info")
+                        ForEach(pluginTabs) { tab in
+                            Text(tab.title).tag(tab.id)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    Divider()
                 }
-            )
+                if selectedInspectorTabID != "info",
+                   let activeTab = pluginTabs.first(where: { $0.id == selectedInspectorTabID }) {
+                    activeTab.content
+                } else {
+                    NotePropertiesInspectorView(
+                        source: target.source,
+                        roster: store.roster,
+                        isContact: target.isContact,
+                        allowsArchiving: target.allowsArchiving,
+                        pageIcon: target.pageIcon,
+                        pageIconImage: target.pageIconImage,
+                        workspacePropertyKeys: store.index.allPropertyKeys,
+                        allowedPropertyValues: store.allowedPropertyValues(
+                            forNotePath: target.path,
+                            noteType: target.noteType
+                        ),
+                        readOnlyMetadataFields: store.readOnlyMetadataFields(for: target.path),
+                        isSheetPresentation: false,
+                        onSaveIcon: target.onSaveIcon,
+                        onChange: target.onChange,
+                        onDismiss: {
+                            propertiesInspector.setPresented(false)
+                        }
+                    )
+                }
+            }
             .inspectorColumnWidth(
                 min: typeSize.isAccessibilitySize ? 280 : 250,
                 ideal: typeSize.isAccessibilitySize ? 330 : 300,
@@ -872,6 +905,12 @@ struct WorkspaceSplitView: View {
     @ViewBuilder
     private var detailRootContent: some View {
         switch selection ?? .home {
+        case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
+            WorkspacePluginContentView(
+                logicalPath: path,
+                pluginHost: store.pluginHost,
+                onOpenPluginSettings: onShowSettings
+            )
         case .home, .note, .newDraft:
             let documentRoute: (path: String?, draft: NewNoteDraft?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
                 switch selection ?? .home {
@@ -1840,6 +1879,12 @@ struct WorkspaceSplitView: View {
         controller: WorkspaceLayoutController
     ) -> some View {
         switch pane.selection {
+        case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
+            WorkspacePluginContentView(
+                logicalPath: path,
+                pluginHost: store.pluginHost,
+                onOpenPluginSettings: onShowSettings
+            )
         case .home, .note, .newDraft:
             let route: (path: String?, draft: NewNoteDraft?, isRoot: Bool, autoFocus: Bool, onDraftCommitted: ((String) -> Void)?) = {
                 switch pane.selection {

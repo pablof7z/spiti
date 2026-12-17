@@ -105,6 +105,22 @@ struct SegmentedAutocompleteItem: Equatable {
                 }
             }
 
+            // 1b. Enabled plugin entities (ephemeral & permanent agents — never written to .household.json)
+            for entity in store.pluginHost.mentionEntities(query: query) {
+                results.append(SegmentedAutocompleteItem(
+                    id: "plugin-entity:\(entity.id)",
+                    displayText: entity.displayName,
+                    subtitle: entity.statusText ?? entity.section.title,
+                    emoji: nil,
+                    systemImage: entity.section == .activeEphemeral ? "bolt.circle.fill" : "sparkles",
+                    textColor: nil,
+                    kind: .member(
+                        name: entity.displayName,
+                        reference: "[\(entity.displayName)](\(entity.referenceURI))"
+                    )
+                ))
+            }
+
             // 2. Workspace pages
             let pages = store.index.entries.filter { entry in
                 guard !entry.isArchived else { return false }

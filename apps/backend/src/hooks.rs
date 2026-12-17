@@ -1532,6 +1532,77 @@ fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
         .and_then(|raw| Uuid::parse_str(raw).ok())
 }
 
+fn dispatch_plugin_hook_subscribers(
+    group_id: Uuid,
+    peer: &Arc<LocalNotes>,
+    workspace: &Arc<FolderWorkspace>,
+    note_uuid: Uuid,
+    saw_remote: bool,
+    subscribers: &[(
+        String,
+        Arc<dyn notes_peer::spiti_plugin_api::PluginHookSubscriber>,
+    )],
+    semaphore: &Arc<Semaphore>,
+) {
+    let peer = Arc::clone(peer);
+    let workspace = Arc::clone(workspace);
+    let subscribers: Vec<_> = subscribers
+        .iter()
+        .map(|(id, sub)| (id.clone(), Arc::clone(sub)))
+        .collect();
+    let sem = Arc::clone(semaphore);
+
+    tokio::spawn(async move {
+        let Ok(_permit) = sem.acquire_owned().await else {
+            return;
+        };
+        let _ = tokio::task::spawn_blocking(move || {
+            let enabled: Vec<String> = match peer.plugin_group_config() {
+                Ok(cfg) => cfg.enabled,
+                Err(_) => return,
+            };
+            if enabled.is_empty() {
+                return;
+            }
+            let logical_path = workspace
+                .with_checkpoint(|store, _| {
+                    let catalog_doc = store.load(CATALOG_ROOM)?;
+                    let catalog = Catalog::load(&catalog_doc.document)?;
+                    let Some(entry) = catalog.entries().find(|e| e.document == note_uuid) else {
+                        return Ok(None);
+                    };
+                    let all_paths: Vec<_> = catalog.entries().map(|e| e.path.clone()).collect();
+                    let resolver = notes_peer::logical_path::PathResolver::new(&all_paths);
+                    Ok(Some(
+                        resolver
+                            .logical_for_storage(&entry.path)
+                            .as_str()
+                            .to_string(),
+                    ))
+                })
+                .ok()
+                .flatten();
+            let Some(logical_path) = logical_path else {
+                return;
+            };
+            let ctx = notes_peer::spiti_plugin_api::PluginHookContext {
+                group_id: group_id.to_string(),
+                event: "note.updated".to_string(),
+                logical_path,
+                properties_json: "{}".to_string(),
+                is_local_edit: !saw_remote,
+                is_agent_edit: false,
+            };
+            for (plugin_id, sub) in subscribers {
+                if enabled.iter().any(|id| id == &plugin_id) {
+                    let _ = sub.on_note_event(&ctx);
+                }
+            }
+        })
+        .await;
+    });
+}
+
 /// Spawns a background watcher for one `RunningGroup` that listens to
 /// `CheckpointStore::change_log()`, debounces bursts per `(note, hook)`, suppresses loops
 /// and duplicate content hashes, and runs matching hooks with bounded concurrency.
@@ -1598,6 +1669,8 @@ fn spawn_group_hook_watcher_with_engine(
         };
 
         let mut hook_known: Vec<HashMap<Uuid, KnownNoteState>> = vec![initial_known; hooks.len()];
+        let plugin_subscribers =
+            notes_peer::plugins::PluginRegistry::from_compiled().hook_subscribers();
         let mut change_rx = change_log.subscribe();
         let mut pending: HashMap<(Uuid, usize), PendingNote> = HashMap::new();
 
@@ -1670,6 +1743,17 @@ fn spawn_group_hook_watcher_with_engine(
                                                 saw_remote,
                                                 is_explicit_save: fire_saved_immediately,
                                             });
+                                    }
+                                    if !plugin_subscribers.is_empty() {
+                                        dispatch_plugin_hook_subscribers(
+                                            group_id,
+                                            &peer,
+                                            &workspace,
+                                            uuid,
+                                            saw_remote,
+                                            &plugin_subscribers,
+                                            &semaphore,
+                                        );
                                     }
                                 }
                             }

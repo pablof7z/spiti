@@ -198,6 +198,25 @@ pub struct LocalNotes {
     reconcile_lock: Mutex<()>,
     peer: GroupMobile,
     folder: Option<Arc<MarkdownRoot>>,
+    plugins: crate::plugins::PluginRegistry,
+}
+
+impl LocalNotes {
+    pub(crate) fn store_lock(
+        &self,
+    ) -> std::result::Result<std::sync::MutexGuard<'_, CheckpointStore>, String> {
+        self.store
+            .lock()
+            .map_err(|_| "could not lock notes store".to_string())
+    }
+
+    pub(crate) fn plugin_registry(&self) -> &crate::plugins::PluginRegistry {
+        &self.plugins
+    }
+
+    pub(crate) fn group_id_string(&self) -> String {
+        self.group_id().ok().flatten().unwrap_or_default()
+    }
 }
 
 #[uniffi::export]
@@ -1332,6 +1351,7 @@ impl LocalNotes {
             reconcile_lock: Mutex::new(()),
             peer,
             folder,
+            plugins: crate::plugins::PluginRegistry::from_compiled(),
         })
     }
 

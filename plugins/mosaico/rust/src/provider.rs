@@ -1,0 +1,906 @@
+//! `MosaicoPathProvider` implementing `spiti_plugin_api::PathProvider`.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use spiti_plugin_api::{
+    ArtifactPayload, DeltaKind, NodeCapabilities, PathProvider, PluginError, ProviderAction,
+    ProviderActionResult, ProviderContext, ProviderDelta, StatusTone, VirtualNode, VirtualPage,
+    validate_rel_path,
+};
+
+use crate::client::{MosaicoSocketClient, ensure_hash_prefix, strip_hash_prefix};
+use crate::signer::resolve_operator_nsec;
+
+#[derive(Debug, Default, Deserialize)]
+struct MosaicoMountOptions {
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    include_stopped_sessions: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MosaicoMessageDto {
+    pub id: String,
+    pub from: String,
+    pub recipients: Vec<String>,
+    pub body: String,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MosaicoSessionSummaryDto {
+    pub handle: String,
+    pub agent: String,
+    pub state: String,
+    pub title: String,
+    pub activity: String,
+    pub host: String,
+    pub running: bool,
+    pub channels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MosaicoPermanentAgentDto {
+    pub slug: String,
+    pub harness: String,
+    pub use_criteria: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MosaicoChannelPayloadDto {
+    pub channel: String,
+    pub about: String,
+    pub online_agents: Vec<MosaicoSessionSummaryDto>,
+    pub messages: Vec<MosaicoMessageDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MosaicoSessionPayloadDto {
+    pub handle: String,
+    pub agent: String,
+    pub state: String,
+    pub title: String,
+    pub activity: String,
+    pub host: String,
+    pub channels: Vec<String>,
+    pub messages: Vec<MosaicoMessageDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MosaicoRosterPayloadDto {
+    pub workspace: Option<String>,
+    pub sessions: Vec<MosaicoSessionSummaryDto>,
+    pub permanent_agents: Vec<MosaicoPermanentAgentDto>,
+}
+
+pub struct MosaicoPathProvider {
+    client: MosaicoSocketClient,
+}
+
+impl MosaicoPathProvider {
+    pub fn new(socket_override: Option<PathBuf>) -> Self {
+        Self {
+            client: MosaicoSocketClient::new(socket_override),
+        }
+    }
+
+    fn parse_options(ctx: &ProviderContext) -> MosaicoMountOptions {
+        if ctx.options_json.trim().is_empty() {
+            return MosaicoMountOptions::default();
+        }
+        serde_json::from_str(&ctx.options_json).unwrap_or_default()
+    }
+
+    fn fetch_sessions(
+        &self,
+        opts: &MosaicoMountOptions,
+    ) -> Result<Vec<MosaicoSessionSummaryDto>, PluginError> {
+        let params = if opts.include_stopped_sessions {
+            json!({})
+        } else {
+            json!({ "running_only": true })
+        };
+        let ok = self.client.call("operator_sessions", params)?;
+        let raw_sessions = ok
+            .get("sessions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut out = Vec::new();
+        for s in raw_sessions {
+            let handle = s.get("handle").and_then(Value::as_str).unwrap_or("").trim();
+            if handle.is_empty() {
+                continue;
+            }
+            let channels = extract_session_channels(&s);
+            if let Some(ws) = opts.workspace.as_deref() {
+                let ws_norm = strip_hash_prefix(ws);
+                let in_ws = s
+                    .get("workspaces")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter().any(|w| {
+                            w.get("id").and_then(Value::as_str) == Some(ws_norm)
+                                || w.get("name").and_then(Value::as_str) == Some(ws_norm)
+                        })
+                    })
+                    .unwrap_or(false);
+                if !in_ws {
+                    continue;
+                }
+            }
+            out.push(MosaicoSessionSummaryDto {
+                handle: handle.to_string(),
+                agent: s
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                state: s
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("offline")
+                    .to_string(),
+                title: s
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                activity: s
+                    .get("activity")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                host: s
+                    .get("host")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                running: s.get("running").and_then(Value::as_bool).unwrap_or(false),
+                channels,
+            });
+        }
+        Ok(out)
+    }
+
+    fn fetch_permanent_agents(&self) -> Result<Vec<MosaicoPermanentAgentDto>, PluginError> {
+        let ok = self.client.call("agent_inventory", json!({}))?;
+        let raw = ok
+            .get("agents")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for a in raw {
+            let slug = a.get("slug").and_then(Value::as_str).unwrap_or("").trim();
+            if slug.is_empty() {
+                continue;
+            }
+            out.push(MosaicoPermanentAgentDto {
+                slug: slug.to_string(),
+                harness: a
+                    .get("harness")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                use_criteria: a
+                    .get("use_criteria")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    fn fetch_channel_entries(
+        &self,
+        opts: &MosaicoMountOptions,
+    ) -> Result<Vec<(String, String, Option<u64>, bool)>, PluginError> {
+        let params = match opts.workspace.as_deref() {
+            Some(ws) => json!({ "workspace": ensure_hash_prefix(ws) }),
+            None => json!({ "recursive": true }),
+        };
+        let ok = self.client.call("channel_list", params)?;
+        let mut flat = Vec::new();
+        if let Some(sections) = ok.get("sections").and_then(Value::as_array) {
+            for sec in sections {
+                if let Some(channels) = sec.get("channels").and_then(Value::as_array) {
+                    flatten_channels(channels, &mut flat);
+                }
+            }
+        }
+        Ok(flat)
+    }
+
+    fn fetch_exact_channel_messages(
+        &self,
+        channel_with_hash: &str,
+        limit: u32,
+    ) -> Result<Vec<MosaicoMessageDto>, PluginError> {
+        let target = ensure_hash_prefix(channel_with_hash);
+        let ok = self.client.call(
+            "channel_search",
+            json!({
+                "channels": [target],
+                "limit": limit,
+            }),
+        )?;
+        let mut messages = Vec::new();
+        if let Some(channels) = ok.get("channels").and_then(Value::as_array) {
+            for ch in channels {
+                let ch_ref = ch.get("ref").and_then(Value::as_str).unwrap_or("");
+                // Exact channel filter so subchannel messages do not leak into parent channels.
+                if ch_ref != target {
+                    continue;
+                }
+                if let Some(msgs) = ch.get("messages").and_then(Value::as_array) {
+                    for m in msgs {
+                        messages.push(MosaicoMessageDto {
+                            id: m
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            from: m
+                                .get("from")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            recipients: m
+                                .get("recipients")
+                                .and_then(Value::as_array)
+                                .map(|r| {
+                                    r.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(ToString::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            body: m
+                                .get("body")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            created_at: m.get("created_at").and_then(Value::as_u64).unwrap_or(0),
+                        });
+                    }
+                }
+            }
+        }
+        messages.sort_by_key(|m| m.created_at);
+        Ok(messages)
+    }
+}
+
+impl PathProvider for MosaicoPathProvider {
+    fn provider_id(&self) -> &'static str {
+        "mosaico"
+    }
+
+    fn list_children(
+        &self,
+        ctx: &ProviderContext,
+        rel_path: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<VirtualPage, PluginError> {
+        let rel = validate_rel_path(rel_path)?;
+        let opts = Self::parse_options(ctx);
+        let all: Vec<VirtualNode> = match rel {
+            "" => vec![
+                VirtualNode {
+                    rel_path: "channels".to_string(),
+                    title: "Channels".to_string(),
+                    resource_kind: "mosaico.channels_index".to_string(),
+                    is_container: true,
+                    icon: Some("number".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                },
+                VirtualNode {
+                    rel_path: "sessions".to_string(),
+                    title: "Sessions".to_string(),
+                    resource_kind: "mosaico.sessions_index".to_string(),
+                    is_container: true,
+                    icon: Some("person.2".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                },
+            ],
+            "channels" => {
+                let entries = self.fetch_channel_entries(&opts)?;
+                entries
+                    .into_iter()
+                    .map(|(path, _about, agents, has_children)| {
+                        let slug = strip_hash_prefix(&path).to_string();
+                        VirtualNode {
+                            rel_path: format!("channels/{slug}"),
+                            title: path,
+                            resource_kind: "mosaico.channel".to_string(),
+                            is_container: has_children,
+                            icon: Some("number".to_string()),
+                            badge_text: agents.filter(|&n| n > 0).map(|n| n.to_string()),
+                            status_tone: agents.filter(|&n| n > 0).map(|_| StatusTone::Active),
+                        }
+                    })
+                    .collect()
+            }
+            "sessions" => {
+                let sessions = self.fetch_sessions(&opts)?;
+                sessions
+                    .into_iter()
+                    .map(|s| VirtualNode {
+                        rel_path: format!("sessions/{}", s.handle),
+                        title: format!("@{}", s.handle),
+                        resource_kind: "mosaico.session".to_string(),
+                        is_container: false,
+                        icon: Some("terminal".to_string()),
+                        badge_text: Some(s.state.clone()),
+                        status_tone: Some(tone_for_state(&s.state)),
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+
+        let offset = cursor
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(all.len());
+        let page_size = limit.clamp(1, 200);
+        let end = (offset + page_size).min(all.len());
+        let next_cursor = (end < all.len()).then(|| end.to_string());
+        Ok(VirtualPage {
+            nodes: all[offset..end].to_vec(),
+            next_cursor,
+        })
+    }
+
+    fn stat(&self, _ctx: &ProviderContext, rel_path: &str) -> Result<VirtualNode, PluginError> {
+        let rel = validate_rel_path(rel_path)?;
+        match rel {
+            "" => Ok(VirtualNode {
+                rel_path: String::new(),
+                title: "Mosaico".to_string(),
+                resource_kind: "mosaico.roster".to_string(),
+                is_container: true,
+                icon: Some("bubble.left.and.text.bubble.right".to_string()),
+                badge_text: None,
+                status_tone: None,
+            }),
+            "channels" => Ok(VirtualNode {
+                rel_path: "channels".to_string(),
+                title: "Channels".to_string(),
+                resource_kind: "mosaico.channels_index".to_string(),
+                is_container: true,
+                icon: Some("number".to_string()),
+                badge_text: None,
+                status_tone: None,
+            }),
+            "sessions" => Ok(VirtualNode {
+                rel_path: "sessions".to_string(),
+                title: "Sessions".to_string(),
+                resource_kind: "mosaico.sessions_index".to_string(),
+                is_container: true,
+                icon: Some("person.2".to_string()),
+                badge_text: None,
+                status_tone: None,
+            }),
+            r if r.starts_with("channels/") => {
+                let slug = &r["channels/".len()..];
+                Ok(VirtualNode {
+                    rel_path: r.to_string(),
+                    title: ensure_hash_prefix(slug),
+                    resource_kind: "mosaico.channel".to_string(),
+                    is_container: false,
+                    icon: Some("number".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                })
+            }
+            r if r.starts_with("sessions/") => {
+                let handle = r["sessions/".len()..].trim_start_matches('@');
+                Ok(VirtualNode {
+                    rel_path: format!("sessions/{handle}"),
+                    title: format!("@{handle}"),
+                    resource_kind: "mosaico.session".to_string(),
+                    is_container: false,
+                    icon: Some("terminal".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                })
+            }
+            _ => Err(PluginError::NotFound(rel.to_string())),
+        }
+    }
+
+    fn read(&self, ctx: &ProviderContext, rel_path: &str) -> Result<ArtifactPayload, PluginError> {
+        let rel = validate_rel_path(rel_path)?;
+        let opts = Self::parse_options(ctx);
+
+        if rel.is_empty() {
+            let sessions = self.fetch_sessions(&opts)?;
+            let permanent_agents = self.fetch_permanent_agents()?;
+            let dto = MosaicoRosterPayloadDto {
+                workspace: opts.workspace,
+                sessions,
+                permanent_agents,
+            };
+            let bytes = serde_json::to_vec(&dto)
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            return Ok(ArtifactPayload {
+                resource_kind: "mosaico.roster".to_string(),
+                content_type: "application/json".to_string(),
+                bytes,
+                cursor: None,
+                capabilities: NodeCapabilities {
+                    readable: true,
+                    streamable: false,
+                    writable: true,
+                },
+            });
+        }
+
+        if let Some(slug) = rel.strip_prefix("channels/") {
+            let channel = ensure_hash_prefix(slug);
+            let messages = self.fetch_exact_channel_messages(&channel, 50)?;
+            let sessions = self.fetch_sessions(&opts).unwrap_or_default();
+            let online_agents: Vec<MosaicoSessionSummaryDto> =
+                sessions.into_iter().filter(|s| s.running).collect();
+            let last_ts = messages.last().map(|m| m.created_at).unwrap_or(0);
+            let last_id = messages.last().map(|m| m.id.clone()).unwrap_or_default();
+            let dto = MosaicoChannelPayloadDto {
+                channel,
+                about: String::new(),
+                online_agents,
+                messages,
+            };
+            let bytes = serde_json::to_vec(&dto)
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            return Ok(ArtifactPayload {
+                resource_kind: "mosaico.channel".to_string(),
+                content_type: "application/json".to_string(),
+                bytes,
+                cursor: Some(format!("{last_ts}:{last_id}")),
+                capabilities: NodeCapabilities {
+                    readable: true,
+                    streamable: true,
+                    writable: true,
+                },
+            });
+        }
+
+        if let Some(raw_handle) = rel.strip_prefix("sessions/") {
+            let handle = raw_handle.trim_start_matches('@');
+            let sessions = self.fetch_sessions(&MosaicoMountOptions {
+                workspace: opts.workspace.clone(),
+                include_stopped_sessions: true,
+            })?;
+            let found = sessions
+                .into_iter()
+                .find(|s| s.handle == handle)
+                .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))?;
+            let mut messages = Vec::new();
+            if let Some(primary_ch) = found.channels.first() {
+                if let Ok(ch_msgs) = self.fetch_exact_channel_messages(primary_ch, 40) {
+                    messages = ch_msgs
+                        .into_iter()
+                        .filter(|m| {
+                            m.from == found.handle
+                                || m.recipients.iter().any(|r| r.contains(&found.handle))
+                                || m.body.contains(&found.handle)
+                        })
+                        .collect();
+                }
+            }
+            let last_ts = messages.last().map(|m| m.created_at).unwrap_or(0);
+            let last_id = messages.last().map(|m| m.id.clone()).unwrap_or_default();
+            let dto = MosaicoSessionPayloadDto {
+                handle: found.handle,
+                agent: found.agent,
+                state: found.state,
+                title: found.title,
+                activity: found.activity,
+                host: found.host,
+                channels: found.channels,
+                messages,
+            };
+            let bytes = serde_json::to_vec(&dto)
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            return Ok(ArtifactPayload {
+                resource_kind: "mosaico.session".to_string(),
+                content_type: "application/json".to_string(),
+                bytes,
+                cursor: Some(format!("{last_ts}:{last_id}")),
+                capabilities: NodeCapabilities {
+                    readable: true,
+                    streamable: true,
+                    writable: true,
+                },
+            });
+        }
+
+        if rel == "channels" || rel == "sessions" {
+            let page = self.list_children(ctx, rel, None, 200)?;
+            let bytes = serde_json::to_vec(&page)
+                .map_err(|e| PluginError::ProviderFailure(e.to_string()))?;
+            return Ok(ArtifactPayload {
+                resource_kind: if rel == "channels" {
+                    "mosaico.channels_index".to_string()
+                } else {
+                    "mosaico.sessions_index".to_string()
+                },
+                content_type: "application/json".to_string(),
+                bytes,
+                cursor: None,
+                capabilities: NodeCapabilities {
+                    readable: true,
+                    streamable: false,
+                    writable: false,
+                },
+            });
+        }
+
+        Err(PluginError::NotFound(rel.to_string()))
+    }
+
+    fn poll_delta(
+        &self,
+        ctx: &ProviderContext,
+        rel_path: &str,
+        since_cursor: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Option<ProviderDelta>, PluginError> {
+        let rel = validate_rel_path(rel_path)?;
+        let channel = if let Some(slug) = rel.strip_prefix("channels/") {
+            ensure_hash_prefix(slug)
+        } else if let Some(raw_handle) = rel.strip_prefix("sessions/") {
+            let handle = raw_handle.trim_start_matches('@');
+            let opts = Self::parse_options(ctx);
+            let sessions = self.fetch_sessions(&MosaicoMountOptions {
+                workspace: opts.workspace,
+                include_stopped_sessions: true,
+            })?;
+            sessions
+                .into_iter()
+                .find(|s| s.handle == handle)
+                .and_then(|s| s.channels.into_iter().next())
+                .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))?
+        } else {
+            return Ok(None);
+        };
+
+        let since_ts = since_cursor
+            .and_then(|c| c.split(':').next())
+            .and_then(|s| s.parse::<u64>().ok());
+
+        let events = self.client.poll_tail(&channel, since_ts, 20, timeout)?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+
+        let refreshed = self.read(ctx, rel)?;
+        if refreshed.cursor.as_deref() == since_cursor {
+            return Ok(None);
+        }
+        let cursor = refreshed
+            .cursor
+            .clone()
+            .unwrap_or_else(|| since_ts.unwrap_or(0).to_string());
+        Ok(Some(ProviderDelta {
+            cursor,
+            kind: DeltaKind::Refresh,
+            payload: Some(refreshed),
+        }))
+    }
+
+    fn invoke(
+        &self,
+        ctx: &ProviderContext,
+        rel_path: &str,
+        action: ProviderAction,
+    ) -> Result<ProviderActionResult, PluginError> {
+        let rel = validate_rel_path(rel_path)?;
+        let payload: Value = serde_json::from_str(&action.payload_json)
+            .map_err(|e| PluginError::InvalidAction(format!("invalid payload_json: {e}")))?;
+
+        match action.action_id.as_str() {
+            "send_to_session" => {
+                let target = payload
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().trim_start_matches('@'))
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        PluginError::InvalidAction("missing target handle".to_string())
+                    })?;
+                let message = payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| PluginError::InvalidAction("missing message".to_string()))?;
+                let nsec = resolve_operator_nsec()?;
+                let res = self.client.call(
+                    "session_send",
+                    json!({
+                        "target": target,
+                        "nsec": nsec,
+                        "message": message,
+                    }),
+                )?;
+                let event_id = res.get("id").and_then(Value::as_str).unwrap_or("");
+                let updated = self.read(ctx, rel).ok();
+                Ok(ProviderActionResult {
+                    ok: true,
+                    message: Some(format!("Sent to @{target} ({event_id})")),
+                    updated_payload: updated,
+                })
+            }
+            "dispatch_agent" => {
+                let target = payload
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        PluginError::InvalidAction("missing target agent".to_string())
+                    })?;
+                let workspace = payload
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| PluginError::InvalidAction("missing workspace".to_string()))?;
+                let message = payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| PluginError::InvalidAction("missing message".to_string()))?;
+                let nsec = resolve_operator_nsec()?;
+                let mut params = json!({
+                    "target": target,
+                    "workspace": workspace,
+                    "message": message,
+                    "nsec": nsec,
+                });
+                if let Some(channels) = payload.get("channels").and_then(Value::as_array) {
+                    params["channels"] = Value::Array(channels.clone());
+                }
+                let res = self.client.call("dispatch", params)?;
+                let handle = res.get("handle").and_then(Value::as_str).unwrap_or(target);
+                Ok(ProviderActionResult {
+                    ok: true,
+                    message: Some(format!("Dispatched @{handle}")),
+                    updated_payload: None,
+                })
+            }
+            other => Err(PluginError::InvalidAction(format!(
+                "unsupported Mosaico action: {other}"
+            ))),
+        }
+    }
+}
+
+fn flatten_channels(channels: &[Value], out: &mut Vec<(String, String, Option<u64>, bool)>) {
+    for ch in channels {
+        let path = ch.get("path").and_then(Value::as_str).unwrap_or("");
+        let about = ch.get("about").and_then(Value::as_str).unwrap_or("");
+        let agents = ch.get("agents").and_then(Value::as_u64);
+        let children = ch.get("children").and_then(Value::as_array);
+        let has_children = children.map(|c| !c.is_empty()).unwrap_or(false);
+        if !path.is_empty() {
+            out.push((
+                ensure_hash_prefix(path),
+                about.to_string(),
+                agents,
+                has_children,
+            ));
+        }
+        if let Some(kids) = children {
+            flatten_channels(kids, out);
+        }
+    }
+}
+
+fn extract_session_channels(session: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(workspaces) = session.get("workspaces").and_then(Value::as_array) {
+        for ws in workspaces {
+            if let Some(channels) = ws.get("channels").and_then(Value::as_array) {
+                for ch in channels {
+                    if let Some(id) = ch
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .or_else(|| ch.get("name").and_then(Value::as_str))
+                    {
+                        out.push(ensure_hash_prefix(id));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn tone_for_state(state: &str) -> StatusTone {
+    match state {
+        "working" => StatusTone::Active,
+        "suspended" => StatusTone::Warning,
+        _ => StatusTone::Neutral,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+    use tempfile::TempDir;
+
+    fn spawn_mock_mosaico_daemon() -> (TempDir, PathBuf) {
+        let dir = TempDir::new().unwrap();
+        let sock_path = dir.path().join("daemon.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut writer = conn;
+                let mut hello = String::new();
+                if reader.read_line(&mut hello).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let _ = writeln!(writer, r#"{{"protocol":72,"daemon_version":"test"}}"#);
+                let _ = writer.flush();
+
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(req_line.trim()).unwrap();
+                let method = req["method"].as_str().unwrap_or("");
+                let resp = match method {
+                    "channel_list" => json!({
+                        "id": 1,
+                        "ok": {
+                            "sections": [{
+                                "kind": "workspace",
+                                "title": "Workspace",
+                                "channels": [{
+                                    "path": "#household",
+                                    "about": "Root",
+                                    "agents": 2,
+                                    "children": [{
+                                        "path": "#household/android",
+                                        "about": "Android parity",
+                                        "agents": 1
+                                    }]
+                                }]
+                            }]
+                        }
+                    }),
+                    "operator_sessions" => json!({
+                        "id": 1,
+                        "ok": {
+                            "sessions": [{
+                                "handle": "quill-964-agy",
+                                "agent": "agy",
+                                "state": "working",
+                                "title": "Plugin architecture",
+                                "activity": "",
+                                "host": "m3",
+                                "running": true,
+                                "workspaces": [{
+                                    "id": "household",
+                                    "name": "household",
+                                    "channels": [{"id": "household", "name": "household"}]
+                                }]
+                            }]
+                        }
+                    }),
+                    "agent_inventory" => json!({
+                        "id": 1,
+                        "ok": {
+                            "agents": [{
+                                "slug": "work-organizer-pi",
+                                "harness": "pi",
+                                "use_criteria": "Kanban triage"
+                            }]
+                        }
+                    }),
+                    "channel_search" => json!({
+                        "id": 1,
+                        "ok": {
+                            "channels": [
+                                {
+                                    "ref": "#household",
+                                    "messages": [{
+                                        "id": "m1",
+                                        "from": "quill-964-agy",
+                                        "recipients": ["pablo"],
+                                        "body": "Root msg",
+                                        "created_at": 100
+                                    }]
+                                },
+                                {
+                                    "ref": "#household/android",
+                                    "messages": [{
+                                        "id": "m2",
+                                        "from": "meadow-codex",
+                                        "recipients": [],
+                                        "body": "Subchannel msg",
+                                        "created_at": 101
+                                    }]
+                                }
+                            ]
+                        }
+                    }),
+                    "tail" => {
+                        let ev = json!({
+                            "id": 1,
+                            "item": {
+                                "category": "msg",
+                                "ts": 102,
+                                "channel": "#household",
+                                "from": "quill-964-agy",
+                                "to": "pablo",
+                                "body": "New"
+                            }
+                        });
+                        let _ = writeln!(writer, "{ev}");
+                        let _ = writeln!(writer, r#"{{"id":1,"end":true}}"#);
+                        let _ = writer.flush();
+                        continue;
+                    }
+                    _ => json!({"id": 1, "error": {"code": "rpc_error", "message": "unknown"}}),
+                };
+                let _ = writeln!(writer, "{resp}");
+                let _ = writer.flush();
+            }
+        });
+        (dir, sock_path)
+    }
+
+    #[test]
+    fn lists_channels_sessions_and_filters_exact_channel_messages() {
+        let (_dir, sock) = spawn_mock_mosaico_daemon();
+        let provider = MosaicoPathProvider::new(Some(sock));
+        let ctx = ProviderContext {
+            group_id: "g1".to_string(),
+            mount_id: "m1".to_string(),
+            options_json: r#"{"workspace":"household"}"#.to_string(),
+        };
+
+        let root = provider.list_children(&ctx, "", None, 50).unwrap();
+        assert_eq!(root.nodes.len(), 2);
+
+        let channels = provider.list_children(&ctx, "channels", None, 50).unwrap();
+        assert_eq!(channels.nodes.len(), 2);
+        assert_eq!(channels.nodes[0].rel_path, "channels/household");
+        assert_eq!(channels.nodes[1].rel_path, "channels/household/android");
+
+        // Exact channel filtering prevents #household/android messages leaking into #household
+        let payload = provider.read(&ctx, "channels/household").unwrap();
+        let dto: MosaicoChannelPayloadDto = serde_json::from_slice(&payload.bytes).unwrap();
+        assert_eq!(dto.channel, "#household");
+        assert_eq!(dto.messages.len(), 1);
+        assert_eq!(dto.messages[0].id, "m1");
+
+        // Roster includes both live sessions and permanent agents
+        let roster_payload = provider.read(&ctx, "").unwrap();
+        let roster: MosaicoRosterPayloadDto =
+            serde_json::from_slice(&roster_payload.bytes).unwrap();
+        assert_eq!(roster.sessions.len(), 1);
+        assert_eq!(roster.sessions[0].handle, "quill-964-agy");
+        assert_eq!(roster.permanent_agents.len(), 1);
+        assert_eq!(roster.permanent_agents[0].slug, "work-organizer-pi");
+    }
+}

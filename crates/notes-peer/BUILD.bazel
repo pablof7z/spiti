@@ -14,7 +14,12 @@ rust_library(
     compile_data = ["Cargo.toml"],
     edition = crate_edition(),
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = all_crate_deps(normal = True),
+    deps = [
+        "//crates/spiti-plugin-api:lib",
+    ] + select({
+        "@platforms//os:macos": ["//plugins/mosaico/rust:lib"],
+        "//conditions:default": [],
+    }) + all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )
 
@@ -29,7 +34,12 @@ rust_static_library(
     compile_data = ["Cargo.toml"],
     edition = crate_edition(),
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = all_crate_deps(normal = True),
+    deps = [
+        "//crates/spiti-plugin-api:lib",
+    ] + select({
+        "@platforms//os:macos": ["//plugins/mosaico/rust:lib"],
+        "//conditions:default": [],
+    }) + all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )
 
@@ -48,7 +58,7 @@ rust_test(
     crate = ":lib",
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
-    deps = all_crate_deps(normal_dev = True),
+    deps = ["//plugins/echo-test/rust:lib"] + all_crate_deps(normal_dev = True),
 )
 
 [

@@ -2752,6 +2752,9 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "spiti-plugin-api",
+ "spiti-plugin-echo-test",
+ "spiti-plugin-mosaico",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4038,6 +4041,34 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "yaml-edit",
+]
+
+[[package]]
+name = "spiti-plugin-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "spiti-plugin-echo-test"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "spiti-plugin-api",
+]
+
+[[package]]
+name = "spiti-plugin-mosaico"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "spiti-plugin-api",
+ "tempfile",
 ]
 
 [[package]]

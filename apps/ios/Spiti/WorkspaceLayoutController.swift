@@ -659,11 +659,15 @@ final class WorkspaceLayoutController: ObservableObject {
         var missingPaths = Set<String>()
         for tab in tabs {
             for leaf in tab.root.allLeaves {
-                if case .note(let path) = leaf.selection, !store.exists(path) {
+                if case .note(let path) = leaf.selection,
+                   !store.exists(path),
+                   !store.pluginHost.isKnownVirtualOrUnavailablePath(path) {
                     missingPaths.insert(path)
                 }
                 for entry in leaf.history {
-                    if case .note(let path) = entry.selection, !store.exists(path) {
+                    if case .note(let path) = entry.selection,
+                       !store.exists(path),
+                       !store.pluginHost.isKnownVirtualOrUnavailablePath(path) {
                         missingPaths.insert(path)
                     }
                 }
@@ -705,7 +709,7 @@ final class WorkspaceLayoutController: ObservableObject {
                 var updated = pane
                 switch pane.selection {
                 case .note(let path):
-                    if !store.exists(path) {
+                    if !store.exists(path) && !store.pluginHost.isKnownVirtualOrUnavailablePath(path) {
                         updated.navigate(to: .home, recordHistory: false)
                         changed = true
                     }

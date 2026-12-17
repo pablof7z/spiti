@@ -1,0 +1,288 @@
+import Foundation
+import SwiftUI
+
+/// Shared visual constants exposed by Spiti+ to compiled UI plugins.
+public enum SpitiPluginTheme {
+    /// Hearth Terracotta primary action tint matching Spiti+'s `Color.spitiAccent`.
+    public static let primaryActionTint = Color(red: 0.784, green: 0.416, blue: 0.231)
+}
+
+/// Visual tone for virtual node badges or mention status dots.
+public enum PluginStatusTone: String, Hashable, Sendable, Codable {
+    case neutral
+    case active
+    case warning
+    case error
+}
+
+/// Materialized mount point owned by `NamespaceRouter`.
+public struct PluginMountPoint: Identifiable, Hashable, Sendable {
+    public var id: String { "\(mountID):\(logicalPath)" }
+    public let mountID: String
+    public let logicalPath: String
+    public let parentLogicalPath: String
+    public let title: String
+    public let pluginID: String
+    public let available: Bool
+
+    public init(
+        mountID: String,
+        logicalPath: String,
+        parentLogicalPath: String,
+        title: String,
+        pluginID: String,
+        available: Bool
+    ) {
+        self.mountID = mountID
+        self.logicalPath = logicalPath
+        self.parentLogicalPath = parentLogicalPath
+        self.title = title
+        self.pluginID = pluginID
+        self.available = available
+    }
+}
+
+public struct PluginVirtualNode: Identifiable, Hashable, Sendable {
+    public var id: String { logicalPath }
+    public let logicalPath: String
+    public let relPath: String
+    public let title: String
+    public let resourceKind: String
+    public let isContainer: Bool
+    public let icon: String?
+    public let badgeText: String?
+    public let statusTone: PluginStatusTone?
+
+    public init(
+        logicalPath: String,
+        relPath: String,
+        title: String,
+        resourceKind: String,
+        isContainer: Bool,
+        icon: String? = nil,
+        badgeText: String? = nil,
+        statusTone: PluginStatusTone? = nil
+    ) {
+        self.logicalPath = logicalPath
+        self.relPath = relPath
+        self.title = title
+        self.resourceKind = resourceKind
+        self.isContainer = isContainer
+        self.icon = icon
+        self.badgeText = badgeText
+        self.statusTone = statusTone
+    }
+}
+
+public struct PluginVirtualPage: Hashable, Sendable {
+    public let nodes: [PluginVirtualNode]
+    public let nextCursor: String?
+
+    public init(nodes: [PluginVirtualNode], nextCursor: String? = nil) {
+        self.nodes = nodes
+        self.nextCursor = nextCursor
+    }
+}
+
+public struct PluginArtifactPayload: Hashable, Sendable {
+    public let resourceKind: String
+    public let contentType: String
+    public let bytes: Data
+    public let cursor: String?
+    public let readable: Bool
+    public let streamable: Bool
+    public let writable: Bool
+
+    public init(
+        resourceKind: String,
+        contentType: String,
+        bytes: Data,
+        cursor: String? = nil,
+        readable: Bool = true,
+        streamable: Bool = false,
+        writable: Bool = false
+    ) {
+        self.resourceKind = resourceKind
+        self.contentType = contentType
+        self.bytes = bytes
+        self.cursor = cursor
+        self.readable = readable
+        self.streamable = streamable
+        self.writable = writable
+    }
+}
+
+public struct PluginActionResult: Hashable, Sendable {
+    public let ok: Bool
+    public let message: String?
+    public let updatedPayload: PluginArtifactPayload?
+
+    public init(ok: Bool, message: String? = nil, updatedPayload: PluginArtifactPayload? = nil) {
+        self.ok = ok
+        self.message = message
+        self.updatedPayload = updatedPayload
+    }
+}
+
+public struct PluginProviderDelta: Hashable, Sendable {
+    public let cursor: String
+    public let payload: PluginArtifactPayload?
+
+    public init(cursor: String, payload: PluginArtifactPayload? = nil) {
+        self.cursor = cursor
+        self.payload = payload
+    }
+}
+
+public enum MentionSection: String, Hashable, Sendable, CaseIterable {
+    case activeEphemeral
+    case permanent
+    case people
+
+    public var title: String {
+        switch self {
+        case .activeEphemeral: return "Active Agents"
+        case .permanent: return "Permanent Agents"
+        case .people: return "People"
+        }
+    }
+}
+
+/// Entity contributed by an enabled plugin to `@`-mention autocomplete without touching `.household.json`.
+public struct MentionEntity: Identifiable, Hashable, Sendable {
+    public var id: String { "\(pluginID):\(entityID)" }
+    public let pluginID: String
+    public let entityID: String
+    public let handle: String
+    public let displayName: String
+    public let section: MentionSection
+    public let statusText: String?
+    public let statusTone: PluginStatusTone?
+
+    public var referenceURI: String {
+        "spiti-entity:\(pluginID):\(entityID)"
+    }
+
+    public init(
+        pluginID: String,
+        entityID: String,
+        handle: String,
+        displayName: String,
+        section: MentionSection,
+        statusText: String? = nil,
+        statusTone: PluginStatusTone? = nil
+    ) {
+        self.pluginID = pluginID
+        self.entityID = entityID
+        self.handle = handle
+        self.displayName = displayName
+        self.section = section
+        self.statusText = statusText
+        self.statusTone = statusTone
+    }
+}
+
+/// Command contributed by an enabled plugin to the unified `⌘P` launcher.
+public struct PluginLauncherCommand: Identifiable {
+    public let id: String
+    public let title: String
+    public let subtitle: String?
+    public let systemImage: String
+    public let perform: @MainActor () -> Void
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        systemImage: String,
+        perform: @escaping @MainActor () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.perform = perform
+    }
+}
+
+/// Native inspector tab rendered inside NavigationSplitView's `.inspector(isPresented:)`.
+public struct PluginInspectorTab: Identifiable {
+    public let id: String
+    public let title: String
+    public let systemImage: String
+    public let content: AnyView
+
+    public init(id: String, title: String, systemImage: String, content: AnyView) {
+        self.id = id
+        self.title = title
+        self.systemImage = systemImage
+        self.content = content
+    }
+}
+
+/// Generic host capabilities exposed to compiled UI plugins (zero plugin-specific methods).
+@MainActor
+public protocol PluginHostContext: AnyObject {
+    func mountPoints(for pluginID: String) -> [PluginMountPoint]
+    func noteProperties(for logicalPath: String) -> [String: String]
+    func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage
+    func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload
+    func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult
+    func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta?
+    func openPath(_ logicalPath: String)
+}
+
+/// Root UI protocol implemented by every compiled Swift plugin package.
+@MainActor
+public protocol SpitiUIPlugin: AnyObject {
+    var pluginID: String { get }
+    var registeredFenceLanguages: Set<String> { get }
+
+    func makeResourceView(
+        for resourceKind: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) -> AnyView?
+
+    func makeFencedBlockView(
+        language: String,
+        source: String,
+        noteLogicalPath: String,
+        context: any PluginHostContext
+    ) -> AnyView?
+
+    func inspectorTab(
+        for logicalPath: String,
+        context: any PluginHostContext
+    ) -> PluginInspectorTab?
+
+    func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity]
+
+    func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand]
+}
+
+public extension SpitiUIPlugin {
+    var registeredFenceLanguages: Set<String> { [] }
+
+    func makeResourceView(
+        for resourceKind: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) -> AnyView? { nil }
+
+    func makeFencedBlockView(
+        language: String,
+        source: String,
+        noteLogicalPath: String,
+        context: any PluginHostContext
+    ) -> AnyView? { nil }
+
+    func inspectorTab(
+        for logicalPath: String,
+        context: any PluginHostContext
+    ) -> PluginInspectorTab? { nil }
+
+    func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity] { [] }
+
+    func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] { [] }
+}
