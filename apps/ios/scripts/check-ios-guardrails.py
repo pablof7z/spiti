@@ -21,6 +21,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   17. no-note-lock-mode: note/path lock mode (`isLocked`, `lockedBy`, `locked_by`, `settingLocked`, `canBeUnlocked`, `note-lock-toggle`) was removed as YAGNI; never re-introduce it.
   18. no-hardcoded-property-skips: do not hardcode frontmatter key-name skips (e.g. `if canon == "views"`) in `crates/notes-peer/src/search_index.rs`; parse YAML blocks structurally.
   19. no-new-legacy-compat: Spiti+ has zero backwards compatibility; per-file ceiling ratchet blocks any new `legacy*` / `backward(s)-compat` / `compat-shim` lines in Swift, Rust, or backend code both locally and in CI.
+  20. mac-catalyst-typing-perf-guards: keep the `showWritingTools(_:)` `canPerformAction` short-circuit in `SegmentedProseTextView.swift` and `FSEventStreamCreate` in `NotesFolder.swift` (`FolderWatcher`) on Mac Catalyst so typing lag and idle polling loops cannot regress.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -374,6 +375,33 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
                         today,
                         errors,
                     )
+
+    # 20. mac-catalyst-typing-perf-guards
+    prose_tv = spiti_dir / "SegmentedProseTextView.swift"
+    if prose_tv.is_file():
+        prose_code = "\n".join(
+            strip_line_comment(l)
+            for l in prose_tv.read_text(encoding="utf-8", errors="replace").splitlines()
+        )
+        if "showWritingTools" not in prose_code or "canPerformAction" not in prose_code:
+            errors.append(
+                "apps/ios/Spiti/SegmentedProseTextView.swift: [mac-catalyst-typing-perf-guards] "
+                "Missing canPerformAction(_:withSender:) short-circuit for UIResponder.showWritingTools(_:); "
+                "without it AppKit Writing Tools walks the responder chain on every Mac Catalyst keystroke (~47% Main Thread)."
+            )
+
+    notes_folder = spiti_dir / "NotesFolder.swift"
+    if notes_folder.is_file():
+        folder_code = "\n".join(
+            strip_line_comment(l)
+            for l in notes_folder.read_text(encoding="utf-8", errors="replace").splitlines()
+        )
+        if "FSEventStreamCreate" not in folder_code:
+            errors.append(
+                "apps/ios/Spiti/NotesFolder.swift: [mac-catalyst-typing-perf-guards] "
+                "FolderWatcher must use CoreServices FSEventStreamCreate on Mac Catalyst (#if targetEnvironment(macCatalyst)) "
+                "instead of DispatchSource/polling fallback loops (f4c7f64)."
+            )
 
     return errors
 
