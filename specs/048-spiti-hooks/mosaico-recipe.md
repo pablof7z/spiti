@@ -1,31 +1,50 @@
 # Mosaico Reply Hook Recipe for Spiti+
 
-## Start a new agent with #mosaico
+## Start a new agent with `mosaico: "true"`
 
 Install [dispatch-mosaico.py](../../apps/backend/deploy/hooks/dispatch-mosaico.py)
-in the daemon configuration directory. Put the standalone dispatch identity in
+and [notify-mosaico.sh](../../apps/backend/deploy/hooks/notify-mosaico.sh)
+in the daemon configuration directory (`~/.spiti/daemon/`). Put the standalone dispatch identity in
 `mosaico-dispatch.nsec` beside the script with mode `0600`. Set the command to the
 script's absolute path. It reads the note through Spiti, dispatches the configured
-Mosaico agent, and records the agent handle in the note's `mosaico` property.
-This property also lets the reply hook below route later edits.
+Mosaico agent, and records the agent handle in the note's `mosaico-agent` property.
+Keeping `mosaico: "true"` (spec) separate from `mosaico-agent: <handle>` (runtime binding)
+lets Kanban boards filter and group subpages by `mosaico = "true"` while `mosaico-reply`
+routes follow-up human edits to `mosaico-agent`.
 
 ```json
-{
-  "id": "mosaico-dispatch",
-  "group": "personal",
-  "events": ["note.created", "note.saved", "note.updated"],
-  "where": {
-    "all": [
-      ["tags", "in", ["#mosaico"]],
-      ["property:mosaico", "empty"]
-    ]
+[
+  {
+    "id": "mosaico-dispatch",
+    "enabled": true,
+    "group": "personal",
+    "events": ["note.created", "note.saved", "note.updated"],
+    "frontmatter": { "mosaico": "true" },
+    "where": {
+      "all": [
+        ["property:mosaico-agent", "empty"]
+      ]
+    },
+    "ignore_local": false,
+    "ignore_agent_edits": true,
+    "debounce_secs": 180,
+    "timeout_secs": 120,
+    "command": ["/absolute/path/to/dispatch-mosaico.py"]
   },
-  "ignore_local": false,
-  "ignore_agent_edits": true,
-  "debounce_secs": 180,
-  "timeout_secs": 120,
-  "command": ["/absolute/path/to/dispatch-mosaico.py"]
-}
+  {
+    "id": "mosaico-reply",
+    "enabled": true,
+    "group": "personal",
+    "events": ["note.created", "note.saved", "note.updated"],
+    "frontmatter": { "mosaico": "true", "mosaico-agent": "*" },
+    "ignore_local": true,
+    "ignore_agent_edits": true,
+    "include_diff": true,
+    "debounce_secs": 180,
+    "timeout_secs": 30,
+    "command": ["/absolute/path/to/notify-mosaico.sh"]
+  }
+]
 ```
 
 Restart the Spiti daemon after changing its hook configuration. Create a fresh

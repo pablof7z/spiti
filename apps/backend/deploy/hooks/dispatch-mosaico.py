@@ -24,6 +24,7 @@ WORKSPACE_MAP = [
     ("projects/echo123", "echo123"),
 ]
 
+
 def resolve_workspace(path: str) -> str:
     lower = path.lstrip("/").lower()
     for prefix, ws in WORKSPACE_MAP:
@@ -39,15 +40,44 @@ def run_spiti(group: str, *args: str, env: dict | None = None) -> subprocess.Com
     )
 
 
+def is_truthy_flag(value: object) -> bool:
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+
+
+def lookup_prop(note_or_fm: dict, key: str) -> object:
+    target = key.lower()
+    for k, v in note_or_fm.items():
+        if isinstance(k, str) and k.lower() == target:
+            return v
+    props = note_or_fm.get("properties")
+    if isinstance(props, dict):
+        for k, v in props.items():
+            if isinstance(k, str) and k.lower() == target:
+                return v
+    return None
+
+
+def extract_mosaico_agent(note_or_fm: dict) -> str:
+    raw = lookup_prop(note_or_fm, "mosaico-agent")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def extract_mosaico_flag(note_or_fm: dict) -> object:
+    return lookup_prop(note_or_fm, "mosaico")
+
+
+def is_archived(note_or_fm: dict) -> bool:
+    return is_truthy_flag(lookup_prop(note_or_fm, "archived"))
+
+
 def dispatch(group: str, path: str) -> str:
     workspace = resolve_workspace(path)
     state_dir = Path(__file__).resolve().parent
     target = os.environ.get("SPITI_DISPATCH_TARGET", "agy")
     prompt = (
-        "Pablo queued work in a Personal Spiti+ note tagged #mosaico. "
+        "Pablo queued work in a Personal Spiti+ note with `mosaico: \"true\"`. "
         f"Read it with `spiti read {shlex.quote(path)} --group {shlex.quote(group)}`. "
-        "Carry out the request and record your result in that note using spiti edit or spiti apply. "
-        "Use your Mosaico pubkey as SPITI_SESSION_ID when editing the note."
+        "Carry out the request and record your result in that note using `spiti edit` or `spiti apply`."
     )
     command = [
         "mosaico", "dispatch", "--workspace", workspace, target,
@@ -71,7 +101,8 @@ def main() -> None:
     payload = json.load(sys.stdin)
     group = payload["group_id"]
     path = payload["path"]
-    if (payload.get("frontmatter") or {}).get("mosaico"):
+    fm = payload.get("frontmatter") or {}
+    if not is_truthy_flag(extract_mosaico_flag(fm)) or is_archived(fm) or extract_mosaico_agent(fm):
         return
     state = Path(__file__).resolve().parent / "dispatch-claims"
     state.mkdir(mode=0o700, exist_ok=True)
@@ -80,7 +111,7 @@ def main() -> None:
     with (state / f"{identity}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         note = json.loads(run_spiti(group, "read", path, "--json").stdout)
-        if note.get("mosaico") or (note.get("properties") or {}).get("mosaico"):
+        if not is_truthy_flag(extract_mosaico_flag(note)) or is_archived(note) or extract_mosaico_agent(note):
             receipt.unlink(missing_ok=True)
             return
         if receipt.exists():
@@ -91,7 +122,7 @@ def main() -> None:
             tmp_receipt.write_text(handle)
             tmp_receipt.replace(receipt)
         run_spiti(
-            group, "edit", path, "--prop", f"mosaico={handle}",
+            group, "edit", path, "--prop", f"mosaico-agent={handle}",
             env={**os.environ, "SPITI_SESSION_ID": "mosaico-hook"},
         )
         receipt.unlink()

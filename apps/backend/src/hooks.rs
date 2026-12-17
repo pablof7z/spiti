@@ -16,7 +16,7 @@ use notes_peer::{
     LocalNotes,
     checkpoint::{CheckpointStore, RoomDelta},
     group::{PEOPLE_ROOM, People},
-    history::{extract_note_changes_with_limit, note_last_saved_ms},
+    history::{extract_note_changes_with_limit, note_last_saved_ms, parse_agent_session_message},
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::WorkspacePath,
 };
@@ -1437,6 +1437,34 @@ struct KnownNoteState {
     frontmatter: BTreeMap<String, Value>,
     last_markdown: String,
     last_saved_ms: Option<i64>,
+    last_version: loro::VersionVector,
+}
+
+fn has_non_agent_change_since(
+    doc: &loro::LoroDoc,
+    prev_version: Option<&loro::VersionVector>,
+) -> bool {
+    let tips: Vec<loro::ID> = doc.oplog_frontiers().iter().collect();
+    if tips.is_empty() {
+        return false;
+    }
+    let mut saw_human = false;
+    let _ = doc.travel_change_ancestors(&tips, &mut |meta| {
+        let end_counter = meta.id.counter.saturating_add(meta.len as i32);
+        let prev_counter = prev_version
+            .and_then(|vv| vv.get(&meta.id.peer).copied())
+            .unwrap_or(0);
+        if end_counter <= prev_counter {
+            return std::ops::ControlFlow::Continue(());
+        }
+        let (agent_id, _) = parse_agent_session_message(Some(meta.message()));
+        if agent_id.is_none() {
+            saw_human = true;
+            return std::ops::ControlFlow::Break(());
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    saw_human
 }
 
 #[derive(Clone, Debug)]
@@ -1467,17 +1495,18 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
     };
     for entry in catalog.entries() {
         let room = format!("note/{}", entry.document);
-        let (text, last_saved_ms) = if store.contains(&room).unwrap_or(false) {
+        let (text, last_saved_ms, last_version) = if store.contains(&room).unwrap_or(false) {
             store
                 .load(&room)
                 .map(|cp| {
                     let text = cp.document.get_text("content").to_string();
                     let saved = note_last_saved_ms(&cp.document);
-                    (text, saved)
+                    let vv = cp.document.oplog_vv();
+                    (text, saved, vv)
                 })
-                .unwrap_or_default()
+                .unwrap_or_else(|_| (String::new(), None, loro::VersionVector::new()))
         } else {
-            (String::new(), None)
+            (String::new(), None, loro::VersionVector::new())
         };
         let sha = sha256_hex(&text);
         let frontmatter = Frontmatter::parse(&text)
@@ -1491,6 +1520,7 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
                 frontmatter,
                 last_markdown: text,
                 last_saved_ms,
+                last_version,
             },
         );
     }
@@ -1945,7 +1975,10 @@ fn process_ready_note(
             return Ok(None);
         }
 
-        let current_last_saved_ms = note_last_saved_ms(&store.load(&room)?.document);
+        let current_doc = store.load(&room)?.document;
+        let current_last_saved_ms = note_last_saved_ms(&current_doc);
+        let current_version = current_doc.oplog_vv();
+        let prev_version = known_notes.get(&note_uuid).map(|prev| &prev.last_version);
         let event = if emit_note_saved {
             HookEvent::NoteSaved
         } else if known_notes.contains_key(&note_uuid) {
@@ -1965,17 +1998,24 @@ fn process_ready_note(
             event,
             !saw_remote,
         )?;
+        // If any commit since the hook's last known version came from a human, do not let
+        // a trailing agent edit inside the same debounce window suppress the human edit.
+        if ctx.agent_session_id.is_some() && has_non_agent_change_since(&current_doc, prev_version)
+        {
+            ctx.agent_session_id = None;
+        }
         ctx.is_local_device = !saw_remote;
         if emit_note_saved && let Some(ts) = current_last_saved_ms {
             ctx.timestamp_ms = ts;
         }
 
         let new_sha = ctx.content_sha256.clone().unwrap_or_default();
-        if let Some(prev) = known_notes.get(&note_uuid)
+        if let Some(prev) = known_notes.get_mut(&note_uuid)
             && prev.content_sha256 == new_sha
             && prev.path == path
             && !(emit_note_saved && last_saved_advanced(current_last_saved_ms, prev.last_saved_ms))
         {
+            prev.last_version = current_version;
             return Ok(None);
         }
 
@@ -1993,6 +2033,7 @@ fn process_ready_note(
                 frontmatter: ctx.frontmatter.clone(),
                 last_markdown: ctx.body.clone().unwrap_or_default(),
                 last_saved_ms: current_last_saved_ms,
+                last_version: current_version,
             },
         );
         Ok(Some(ctx))
@@ -3222,6 +3263,180 @@ mod tests {
         let second_payload: Value = serde_json::from_str(lines_after[1])?;
         assert_eq!(second_payload["event"].as_str(), Some("note.saved"));
         assert!(second_payload.get("diff").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn process_ready_note_does_not_swallow_human_edit_followed_by_agent_edit_in_same_window()
+    -> Result<()> {
+        let dir = tempdir()?;
+        let store_path = dir.path().join("notes.sqlite");
+        let md_dir = dir.path().join("md");
+        fs::create_dir_all(&md_dir)?;
+        let ws = FolderWorkspace::open(&store_path, &md_dir)?;
+        let peer = ws.peer()?;
+        peer.create_group("Personal".into(), "Daemon".into(), false)?;
+        let group_id = Uuid::parse_str(&peer.group_id()?.unwrap())?;
+        let local_endpoint = iroh::SecretKey::from_bytes(&[1u8; 32]).public();
+        let remote_peer = iroh::SecretKey::from_bytes(&[2u8; 32]).public();
+
+        let note_uuid = Uuid::new_v4();
+        let initial = "---\nmosaico: \"true\"\nmosaico-agent: amber-agy\n---\n\n# Work\n";
+        ws.with_checkpoint(|store, _| {
+            let cat_cp = store.load(CATALOG_ROOM)?;
+            let cat = Catalog::load(&cat_cp.document)?;
+            cat.insert(
+                &cat_cp.document,
+                note_uuid,
+                &WorkspacePath::parse("projects/spiti/work/test.md")?,
+            )?;
+            store.save(CATALOG_ROOM, &cat_cp)?;
+
+            let doc = LoroDoc::new();
+            doc.set_peer_id(10)?;
+            doc.get_text("content").insert(0, initial)?;
+            doc.commit();
+            store.save_from_peer(
+                &format!("note/{note_uuid}"),
+                &RoomCheckpoint {
+                    document: doc,
+                    confirmed_coverage: None,
+                },
+                remote_peer,
+                false,
+            )?;
+            Ok(())
+        })?;
+
+        let mut known = ws.with_checkpoint(|store, _| Ok(snapshot_known_notes(store)))?;
+
+        // 1. Human adds a line, then an agent appends a status update before the debounce window fires.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(20)?;
+            let len = cp.document.get_text("content").len_unicode();
+            cp.document
+                .get_text("content")
+                .insert(len, "\nHuman follow-up\n")?;
+            cp.document.commit();
+
+            cp.document.set_peer_id(30)?;
+            let len2 = cp.document.get_text("content").len_unicode();
+            cp.document
+                .get_text("content")
+                .insert(len2, "\nAgent note\n")?;
+            cp.document.set_next_commit_message(
+                &notes_peer::history::format_agent_session_message("amber-agy", None),
+            );
+            cp.document.commit();
+
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, false)?;
+            Ok(())
+        })?;
+
+        let ctx = process_ready_note(
+            &ws,
+            group_id,
+            Some("Personal".into()),
+            &md_dir,
+            local_endpoint,
+            note_uuid,
+            true,
+            false,
+            &mut known,
+        )?
+        .expect("context expected");
+        assert!(
+            ctx.agent_session_id.is_none(),
+            "trailing agent edit must not mask human edit in same debounce window"
+        );
+
+        // 2. A subsequent pure-agent edit MUST still set agent_session_id so ignore_agent_edits suppresses it.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(30)?;
+            let len = cp.document.get_text("content").len_unicode();
+            cp.document
+                .get_text("content")
+                .insert(len, "\nPure agent edit\n")?;
+            cp.document.set_next_commit_message(
+                &notes_peer::history::format_agent_session_message("amber-agy", None),
+            );
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, false)?;
+            Ok(())
+        })?;
+
+        let agent_ctx = process_ready_note(
+            &ws,
+            group_id,
+            Some("Personal".into()),
+            &md_dir,
+            local_endpoint,
+            note_uuid,
+            true,
+            false,
+            &mut known,
+        )?
+        .expect("context expected");
+        assert_eq!(agent_ctx.agent_session_id.as_deref(), Some("amber-agy"));
+
+        // 3. A human edit that reverts back to the same SHA (skipped window) must advance
+        //    last_version so a subsequent pure-agent edit is still suppressed.
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(20)?;
+            let len = cp.document.get_text("content").len_unicode();
+            cp.document.get_text("content").insert(len, "temp")?;
+            cp.document.commit();
+            cp.document.get_text("content").delete(len, 4)?;
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, false)?;
+            Ok(())
+        })?;
+        assert!(
+            process_ready_note(
+                &ws,
+                group_id,
+                Some("Personal".into()),
+                &md_dir,
+                local_endpoint,
+                note_uuid,
+                true,
+                false,
+                &mut known,
+            )?
+            .is_none()
+        );
+
+        ws.with_checkpoint(|store, _| {
+            let cp = store.load(&format!("note/{note_uuid}"))?;
+            cp.document.set_peer_id(30)?;
+            let len = cp.document.get_text("content").len_unicode();
+            cp.document
+                .get_text("content")
+                .insert(len, "\nSecond pure agent edit\n")?;
+            cp.document.set_next_commit_message(
+                &notes_peer::history::format_agent_session_message("amber-agy", None),
+            );
+            cp.document.commit();
+            store.save_from_peer(&format!("note/{note_uuid}"), &cp, remote_peer, false)?;
+            Ok(())
+        })?;
+
+        let agent_ctx_2 = process_ready_note(
+            &ws,
+            group_id,
+            Some("Personal".into()),
+            &md_dir,
+            local_endpoint,
+            note_uuid,
+            true,
+            false,
+            &mut known,
+        )?
+        .expect("context expected");
+        assert_eq!(agent_ctx_2.agent_session_id.as_deref(), Some("amber-agy"));
         Ok(())
     }
 }

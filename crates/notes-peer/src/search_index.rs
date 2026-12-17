@@ -260,6 +260,7 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
         let mut closed_at = None;
         let mut raw_rows: Vec<(String, String)> = Vec::new();
         let mut valid_header = true;
+        let mut in_views_block = false;
         for line in rest.split_inclusive('\n') {
             let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
             if trimmed == "---" {
@@ -270,14 +271,27 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                 cursor += line.len();
                 continue;
             }
-            if trimmed.starts_with(' ') || trimmed.starts_with('\t') {
+            if in_views_block
+                && (trimmed.starts_with(' ')
+                    || trimmed.starts_with('\t')
+                    || trimmed.starts_with('-'))
+            {
+                cursor += line.len();
+                continue;
+            }
+            in_views_block = false;
+            if trimmed.starts_with(' ') || trimmed.starts_with('\t') || trimmed.starts_with('-') {
                 // Multiline/nested YAML: treat as opaque header just like NoteDocument.swift
                 valid_header = false;
                 break;
             }
             if let Some((raw_k, raw_v)) = trimmed.split_once(':') {
                 let k = raw_k.trim().trim_matches('"').trim();
-                if !k.is_empty() {
+                if canonical_property_key(k) == "views" {
+                    if raw_v.trim().is_empty() {
+                        in_views_block = true;
+                    }
+                } else if !k.is_empty() {
                     raw_rows.push((k.to_owned(), raw_v.to_owned()));
                 }
             }
@@ -1096,5 +1110,42 @@ mod tests {
         let after_unarchive = notes.notes_for_search_view(Some(&query), None).unwrap();
         assert_eq!(after_unarchive.len(), 1);
         assert_eq!(after_unarchive[0].path, "projects/app/bug-open.md");
+    }
+
+    #[test]
+    fn extract_metadata_indexes_properties_alongside_attached_views_block() {
+        let md = "\
+---
+mosaico: \"true\"
+status: in-progress
+views:
+- name: Work Board
+  viewAs: kanban
+  where:
+    all:
+    - - path
+      - under
+      - projects/spiti/work
+short-description: Host note with attached views
+---
+
+# Work Host
+#spiti
+";
+        let meta = super::extract_metadata("projects/spiti/work/epic/README.md", md);
+        assert_eq!(
+            meta.properties.get("mosaico").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            meta.properties.get("status").map(String::as_str),
+            Some("in-progress")
+        );
+        assert_eq!(
+            meta.properties.get("short-description").map(String::as_str),
+            Some("Host note with attached views")
+        );
+        assert!(!meta.properties.contains_key("views"));
+        assert!(meta.tags.contains("spiti"));
     }
 }
