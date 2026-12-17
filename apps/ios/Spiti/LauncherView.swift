@@ -89,7 +89,7 @@ struct LauncherView: View {
 
         VStack(spacing: 0) {
             searchHeader
-            if horizontalSizeClass != .compact {
+            if horizontalSizeClass != .compact && isRootTabsActive {
                 Divider()
                 regularTabBar
             }
@@ -127,8 +127,12 @@ struct LauncherView: View {
         .accessibilityIdentifier("launcher-modal")
     }
 
+    private var isRootTabsActive: Bool {
+        scope == nil && !LauncherRanker.parseCommandPrefix(query).isCommandMode
+    }
+
     private var isCompactSwipePagerActive: Bool {
-        horizontalSizeClass == .compact && scope == nil && !LauncherRanker.parseCommandPrefix(query).isCommandMode
+        horizontalSizeClass == .compact && isRootTabsActive
     }
 
     // MARK: - Ranking Refresh
@@ -243,13 +247,9 @@ struct LauncherView: View {
             .layoutPriority(1)
             .fixedSize(horizontal: false, vertical: true)
 
-            if !query.isEmpty || scope != nil {
+            if !query.isEmpty {
                 Button {
-                    if !query.isEmpty {
-                        query = ""
-                    } else {
-                        scope = nil
-                    }
+                    query = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
@@ -744,6 +744,8 @@ private struct LauncherRowView: View {
     let onSelect: () -> Void
     let onTogglePin: () -> Void
 
+    @State private var isHovered = false
+
     var body: some View {
         HStack(spacing: 10) {
             Button(action: onSelect) {
@@ -807,6 +809,7 @@ private struct LauncherRowView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(isSelected ? Color(.secondarySystemFill) : Color.clear)
         )
+        .onHover { isHovered = $0 }
         .contextMenu {
             if item.pinKey != nil {
                 Button {
@@ -883,7 +886,7 @@ private struct LauncherRowView: View {
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 28, height: 28)
                     .accessibilityHidden(true)
-            } else if item.pinKey != nil {
+            } else if item.pinKey != nil && (item.isLauncherPinned || (showsKeyboardHints && (isSelected || isHovered))) {
                 Button(action: onTogglePin) {
                     Image(systemName: item.isLauncherPinned ? "pin.fill" : "pin")
                         .font(.subheadline)
