@@ -458,9 +458,9 @@ final class TodosTests: XCTestCase {
         }
         try store.reload()
 
-        let todosViewDef = try XCTUnwrap(SavedView.defaultHouseholdViews.first { $0.viewAs == .todos })
+        let todosViewDef = try XCTUnwrap(WorkspaceView.defaultHouseholdViews.first { $0.viewAs == .todos })
         let evalStart = CFAbsoluteTimeGetCurrent()
-        let evaluation = store.evaluateSavedView(todosViewDef)
+        let evaluation = store.evaluateView(todosViewDef)
         let evalMs = (CFAbsoluteTimeGetCurrent() - evalStart) * 1000
         let allowedIDs = Set(evaluation.todoGroups.flatMap { $0.allItems }.map { $0.id })
 

@@ -803,7 +803,7 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
 
     @discardableResult
     func enable(
-        view: SavedView,
+        view: WorkspaceView,
         items: [WorkspaceCalendarItem],
         groupID: UUID?,
         groupName: String?,
@@ -926,7 +926,7 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
 
     @discardableResult
     func reconcile(
-        view: SavedView,
+        view: WorkspaceView,
         items: [WorkspaceCalendarItem],
         groupID: UUID?,
         groupName: String?,
@@ -1009,8 +1009,8 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
     }
 
     func reconcileAllEnabled(
-        views: [SavedView],
-        evaluate: (SavedView) -> [WorkspaceCalendarItem],
+        views: [WorkspaceView],
+        evaluate: (WorkspaceView) -> [WorkspaceCalendarItem],
         groupID: UUID?,
         groupName: String?,
         now: Date = Date()
@@ -1033,7 +1033,7 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
         }
     }
 
-    private func recordFailure(view: SavedView, groupName: String?, error: AppleCalendarMirrorError) {
+    private func recordFailure(view: WorkspaceView, groupName: String?, error: AppleCalendarMirrorError) {
         let title = Self.managedCalendarTitle(viewTitle: view.title, groupName: groupName)
         var config = configsByViewID[view.id] ?? AppleCalendarMirrorConfig(
             viewID: view.id,

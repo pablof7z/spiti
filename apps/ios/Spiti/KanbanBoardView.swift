@@ -8,7 +8,7 @@ import SwiftUI
 struct KanbanBoardView<FilterBar: View>: View {
     let board: KanbanBoardResult
     let explicitColumns: [KanbanColumn]
-    let editableTitle: SavedViewInlineTitle?
+    let editableTitle: ViewInlineTitle?
     let showsFilterBar: Bool
     let hasActiveFilters: Bool
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
@@ -126,7 +126,7 @@ struct KanbanBoardView<FilterBar: View>: View {
 struct KanbanCompactBoardView<FilterBar: View>: View {
     let board: KanbanBoardResult
     let explicitColumns: [KanbanColumn]
-    let editableTitle: SavedViewInlineTitle?
+    let editableTitle: ViewInlineTitle?
     let showsFilterBar: Bool
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
@@ -350,7 +350,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
 struct KanbanWideBoardView<FilterBar: View>: View {
     let board: KanbanBoardResult
     let explicitColumns: [KanbanColumn]
-    let editableTitle: SavedViewInlineTitle?
+    let editableTitle: ViewInlineTitle?
     let showsFilterBar: Bool
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void

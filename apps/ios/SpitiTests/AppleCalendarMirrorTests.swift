@@ -150,8 +150,8 @@ final class AppleCalendarMirrorTests: XCTestCase {
         return dir
     }
 
-    private func makeCalendarView(id: String = "views/calendar.md", title: String = "Calendar") -> SavedView {
-        SavedView(
+    private func makeCalendarView(id: String = "views/calendar.md", title: String = "Calendar") -> WorkspaceView {
+        WorkspaceView(
             id: id,
             title: title,
             icon: "calendar",
@@ -605,7 +605,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         try store.saveViewNote(calendarView, at: calendarView.id)
         _ = try await store.appleCalendarMirror.enable(
             view: calendarView,
-            items: store.evaluateSavedView(calendarView).calendarItems,
+            items: store.evaluateView(calendarView).calendarItems,
             groupID: store.groupID,
             groupName: store.groupName
         )
@@ -810,7 +810,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         store.edit("trips/flight.md", text: "---\ndate: \(todayISO)\n---\n# Flight to Athens\n")
         store.edit("work/standup.md", text: "---\ndate: \(todayISO)\n---\n# Daily Standup\n")
 
-        let baseCalendar = SavedView(
+        let baseCalendar = WorkspaceView(
             id: "views/base-calendar.md",
             title: "Base Calendar",
             filter: FilterGroup(match: .all, children: [
@@ -820,7 +820,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         )
         try store.saveViewNote(baseCalendar, at: baseCalendar.id)
 
-        let extendedCalendar = SavedView(
+        let extendedCalendar = WorkspaceView(
             id: "views/trips-calendar.md",
             title: "Trips Calendar",
             extendsPath: baseCalendar.id,
@@ -828,8 +828,8 @@ final class AppleCalendarMirrorTests: XCTestCase {
         )
         try store.saveViewNote(extendedCalendar, at: extendedCalendar.id)
 
-        let resolved = try XCTUnwrap(store.resolveSavedView(at: extendedCalendar.id)?.resolvedView)
-        let initialItems = store.evaluateSavedView(resolved).calendarItems
+        let resolved = try XCTUnwrap(store.resolveView(at: extendedCalendar.id)?.resolvedView)
+        let initialItems = store.evaluateView(resolved).calendarItems
         XCTAssertEqual(initialItems.map(\.pagePath), ["trips/flight.md"])
 
         try await store.appleCalendarMirror.enable(
@@ -847,7 +847,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(
             (client.eventsByCalendar[calID] ?? []).map(\.title),
             ["Flight to Athens"],
-            "Reconcile must honor base view's path filter via resolveSavedView"
+            "Reconcile must honor base view's path filter via resolveView"
         )
 
         // Moving the mirrored view note to another directory must remap its mirror key instead of deleting the calendar.

@@ -812,11 +812,11 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             children: [child]
         )
 
-        let defaultSummaries = SavedView.defaultHouseholdViews.map {
-            SavedViewSidebarSummary(view: $0, matchingCount: 2, hasUnread: false)
+        let defaultSummaries = WorkspaceView.defaultHouseholdViews.map {
+            ViewSidebarSummary(view: $0, matchingCount: 2, hasUnread: false)
         }
 
-        let pinnedEntries = SavedView.defaultHouseholdViews.map { view in
+        let pinnedEntries = WorkspaceView.defaultHouseholdViews.map { view in
             WorkspaceEntrySummary(
                 path: view.id,
                 title: view.title,
@@ -890,10 +890,10 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         window.rootViewController = controller
         window.makeKeyAndVisible()
 
-        let defaultSummaries = SavedView.defaultHouseholdViews.map {
-            SavedViewSidebarSummary(view: $0, matchingCount: 5, hasUnread: false)
+        let defaultSummaries = WorkspaceView.defaultHouseholdViews.map {
+            ViewSidebarSummary(view: $0, matchingCount: 5, hasUnread: false)
         }
-        let pinnedEntries = SavedView.defaultHouseholdViews.map { view in
+        let pinnedEntries = WorkspaceView.defaultHouseholdViews.map { view in
             WorkspaceEntrySummary(
                 path: view.id,
                 title: view.title,

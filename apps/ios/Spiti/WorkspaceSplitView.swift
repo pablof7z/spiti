@@ -997,7 +997,7 @@ struct WorkspaceSplitView: View {
                 selectedTags: $searchSelectedTags,
                 pendingFocus: $pendingSearchFocus,
                 onSelectPath: handleEntryOpen,
-                onSavedViewCreated: { created in
+                onViewCreated: { created in
                     onSelectHistoryTarget(.note(path: created.id))
                 }
             )
@@ -1060,7 +1060,7 @@ struct WorkspaceSplitView: View {
     }
 
     private var contactsViewPath: String? {
-        store.allSavedViews.first(where: { $0.viewAs == .contacts })?.id
+        store.allViews.first(where: { $0.viewAs == .contacts })?.id
     }
 
     private func handleJumpToHierarchy(_ target: WorkspaceHierarchyTarget) {
@@ -1294,7 +1294,7 @@ struct WorkspaceSplitView: View {
         case .search:
             return ("magnifyingglass", nil, nil, nil)
         case .note(let path):
-            if let view = store.savedView(at: path) {
+            if let view = store.view(at: path) {
                 return (view.systemIcon, view.emojiIcon, nil, view.icon)
             }
             let rawIcon = store.index.entry(forPath: path)?.icon
@@ -1976,7 +1976,7 @@ struct WorkspaceSplitView: View {
                     if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
                     controller.navigatePane(id: pane.id, to: target)
                 },
-                onSavedViewCreated: { created in
+                onViewCreated: { created in
                     controller.navigatePane(id: pane.id, to: .note(path: created.id))
                 }
             )

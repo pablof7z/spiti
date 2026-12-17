@@ -1364,7 +1364,7 @@ struct WorkspaceRootView: View {
                         onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                         onOpenTreeSheet: { showingTreeSheet = true },
                         onOpenSearch: nil,
-                        onSavedViewCreated: { created in
+                        onViewCreated: { created in
                             compactNavPath = []
                             navigateSidebar(to: .note(path: created.id))
                         }
@@ -1405,7 +1405,7 @@ struct WorkspaceRootView: View {
                     compactNavPath.append(.file(path: selectedPath, autoFocus: false))
                 },
                 onOpenTreeSheet: { showingTreeSheet = true },
-                onSavedViewCreated: { created in
+                onViewCreated: { created in
                     compactNavPath = []
                     navigateSidebar(to: .note(path: created.id))
                 }
@@ -1617,7 +1617,7 @@ struct WorkspaceRootView: View {
         case .note(let path):
             openEntry(path)
         case .contactsRoot:
-            if let contactsViewPath = store.allSavedViews.first(where: { $0.viewAs == .contacts })?.id {
+            if let contactsViewPath = store.allViews.first(where: { $0.viewAs == .contacts })?.id {
                 splitDetailNavPath = []
                 compactNavPath = []
                 navigateSidebar(to: .note(path: contactsViewPath))
@@ -2296,7 +2296,7 @@ struct WorkspaceRootView: View {
         ))
 
         // Saved Views (Todos, Calendar, Contacts, custom views)
-        for view in store.allSavedViews {
+        for view in store.allViews {
             let viewPath = view.id
             items.append(WorkspaceCommandItem(
                 id: "saved-view-\(viewPath)",
@@ -2569,7 +2569,7 @@ struct WorkspaceDestinationRouter: View {
     let onOpenTagSearch: (String) -> Void
     var onOpenTreeSheet: (() -> Void)? = nil
     var onOpenSearch: (() -> Void)? = nil
-    var onSavedViewCreated: ((SavedView) -> Void)? = nil
+    var onViewCreated: ((WorkspaceView) -> Void)? = nil
 
     var body: some View {
         switch destination {
@@ -2616,7 +2616,7 @@ struct WorkspaceDestinationRouter: View {
                     onNavigate(.file(path: selectedPath, autoFocus: false))
                 },
                 onOpenTreeSheet: nil,
-                onSavedViewCreated: onSavedViewCreated
+                onViewCreated: onViewCreated
             )
             .id(destination)
         }
@@ -3099,7 +3099,7 @@ struct WorkspaceDocumentScreen: View {
         let document = NoteDocument(currentSource)
         Group {
             if let activePath, document.isView {
-                SavedViewDetailView(
+                ViewDetailView(
                     store: store,
                     sync: sync,
                     path: activePath,

@@ -10,7 +10,7 @@ enum WorkspaceSidebarMode: Equatable {
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var mode: WorkspaceSidebarMode = .fullSidebar
     let tree: [WorkspaceSidebarNode]
-    var pinnedViewSummariesByPath: [String: SavedViewSidebarSummary] = [:]
+    var pinnedViewSummariesByPath: [String: ViewSidebarSummary] = [:]
     let pinnedItems: [WorkspaceEntrySummary]
     let rootIcon: String?
     var assetRevisionTick: Int = 0
@@ -924,7 +924,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private var alreadySelectedRowAtTouchDown: RowID?
 
     private var currentTree: [WorkspaceSidebarNode] = []
-    private var pinnedViewSummariesByPath: [String: SavedViewSidebarSummary] = [:]
+    private var pinnedViewSummariesByPath: [String: ViewSidebarSummary] = [:]
     private var currentPinnedItems: [WorkspaceEntrySummary] = []
     private var pinnedByPath: [String: WorkspaceEntrySummary] = [:]
     private var pinnedPathsLower: Set<String> = []
@@ -1132,7 +1132,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     func update(
         mode: WorkspaceSidebarMode = .fullSidebar,
         tree: [WorkspaceSidebarNode],
-        pinnedViewSummariesByPath: [String: SavedViewSidebarSummary] = [:],
+        pinnedViewSummariesByPath: [String: ViewSidebarSummary] = [:],
         pinnedItems: [WorkspaceEntrySummary],
         rootIcon: String?,
         assetRevisionTick: Int = 0,

@@ -241,7 +241,7 @@ struct CalendarDayInspectorView: View {
                     .fill(Color(.secondarySystemGroupedBackground))
             )
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .opacity(nonMatchingItemIDs.contains(item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+            .opacity(nonMatchingItemIDs.contains(item.id) ? ViewStickyRetention.nonMatchingOpacity : 1.0)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.accessibilityDescription(for: day, relativeTo: now, calendar: calendar))

@@ -73,7 +73,7 @@ struct KanbanBoardResult: Equatable {
     static let empty = KanbanBoardResult(buckets: [], totalVisibleCount: 0)
 }
 
-struct SavedViewEvaluationResult: Equatable {
+struct ViewEvaluationResult: Equatable {
     let entries: [WorkspaceEntrySummary]
     let todoGroups: [WorkspaceTodoPageGroup]
     let calendarItems: [WorkspaceCalendarItem]
@@ -100,7 +100,7 @@ struct SavedViewEvaluationResult: Equatable {
         self.hasUnread = hasUnread
     }
 
-    static let empty = SavedViewEvaluationResult(
+    static let empty = ViewEvaluationResult(
         entries: [],
         todoGroups: [],
         calendarItems: [],
@@ -111,7 +111,7 @@ struct SavedViewEvaluationResult: Equatable {
     )
 }
 
-enum SavedViewEvaluator {
+enum ViewEvaluator {
     struct Context {
         let index: WorkspaceIndex
         let textForPath: (String) -> String
@@ -162,10 +162,10 @@ enum SavedViewEvaluator {
     }
 
     static func evaluate(
-        view: SavedView,
+        view: WorkspaceView,
         extraSearchText: String = "",
         context: Context
-    ) -> SavedViewEvaluationResult {
+    ) -> ViewEvaluationResult {
         var effectiveGroup = view.filter
         let trimmedExtra = extraSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedExtra.isEmpty {
@@ -284,10 +284,10 @@ enum SavedViewEvaluator {
     static func evaluateKanban(
         group: FilterGroup,
         archived: ArchiveFilterMode = .exclude,
-        sort: SavedViewSort,
+        sort: ViewSort,
         config: KanbanBoardConfig,
         context: Context
-    ) -> SavedViewEvaluationResult {
+    ) -> ViewEvaluationResult {
         let base = evaluateEntries(
             group: group,
             archived: archived,
@@ -313,7 +313,7 @@ enum SavedViewEvaluator {
             }
         }
         let hasUnread = visiblePaths.contains { context.unseenPaths.contains($0) }
-        return SavedViewEvaluationResult(
+        return ViewEvaluationResult(
             entries: visibleEntries,
             todoGroups: [],
             calendarItems: [],
@@ -638,18 +638,18 @@ enum SavedViewEvaluator {
     }
 
     static func sidebarSummary(
-        for view: SavedView,
+        for view: WorkspaceView,
         context: Context
-    ) -> SavedViewSidebarSummary {
+    ) -> ViewSidebarSummary {
         if !view.showMatchingCount && (!view.showUnreadIndicator || context.unseenPaths.isEmpty) {
-            return SavedViewSidebarSummary(
+            return ViewSidebarSummary(
                 view: view,
                 matchingCount: 0,
                 hasUnread: false
             )
         }
         let result = evaluate(view: view, context: context)
-        return SavedViewSidebarSummary(
+        return ViewSidebarSummary(
             view: view,
             matchingCount: result.matchingCount,
             hasUnread: result.hasUnread
@@ -688,9 +688,9 @@ enum SavedViewEvaluator {
     private static func evaluateTodos(
         group: FilterGroup,
         archived: ArchiveFilterMode = .exclude,
-        sort: SavedViewSort,
+        sort: ViewSort,
         context: Context
-    ) -> SavedViewEvaluationResult {
+    ) -> ViewEvaluationResult {
         var matchedGroups: [WorkspaceTodoPageGroup] = []
         var matchingPaths = Set<String>()
         var totalMatchingItems = 0
@@ -806,7 +806,7 @@ enum SavedViewEvaluator {
 
         let sortedGroups = sortTodoGroups(matchedGroups, by: sort, index: context.index)
         let hasUnread = !matchingPaths.isDisjoint(with: context.unseenPaths)
-        return SavedViewEvaluationResult(
+        return ViewEvaluationResult(
             entries: sortedGroups.compactMap { context.index.entry(forPath: $0.pagePath) },
             todoGroups: sortedGroups,
             calendarItems: [],
@@ -821,9 +821,9 @@ enum SavedViewEvaluator {
     private static func evaluateCalendar(
         group: FilterGroup,
         archived: ArchiveFilterMode = .exclude,
-        sort: SavedViewSort,
+        sort: ViewSort,
         context: Context
-    ) -> SavedViewEvaluationResult {
+    ) -> ViewEvaluationResult {
         var matched: [WorkspaceCalendarItem] = []
         var matchingPaths = Set<String>()
 
@@ -892,7 +892,7 @@ enum SavedViewEvaluator {
 
         let sorted = sortCalendarItems(matched, by: sort, index: context.index)
         let hasUnread = !matchingPaths.isDisjoint(with: context.unseenPaths)
-        return SavedViewEvaluationResult(
+        return ViewEvaluationResult(
             entries: [],
             todoGroups: [],
             calendarItems: sorted,
@@ -907,10 +907,10 @@ enum SavedViewEvaluator {
     private static func evaluateEntries(
         group: FilterGroup,
         archived: ArchiveFilterMode = .exclude,
-        sort: SavedViewSort,
+        sort: ViewSort,
         contactsOnlyDefault: Bool,
         context: Context
-    ) -> SavedViewEvaluationResult {
+    ) -> ViewEvaluationResult {
         let searchIndex = context.index.searchIndex
         let todoGroupsByPath = searchIndex.todoGroupByLowerPath
         let calendarPathsLower = searchIndex.calendarLowerPaths
@@ -1005,7 +1005,7 @@ enum SavedViewEvaluator {
 
         let sorted = sortEntries(matched, by: sort)
         let hasUnread = !matchingPaths.isDisjoint(with: context.unseenPaths)
-        return SavedViewEvaluationResult(
+        return ViewEvaluationResult(
             entries: sorted,
             todoGroups: [],
             calendarItems: [],
@@ -1235,10 +1235,10 @@ enum SavedViewEvaluator {
 
         func matchesToken(_ token: String) -> Bool {
             let lower = token.lowercased()
-            if lower == SavedViewAssigneeToken.unassigned {
+            if lower == ViewAssigneeToken.unassigned {
                 return target.assignedMemberIDs.isEmpty
             }
-            if lower == SavedViewAssigneeToken.currentUser || lower == "me" {
+            if lower == ViewAssigneeToken.currentUser || lower == "me" {
                 guard let currentMemberID else { return false }
                 return target.assignedMemberIDs.contains(currentMemberID)
             }
@@ -1280,7 +1280,7 @@ enum SavedViewEvaluator {
 
         func matchesToken(_ token: String) -> Bool {
             let lower = token.lowercased()
-            if lower == SavedViewAssigneeToken.currentUser || lower == "me" {
+            if lower == ViewAssigneeToken.currentUser || lower == "me" {
                 guard let currentMemberID else { return false }
                 return target.mentionedMemberIDs.contains(currentMemberID)
             }
@@ -1404,7 +1404,7 @@ enum SavedViewEvaluator {
             case .today:
                 matched = candidateDay == today
             case .next7Days, .past7Days:
-                return preset.legacyWindow.map(matchesWindow) ?? false
+                return preset.dateWindow.map(matchesWindow) ?? false
             }
             return op == .notEquals ? !matched : matched
         case .relativeDays(let offset):
@@ -1557,7 +1557,7 @@ enum SavedViewEvaluator {
 
     // MARK: - Sorting
 
-    static func sortEntries(_ entries: [WorkspaceEntrySummary], by sort: SavedViewSort) -> [WorkspaceEntrySummary] {
+    static func sortEntries(_ entries: [WorkspaceEntrySummary], by sort: ViewSort) -> [WorkspaceEntrySummary] {
         let asc = sort.direction == .ascending
         return entries.sorted { lhs, rhs in
             switch sort.field {
@@ -1595,7 +1595,7 @@ enum SavedViewEvaluator {
 
     static func sortTodoGroups(
         _ groups: [WorkspaceTodoPageGroup],
-        by sort: SavedViewSort,
+        by sort: ViewSort,
         index: WorkspaceIndex
     ) -> [WorkspaceTodoPageGroup] {
         let asc = sort.direction == .ascending
@@ -1641,7 +1641,7 @@ enum SavedViewEvaluator {
 
     static func sortCalendarItems(
         _ items: [WorkspaceCalendarItem],
-        by sort: SavedViewSort,
+        by sort: ViewSort,
         index: WorkspaceIndex
     ) -> [WorkspaceCalendarItem] {
         let asc = sort.direction == .ascending
@@ -1681,14 +1681,14 @@ enum SavedViewEvaluator {
 /// data mutations causing an already-visible item to stop matching keep it visible (dimmed)
 /// until the user navigates away or changes the view's filter/query.
 /// Newly matching items appear live, and deleted items are dropped automatically.
-struct SavedViewStickyRetention: Equatable {
+struct ViewStickyRetention: Equatable {
     static let nonMatchingOpacity: Double = 0.55
 
     struct ResetKey: Equatable {
         let viewID: String
         let filter: FilterGroup
         let archived: ArchiveFilterMode
-        let viewAs: SavedViewPresentation
+        let viewAs: ViewPresentation
         let searchQuery: String
         let kanbanConfig: KanbanBoardConfig?
 
@@ -1696,7 +1696,7 @@ struct SavedViewStickyRetention: Equatable {
             viewID: String,
             filter: FilterGroup,
             archived: ArchiveFilterMode = .exclude,
-            viewAs: SavedViewPresentation,
+            viewAs: ViewPresentation,
             searchQuery: String = "",
             kanbanConfig: KanbanBoardConfig? = nil
         ) {
@@ -1736,7 +1736,7 @@ struct SavedViewStickyRetention: Equatable {
         let calendarItems: [WorkspaceCalendarItem]
         let nonMatchingCalendarItemIDs: Set<String>
 
-        func isEmpty(for presentation: SavedViewPresentation) -> Bool {
+        func isEmpty(for presentation: ViewPresentation) -> Bool {
             switch presentation {
             case .todos:
                 return allowedTodoItemIDs.isEmpty
@@ -1757,7 +1757,7 @@ struct SavedViewStickyRetention: Equatable {
     /// Updates retained items for the current evaluation. Resets when the view/filter/query changes,
     /// otherwise reconciles shifted IDs, prunes deleted items, and unions newly matching items.
     mutating func sync(
-        with evaluation: SavedViewEvaluationResult,
+        with evaluation: ViewEvaluationResult,
         key: ResetKey,
         index: WorkspaceIndex
     ) {
@@ -1820,9 +1820,9 @@ struct SavedViewStickyRetention: Equatable {
     /// Computes the items to render right now, merging live matches with any previously seen items
     /// that still exist in `index` (marked as non-matching so the UI can dim them).
     func resolved(
-        against evaluation: SavedViewEvaluationResult,
+        against evaluation: ViewEvaluationResult,
         key: ResetKey,
-        view: SavedView,
+        view: WorkspaceView,
         index: WorkspaceIndex
     ) -> Resolved {
         let isSameSession = (resetKey == key)
@@ -1873,7 +1873,7 @@ struct SavedViewStickyRetention: Equatable {
                     completedItems: []
                 ))
             }
-            resolvedTodoGroups = SavedViewEvaluator.sortTodoGroups(groups, by: view.sort, index: index)
+            resolvedTodoGroups = ViewEvaluator.sortTodoGroups(groups, by: view.sort, index: index)
             nonMatchingTodoGroupPaths = staleGroupPaths
         }
 
@@ -1893,7 +1893,7 @@ struct SavedViewStickyRetention: Equatable {
                 nonMatchingEntryPaths = []
             } else {
                 nonMatchingEntryPaths = Set(surviving.map { $0.path.lowercased() })
-                resolvedEntries = SavedViewEvaluator.sortEntries(evaluation.entries + surviving, by: view.sort)
+                resolvedEntries = ViewEvaluator.sortEntries(evaluation.entries + surviving, by: view.sort)
             }
         }
 
@@ -1914,7 +1914,7 @@ struct SavedViewStickyRetention: Equatable {
                 nonMatchingCalendarIDs = []
             } else {
                 nonMatchingCalendarIDs = Set(surviving.map(\.id))
-                resolvedCalendarItems = SavedViewEvaluator.sortCalendarItems(
+                resolvedCalendarItems = ViewEvaluator.sortCalendarItems(
                     evaluation.calendarItems + surviving,
                     by: view.sort,
                     index: index

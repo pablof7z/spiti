@@ -104,9 +104,9 @@ final class WorkspaceStore: ObservableObject {
     private var cachedIndexRosterSignature: WorkspaceMentions.RosterSignature?
     private var cachedIndexHiddenSignature: LayeredSettingsResolver.HiddenSettingsSignature?
     private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], contactTags: [])
-    private struct SavedViewSidebarSummariesCacheKey: Equatable {
+    private struct ViewSidebarSummariesCacheKey: Equatable {
         let revisionTick: Int
-        let pinnedViews: [SavedView]
+        let pinnedViews: [WorkspaceView]
         let currentMemberID: UUID?
         let rosterSignature: WorkspaceMentions.RosterSignature
         let currentMemberNames: Set<String>
@@ -137,9 +137,9 @@ final class WorkspaceStore: ObservableObject {
     private var noteSummaryCacheRevisionTick = -1
     private var noteSummaryCache: [NoteSummaryCacheKey: NoteSummary] = [:]
     private var parsedViewCacheRevisionTick = -1
-    private var parsedViewCache: [String: SavedView?] = [:]
-    private var cachedSavedViewSidebarSummariesKey: SavedViewSidebarSummariesCacheKey?
-    private var cachedSavedViewSidebarSummaries: [SavedViewSidebarSummary] = []
+    private var parsedViewCache: [String: WorkspaceView?] = [:]
+    private var cachedViewSidebarSummariesKey: ViewSidebarSummariesCacheKey?
+    private var cachedViewSidebarSummaries: [ViewSidebarSummary] = []
     #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
     private var reviewRoster: HouseholdRoster?
     private var reviewModifiedAtOverrides: [String: Date] = [:]
@@ -2386,16 +2386,25 @@ final class WorkspaceStore: ObservableObject {
         index.isView(path: path)
     }
 
-    var allSavedViews: [SavedView] {
+    var allViews: [WorkspaceView] {
         index.entries
             .filter(\.isView)
-            .compactMap { savedView(at: $0.path) }
+            .compactMap { view(at: $0.path) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    func savedView(at path: String) -> SavedView? {
-        let normalized = notePath(path) ?? SavedViewDocument.normalizedViewPath(path)
-        guard exists(normalized) else { return nil }
+    private func resolveViewPath(_ rawPath: String) -> String? {
+        if let direct = notePath(rawPath), exists(direct) {
+            return direct
+        }
+        if let logical = index.pathCatalog.resolveStoragePath(forLogical: rawPath), exists(logical) {
+            return logical
+        }
+        return nil
+    }
+
+    func view(at path: String) -> WorkspaceView? {
+        guard let normalized = resolveViewPath(path) else { return nil }
         if parsedViewCacheRevisionTick != revisionTick {
             parsedViewCacheRevisionTick = revisionTick
             parsedViewCache.removeAll(keepingCapacity: true)
@@ -2403,15 +2412,15 @@ final class WorkspaceStore: ObservableObject {
         if let cached = parsedViewCache[normalized] {
             return cached
         }
-        let parsed = SavedViewDocument.parse(path: normalized, markdown: text(for: normalized))
+        let parsed = ViewDocument.parse(path: normalized, markdown: text(for: normalized))
         parsedViewCache[normalized] = parsed
         return parsed
     }
 
-    func resolveSavedView(at path: String) -> SavedViewResolution? {
-        guard let raw = savedView(at: path) else { return nil }
-        return SavedViewDocument.resolve(raw) { [weak self] basePath in
-            self?.savedView(at: basePath)
+    func resolveView(at path: String) -> ViewResolution? {
+        guard let raw = view(at: path) else { return nil }
+        return ViewDocument.resolve(raw) { [weak self] basePath in
+            self?.view(at: basePath)
         }
     }
 
@@ -2464,7 +2473,7 @@ final class WorkspaceStore: ObservableObject {
     private func hasPinnedViewDependingOnBodyOrUpdatedAt() -> Bool {
         for pinnedPath in pinnedPaths {
             guard isViewNote(pinnedPath),
-                  let resolved = resolveSavedView(at: pinnedPath)?.resolvedView else { continue }
+                  let resolved = resolveView(at: pinnedPath)?.resolvedView else { continue }
             if resolved.filter.dependsOnBodyOrUpdatedAt {
                 return true
             }
@@ -2525,12 +2534,18 @@ final class WorkspaceStore: ObservableObject {
         reconcileAppleCalendarMirrorsIfNeeded()
     }
 
-    func saveViewNote(_ view: SavedView, at rawPath: String) throws {
-        let path = notePath(rawPath) ?? SavedViewDocument.normalizedViewPath(rawPath)
+    func saveViewNote(_ view: WorkspaceView, at rawPath: String) throws {
+        guard let path = resolveViewPath(rawPath) ?? notePath(rawPath) else {
+            throw NSError(
+                domain: "WorkspaceStore",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid view path '\(rawPath)'"]
+            )
+        }
         let existing = exists(path) ? text(for: path) : nil
         var copy = view
         copy.id = path
-        let serialized = SavedViewDocument.serialize(copy, existingMarkdown: existing)
+        let serialized = ViewDocument.serialize(copy, existingMarkdown: existing)
         try beforeSave?(serialized)
         try notes.saveNote(path: path, markdown: serialized)
         let savedText = resolvedSavedText(for: path, fallback: serialized)
@@ -2540,7 +2555,7 @@ final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     func createViewNote(
-        _ view: SavedView,
+        _ view: WorkspaceView,
         folder: String = "views",
         pinForMe: Bool = false
     ) throws -> String {
@@ -2575,9 +2590,9 @@ final class WorkspaceStore: ObservableObject {
         guard !root.defaultViewsSeeded else { return }
         let hasAnyView = index.entries.contains(where: \.isView)
         if !hasAnyView {
-            for view in SavedView.defaultHouseholdViews {
+            for view in WorkspaceView.defaultHouseholdViews {
                 if !exists(view.id) {
-                    let markdown = SavedViewDocument.serialize(view)
+                    let markdown = ViewDocument.serialize(view)
                     try? notes.saveNote(path: view.id, markdown: markdown)
                 }
             }
@@ -2606,12 +2621,12 @@ final class WorkspaceStore: ObservableObject {
         return names
     }
 
-    func evaluateSavedView(
-        _ view: SavedView,
+    func evaluateView(
+        _ view: WorkspaceView,
         extraSearchText: String = "",
         now: Date = Date()
-    ) -> SavedViewEvaluationResult {
-        let context = SavedViewEvaluator.Context(
+    ) -> ViewEvaluationResult {
+        let context = ViewEvaluator.Context(
             index: index,
             textForPath: { self.text(for: $0) },
             currentMemberID: roster?.currentMember?.id,
@@ -2623,7 +2638,7 @@ final class WorkspaceStore: ObservableObject {
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }
         )
-        return SavedViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
+        return ViewEvaluator.evaluate(view: view, extraSearchText: extraSearchText, context: context)
     }
 
     enum KanbanMoveOutcome: Equatable {
@@ -2635,7 +2650,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func createKanbanCard(
-        in view: SavedView,
+        in view: WorkspaceView,
         column: KanbanColumn,
         title: String = "Untitled Card",
         description: String = ""
@@ -2643,7 +2658,7 @@ final class WorkspaceStore: ObservableObject {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTitle = trimmedTitle.isEmpty ? "Untitled Card" : trimmedTitle
         let cleanDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaults = SavedViewCreationDefaults.compute(
+        let defaults = ViewCreationDefaults.compute(
             from: view,
             column: column,
             currentMemberReference: currentMemberReference
@@ -2694,7 +2709,7 @@ final class WorkspaceStore: ObservableObject {
     func applyKanbanMove(
         path rawPath: String,
         to targetColumn: KanbanColumn,
-        in view: SavedView
+        in view: WorkspaceView
     ) -> KanbanMoveOutcome {
         guard let path = notePath(rawPath), exists(path) else {
             return .failed("This note could not be found.")
@@ -2782,7 +2797,7 @@ final class WorkspaceStore: ObservableObject {
             }
         }
 
-        let updatedResult = evaluateSavedView(view)
+        let updatedResult = evaluateView(view)
         if let board = updatedResult.kanbanBoard,
            let actualBucket = board.buckets.first(where: { bucket in
                bucket.entries.contains { $0.path.caseInsensitiveCompare(path) == .orderedSame }
@@ -2867,8 +2882,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private var cachedPinnedViewSummariesFastKey: PinnedViewSummariesFastKey?
-    private var cachedPinnedViewSummariesDict: [String: SavedViewSidebarSummary] = [:]
-    private var debouncedPinnedViewSummariesDict: [String: SavedViewSidebarSummary]?
+    private var cachedPinnedViewSummariesDict: [String: ViewSidebarSummary] = [:]
+    private var debouncedPinnedViewSummariesDict: [String: ViewSidebarSummary]?
     private var debouncedPinnedViewSummariesPaths: [String] = []
     private var pendingPinnedViewSummariesTask: Task<Void, Never>?
     var pinnedViewSummariesDebounceMilliseconds: Int = 2500
@@ -2936,7 +2951,7 @@ final class WorkspaceStore: ObservableObject {
 
     /// Sidebar-facing pinned view summaries that avoid synchronous re-evaluation during active
     /// typing (deferring body-only updates until typing settles).
-    var sidebarPinnedViewSummariesByPath: [String: SavedViewSidebarSummary] {
+    var sidebarPinnedViewSummariesByPath: [String: ViewSidebarSummary] {
         let currentPinned = pinnedPaths
         if pendingPinnedViewSummariesTask != nil,
            let cached = debouncedPinnedViewSummariesDict,
@@ -2949,7 +2964,7 @@ final class WorkspaceStore: ObservableObject {
         return fresh
     }
 
-    var pinnedViewSummariesByPath: [String: SavedViewSidebarSummary] {
+    var pinnedViewSummariesByPath: [String: ViewSidebarSummary] {
         let currentPinned = pinnedPaths
         let fastKey = PinnedViewSummariesFastKey(
             pinnedViewSummariesTick: pinnedViewSummariesTick,
@@ -2964,11 +2979,11 @@ final class WorkspaceStore: ObservableObject {
         if cachedPinnedViewSummariesFastKey == fastKey {
             return cachedPinnedViewSummariesDict
         }
-        let pinnedViews: [SavedView] = currentPinned.compactMap { path in
-            guard isViewNote(path), let res = resolveSavedView(at: path) else { return nil }
+        let pinnedViews: [WorkspaceView] = currentPinned.compactMap { path in
+            guard isViewNote(path), let res = resolveView(at: path) else { return nil }
             return res.resolvedView
         }
-        let key = SavedViewSidebarSummariesCacheKey(
+        let key = ViewSidebarSummariesCacheKey(
             revisionTick: fastKey.pinnedViewSummariesTick,
             pinnedViews: pinnedViews,
             currentMemberID: fastKey.currentMemberID,
@@ -2978,13 +2993,13 @@ final class WorkspaceStore: ObservableObject {
             todayStart: fastKey.todayStart,
             showHiddenPaths: fastKey.showHiddenPaths
         )
-        if cachedSavedViewSidebarSummariesKey == key {
-            let dict: [String: SavedViewSidebarSummary] = Dictionary(uniqueKeysWithValues: cachedSavedViewSidebarSummaries.map { ($0.view.id.lowercased(), $0) })
+        if cachedViewSidebarSummariesKey == key {
+            let dict: [String: ViewSidebarSummary] = Dictionary(uniqueKeysWithValues: cachedViewSidebarSummaries.map { ($0.view.id.lowercased(), $0) })
             cachedPinnedViewSummariesFastKey = fastKey
             cachedPinnedViewSummariesDict = dict
             return dict
         }
-        let context = SavedViewEvaluator.Context(
+        let context = ViewEvaluator.Context(
             index: index,
             textForPath: { self.text(for: $0) },
             currentMemberID: key.currentMemberID,
@@ -2995,10 +3010,10 @@ final class WorkspaceStore: ObservableObject {
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }
         )
-        let summaries = pinnedViews.map { SavedViewEvaluator.sidebarSummary(for: $0, context: context) }
-        let dict: [String: SavedViewSidebarSummary] = Dictionary(uniqueKeysWithValues: summaries.map { ($0.view.id.lowercased(), $0) })
-        cachedSavedViewSidebarSummariesKey = key
-        cachedSavedViewSidebarSummaries = summaries
+        let summaries = pinnedViews.map { ViewEvaluator.sidebarSummary(for: $0, context: context) }
+        let dict: [String: ViewSidebarSummary] = Dictionary(uniqueKeysWithValues: summaries.map { ($0.view.id.lowercased(), $0) })
+        cachedViewSidebarSummariesKey = key
+        cachedViewSidebarSummaries = summaries
         cachedPinnedViewSummariesFastKey = fastKey
         cachedPinnedViewSummariesDict = dict
         return dict
@@ -3027,14 +3042,14 @@ final class WorkspaceStore: ObservableObject {
     private func performAppleCalendarMirrorReconcile() async {
         let views = index.entries
             .filter(\.isView)
-            .compactMap { resolveSavedView(at: $0.path)?.resolvedView }
+            .compactMap { resolveView(at: $0.path)?.resolvedView }
         let gid = groupID
         let gname = groupName
         await appleCalendarMirror.reconcileAllEnabled(
             views: views,
             evaluate: { [weak self] view in
                 guard let self else { return [] }
-                return self.evaluateSavedView(view).calendarItems
+                return self.evaluateView(view).calendarItems
             },
             groupID: gid,
             groupName: gname

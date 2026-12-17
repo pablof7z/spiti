@@ -46,8 +46,8 @@ final class KanbanTests: XCTestCase {
         store.edit("b.md", text: "# Untriaged Idea\n")
         store.edit("c.md", text: "---\nstatus: done\n---\n# Shipped\n")
 
-        var view = SavedView(title: "Board", viewAs: .kanban)
-        let resOn = store.evaluateSavedView(view)
+        var view = WorkspaceView(title: "Board", viewAs: .kanban)
+        let resOn = store.evaluateView(view)
         let boardOn = try XCTUnwrap(resOn.kanbanBoard)
         XCTAssertEqual(boardOn.buckets.map(\.title), ["Not Now", "Maybe?", "Done"])
         XCTAssertEqual(boardOn.buckets[0].startsFolded, true)
@@ -63,7 +63,7 @@ final class KanbanTests: XCTestCase {
         var config = view.effectiveKanbanConfig
         config.columns.removeAll { $0.isFallback }
         view.kanbanConfig = config
-        let resOff = store.evaluateSavedView(view)
+        let resOff = store.evaluateView(view)
         let boardOff = try XCTUnwrap(resOff.kanbanBoard)
         XCTAssertEqual(boardOff.buckets.map(\.title), ["Not Now", "Done"])
         XCTAssertEqual(resOff.matchingCount, 2)
@@ -141,14 +141,14 @@ final class KanbanTests: XCTestCase {
                 .rule(FilterRule(field: .tags, op: .inList, value: .stringList(["dev"])))
             ]
         )
-        let view = SavedView(
+        let view = WorkspaceView(
             title: "Spiti Dev",
             filter: filter,
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [col1, col2, col3, .defaultFallback()])
         )
 
-        let initial = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        let initial = try XCTUnwrap(store.evaluateView(view).kanbanBoard)
         XCTAssertEqual(initial.buckets.first(where: { $0.id == "col-pablo" })?.entries.map { $0.path }, ["projects/spiti/card1.md"])
         XCTAssertEqual(initial.buckets.first(where: { $0.id == "col-research" })?.entries.map { $0.path }, ["projects/spiti/card2.md"])
         XCTAssertEqual(initial.buckets.first(where: { $0.id == "col-implement" })?.entries.map { $0.path }, ["projects/spiti/card3.md"])
@@ -191,7 +191,7 @@ final class KanbanTests: XCTestCase {
             color: .orange,
             rules: [KanbanPropertyRule(key: "status", target: .value("research"))]
         )
-        let view = SavedView(
+        let view = WorkspaceView(
             title: "Overlap",
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [col1, col2])
@@ -217,21 +217,21 @@ final class KanbanTests: XCTestCase {
                 )
             ]
         )
-        let view = SavedView(id: "v-kanban", title: "Dev Board", viewAs: .kanban, kanbanConfig: customConfig)
+        let view = WorkspaceView(id: "v-kanban", title: "Dev Board", viewAs: .kanban, kanbanConfig: customConfig)
         let data = try JSONEncoder().encode(view)
-        let decoded = try JSONDecoder().decode(SavedView.self, from: data)
+        let decoded = try JSONDecoder().decode(WorkspaceView.self, from: data)
         XCTAssertEqual(decoded.viewAs, .kanban)
         XCTAssertEqual(decoded.kanbanConfig, customConfig)
 
         // Legacy view JSON without kanbanConfig decodes cleanly.
         let legacyJSON = #"{"id":"v-old","title":"Old","viewAs":"notes"}"#.data(using: .utf8)!
-        let legacyDecoded = try JSONDecoder().decode(SavedView.self, from: legacyJSON)
+        let legacyDecoded = try JSONDecoder().decode(WorkspaceView.self, from: legacyJSON)
         XCTAssertEqual(legacyDecoded.viewAs, .notes)
         XCTAssertNil(legacyDecoded.kanbanConfig)
         XCTAssertEqual(legacyDecoded.effectiveKanbanConfig, .fizzyDefaults)
     }
 
-    func testKanbanBoardConfigFoldMutationAndFallbackColumnMigration() throws {
+    func testKanbanBoardConfigFoldMutationAndFallbackColumn() throws {
         var config = KanbanBoardConfig.fizzyDefaults
         XCTAssertEqual(config.columns.count, 3)
         XCTAssertTrue(config.columns[0].startsFolded)
@@ -254,14 +254,6 @@ final class KanbanTests: XCTestCase {
         XCTAssertTrue(decoded.columns[1].isFallback)
         XCTAssertTrue(decoded.columns[1].startsFolded)
 
-        // Legacy KanbanBoardConfig JSON with showMaybeColumn: true migrates into a fallback column.
-        let legacyJSON = #"{"columns":[],"showMaybeColumn":true,"maybeStartsFolded":true}"#.data(using: .utf8)!
-        let legacyDecoded = try JSONDecoder().decode(KanbanBoardConfig.self, from: legacyJSON)
-        XCTAssertEqual(legacyDecoded.columns.count, 1)
-        XCTAssertTrue(legacyDecoded.columns[0].isFallback)
-        XCTAssertEqual(legacyDecoded.columns[0].title, "Maybe?")
-        XCTAssertTrue(legacyDecoded.columns[0].startsFolded)
-
         // Custom-named, reordered fallback column captures unmatched notes in its chosen position.
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -272,8 +264,8 @@ final class KanbanTests: XCTestCase {
         let doneCol = KanbanColumn(id: "done", title: "Done", color: .green, startsFolded: false, rules: [
             KanbanPropertyRule(key: "status", target: .value("done"))
         ])
-        let view = SavedView(title: "Board", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [doneCol, customFallback]))
-        let board = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        let view = WorkspaceView(title: "Board", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [doneCol, customFallback]))
+        let board = try XCTUnwrap(store.evaluateView(view).kanbanBoard)
         XCTAssertEqual(board.buckets.map(\.title), ["Done", "Inbox"])
         XCTAssertEqual(board.buckets[1].entries.map(\.path), ["idea.md"])
         XCTAssertTrue(board.buckets[1].isCatchAll)
@@ -290,21 +282,21 @@ final class KanbanTests: XCTestCase {
 
         // Standalone saved view note.
         let viewPath = "views/work-board.md"
-        let baseView = SavedView(id: viewPath, title: "Work Board", viewAs: .kanban, kanbanConfig: .fizzyDefaults)
+        let baseView = WorkspaceView(id: viewPath, title: "Work Board", viewAs: .kanban, kanbanConfig: .fizzyDefaults)
         try sync.saveViewNote(baseView, at: viewPath)
 
         var updatedConfig = KanbanBoardConfig.fizzyDefaults
         updatedConfig.setColumnFolded(false, forBucketID: KanbanBoardConfig.defaultDoneID)
         updatedConfig.setColumnFolded(true, forBucketID: KanbanBoardConfig.maybeColumnID)
 
-        try SavedViewDetailView.persistKanbanConfig(
+        try ViewDetailView.persistKanbanConfig(
             updatedConfig,
             for: viewPath,
             store: store,
             sync: sync
         )
 
-        let reloadedView = try XCTUnwrap(store.savedView(at: viewPath))
+        let reloadedView = try XCTUnwrap(store.view(at: viewPath))
         XCTAssertEqual(reloadedView.effectiveKanbanConfig, updatedConfig)
         XCTAssertTrue(reloadedView.effectiveKanbanConfig.columns[1].startsFolded)
         XCTAssertFalse(reloadedView.effectiveKanbanConfig.columns[2].startsFolded)
@@ -403,7 +395,7 @@ final class KanbanTests: XCTestCase {
             text: "---\nreviewer: \"[@OldPablo](household-member:\(pabloID.uuidString.lowercased()))\"\n---\n# UUID Reviewer\n"
         )
 
-        let context = SavedViewEvaluator.Context(
+        let context = ViewEvaluator.Context(
             index: store.index,
             textForPath: { store.text(for: $0) },
             currentMemberID: pabloID,
@@ -418,20 +410,20 @@ final class KanbanTests: XCTestCase {
                 KanbanPropertyRule(key: "status", target: .value("research"))
             ]
         )
-        let view = SavedView(
+        let view = WorkspaceView(
             title: "Mentions Isolation",
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [colPablo, colResearch, .defaultFallback()])
         )
-        let board = try XCTUnwrap(SavedViewEvaluator.evaluate(view: view, context: context).kanbanBoard)
+        let board = try XCTUnwrap(ViewEvaluator.evaluate(view: view, context: context).kanbanBoard)
         XCTAssertEqual(board.buckets.first(where: { $0.id == "pablo" })?.entries.map(\.path).sorted(), ["snake_uuid.md", "wrong_reviewer.md"])
         XCTAssertEqual(board.buckets.first(where: { $0.id == "research" })?.entries.map(\.path), ["unassigned_mention.md"])
 
         let reviewerRule = KanbanPropertyRule(key: "reviewer", target: .currentUser)
         let wrongEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "wrong_reviewer.md" }))
         let uuidEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "uuid_reviewer.md" }))
-        XCTAssertFalse(SavedViewEvaluator.matchesKanbanRule(reviewerRule, entry: wrongEntry, currentMemberID: pabloID, currentMemberNames: ["pablo"]))
-        XCTAssertTrue(SavedViewEvaluator.matchesKanbanRule(reviewerRule, entry: uuidEntry, currentMemberID: pabloID, currentMemberNames: ["pablo"]))
+        XCTAssertFalse(ViewEvaluator.matchesKanbanRule(reviewerRule, entry: wrongEntry, currentMemberID: pabloID, currentMemberNames: ["pablo"]))
+        XCTAssertTrue(ViewEvaluator.matchesKanbanRule(reviewerRule, entry: uuidEntry, currentMemberID: pabloID, currentMemberNames: ["pablo"]))
     }
 
     func testDuplicateAssigneeAliasCleanupReservedKeysAndDueClear() throws {
@@ -452,7 +444,7 @@ final class KanbanTests: XCTestCase {
                 KanbanPropertyRule(key: "status", target: .value("implement"))
             ]
         )
-        let view = SavedView(title: "Dup", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colPablo, colImpl, .defaultFallback()]))
+        let view = WorkspaceView(title: "Dup", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colPablo, colImpl, .defaultFallback()]))
         XCTAssertEqual(store.applyKanbanMove(path: "dup.md", to: colImpl, in: view), .moved)
         let updatedDup = NoteDocument(store.text(for: "dup.md"))
         XCTAssertEqual(updatedDup.assignedTo, "dev-agent")
@@ -460,7 +452,7 @@ final class KanbanTests: XCTestCase {
 
         // Clearing built-in due date succeeds cleanly.
         let colNoDue = KanbanColumn(id: "no-due", title: "No Due", rules: [KanbanPropertyRule(key: "due", target: .empty)])
-        let dueView = SavedView(title: "Due", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colNoDue, .defaultFallback()]))
+        let dueView = WorkspaceView(title: "Due", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colNoDue, .defaultFallback()]))
         XCTAssertEqual(store.applyKanbanMove(path: "due_note.md", to: colNoDue, in: dueView), .moved)
         XCTAssertNil(NoteDocument(store.text(for: "due_note.md")).dueDateString)
 
@@ -469,10 +461,10 @@ final class KanbanTests: XCTestCase {
         XCTAssertFalse(KanbanPropertyRule(key: "pinned", target: .empty).isValid)
 
         // Canonical saved query decoding rejects unknown KanbanRuleTarget.kind.
-        let bogusJSON = #"{"viewAs":"kanban","kanbanConfig":{"showMaybeColumn":true,"columns":[{"id":"c","title":"C","color":"blue","startsFolded":false,"rules":[{"id":"r","key":"status","target":{"kind":"bogus"}}]}]}}"#.data(using: .utf8)!
+        let bogusJSON = #"{"viewAs":"kanban","kanbanConfig":{"columns":[{"id":"c","title":"C","color":"blue","startsFolded":false,"rules":[{"id":"r","key":"status","target":{"kind":"bogus"}}]}]}}"#.data(using: .utf8)!
         let decoder = JSONDecoder()
         decoder.userInfo[.requireCanonicalSavedQuery] = true
-        XCTAssertThrowsError(try decoder.decode(SavedView.self, from: bogusJSON))
+        XCTAssertThrowsError(try decoder.decode(WorkspaceView.self, from: bogusJSON))
     }
 
     func testSidebarSummaryCacheInvalidatesOnProfileChangeAndStickyRetentionResetsOnKanbanConfigChange() throws {
@@ -484,7 +476,7 @@ final class KanbanTests: XCTestCase {
         store.edit("untriaged.md", text: "# Untriaged\n")
 
         let colMine = KanbanColumn(id: "mine", title: "Mine", rules: [KanbanPropertyRule(key: "assigned_to", target: .currentUser)])
-        let view = SavedView(
+        let view = WorkspaceView(
             id: "views/mine.md",
             title: "Mine",
             viewAs: .kanban,
@@ -498,16 +490,16 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(store.pinnedViewSummariesByPath[view.id.lowercased()]?.matchingCount, 1)
 
         // Sticky retention resets when fallback column is removed.
-        let retention = SavedViewStickyRetention()
-        let withMaybe = SavedView(id: "v-maybe", title: "Maybe", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colMine, .defaultFallback()]))
-        let evalOn = store.evaluateSavedView(withMaybe)
-        let keyOn = SavedViewStickyRetention.ResetKey(viewID: withMaybe.id, filter: withMaybe.filter, viewAs: .kanban, kanbanConfig: withMaybe.effectiveKanbanConfig)
+        let retention = ViewStickyRetention()
+        let withMaybe = WorkspaceView(id: "v-maybe", title: "Maybe", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colMine, .defaultFallback()]))
+        let evalOn = store.evaluateView(withMaybe)
+        let keyOn = ViewStickyRetention.ResetKey(viewID: withMaybe.id, filter: withMaybe.filter, viewAs: .kanban, kanbanConfig: withMaybe.effectiveKanbanConfig)
         _ = retention.resolved(against: evalOn, key: keyOn, view: withMaybe, index: store.index)
 
         var withoutMaybe = withMaybe
         withoutMaybe.kanbanConfig = KanbanBoardConfig(columns: [])
-        let evalOff = store.evaluateSavedView(withoutMaybe)
-        let keyOff = SavedViewStickyRetention.ResetKey(viewID: withoutMaybe.id, filter: withoutMaybe.filter, viewAs: .kanban, kanbanConfig: withoutMaybe.effectiveKanbanConfig)
+        let evalOff = store.evaluateView(withoutMaybe)
+        let keyOff = ViewStickyRetention.ResetKey(viewID: withoutMaybe.id, filter: withoutMaybe.filter, viewAs: .kanban, kanbanConfig: withoutMaybe.effectiveKanbanConfig)
         let resolvedOff = retention.resolved(against: evalOff, key: keyOff, view: withoutMaybe, index: store.index)
         XCTAssertTrue(resolvedOff.isEmpty(for: .kanban))
     }
@@ -519,7 +511,7 @@ final class KanbanTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("task.md", text: "---\nstatus: not-now\n---\n# Existing Status Task\n")
 
-        let view = SavedView(title: "Board", viewAs: .kanban)
+        let view = WorkspaceView(title: "Board", viewAs: .kanban)
         let doneCol = try XCTUnwrap(view.effectiveKanbanConfig.columns.first(where: { $0.id == "done" }))
 
         // Overwriting existing custom property key (status: not-now -> status: done) must succeed.
@@ -549,8 +541,8 @@ final class KanbanTests: XCTestCase {
         let bodyOnly = try XCTUnwrap(store.index.entries.first(where: { $0.path == "body_mention_only.md" }))
         let linked = try XCTUnwrap(store.index.entries.first(where: { $0.path == "linked_assignee.md" }))
 
-        XCTAssertNil(SavedViewResultsView<EmptyView>.kanbanAssigneeLabel(for: bodyOnly, roster: nil))
-        XCTAssertEqual(SavedViewResultsView<EmptyView>.kanbanAssigneeLabel(for: linked, roster: nil), "Pablo")
+        XCTAssertNil(ViewResultsView<EmptyView>.kanbanAssigneeLabel(for: bodyOnly, roster: nil))
+        XCTAssertEqual(ViewResultsView<EmptyView>.kanbanAssigneeLabel(for: linked, roster: nil), "Pablo")
     }
 
     // MARK: - Positive Runtime UIKit Hierarchy Tests
@@ -587,11 +579,11 @@ final class KanbanTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        let view = SavedView(id: "views/kanban-nav-test.md", title: "Kanban Nav", viewAs: .kanban)
+        let view = WorkspaceView(id: "views/kanban-nav-test.md", title: "Kanban Nav", viewAs: .kanban)
         try store.saveViewNote(view, at: view.id)
 
         let root = NavigationStack {
-            SavedViewDetailView(
+            ViewDetailView(
                 store: store,
                 sync: sync,
                 path: view.id,
@@ -606,7 +598,7 @@ final class KanbanTests: XCTestCase {
         defer { window.isHidden = true }
 
         let navBars = collectSubviews(of: UINavigationBar.self, in: host.view)
-        XCTAssertFalse(navBars.isEmpty, "SavedViewDetailView with Kanban presentation must mount a real UINavigationBar")
+        XCTAssertFalse(navBars.isEmpty, "ViewDetailView with Kanban presentation must mount a real UINavigationBar")
         let allBarItems = navBars.flatMap { bar in
             let top = bar.topItem
             let direct = (top?.rightBarButtonItems ?? []) + (top?.leftBarButtonItems ?? [])
@@ -615,7 +607,7 @@ final class KanbanTests: XCTestCase {
             return direct + grouped
         }
         let navControls = navBars.flatMap { collectSubviews(of: UIControl.self, in: $0) }
-        XCTAssertFalse(allBarItems.isEmpty && navControls.isEmpty, "Kanban SavedViewDetailView must populate native toolbar controls on UINavigationBar")
+        XCTAssertFalse(allBarItems.isEmpty && navControls.isEmpty, "Kanban ViewDetailView must populate native toolbar controls on UINavigationBar")
     }
 
     func testCompactBoardMountsRealUICollectionViewAndCells() {
@@ -701,7 +693,7 @@ final class KanbanTests: XCTestCase {
     }
 
     func testEmptyBoardStatesMountRealContentUnavailableAndPreserveTitleAndFilters() {
-        let editableTitle = SavedViewInlineTitle(title: .constant("My Kanban"), emoji: nil, onEditIcon: {})
+        let editableTitle = ViewInlineTitle(title: .constant("My Kanban"), emoji: nil, onEditIcon: {})
         let emptyNoColumns = KanbanBoardView(
             board: .empty,
             explicitColumns: [],
@@ -777,7 +769,7 @@ final class KanbanTests: XCTestCase {
         XCTAssertNil(KanbanColumnValidator.validate(column: inboxCol, against: globalFilter))
         XCTAssertNil(KanbanColumnValidator.validate(column: planningCol, against: globalFilter))
 
-        let globalView = SavedView(
+        let globalView = WorkspaceView(
             id: "views/work-board.md",
             title: "Work Board",
             filter: globalFilter,
@@ -785,12 +777,12 @@ final class KanbanTests: XCTestCase {
             kanbanConfig: KanbanBoardConfig(columns: [inboxCol, planningCol])
         )
         // Creating a card in global Inbox MUST target `inbox` folder via the satisfiable OR branch
-        let globalInboxDefaults = SavedViewCreationDefaults.compute(from: globalView, column: inboxCol)
+        let globalInboxDefaults = ViewCreationDefaults.compute(from: globalView, column: inboxCol)
         XCTAssertEqual(globalInboxDefaults.folderPath, "inbox")
         XCTAssertTrue(globalInboxDefaults.properties.isEmpty)
 
         // Creating a card in global Planning MUST NOT force `inbox` folder
-        let globalPlanningDefaults = SavedViewCreationDefaults.compute(from: globalView, column: planningCol)
+        let globalPlanningDefaults = ViewCreationDefaults.compute(from: globalView, column: planningCol)
         XCTAssertEqual(globalPlanningDefaults.folderPath, "")
         XCTAssertEqual(globalPlanningDefaults.properties.first?.key, "status")
         XCTAssertEqual(globalPlanningDefaults.properties.first?.value, "planning")
@@ -810,14 +802,14 @@ final class KanbanTests: XCTestCase {
 
         // Planning (status = planning) remains satisfiable and targets projects/spiti
         XCTAssertNil(KanbanColumnValidator.validate(column: planningCol, against: spitiFilter))
-        let spitiView = SavedView(
+        let spitiView = WorkspaceView(
             id: "projects/spiti/README.md#view:board",
             title: "Work Board",
             filter: spitiFilter,
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [inboxCol, planningCol])
         )
-        let spitiPlanningDefaults = SavedViewCreationDefaults.compute(from: spitiView, column: planningCol)
+        let spitiPlanningDefaults = ViewCreationDefaults.compute(from: spitiView, column: planningCol)
         XCTAssertEqual(spitiPlanningDefaults.folderPath, "projects/spiti")
         XCTAssertEqual(spitiPlanningDefaults.properties.first?.value, "planning")
 
@@ -883,13 +875,13 @@ final class KanbanTests: XCTestCase {
         )
 
         // 1. Separate mode (default): all 4 notes with status appear as standalone cards; task3 absent.
-        var view = SavedView(
+        var view = WorkspaceView(
             title: "Work",
             filter: filter,
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [col1, col2, col3], childNotes: .separate)
         )
-        let separateResult = store.evaluateSavedView(view)
+        let separateResult = store.evaluateView(view)
         let separateBoard = try XCTUnwrap(separateResult.kanbanBoard)
         XCTAssertEqual(separateResult.matchingCount, 4)
         XCTAssertEqual(Set(separateBoard.buckets[0].entries.map(\.path)), Set(["path1/feature1.md", "path1/feature1/task1.md"]))
@@ -898,7 +890,7 @@ final class KanbanTests: XCTestCase {
 
         // 2. Hidden mode: only feature1 appears in Column 1.
         view.kanbanConfig = KanbanBoardConfig(columns: [col1, col2, col3], childNotes: .hidden)
-        let hiddenResult = store.evaluateSavedView(view)
+        let hiddenResult = store.evaluateView(view)
         let hiddenBoard = try XCTUnwrap(hiddenResult.kanbanBoard)
         XCTAssertEqual(hiddenResult.matchingCount, 1)
         XCTAssertEqual(hiddenBoard.buckets[0].cards.map(\.entry.path), ["path1/feature1.md"])
@@ -908,7 +900,7 @@ final class KanbanTests: XCTestCase {
 
         // 3. Grouped mode: feature1 in Column 1 with direct children task1 and task2; subitem1 (depth 2) and task3 omitted.
         view.kanbanConfig = KanbanBoardConfig(columns: [col1, col2, col3], childNotes: .grouped)
-        let groupedResult = store.evaluateSavedView(view)
+        let groupedResult = store.evaluateView(view)
         let groupedBoard = try XCTUnwrap(groupedResult.kanbanBoard)
         XCTAssertEqual(groupedResult.matchingCount, 1)
         XCTAssertEqual(groupedBoard.buckets[0].cards.count, 1)
@@ -930,7 +922,7 @@ final class KanbanTests: XCTestCase {
         XCTAssertTrue(store.text(for: "path1/feature1/task1.md").contains("status: column1"))
         XCTAssertTrue(store.text(for: "path1/feature1/task2.md").contains("status: column2"))
 
-        let movedBoard = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        let movedBoard = try XCTUnwrap(store.evaluateView(view).kanbanBoard)
         XCTAssertTrue(movedBoard.buckets[0].cards.isEmpty)
         XCTAssertEqual(movedBoard.buckets[2].cards.count, 1)
         let movedCard = movedBoard.buckets[2].cards[0]
@@ -961,14 +953,14 @@ final class KanbanTests: XCTestCase {
 
         let col1 = KanbanColumn(id: "c1", title: "Col 1", color: .blue, rules: [KanbanPropertyRule(key: "status", target: .value("col1"))])
         let col2 = KanbanColumn(id: "c2", title: "Col 2", color: .green, rules: [KanbanPropertyRule(key: "status", target: .value("col2"))])
-        let view = SavedView(
+        let view = WorkspaceView(
             title: "Edge Cases",
             filter: FilterGroup(match: .all, children: [.rule(FilterRule(field: .property("status"), op: .exists, value: .none))]),
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [col1, col2], childNotes: .grouped)
         )
 
-        let board = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        let board = try XCTUnwrap(store.evaluateView(view).kanbanBoard)
         let col1Cards = Dictionary(uniqueKeysWithValues: board.buckets[0].cards.map { ($0.entry.path, $0.children.map(\.entry.path)) })
 
         XCTAssertNotNil(col1Cards["README.md"])
@@ -978,7 +970,7 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(col1Cards["invisible/parent/visible-child.md"], [], "Invisible parent without fallback column must not swallow visible child")
 
         // Live search matching only the child promotes it to a standalone card in its own column.
-        let searchBoard = try XCTUnwrap(store.evaluateSavedView(view, extraSearchText: "Import Task 1").kanbanBoard)
+        let searchBoard = try XCTUnwrap(store.evaluateView(view, extraSearchText: "Import Task 1").kanbanBoard)
         XCTAssertTrue(searchBoard.buckets[0].cards.isEmpty)
         XCTAssertEqual(searchBoard.buckets[1].cards.map(\.entry.path), ["projects/spiti/features/import/task1.md"])
     }
@@ -1007,14 +999,14 @@ final class KanbanTests: XCTestCase {
         var fallback = KanbanColumn.defaultFallback(startsFolded: false)
         fallback.childPropertyKey = "assigned_to"
 
-        let view = SavedView(
+        let view = WorkspaceView(
             title: "Fallback Board",
             filter: FilterGroup(match: .all, children: [.rule(FilterRule(field: .property("status"), op: .exists, value: .none))]),
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [col1, fallback], childNotes: .grouped)
         )
 
-        let board = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        let board = try XCTUnwrap(store.evaluateView(view).kanbanBoard)
         // Fallback bucket must still erase bucket.column to nil while preserving childPropertyKey resolution.
         XCTAssertNil(board.buckets[1].column)
         XCTAssertEqual(board.buckets[1].cards.count, 1)
@@ -1103,13 +1095,13 @@ final class KanbanTests: XCTestCase {
             rules: [KanbanPropertyRule(key: "status", target: .value("active"))],
             childPropertyKey: "phase"
         )
-        let view = SavedView(
+        let view = WorkspaceView(
             title: "Grouped",
             filter: FilterGroup(match: .all, children: [.rule(FilterRule(field: .property("status"), op: .exists, value: .none))]),
             viewAs: .kanban,
             kanbanConfig: KanbanBoardConfig(columns: [activeCol], childNotes: .grouped)
         )
-        let board = try XCTUnwrap(store.evaluateSavedView(view).kanbanBoard)
+        let board = try XCTUnwrap(store.evaluateView(view).kanbanBoard)
         XCTAssertEqual(board.buckets[0].cards.count, 1)
         XCTAssertEqual(board.buckets[0].cards[0].children.count, 7)
 

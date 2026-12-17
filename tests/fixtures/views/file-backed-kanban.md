@@ -13,11 +13,10 @@ color: mint
     "archived": "include",
     "kanbanConfig": {
         "columns": [
-            {"id":"not-now","title":"Not Now","color":"slate","startsFolded":1,"rules":[]},
+            {"id":"not-now","title":"Not Now","color":"slate","startsFolded":true,"rules":[]},
+            {"id":"__maybe__","title":"Maybe?","color":"slate","startsFolded":true,"isFallback":true,"rules":[]},
             {"id":"done","title":"Done","color":"green","rules":[{"id":"done-status","key":"status","target":{"kind":"value","value":"done"}}]}
-        ],
-        "showMaybeColumn": 1,
-        "maybeStartsFolded": 1
+        ]
     },
     "extensionData": {"a":true}
 }

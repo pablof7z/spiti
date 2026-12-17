@@ -22,7 +22,7 @@ private struct PresenceInput: Decodable {
 }
 
 private struct Request: Decodable {
-    let view: SavedView?
+    let view: WorkspaceView?
     let viewPath: String?
     let extraText: String?
     let notes: [Note]
@@ -108,7 +108,7 @@ private struct Response: Encodable {
     let todoGroups: [TodoPage]
     let calendarItems: [CalendarMatch]
 
-    init(_ result: SavedViewEvaluationResult) {
+    init(_ result: ViewEvaluationResult) {
         matchingCount = result.matchingCount
         matchingNotePaths = result.matchingNotePaths.sorted()
         entries = result.entries.map(Entry.init)
@@ -190,7 +190,7 @@ private func evaluate(_ request: Request) throws -> Response {
             )
         }
     }
-    let context = SavedViewEvaluator.Context(
+    let context = ViewEvaluator.Context(
         index: index,
         textForPath: textForPath,
         currentMemberID: request.memberId,
@@ -198,10 +198,10 @@ private func evaluate(_ request: Request) throws -> Response {
         presenceByPath: presenceByPath,
         now: request.nowMs.map(date(milliseconds:)) ?? Date()
     )
-    let activeView: SavedView
+    let activeView: WorkspaceView
     if let rawViewPath = request.viewPath?.trimmingCharacters(in: .whitespacesAndNewlines),
        !rawViewPath.isEmpty {
-        let lookupView: (String) -> SavedView? = { target in
+        let lookupView: (String) -> WorkspaceView? = { target in
             let resolvedStorage = byPath[target]?.path
                 ?? byPath.values.first(where: { $0.path.caseInsensitiveCompare(target) == .orderedSame })?.path
                 ?? index.pathCatalog.resolveStoragePath(forLogical: target)
@@ -209,12 +209,12 @@ private func evaluate(_ request: Request) throws -> Response {
                     ?? byPath.values.first(where: { $0.path.caseInsensitiveCompare(resolvedStorage) == .orderedSame }) else {
                 return nil
             }
-            return SavedViewDocument.parse(path: note.path, markdown: note.text)
+            return ViewDocument.parse(path: note.path, markdown: note.text)
         }
         guard let parsed = lookupView(rawViewPath) else {
             throw RequestError.missingViewNote(rawViewPath)
         }
-        switch SavedViewDocument.resolve(parsed, lookupView: lookupView) {
+        switch ViewDocument.resolve(parsed, lookupView: lookupView) {
         case .resolved(let resolved, _):
             activeView = resolved
         case .unresolvedBase(let missing):
@@ -223,9 +223,9 @@ private func evaluate(_ request: Request) throws -> Response {
             throw RequestError.invalidViewResolution("View '\(rawViewPath)' cannot extend '\(basePath)' because only one level of extension is supported")
         }
     } else {
-        activeView = request.view ?? SavedView(id: "__cli_search__", title: "Search")
+        activeView = request.view ?? WorkspaceView(id: "__cli_search__", title: "Search")
     }
-    return Response(SavedViewEvaluator.evaluate(
+    return Response(ViewEvaluator.evaluate(
         view: activeView,
         extraSearchText: request.extraText ?? "",
         context: context

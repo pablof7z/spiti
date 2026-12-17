@@ -189,14 +189,14 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         return result
     }
 
-    private func savedViewTitleFieldValue(in root: UIView) -> String? {
+    private func viewTitleFieldValue(in root: UIView) -> String? {
         if root.accessibilityIdentifier == "saved-view-title-field" {
             if let field = root as? UITextField { return field.text }
             if let tv = root as? UITextView { return tv.text }
             if let value = root.accessibilityValue, !value.isEmpty { return value }
         }
         for child in root.subviews {
-            if let found = savedViewTitleFieldValue(in: child) {
+            if let found = viewTitleFieldValue(in: child) {
                 return found
             }
         }
@@ -211,9 +211,9 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
         store.edit(WorkspacePath.rootStoragePath, text: "# Home Landing Note\n\nWelcome home.")
-        let workBoard = SavedView(id: "views/work-board.md", title: "Work Board", viewAs: .kanban)
+        let workBoard = WorkspaceView(id: "views/work-board.md", title: "Work Board", viewAs: .kanban)
         try store.saveViewNote(workBoard, at: workBoard.id)
-        let needsPablo = SavedView(id: "views/needs-pablo.md", title: "Needs Pablo", viewAs: .notes)
+        let needsPablo = WorkspaceView(id: "views/needs-pablo.md", title: "Needs Pablo", viewAs: .notes)
         try store.saveViewNote(needsPablo, at: needsPablo.id)
 
         func makeScreen(path: String) -> some View {
@@ -252,12 +252,12 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         XCTAssertTrue(initialIDs.contains("note-actions"), "Expected regular note screen initially, got IDs: \(initialIDs)")
         XCTAssertFalse(initialIDs.contains("saved-view-filter-button"))
 
-        // Navigate Home -> Work Board (SavedView)
+        // Navigate Home -> Work Board (WorkspaceView)
         navigate(to: workBoard.id)
         let workBoardIDs = collectAccessibilityIdentifiers(in: window)
-        XCTAssertTrue(workBoardIDs.contains("saved-view-filter-button"), "Expected SavedViewDetailView after switching to Work Board, got IDs: \(workBoardIDs)")
+        XCTAssertTrue(workBoardIDs.contains("saved-view-filter-button"), "Expected ViewDetailView after switching to Work Board, got IDs: \(workBoardIDs)")
         XCTAssertFalse(workBoardIDs.contains("note-actions"))
-        if let titleValue = savedViewTitleFieldValue(in: window) {
+        if let titleValue = viewTitleFieldValue(in: window) {
             XCTAssertEqual(titleValue, "Work Board")
         }
 
@@ -265,14 +265,14 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         navigate(to: WorkspacePath.rootStoragePath)
         let backHomeIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(backHomeIDs.contains("note-actions"), "Expected regular Home note after switching back from Work Board, got IDs: \(backHomeIDs)")
-        XCTAssertFalse(backHomeIDs.contains("saved-view-filter-button"), "SavedViewDetailView must not remain mounted after navigating back to Home")
+        XCTAssertFalse(backHomeIDs.contains("saved-view-filter-button"), "ViewDetailView must not remain mounted after navigating back to Home")
 
-        // Navigate Home -> Work Board -> Needs Pablo (SavedView -> different SavedView)
+        // Navigate Home -> Work Board -> Needs Pablo (WorkspaceView -> different WorkspaceView)
         navigate(to: workBoard.id)
         navigate(to: needsPablo.id)
         let needsPabloIDs = collectAccessibilityIdentifiers(in: window)
-        XCTAssertTrue(needsPabloIDs.contains("saved-view-filter-button"), "Expected SavedViewDetailView for Needs Pablo, got IDs: \(needsPabloIDs)")
-        if let titleValue = savedViewTitleFieldValue(in: window) {
+        XCTAssertTrue(needsPabloIDs.contains("saved-view-filter-button"), "Expected ViewDetailView for Needs Pablo, got IDs: \(needsPabloIDs)")
+        if let titleValue = viewTitleFieldValue(in: window) {
             XCTAssertEqual(titleValue, "Needs Pablo")
         }
     }
@@ -286,7 +286,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
         store.edit("left.md", text: "# Left Note\n\nLeft body.")
-        let rightView = SavedView(id: "views/board.md", title: "Work Board", viewAs: .kanban)
+        let rightView = WorkspaceView(id: "views/board.md", title: "Work Board", viewAs: .kanban)
         try store.saveViewNote(rightView, at: rightView.id)
 
         final class ActiveDriver: ObservableObject {

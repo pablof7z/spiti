@@ -500,7 +500,7 @@ enum SegmentedDocumentCodec {
         case .cards(_, let rawCode, let fence):
             return Self.formatFencedBlock(language: "cards", rawCode: rawCode, preferredFence: fence)
         case .inlineView(_, let rawCode, let fence):
-            return Self.formatFencedBlock(language: SavedViewDocument.fenceLanguage, rawCode: rawCode, preferredFence: fence)
+            return Self.formatFencedBlock(language: ViewDocument.fenceLanguage, rawCode: rawCode, preferredFence: fence)
         case .image(_, let alt, let target): return "![\(alt)](\(target))"
         }
     }

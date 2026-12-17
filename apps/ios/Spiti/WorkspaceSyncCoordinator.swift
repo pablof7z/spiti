@@ -278,7 +278,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         }
     }
 
-    func saveViewNote(_ view: SavedView, at path: String) throws {
+    func saveViewNote(_ view: WorkspaceView, at path: String) throws {
         try store.saveViewNote(view, at: path)
         if isLinked {
             store.notes.nudgeSync()

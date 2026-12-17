@@ -80,7 +80,7 @@ final class CrossPlatformFixturesTests: XCTestCase {
         let source = try String(contentsOf: fixturesRoot.appendingPathComponent("views/file-backed-kanban.md"),
                                 encoding: .utf8)
         let path = "views/work.md"
-        let view = try XCTUnwrap(SavedViewDocument.parse(path: path, markdown: source))
+        let view = try XCTUnwrap(ViewDocument.parse(path: path, markdown: source))
         XCTAssertEqual(view.title, "Projects")
         XCTAssertEqual(view.icon, "rectangle.split.3x1")
         XCTAssertEqual(view.viewAs, .kanban)
@@ -89,9 +89,9 @@ final class CrossPlatformFixturesTests: XCTestCase {
         XCTAssertEqual(view.effectiveKanbanConfig.columns.map(\.id), ["not-now", "__maybe__", "done"])
         XCTAssertTrue(view.effectiveKanbanConfig.columns[1].startsFolded)
         XCTAssertEqual(view.filter.ruleCount, 2)
-        let serialized = SavedViewDocument.serialize(view, existingMarkdown: source)
+        let serialized = ViewDocument.serialize(view, existingMarkdown: source)
         XCTAssertEqual(NoteDocument(serialized).propertyValue(forKey: "color"), "mint")
-        let decoded = try XCTUnwrap(SavedViewDocument.parse(path: path, markdown: serialized))
+        let decoded = try XCTUnwrap(ViewDocument.parse(path: path, markdown: serialized))
         XCTAssertEqual(decoded.effectiveKanbanConfig, view.effectiveKanbanConfig)
         XCTAssertEqual(decoded.filter.ruleCount, view.filter.ruleCount)
     }

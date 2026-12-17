@@ -596,7 +596,7 @@ private struct FilterGroupPill: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var phrase: String {
-        let summary = SavedViewRuleFormatter.englishSummary(for: group, roster: store.roster)
+        let summary = ViewRuleFormatter.englishSummary(for: group, roster: store.roster)
         return summary.isEmpty ? "Group" : summary
     }
 
@@ -664,7 +664,7 @@ private struct FilterCriterionPill: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var phrase: String {
-        SavedViewRuleFormatter.englishPhrase(for: rule, roster: store.roster)
+        ViewRuleFormatter.englishPhrase(for: rule, roster: store.roster)
     }
 
     private var isNegated: Bool {
@@ -727,8 +727,8 @@ private struct FilterCriterionPill: View {
 
 /// Single clean native toolbar menu consolidating Sort (with direction flip), View As, Layout, and Sidebar options.
 struct ViewDisplayToolbarControls: View {
-    @Binding var sort: SavedViewSort
-    @Binding var viewAs: SavedViewPresentation
+    @Binding var sort: ViewSort
+    @Binding var viewAs: ViewPresentation
     @Binding var notesLayout: NotesViewLayout
     @Binding var todoLayout: TodoViewLayout
     @Binding var calendarLayout: CalendarViewLayout
@@ -750,8 +750,8 @@ struct ViewDisplayToolbarControls: View {
     @Binding var showHiddenPaths: Bool
 
     init(
-        sort: Binding<SavedViewSort>,
-        viewAs: Binding<SavedViewPresentation>,
+        sort: Binding<ViewSort>,
+        viewAs: Binding<ViewPresentation>,
         notesLayout: Binding<NotesViewLayout>,
         todoLayout: Binding<TodoViewLayout>,
         calendarLayout: Binding<CalendarViewLayout>,
@@ -812,7 +812,7 @@ struct ViewDisplayToolbarControls: View {
             }
 
             Menu {
-                ForEach(SavedViewSortField.allCases) { field in
+                ForEach(ViewSortField.allCases) { field in
                     Button {
                         if sort.field == field {
                             sort.direction = (sort.direction == .descending) ? .ascending : .descending
@@ -838,7 +838,7 @@ struct ViewDisplayToolbarControls: View {
             }
 
             Menu {
-                ForEach(SavedViewPresentation.allCases) { mode in
+                ForEach(ViewPresentation.allCases) { mode in
                     Button {
                         viewAs = mode
                     } label: {
@@ -1174,7 +1174,7 @@ private struct FilterGroupBuilderList: View {
                         case .rule(let rule):
                             NavigationLink(value: FilterBuilderCriterion.existing(rule)) {
                                 let isNegated = (rule.op == .notEquals || rule.op == .notInList)
-                                Text(SavedViewRuleFormatter.englishPhrase(for: rule, roster: store.roster))
+                                Text(ViewRuleFormatter.englishPhrase(for: rule, roster: store.roster))
                                     .foregroundStyle(isNegated ? Color.red : Color.primary)
                                     .lineLimit(2)
                             }
@@ -1188,7 +1188,7 @@ private struct FilterGroupBuilderList: View {
                         case .group(let subGroup):
                             NavigationLink(value: FilterBuilderCriterion.group(subGroup.id)) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(SavedViewRuleFormatter.englishSummary(for: subGroup, roster: store.roster))
+                                    Text(ViewRuleFormatter.englishSummary(for: subGroup, roster: store.roster))
                                         .foregroundStyle(.primary)
                                         .lineLimit(2)
                                     Text(subGroup.match == .any ? "Match any" : "Match all")
@@ -1560,7 +1560,7 @@ struct FilterCriterionEditorView: View {
     }
 
     private var englishPreview: String? {
-        state.builtRule.map { SavedViewRuleFormatter.englishPhrase(for: $0, roster: store.roster) }
+        state.builtRule.map { ViewRuleFormatter.englishPhrase(for: $0, roster: store.roster) }
     }
 
     var body: some View {
@@ -1950,14 +1950,14 @@ struct FilterCriterionEditorView: View {
             if trimmed.isEmpty || "current user".contains(trimmed) || "me".contains(trimmed) {
                 optionSwitch(
                     title: "Current user",
-                    token: SavedViewAssigneeToken.currentUser,
+                    token: ViewAssigneeToken.currentUser,
                     leadingIcon: "person.fill"
                 )
             }
             if trimmed.isEmpty || "unassigned".contains(trimmed) || "not assigned".contains(trimmed) {
                 optionSwitch(
                     title: "Unassigned",
-                    token: SavedViewAssigneeToken.unassigned,
+                    token: ViewAssigneeToken.unassigned,
                     leadingIcon: "person.slash"
                 )
             }
@@ -1986,7 +1986,7 @@ struct FilterCriterionEditorView: View {
             if trimmed.isEmpty || "current user".contains(trimmed) || "me".contains(trimmed) {
                 optionSwitch(
                     title: "Current user",
-                    token: SavedViewAssigneeToken.currentUser,
+                    token: ViewAssigneeToken.currentUser,
                     leadingIcon: "person.fill"
                 )
             }
@@ -2366,7 +2366,7 @@ struct FilterCriterionEditorView: View {
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("criterion-english-preview")
                 } else if let candidate = state.candidateDateRule {
-                    let preview = SavedViewRuleFormatter.englishPhrase(for: candidate, roster: store.roster)
+                    let preview = ViewRuleFormatter.englishPhrase(for: candidate, roster: store.roster)
                     Button("Apply: \(preview)") {
                         state.isDateExpressionActive = true
                     }
@@ -2541,19 +2541,19 @@ struct SaveViewNameSheet: View {
 
 struct NewViewSheet: View {
     let directory: String
-    let onCreate: (_ view: SavedView, _ pinToSidebar: Bool) -> Void
+    let onCreate: (_ view: WorkspaceView, _ pinToSidebar: Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isTitleFocused: Bool
     @State private var title: String
-    @State private var viewAs: SavedViewPresentation = .notes
+    @State private var viewAs: ViewPresentation = .notes
     @State private var scopeToDirectory: Bool = true
     @State private var pinToSidebar: Bool = false
 
     init(
         directory: String,
         initialTitle: String = "",
-        onCreate: @escaping (_ view: SavedView, _ pinToSidebar: Bool) -> Void
+        onCreate: @escaping (_ view: WorkspaceView, _ pinToSidebar: Bool) -> Void
     ) {
         self.directory = directory
         self.onCreate = onCreate
@@ -2579,7 +2579,7 @@ struct NewViewSheet: View {
                         .accessibilityIdentifier("new-view-title-field")
 
                     Picker("Layout", selection: $viewAs) {
-                        ForEach(SavedViewPresentation.allCases) { presentation in
+                        ForEach(ViewPresentation.allCases) { presentation in
                             Label(presentation.label, systemImage: presentation.defaultIcon)
                                 .tag(presentation)
                         }
@@ -2606,7 +2606,7 @@ struct NewViewSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
-                        let view = SavedView.makeNew(
+                        let view = WorkspaceView.makeNew(
                             title: trimmedTitle,
                             viewAs: viewAs,
                             directory: cleanDirectory,

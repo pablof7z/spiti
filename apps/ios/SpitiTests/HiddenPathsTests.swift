@@ -102,7 +102,7 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertEqual(overrides.first?.isPersonalHidden, false)
     }
 
-    // MARK: - WorkspaceIndex, Sidebar, Quick Open, and SavedViewEvaluator
+    // MARK: - WorkspaceIndex, Sidebar, Quick Open, and ViewEvaluator
 
     func testHiddenPathExclusionsAndShowHiddenToggleAcrossAllListingSurfaces() {
         let todayISO = NoteDocument.formatISODate(Date())
@@ -208,26 +208,26 @@ final class HiddenPathsTests: XCTestCase {
         XCTAssertEqual(revealedRootCards.first(where: { $0.path == "views.md" })?.isHidden, true)
         XCTAssertEqual(revealedRootCards.first(where: { $0.path == "projects.md" })?.isHidden, false)
 
-        // SavedViewEvaluator excludes hidden entries by default, includes them when includeHidden == true,
+        // ViewEvaluator excludes hidden entries by default, includes them when includeHidden == true,
         // and includes them when a view explicitly targets the hidden path.
-        let defaultContext = SavedViewEvaluator.Context(
+        let defaultContext = ViewEvaluator.Context(
             index: index,
             textForPath: { files[$0] ?? "" },
             currentMemberID: nil,
             includeHidden: false,
             isScopeHidden: isHiddenScope
         )
-        let allNotesView = SavedView(title: "All", filter: FilterGroup(), viewAs: .notes)
-        let defaultNotesResult = SavedViewEvaluator.evaluate(view: allNotesView, context: defaultContext)
+        let allNotesView = WorkspaceView(title: "All", filter: FilterGroup(), viewAs: .notes)
+        let defaultNotesResult = ViewEvaluator.evaluate(view: allNotesView, context: defaultContext)
         XCTAssertFalse(defaultNotesResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
         XCTAssertTrue(defaultNotesResult.entries.contains(where: { $0.path == "projects/alpha.md" }))
 
-        let allTodosView = SavedView(title: "Todos", filter: FilterGroup(), viewAs: .todos)
-        let defaultTodosResult = SavedViewEvaluator.evaluate(view: allTodosView, context: defaultContext)
+        let allTodosView = WorkspaceView(title: "Todos", filter: FilterGroup(), viewAs: .todos)
+        let defaultTodosResult = ViewEvaluator.evaluate(view: allTodosView, context: defaultContext)
         XCTAssertEqual(defaultTodosResult.todoGroups.map(\.pagePath), ["projects/alpha.md"])
 
-        let allCalendarView = SavedView(title: "Calendar", filter: FilterGroup(), viewAs: .calendar)
-        let defaultCalendarResult = SavedViewEvaluator.evaluate(view: allCalendarView, context: defaultContext)
+        let allCalendarView = WorkspaceView(title: "Calendar", filter: FilterGroup(), viewAs: .calendar)
+        let defaultCalendarResult = ViewEvaluator.evaluate(view: allCalendarView, context: defaultContext)
         XCTAssertEqual(Set(defaultCalendarResult.calendarItems.map(\.pagePath)), ["projects/alpha.md"])
 
         // Explicit path filter targeting /views still returns items under /views even when showHiddenPaths is false
@@ -235,19 +235,19 @@ final class HiddenPathsTests: XCTestCase {
             match: .all,
             children: [.rule(FilterRule(field: .path, op: .startsWith, value: .string("/views")))]
         )
-        let explicitViewsView = SavedView(title: "Views Notes", filter: explicitViewsFilter, viewAs: .notes)
-        let explicitViewsResult = SavedViewEvaluator.evaluate(view: explicitViewsView, context: defaultContext)
+        let explicitViewsView = WorkspaceView(title: "Views Notes", filter: explicitViewsFilter, viewAs: .notes)
+        let explicitViewsResult = ViewEvaluator.evaluate(view: explicitViewsView, context: defaultContext)
         XCTAssertTrue(explicitViewsResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
 
         // With includeHidden == true, default search includes hidden notes
-        let revealedContext = SavedViewEvaluator.Context(
+        let revealedContext = ViewEvaluator.Context(
             index: index,
             textForPath: { files[$0] ?? "" },
             currentMemberID: nil,
             includeHidden: true,
             isScopeHidden: isHiddenScope
         )
-        let revealedNotesResult = SavedViewEvaluator.evaluate(view: allNotesView, context: revealedContext)
+        let revealedNotesResult = ViewEvaluator.evaluate(view: allNotesView, context: revealedContext)
         XCTAssertTrue(revealedNotesResult.entries.contains(where: { $0.path == "views/work-board/item.md" }))
     }
 
@@ -289,7 +289,7 @@ final class HiddenPathsTests: XCTestCase {
             "Pinned views inside /views must remain visible in Pinned"
         )
         XCTAssertTrue(
-            store.allSavedViews.contains(where: { $0.id == "views/todos.md" }),
+            store.allViews.contains(where: { $0.id == "views/todos.md" }),
             "Saved views engine must continue resolving views inside hidden /views"
         )
 

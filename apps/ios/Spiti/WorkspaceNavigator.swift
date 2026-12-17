@@ -85,7 +85,7 @@ enum NavigationSurface: Equatable, Hashable, Sendable {
     case note
     case webPane
     case kanban
-    case savedView
+    case view
     case search
     case agent
     case quickOpen

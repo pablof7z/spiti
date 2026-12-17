@@ -36,14 +36,14 @@ final class SearchIndexTests: XCTestCase {
             textForPath: { _ in md },
             modifiedAtForPath: { _ in Date() }
         )
-        let ctx = SavedViewEvaluator.Context(
+        let ctx = ViewEvaluator.Context(
             index: index,
             textForPath: { _ in md },
             currentMemberID: bobID
         )
 
         // Single-quoted type: 'bug' matches both .type and .property("type")
-        let typeView = SavedView(
+        let typeView = WorkspaceView(
             id: "t",
             title: "Bugs",
             filter: FilterGroup(match: .all, children: [
@@ -54,18 +54,18 @@ final class SearchIndexTests: XCTestCase {
                 .rule(FilterRule(field: .property("created at"), op: .startsWith, value: .string("2026-12-10"))),
             ])
         )
-        let res = SavedViewEvaluator.evaluate(view: typeView, context: ctx)
+        let res = ViewEvaluator.evaluate(view: typeView, context: ctx)
         XCTAssertEqual(res.entries.map(\.path), ["projects/app/bug1.md"])
 
         // type == "note" still includes type: 'bug' (non-contact, non-view)
-        let noteView = SavedView(
+        let noteView = WorkspaceView(
             id: "n",
             title: "Notes",
             filter: FilterGroup(match: .all, children: [
                 .rule(FilterRule(field: .type, op: .equals, value: .string("note")))
             ])
         )
-        XCTAssertEqual(SavedViewEvaluator.evaluate(view: noteView, context: ctx).entries.map(\.path), ["projects/app/bug1.md"])
+        XCTAssertEqual(ViewEvaluator.evaluate(view: noteView, context: ctx).entries.map(\.path), ["projects/app/bug1.md"])
     }
 
     func testAdversarialEdgeCasesChildLinkedTodosMixedPagesAndCalendar() {
@@ -103,7 +103,7 @@ final class SearchIndexTests: XCTestCase {
         )
         var utcCal = Calendar(identifier: .gregorian)
         utcCal.timeZone = TimeZone(identifier: "UTC")!
-        let ctx = SavedViewEvaluator.Context(
+        let ctx = ViewEvaluator.Context(
             index: index,
             textForPath: { files[$0] ?? "" },
             currentMemberID: aliceID,
@@ -112,27 +112,27 @@ final class SearchIndexTests: XCTestCase {
         )
 
         // 1. Notes view assigned == alice must include parent.md via child-linked todo
-        let assignedView = SavedView(
+        let assignedView = WorkspaceView(
             id: "a",
             title: "Alice",
             filter: FilterGroup(match: .all, children: [
                 .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([aliceID.uuidString])))
             ])
         )
-        XCTAssertEqual(Set(SavedViewEvaluator.evaluate(view: assignedView, context: ctx).entries.map(\.path)), ["child.md", "parent.md"])
+        XCTAssertEqual(Set(ViewEvaluator.evaluate(view: assignedView, context: ctx).entries.map(\.path)), ["child.md", "parent.md"])
 
         // 2. Notes view status == done must include mixed.md via checked todo
-        let doneNotesView = SavedView(
+        let doneNotesView = WorkspaceView(
             id: "d",
             title: "Done",
             filter: FilterGroup(match: .all, children: [
                 .rule(FilterRule(field: .status, op: .equals, value: .string("done")))
             ])
         )
-        XCTAssertEqual(SavedViewEvaluator.evaluate(view: doneNotesView, context: ctx).entries.map(\.path), ["mixed.md"])
+        XCTAssertEqual(ViewEvaluator.evaluate(view: doneNotesView, context: ctx).entries.map(\.path), ["mixed.md"])
 
         // 3. Default Todos view (type == todo AND status != done) must keep mixed.md's open item
-        let openTodosView = SavedView(
+        let openTodosView = WorkspaceView(
             id: "t",
             title: "Open Todos",
             filter: FilterGroup(match: .all, children: [
@@ -141,11 +141,11 @@ final class SearchIndexTests: XCTestCase {
             ]),
             viewAs: .todos
         )
-        let todoRes = SavedViewEvaluator.evaluate(view: openTodosView, context: ctx)
+        let todoRes = ViewEvaluator.evaluate(view: openTodosView, context: ctx)
         XCTAssertTrue(todoRes.todoGroups.contains(where: { $0.pagePath == "mixed.md" && $0.items.count == 1 && $0.items[0].displayText.contains("Open item") }))
 
         // 4. Calendar view status isEmpty && type != todo must match cal.md
-        let calView = SavedView(
+        let calView = WorkspaceView(
             id: "c",
             title: "Cal",
             filter: FilterGroup(match: .all, children: [
@@ -154,17 +154,17 @@ final class SearchIndexTests: XCTestCase {
             ]),
             viewAs: .calendar
         )
-        XCTAssertFalse(SavedViewEvaluator.evaluate(view: calView, context: ctx).calendarItems.isEmpty)
+        XCTAssertFalse(ViewEvaluator.evaluate(view: calView, context: ctx).calendarItems.isEmpty)
 
         // 5. Notes view date == 2026-12-20 matches cal.md via date-range fallback
-        let dateView = SavedView(
+        let dateView = WorkspaceView(
             id: "dt",
             title: "Dec 20",
             filter: FilterGroup(match: .all, children: [
                 .rule(FilterRule(field: .date, op: .equals, value: .string("2026-12-20")))
             ])
         )
-        XCTAssertEqual(SavedViewEvaluator.evaluate(view: dateView, context: ctx).entries.map(\.path), ["cal.md"])
+        XCTAssertEqual(ViewEvaluator.evaluate(view: dateView, context: ctx).entries.map(\.path), ["cal.md"])
     }
 
     func testTenThousandNotesScopedStructuredPlusTextQueryIsSubMillisecondAndMinimalTextReads() {
@@ -202,7 +202,7 @@ final class SearchIndexTests: XCTestCase {
         )
 
         var textReadCount = 0
-        let ctx = SavedViewEvaluator.Context(
+        let ctx = ViewEvaluator.Context(
             index: index,
             textForPath: { path in
                 textReadCount += 1
@@ -212,7 +212,7 @@ final class SearchIndexTests: XCTestCase {
             now: now
         )
 
-        let view = SavedView(
+        let view = WorkspaceView(
             id: "bench",
             title: "Scoped Bugs",
             filter: FilterGroup(match: .all, children: [
@@ -224,7 +224,7 @@ final class SearchIndexTests: XCTestCase {
         )
 
         // Warmup + verify correctness and textReadCount
-        let first = SavedViewEvaluator.evaluate(view: view, extraSearchText: "hello world", context: ctx)
+        let first = ViewEvaluator.evaluate(view: view, extraSearchText: "hello world", context: ctx)
         XCTAssertEqual(first.entries.count, 4)
         // Only the ~50 narrowed candidates (not all 10,000!) should ever have their body text read.
         XCTAssertLessThanOrEqual(textReadCount, 60, "Expected planner to narrow candidates before reading note bodies, got \(textReadCount) reads")
@@ -233,7 +233,7 @@ final class SearchIndexTests: XCTestCase {
         var samplesMs: [Double] = []
         for _ in 0..<20 {
             let start = CFAbsoluteTimeGetCurrent()
-            let result = SavedViewEvaluator.evaluate(view: view, extraSearchText: "hello world", context: ctx)
+            let result = ViewEvaluator.evaluate(view: view, extraSearchText: "hello world", context: ctx)
             let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
             XCTAssertEqual(result.entries.count, 4)
             samplesMs.append(elapsedMs)

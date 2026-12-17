@@ -153,15 +153,17 @@ final class InlineViewBlockTests: XCTestCase {
     // MARK: - Resolution (Extends, Overrides, Error States)
 
     func testInlineViewResolutionExtendsMergesFiltersAndRejectsChainedAndMissing() {
-        let baseTodos = SavedView.defaultHouseholdViews[0]
-        let chainedView = SavedView(
+        let baseTodos = WorkspaceView.defaultHouseholdViews[0]
+        let chainedView = WorkspaceView(
             id: "views/sub-todos.md",
             title: "Sub Todos",
             extendsPath: "views/todos.md",
             viewAs: .todos
         )
-        let lookup: (String) -> SavedView? = { path in
-            switch path.lowercased() {
+        let catalog = LogicalPathCatalog(storagePaths: ["views/todos.md", "views/sub-todos.md"])
+        let lookup: (String) -> WorkspaceView? = { path in
+            let resolved = WorkspacePath.normalize(path) ?? catalog.resolveStoragePath(forLogical: path) ?? path
+            switch resolved.lowercased() {
             case "views/todos.md": return baseTodos
             case "views/sub-todos.md": return chainedView
             default: return nil
@@ -207,7 +209,7 @@ final class InlineViewBlockTests: XCTestCase {
         let missingSpec = InlineViewBlockSpec(extendsPath: "views/does-not-exist")
         XCTAssertEqual(
             missingSpec.resolve(hostPath: "README.md", lookupView: lookup),
-            .unresolvedBase(missingPath: "views/does-not-exist.md")
+            .unresolvedBase(missingPath: "views/does-not-exist")
         )
 
         // Chained extension rejected
@@ -299,8 +301,8 @@ final class InlineViewBlockTests: XCTestCase {
 
         // Even when the Saved View excludes done items (status != done), unioning sessionCompletedIDs
         // into allowedItemIDs keeps the just-completed item visible in the inline section.
-        let defaultTodosView = SavedView.defaultHouseholdViews[0]
-        let evalAfterToggle = store.evaluateSavedView(defaultTodosView)
+        let defaultTodosView = WorkspaceView.defaultHouseholdViews[0]
+        let evalAfterToggle = store.evaluateView(defaultTodosView)
         var allowedWithSession = Set(evalAfterToggle.todoGroups.flatMap(\.items).map(\.id))
         XCTAssertFalse(allowedWithSession.contains(firstItem.id))
         allowedWithSession.formUnion([firstItem.id])
@@ -374,7 +376,7 @@ final class InlineViewBlockTests: XCTestCase {
         XCTAssertEqual(store.viewsDefinitionRevisionTick, tickAfterSetup)
 
         // Editing a type: view note's JSON body (without changing title or frontmatter) MUST bump it.
-        var todosView = try XCTUnwrap(store.savedView(at: "views/todos.md"))
+        var todosView = try XCTUnwrap(store.view(at: "views/todos.md"))
         todosView.todoLayout = .list
         try store.saveViewNote(todosView, at: "views/todos.md")
         XCTAssertGreaterThan(store.viewsDefinitionRevisionTick, tickAfterSetup)
@@ -417,14 +419,18 @@ final class InlineViewBlockTests: XCTestCase {
     }
 
     func testStandaloneViewForSavingClearsExtendsPath() {
-        let baseTodos = SavedView.defaultHouseholdViews[0]
+        let baseTodos = WorkspaceView.defaultHouseholdViews[0]
         let spec = InlineViewBlockSpec(
             extendsPath: "views/todos",
             filter: FilterGroup(children: [.rule(FilterRule(field: .path, op: .startsWith, value: .string("projects")))])
         )
+        let catalog = LogicalPathCatalog(storagePaths: ["views/todos.md"])
         guard case .resolved(let resolved, _, _, _) = spec.resolve(
             hostPath: "README.md",
-            lookupView: { $0.lowercased() == "views/todos.md" ? baseTodos : nil }
+            lookupView: { path in
+                let resolved = WorkspacePath.normalize(path) ?? catalog.resolveStoragePath(forLogical: path) ?? path
+                return resolved.lowercased() == "views/todos.md" ? baseTodos : nil
+            }
         ) else {
             return XCTFail("Expected resolved view")
         }

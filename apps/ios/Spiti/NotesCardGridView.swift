@@ -23,7 +23,7 @@ struct NotesCardGridView: View {
                     onSelectPath(entry.path)
                 } label: {
                     NotePreviewCard(entry: entry)
-                        .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                        .opacity(isNonMatching ? ViewStickyRetention.nonMatchingOpacity : 1.0)
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(isNonMatching ? "No longer matches filter" : "")

@@ -10,7 +10,7 @@ struct WorkspaceSearchView: View {
     let onSelectPath: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
     let scopeHeaderTitle: (title: String, isFilenameFallback: Bool)?
-    var onSavedViewCreated: ((SavedView) -> Void)? = nil
+    var onViewCreated: ((WorkspaceView) -> Void)? = nil
 
     @State private var isSearchFieldPresented = false
     @State private var showingFilterPopover = false
@@ -18,8 +18,8 @@ struct WorkspaceSearchView: View {
     @State private var showingSaveViewSheet = false
     @State private var filterGroup = FilterGroup()
     @State private var archivedFilter: ArchiveFilterMode = .exclude
-    @State private var sort = SavedViewSort.defaultRecent
-    @State private var viewAs = SavedViewPresentation.notes
+    @State private var sort = ViewSort.defaultRecent
+    @State private var viewAs = ViewPresentation.notes
     @State private var notesLayout = NotesViewLayout.list
     @State private var todoLayout = TodoViewLayout.nested
     @State private var calendarLayout = CalendarViewLayout.month
@@ -27,7 +27,7 @@ struct WorkspaceSearchView: View {
     @State private var showingKanbanColumnsEditor = false
     @State private var kanbanAlertTitle = ""
     @State private var kanbanAlertMessage: String?
-    @State private var stickyRetention = SavedViewStickyRetention()
+    @State private var stickyRetention = ViewStickyRetention()
     @State private var saveErrorMessage: String?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
@@ -42,7 +42,7 @@ struct WorkspaceSearchView: View {
         onSelectPath: @escaping (String) -> Void,
         onOpenTreeSheet: (() -> Void)? = nil,
         scopeHeaderTitle: (title: String, isFilenameFallback: Bool)? = nil,
-        onSavedViewCreated: ((SavedView) -> Void)? = nil
+        onViewCreated: ((WorkspaceView) -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -53,7 +53,7 @@ struct WorkspaceSearchView: View {
         self.onSelectPath = onSelectPath
         self.onOpenTreeSheet = onOpenTreeSheet
         self.scopeHeaderTitle = scopeHeaderTitle
-        self.onSavedViewCreated = onSavedViewCreated
+        self.onViewCreated = onViewCreated
     }
 
     private func composedFilterGroup(includingTextQuery textQuery: String? = nil) -> FilterGroup {
@@ -87,7 +87,7 @@ struct WorkspaceSearchView: View {
     }
 
     private var englishSummary: String {
-        let base = SavedViewRuleFormatter.englishSummary(for: filterGroup, query: query, roster: store.roster)
+        let base = ViewRuleFormatter.englishSummary(for: filterGroup, query: query, roster: store.roster)
         guard archivedFilter != .exclude else { return base }
         if base.isEmpty { return archivedFilter.label }
         return "\(base) (\(archivedFilter.label.lowercased()))"
@@ -96,7 +96,7 @@ struct WorkspaceSearchView: View {
     var body: some View {
         let _ = store.revisionTick
         let _ = store.recentSearches
-        let previewView = SavedView(
+        let previewView = WorkspaceView(
             id: "__search_preview__",
             title: "Search",
             filter: composedFilterGroup(),
@@ -109,9 +109,9 @@ struct WorkspaceSearchView: View {
             kanbanConfig: viewAs == .kanban ? kanbanConfig : nil
         )
         let evaluation = hasActiveSearch
-            ? store.evaluateSavedView(previewView, extraSearchText: query)
+            ? store.evaluateView(previewView, extraSearchText: query)
             : .empty
-        let retentionKey = SavedViewStickyRetention.ResetKey(
+        let retentionKey = ViewStickyRetention.ResetKey(
             viewID: "__search_preview__",
             filter: previewView.filter,
             archived: previewView.archived,
@@ -212,7 +212,7 @@ struct WorkspaceSearchView: View {
         .sheet(isPresented: $showingSaveViewSheet) {
             let summary = englishSummary
             SaveViewNameSheet(initialTitle: summary.isEmpty ? viewAs.label : summary) { title, pinToSidebar in
-                var view = SavedView(
+                var view = WorkspaceView(
                     title: title,
                     filter: composedFilterGroup(includingTextQuery: query),
                     archived: archivedFilter,
@@ -226,7 +226,7 @@ struct WorkspaceSearchView: View {
                 do {
                     let createdPath = try store.createViewNote(view, folder: "views", pinForMe: pinToSidebar)
                     view.id = createdPath
-                    onSavedViewCreated?(view)
+                    onViewCreated?(view)
                 } catch {
                     saveErrorMessage = error.localizedDescription
                 }
@@ -387,9 +387,9 @@ struct WorkspaceSearchView: View {
 
     @ViewBuilder
     private func activeResultsBody(
-        previewView: SavedView,
-        evaluation: SavedViewEvaluationResult,
-        resolved: SavedViewStickyRetention.Resolved
+        previewView: WorkspaceView,
+        evaluation: ViewEvaluationResult,
+        resolved: ViewStickyRetention.Resolved
     ) -> some View {
         VStack(spacing: 0) {
             if (!filterGroup.isEmpty || archivedFilter != .exclude) && viewAs != .notes && viewAs != .kanban {
@@ -406,7 +406,7 @@ struct WorkspaceSearchView: View {
                 .padding(.vertical, 8)
                 Divider()
             }
-            SavedViewResultsView(
+            ViewResultsView(
                 store: store,
                 sync: sync,
                 activeView: previewView,

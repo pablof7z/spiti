@@ -774,7 +774,7 @@ final class WorkspaceStoreTests: XCTestCase {
         store.edit("notes/inbox.md", text: "# Inbox\nNothing here yet.\n")
 
         let viewPath = "views/groceries.md"
-        let textView = SavedView(
+        let textView = WorkspaceView(
             id: viewPath,
             title: "Groceries",
             filter: FilterGroup(match: .all, children: [
@@ -829,10 +829,10 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(target.scopePath, "/both/README")
         XCTAssertFalse(target.isDirectory)
 
-        // SavedViewEvaluator treats `.md` literally (never strips `.md` from prefix).
-        XCTAssertTrue(SavedViewEvaluator.matchesPathPrefix("projects/workout.md.md", prefix: "/projects/workout.md", catalog: catalog))
-        XCTAssertFalse(SavedViewEvaluator.matchesPathPrefix("both.md", prefix: "/both.md", catalog: catalog))
-        XCTAssertTrue(SavedViewEvaluator.matchesPathPrefix("solo/README.md", prefix: "/solo", catalog: catalog))
+        // ViewEvaluator treats `.md` literally (never strips `.md` from prefix).
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("projects/workout.md.md", prefix: "/projects/workout.md", catalog: catalog))
+        XCTAssertFalse(ViewEvaluator.matchesPathPrefix("both.md", prefix: "/both.md", catalog: catalog))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("solo/README.md", prefix: "/solo", catalog: catalog))
 
         // Link resolution handles both storage `.md` links and logical `/path` links.
         XCTAssertEqual(catalog.resolveMarkdownLink("/solo", from: "README.md"), "solo/README.md")

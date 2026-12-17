@@ -474,7 +474,7 @@ struct QuickOpenView: View {
     private func resolvedIcon(for item: QuickOpenItem) -> QuickOpenResolvedIcon? {
         switch item.kind {
         case .note(let path, _, let rawIcon, _, _):
-            if let view = store.savedView(at: path) {
+            if let view = store.view(at: path) {
                 if let emoji = view.emojiIcon {
                     return .emoji(emoji)
                 }

@@ -101,7 +101,7 @@ struct CalendarEventPillView: View {
                     .fill(tintColor)
             )
             .contentShape(Rectangle())
-            .opacity(nonMatchingItemIDs.contains(item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+            .opacity(nonMatchingItemIDs.contains(item.id) ? ViewStickyRetention.nonMatchingOpacity : 1.0)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.accessibilityDescription(for: day, relativeTo: now, calendar: calendar))
@@ -361,7 +361,7 @@ struct CalendarTimedColumnView: View {
             }
             .clipped()
             .contentShape(Rectangle())
-            .opacity(nonMatchingItemIDs.contains(layout.item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+            .opacity(nonMatchingItemIDs.contains(layout.item.id) ? ViewStickyRetention.nonMatchingOpacity : 1.0)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(layout.item.accessibilityDescription(for: day, relativeTo: now, calendar: calendar))
@@ -419,7 +419,7 @@ struct CalendarTimedColumnView: View {
                     .padding(.vertical, 3)
             }
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .opacity(nonMatchingItemIDs.contains(block.item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+            .opacity(nonMatchingItemIDs.contains(block.item.id) ? ViewStickyRetention.nonMatchingOpacity : 1.0)
         }
         .buttonStyle(.plain)
         .offset(x: xOffset, y: yOffset)

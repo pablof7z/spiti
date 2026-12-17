@@ -127,8 +127,8 @@ final class UnseenIndicatorsIntegrationTests: XCTestCase {
             children: [child, siblingChild]
         )
 
-        let contactsView = SavedView.defaultHouseholdViews.first { $0.viewAs == .contacts }!
-        let pinnedSummary = SavedViewSidebarSummary(view: contactsView, matchingCount: 3, hasUnread: true)
+        let contactsView = WorkspaceView.defaultHouseholdViews.first { $0.viewAs == .contacts }!
+        let pinnedSummary = ViewSidebarSummary(view: contactsView, matchingCount: 3, hasUnread: true)
         let contactsEntry = WorkspaceEntrySummary(
             path: contactsView.id,
             title: contactsView.title,

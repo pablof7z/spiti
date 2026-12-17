@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Native Saved View screen: clean edge-to-edge content with native inline-editable navigation title,
 /// single toolbar options menu (filters hidden by default until opened), and one-tap Save when dirty.
-struct SavedViewDetailView: View {
+struct ViewDetailView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let path: String
@@ -18,8 +18,8 @@ struct SavedViewDetailView: View {
     @State private var showsIconEditor = false
     @State private var draftFilter: FilterGroup
     @State private var draftArchived: ArchiveFilterMode
-    @State private var draftSort: SavedViewSort
-    @State private var draftViewAs: SavedViewPresentation
+    @State private var draftSort: ViewSort
+    @State private var draftViewAs: ViewPresentation
     @State private var draftNotesLayout: NotesViewLayout
     @State private var draftTodoLayout: TodoViewLayout
     @State private var draftCalendarLayout: CalendarViewLayout
@@ -27,7 +27,7 @@ struct SavedViewDetailView: View {
     @State private var draftShowCount: Bool
     @State private var draftShowUnread: Bool
     @State private var loadedViewID: String?
-    @State private var lastSyncedView: SavedView?
+    @State private var lastSyncedView: WorkspaceView?
     @State private var evalCache = EvaluationCache()
     @State private var saveErrorMessage: String?
     @State private var showingSaveTargetDialog = false
@@ -38,7 +38,7 @@ struct SavedViewDetailView: View {
     @State private var isShowingFilterPills = false
     @State private var showingFilterPopover = false
     @State private var compactFilterEditor: CompactFilterEditor?
-    @State private var stickyRetention = SavedViewStickyRetention()
+    @State private var stickyRetention = ViewStickyRetention()
     @State private var appleCalendarErrorMessage: String?
     @State private var appleCalendarNeedsSettings = false
     @State private var showingDisableAppleCalendarDialog = false
@@ -53,8 +53,8 @@ struct SavedViewDetailView: View {
         let viewID: String
         let filter: FilterGroup
         let archived: ArchiveFilterMode
-        let sort: SavedViewSort
-        let viewAs: SavedViewPresentation
+        let sort: ViewSort
+        let viewAs: ViewPresentation
         let notesLayout: NotesViewLayout
         let todoLayout: TodoViewLayout
         let calendarLayout: CalendarViewLayout
@@ -68,7 +68,7 @@ struct SavedViewDetailView: View {
 
     private final class EvaluationCache {
         var key: EvaluationCacheKey?
-        var result: SavedViewEvaluationResult?
+        var result: ViewEvaluationResult?
     }
 
     init(
@@ -94,7 +94,7 @@ struct SavedViewDetailView: View {
         self.onOpenTagSearch = onOpenTagSearch
         self.onOpenTreeSheet = onOpenTreeSheet
 
-        let initial = store.resolveSavedView(at: path)?.resolvedView
+        let initial = store.resolveView(at: path)?.resolvedView
         _draftTitle = State(initialValue: initial?.title ?? "")
         _draftFilter = State(initialValue: initial?.filter ?? FilterGroup(id: "where"))
         _draftArchived = State(initialValue: initial?.archived ?? .exclude)
@@ -110,11 +110,11 @@ struct SavedViewDetailView: View {
         _lastSyncedView = State(initialValue: initial)
     }
 
-    private func currentResolution() -> SavedViewResolution? {
-        store.resolveSavedView(at: path)
+    private func currentResolution() -> ViewResolution? {
+        store.resolveView(at: path)
     }
 
-    private func cachedEvaluation(for view: SavedView) -> SavedViewEvaluationResult {
+    private func cachedEvaluation(for view: WorkspaceView) -> ViewEvaluationResult {
         let key = EvaluationCacheKey(
             viewID: view.id,
             filter: view.filter,
@@ -134,13 +134,13 @@ struct SavedViewDetailView: View {
         if evalCache.key == key, let cached = evalCache.result {
             return cached
         }
-        let evaluated = store.evaluateSavedView(view, extraSearchText: inlineSearchQuery)
+        let evaluated = store.evaluateView(view, extraSearchText: inlineSearchQuery)
         evalCache.key = key
         evalCache.result = evaluated
         return evaluated
     }
 
-    private func liveDraftView(from original: SavedView) -> SavedView {
+    private func liveDraftView(from original: WorkspaceView) -> WorkspaceView {
         guard loadedViewID == original.id else { return original }
         var copy = original
         let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -160,7 +160,7 @@ struct SavedViewDetailView: View {
         return copy
     }
 
-    private func isDirty(comparedTo original: SavedView) -> Bool {
+    private func isDirty(comparedTo original: WorkspaceView) -> Bool {
         guard loadedViewID == original.id else { return false }
         let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let titleChanged = !trimmed.isEmpty && trimmed != original.title
@@ -185,7 +185,7 @@ struct SavedViewDetailView: View {
         if case .resolved(let original, let basePath) = currentResolution() {
             let activeView = liveDraftView(from: original)
             let evaluation = cachedEvaluation(for: activeView)
-            let retentionKey = SavedViewStickyRetention.ResetKey(
+            let retentionKey = ViewStickyRetention.ResetKey(
                 viewID: path,
                 filter: activeView.filter,
                 archived: activeView.archived,
@@ -231,7 +231,7 @@ struct SavedViewDetailView: View {
                         }
                     }
                     if let basePath {
-                        let baseTitle = store.savedView(at: basePath)?.title ?? WorkspacePath.displayName(for: basePath)
+                        let baseTitle = store.view(at: basePath)?.title ?? WorkspacePath.displayName(for: basePath)
                         Button("Update Base View (“\(baseTitle)”)") {
                             do {
                                 try saveToBaseView(activeView, basePath: basePath)
@@ -243,7 +243,7 @@ struct SavedViewDetailView: View {
                     }
                     Button("Cancel", role: .cancel) {}
                 }
-                .modifier(SavedViewKanbanPresentationModifier(
+                .modifier(ViewKanbanPresentationModifier(
                     showingColumnsEditor: $showingKanbanColumnsEditor,
                     draftKanbanConfig: $draftKanbanConfig,
                     viewFilter: activeView.filter,
@@ -264,7 +264,7 @@ struct SavedViewDetailView: View {
                     let wasLoaded = (loadedViewID == original.id)
                     syncDraftFromStoreIfNeeded(original)
                     let seedView = wasLoaded ? activeView : original
-                    let seedKey = SavedViewStickyRetention.ResetKey(
+                    let seedKey = ViewStickyRetention.ResetKey(
                         viewID: seedView.id,
                         filter: seedView.filter,
                         archived: seedView.archived,
@@ -278,7 +278,7 @@ struct SavedViewDetailView: View {
                 .onChange(of: path) { _, _ in
                     if case .resolved(let next, _) = currentResolution() {
                         loadDraft(from: next)
-                        let nextKey = SavedViewStickyRetention.ResetKey(
+                        let nextKey = ViewStickyRetention.ResetKey(
                             viewID: next.id,
                             filter: next.filter,
                             archived: next.archived,
@@ -300,7 +300,7 @@ struct SavedViewDetailView: View {
                     stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
                 }
                 .onChange(of: store.revisionTick) { _, _ in
-                    let currentKey = SavedViewStickyRetention.ResetKey(
+                    let currentKey = ViewStickyRetention.ResetKey(
                         viewID: path,
                         filter: activeView.filter,
                         archived: activeView.archived,
@@ -395,7 +395,7 @@ struct SavedViewDetailView: View {
 
     @ViewBuilder
     private func brokenBaseView(title: String, message: String) -> some View {
-        let candidates = store.allSavedViews.filter {
+        let candidates = store.allViews.filter {
             $0.extendsPath == nil && $0.id.lowercased() != path.lowercased()
         }
         ContentUnavailableView {
@@ -424,11 +424,11 @@ struct SavedViewDetailView: View {
 
     @ViewBuilder
     private func baseContentView(
-        original: SavedView,
-        activeView: SavedView,
+        original: WorkspaceView,
+        activeView: WorkspaceView,
         basePath: String?,
-        evaluation: SavedViewEvaluationResult,
-        resolved: SavedViewStickyRetention.Resolved,
+        evaluation: ViewEvaluationResult,
+        resolved: ViewStickyRetention.Resolved,
         dirty: Bool
     ) -> some View {
         VStack(spacing: 0) {
@@ -548,9 +548,9 @@ struct SavedViewDetailView: View {
 
     @ViewBuilder
     private func displayToolbarControls(
-        original: SavedView,
-        activeView: SavedView,
-        evaluation: SavedViewEvaluationResult
+        original: WorkspaceView,
+        activeView: WorkspaceView,
+        evaluation: ViewEvaluationResult
     ) -> some View {
         let isMirrored = store.appleCalendarMirror.isEnabled(for: activeView.id)
         let mirrorStatus = store.appleCalendarMirror.statusSubtitle(for: activeView.id)
@@ -604,7 +604,7 @@ struct SavedViewDetailView: View {
                 if isMirrored {
                     showingDisableAppleCalendarDialog = true
                 } else {
-                    let savedItems = store.evaluateSavedView(original).calendarItems
+                    let savedItems = store.evaluateView(original).calendarItems
                     enableAppleCalendarMirror(view: original, items: savedItems)
                 }
             } : nil,
@@ -615,15 +615,15 @@ struct SavedViewDetailView: View {
 
     @ViewBuilder
     private func resultsContent(
-        original: SavedView,
-        activeView: SavedView,
-        evaluation: SavedViewEvaluationResult,
-        resolved: SavedViewStickyRetention.Resolved
+        original: WorkspaceView,
+        activeView: WorkspaceView,
+        evaluation: ViewEvaluationResult,
+        resolved: ViewStickyRetention.Resolved
     ) -> some View {
-        let editableTitle = SavedViewInlineTitle(title: $draftTitle, emoji: activeView.emojiIcon) {
+        let editableTitle = ViewInlineTitle(title: $draftTitle, emoji: activeView.emojiIcon) {
             showsIconEditor = true
         }
-        SavedViewResultsView(
+        ViewResultsView(
             store: store,
             sync: sync,
             activeView: activeView,
@@ -694,12 +694,12 @@ struct SavedViewDetailView: View {
         }
     }
 
-    private func syncDraftFromStoreIfNeeded(_ view: SavedView) {
+    private func syncDraftFromStoreIfNeeded(_ view: WorkspaceView) {
         guard loadedViewID != view.id else { return }
         loadDraft(from: view)
     }
 
-    private func loadDraft(from view: SavedView) {
+    private func loadDraft(from view: WorkspaceView) {
         loadedViewID = view.id
         lastSyncedView = view
         isShowingFilterPills = false
@@ -716,7 +716,7 @@ struct SavedViewDetailView: View {
         draftShowUnread = view.showUnreadIndicator
     }
 
-    private func applyAndPersistKanbanConfig(_ updatedConfig: KanbanBoardConfig, original: SavedView) {
+    private func applyAndPersistKanbanConfig(_ updatedConfig: KanbanBoardConfig, original: WorkspaceView) {
         guard draftKanbanConfig != updatedConfig || original.effectiveKanbanConfig != updatedConfig else { return }
         draftKanbanConfig = updatedConfig
         guard original.viewAs == .kanban else { return }
@@ -742,17 +742,17 @@ struct SavedViewDetailView: View {
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator
     ) throws {
-        guard var rawView = store.savedView(at: path) else { return }
+        guard var rawView = store.view(at: path) else { return }
         rawView.kanbanConfig = updatedConfig
         try sync.saveViewNote(rawView, at: path)
     }
 
-    private func saveToCurrentLayer(_ view: SavedView) throws {
+    private func saveToCurrentLayer(_ view: WorkspaceView) throws {
         try sync.saveViewNote(view, at: path)
     }
 
-    private func saveToBaseView(_ edited: SavedView, basePath: String) throws {
-        guard var base = store.savedView(at: basePath) else { return }
+    private func saveToBaseView(_ edited: WorkspaceView, basePath: String) throws {
+        guard var base = store.view(at: basePath) else { return }
         base.sort = edited.sort
         base.viewAs = edited.viewAs
         base.notesLayout = edited.notesLayout
@@ -767,12 +767,12 @@ struct SavedViewDetailView: View {
     }
 
     private func replaceExtendsBase(with newBasePath: String?) throws {
-        guard var view = store.savedView(at: path) else { return }
+        guard var view = store.view(at: path) else { return }
         view.extendsPath = newBasePath
         try sync.saveViewNote(view, at: path)
     }
 
-    private func handleKanbanMove(path: String, to targetColumn: KanbanColumn, in view: SavedView) {
+    private func handleKanbanMove(path: String, to targetColumn: KanbanColumn, in view: WorkspaceView) {
         let outcome = store.applyKanbanMove(path: path, to: targetColumn, in: view)
         switch outcome {
         case .moved:
@@ -792,7 +792,7 @@ struct SavedViewDetailView: View {
         }
     }
 
-    private func enableAppleCalendarMirror(view: SavedView, items: [WorkspaceCalendarItem]) {
+    private func enableAppleCalendarMirror(view: WorkspaceView, items: [WorkspaceCalendarItem]) {
         Task {
             do {
                 try await store.appleCalendarMirror.enable(
@@ -812,18 +812,18 @@ struct SavedViewDetailView: View {
     }
 }
 
-/// Shared WYSIWYG results presentation view used by both `SavedViewDetailView` and `WorkspaceSearchView`
+/// Shared WYSIWYG results presentation view used by both `ViewDetailView` and `WorkspaceSearchView`
 /// so Todos, Calendar, Contacts, and Notes (list/cards) render with their real native views and layouts.
-struct SavedViewResultsView<FilterBar: View>: View {
+struct ViewResultsView<FilterBar: View>: View {
     @ObservedObject var store: WorkspaceStore
     var sync: WorkspaceSyncCoordinator?
-    let activeView: SavedView
-    let evaluation: SavedViewEvaluationResult
-    let resolved: SavedViewStickyRetention.Resolved
+    let activeView: WorkspaceView
+    let evaluation: ViewEvaluationResult
+    let resolved: ViewStickyRetention.Resolved
     let hasActiveFilters: Bool
     @Binding var calendarLayout: CalendarViewLayout
     var calendarNewEventTrigger: Int = 0
-    var editableTitle: SavedViewInlineTitle? = nil
+    var editableTitle: ViewInlineTitle? = nil
     var emptyNotesTitle: String = "No Matching Notes"
     var emptyNotesSearchText: String? = nil
     var noteRowAccessibilityIDPrefix: String = "saved-view-note-"
@@ -1004,7 +1004,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
                         onOpenPage(entry.path)
                     } label: {
                         WorkspaceEntryRow(entry: entry)
-                            .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                            .opacity(isNonMatching ? ViewStickyRetention.nonMatchingOpacity : 1.0)
                     }
                     .buttonStyle(.plain)
                     .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
@@ -1055,7 +1055,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
                                 .foregroundStyle(.secondary)
                         }
                         .frame(minHeight: 44)
-                        .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                        .opacity(isNonMatching ? ViewStickyRetention.nonMatchingOpacity : 1.0)
                     }
                     .buttonStyle(.plain)
                     .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
@@ -1089,7 +1089,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
                             Spacer()
                         }
                         .frame(minHeight: 44)
-                        .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                        .opacity(isNonMatching ? ViewStickyRetention.nonMatchingOpacity : 1.0)
                     }
                     .buttonStyle(.plain)
                     .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
@@ -1100,7 +1100,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
         .listStyle(.plain)
     }
 
-    static func todoSortOption(for sort: SavedViewSort) -> TodoSortOption {
+    static func todoSortOption(for sort: ViewSort) -> TodoSortOption {
         switch sort.field {
         case .due: return .dueDate
         case .title: return .pageName
@@ -1130,7 +1130,7 @@ struct SavedViewResultsView<FilterBar: View>: View {
     }
 }
 
-struct SavedViewInlineTitle: View {
+struct ViewInlineTitle: View {
     @Binding var title: String
     let emoji: String?
     let onEditIcon: () -> Void
@@ -1152,7 +1152,7 @@ struct SavedViewInlineTitle: View {
     }
 }
 
-private struct SavedViewKanbanPresentationModifier: ViewModifier {
+private struct ViewKanbanPresentationModifier: ViewModifier {
     @Binding var showingColumnsEditor: Bool
     @Binding var draftKanbanConfig: KanbanBoardConfig
     let viewFilter: FilterGroup

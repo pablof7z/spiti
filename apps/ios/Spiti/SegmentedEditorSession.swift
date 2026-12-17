@@ -2104,7 +2104,7 @@ final class SegmentedEditorSession {
         } else {
             // Preserve invalid raw JSON as a fenced prose block so the user never loses edits.
             let fenced = SegmentedDocumentCodec.formatFencedBlock(
-                language: SavedViewDocument.fenceLanguage,
+                language: ViewDocument.fenceLanguage,
                 rawCode: rawCode,
                 preferredFence: fence
             )

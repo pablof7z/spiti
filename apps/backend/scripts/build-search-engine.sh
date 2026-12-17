@@ -34,9 +34,9 @@ module notes_peerFFI {
 }
 MAP
 
-rm -f "$sources/spiti-search-engine/MarkdownProseParser.swift" "$sources/spiti-search-engine/WorkspaceFilterModel.swift"
+rm -f "$sources/spiti-search-engine/MarkdownProseParser.swift" "$sources/spiti-search-engine/WorkspaceFilterModel.swift" "$sources/spiti-search-engine/SavedViewEvaluator.swift" "$sources/spiti-search-engine/SavedViewModels.swift"
 for file in CalendarModel HouseholdRoster LayeredSettings MarkdownBlocks MarkdownEditingProjection NoteDocument NoteMarkdown \
-    NoteSummary SavedViewEvaluator SavedViewModels SegmentedDocumentCodec TodosModel \
+    NoteSummary ViewEvaluator ViewModels SegmentedDocumentCodec TodosModel \
     WorkspaceIndex WorkspaceMentions WorkspacePath WorkspaceScope WorkspaceSearchIndex; do
     ln -sf "$root/apps/ios/Spiti/$file.swift" "$sources/spiti-search-engine/$file.swift"
 done

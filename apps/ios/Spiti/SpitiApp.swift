@@ -1195,12 +1195,12 @@ private struct WorkspaceWindowHost: View {
             if reviewScenario == .sidebarTitleLayout, store.paths.isEmpty {
                 store.edit("a-long-note.md", text: "# A detailed list of supplies and measurements for the upstairs renovation")
                 store.edit("b-short-note.md", text: "# Supplies")
-                try? store.saveViewNote(SavedView(
+                try? store.saveViewNote(WorkspaceView(
                     id: "views/long-title.md",
                     title: "All supplies and measurements for the upstairs renovation"
                 ), at: "views/long-title.md")
                 try? store.setPinned(true, path: "views/long-title.md")
-                try? store.saveViewNote(SavedView(id: "views/short-title.md", title: "Supplies"), at: "views/short-title.md")
+                try? store.saveViewNote(WorkspaceView(id: "views/short-title.md", title: "Supplies"), at: "views/short-title.md")
                 try? store.setPinned(true, path: "views/short-title.md")
             }
             if reviewScenario == .linkedNoteRendering, store.paths.isEmpty {

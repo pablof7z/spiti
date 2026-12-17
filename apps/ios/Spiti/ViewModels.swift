@@ -1,6 +1,6 @@
 import Foundation
 
-enum SavedViewPresentation: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+enum ViewPresentation: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case notes
     case todos
     case calendar
@@ -263,8 +263,8 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
         color = try c.decode(KanbanColumnColor.self, forKey: .color)
-        startsFolded = (try? c.decodeFlexibleBoolIfPresent(forKey: .startsFolded)) ?? false
-        isFallback = (try? c.decodeFlexibleBoolIfPresent(forKey: .isFallback)) ?? false
+        startsFolded = try c.decodeIfPresent(Bool.self, forKey: .startsFolded) ?? false
+        isFallback = try c.decodeIfPresent(Bool.self, forKey: .isFallback) ?? false
         let decodedRules = try c.decodeIfPresent([KanbanPropertyRule].self, forKey: .rules) ?? []
         rules = isFallback ? [] : decodedRules
         childPropertyKey = Self.normalizedChildPropertyKey(
@@ -338,25 +338,11 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case columns
         case childNotes
-        case showMaybeColumn
-        case maybeStartsFolded
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        var decodedColumns = try c.decode([KanbanColumn].self, forKey: .columns)
-        let legacyShowMaybe = try? c.decodeFlexibleBoolIfPresent(forKey: .showMaybeColumn)
-        let legacyMaybeFolded = (try? c.decodeFlexibleBoolIfPresent(forKey: .maybeStartsFolded)) ?? false
-        if legacyShowMaybe == true, !decodedColumns.contains(where: \.isFallback) {
-            let fallback = KanbanColumn.defaultFallback(startsFolded: legacyMaybeFolded)
-            if let first = decodedColumns.first,
-               first.id == Self.defaultNotNowID || first.trimmedTitle.caseInsensitiveCompare("Not Now") == .orderedSame {
-                decodedColumns.insert(fallback, at: 1)
-            } else {
-                decodedColumns.insert(fallback, at: 0)
-            }
-        }
-        columns = decodedColumns
+        columns = try c.decode([KanbanColumn].self, forKey: .columns)
         childNotes = try c.decodeIfPresent(KanbanChildNotesMode.self, forKey: .childNotes) ?? .separate
     }
 
@@ -398,19 +384,6 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
                 )
             ]
         )
-    }
-}
-
-private extension KeyedDecodingContainer {
-    /// Decodes a YAML/JSON boolean that may have been serialized as `1`/`0` integers by older builds.
-    func decodeFlexibleBoolIfPresent(forKey key: Key) throws -> Bool? {
-        if let value = try? decodeIfPresent(Bool.self, forKey: key) {
-            return value
-        }
-        if let intValue = try? decodeIfPresent(Int.self, forKey: key) {
-            return intValue != 0
-        }
-        return nil
     }
 }
 
@@ -475,7 +448,7 @@ enum CalendarViewLayout: String, Codable, CaseIterable, Identifiable, Hashable, 
     }
 }
 
-enum SavedViewSortField: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+enum ViewSortField: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case updatedAt
     case createdAt
     case due
@@ -495,7 +468,7 @@ enum SavedViewSortField: String, Codable, CaseIterable, Identifiable, Hashable, 
     }
 }
 
-enum SavedViewSortDirection: String, Codable, CaseIterable, Hashable, Sendable {
+enum ViewSortDirection: String, Codable, CaseIterable, Hashable, Sendable {
     case ascending
     case descending
 
@@ -507,37 +480,29 @@ enum SavedViewSortDirection: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
-struct SavedViewSort: Codable, Equatable, Hashable, Sendable {
-    var field: SavedViewSortField
-    var direction: SavedViewSortDirection
+struct ViewSort: Codable, Equatable, Hashable, Sendable {
+    var field: ViewSortField
+    var direction: ViewSortDirection
 
-    static let defaultRecent = SavedViewSort(field: .updatedAt, direction: .descending)
-    static let defaultDueAscending = SavedViewSort(field: .due, direction: .ascending)
-    static let defaultTitle = SavedViewSort(field: .title, direction: .ascending)
+    static let defaultRecent = ViewSort(field: .updatedAt, direction: .descending)
+    static let defaultDueAscending = ViewSort(field: .due, direction: .ascending)
+    static let defaultTitle = ViewSort(field: .title, direction: .ascending)
 
-    private enum LegacyKeys: String, CodingKey { case field, direction }
-
-    init(field: SavedViewSortField, direction: SavedViewSortDirection) {
+    init(field: ViewSortField, direction: ViewSortDirection) {
         self.field = field
         self.direction = direction
     }
 
     init(from decoder: Decoder) throws {
-        if let value = try? decoder.singleValueContainer().decode(String.self) {
-            let descending = value.hasPrefix("-")
-            let name = descending ? String(value.dropFirst()) : value
-            guard let field = SavedViewSortField(rawValue: name) else {
-                throw SavedQueryError.invalid("Unknown sort '\(value)'. Use updatedAt, createdAt, due, title, or matchingCount.")
-            }
-            self.init(field: field, direction: descending ? .descending : .ascending)
-            return
-        }
-        guard !decoder.requiresCanonicalSavedQuery else {
+        guard let value = try? decoder.singleValueContainer().decode(String.self) else {
             throw SavedQueryError.invalid("Expected a sort name such as due or -updatedAt.")
         }
-        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
-        try self.init(field: legacy.decode(SavedViewSortField.self, forKey: .field),
-                      direction: legacy.decode(SavedViewSortDirection.self, forKey: .direction))
+        let descending = value.hasPrefix("-")
+        let name = descending ? String(value.dropFirst()) : value
+        guard let field = ViewSortField(rawValue: name) else {
+            throw SavedQueryError.invalid("Unknown sort '\(value)'. Use updatedAt, createdAt, due, title, or matchingCount.")
+        }
+        self.init(field: field, direction: descending ? .descending : .ascending)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -769,7 +734,7 @@ enum DateFilterPreset: String, Codable, CaseIterable, Identifiable, Hashable, Se
 
     var id: String { rawValue }
 
-    var legacyWindow: RelativeDateWindow? {
+    var dateWindow: RelativeDateWindow? {
         switch self {
         case .past7Days: RelativeDateWindow(direction: .past, days: 7)
         case .next7Days: RelativeDateWindow(direction: .next, days: 7)
@@ -975,17 +940,7 @@ struct FilterGroup: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.children = children
     }
 
-    private enum LegacyKeys: String, CodingKey { case id, match, children }
-
     init(from decoder: Decoder) throws {
-        if !decoder.requiresCanonicalSavedQuery,
-           let legacy = try? decoder.container(keyedBy: LegacyKeys.self),
-           legacy.contains(.match) {
-            try self.init(id: legacy.decode(String.self, forKey: .id),
-                          match: legacy.decode(FilterMatchMode.self, forKey: .match),
-                          children: legacy.decode([FilterNode].self, forKey: .children))
-            return
-        }
         let value = try decoder.singleValueContainer().decode([String: [FilterNode]].self)
         guard value.count == 1, let (name, children) = value.first,
               let match = FilterMatchMode(rawValue: name) else {
@@ -1036,20 +991,9 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
     case rule(FilterRule)
     case group(FilterGroup)
 
-    // Read the synthesized format used by already saved app records.
-    private enum LegacyNode: Decodable {
-        case rule(FilterRule)
-        case group(FilterGroup)
-    }
-
     init(from decoder: Decoder) throws {
         if var values = try? decoder.unkeyedContainer() {
             self = .rule(try Self.decodeRule(&values, decoder: decoder))
-        } else if !decoder.requiresCanonicalSavedQuery, let legacy = try? LegacyNode(from: decoder) {
-            switch legacy {
-            case .rule(let rule): self = .rule(rule)
-            case .group(let group): self = .group(group)
-            }
         } else {
             let group = try FilterGroup(from: decoder)
             if !decoder.requiresCanonicalSavedQuery, let window = Self.editableDateWindow(in: group) {
@@ -1128,7 +1072,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             }
             return bound(.lessThan, 0)
         case .past7Days, .next7Days:
-            return preset.legacyWindow.map { expandDateWindow($0, rule: rule) }
+            return preset.dateWindow.map { expandDateWindow($0, rule: rule) }
         }
     }
 
@@ -1312,7 +1256,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
-enum SavedViewAssigneeToken {
+enum ViewAssigneeToken {
     static let currentUser = "current_user"
     static let unassigned = "unassigned"
 }
@@ -1350,7 +1294,7 @@ enum ArchiveFilterMode: String, Codable, CaseIterable, Identifiable, Hashable, S
     }
 }
 
-struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
+struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
     /// Canonical workspace note path (e.g. `"/views/todos.md"`), or a synthetic ID for ad-hoc Search/CLI queries.
     var id: String
     var title: String
@@ -1359,8 +1303,8 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     var extendsPath: String?
     var filter: FilterGroup
     var archived: ArchiveFilterMode
-    var sort: SavedViewSort
-    var viewAs: SavedViewPresentation
+    var sort: ViewSort
+    var viewAs: ViewPresentation
     var notesLayout: NotesViewLayout
     var todoLayout: TodoViewLayout
     var calendarLayout: CalendarViewLayout
@@ -1375,8 +1319,8 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         extendsPath: String? = nil,
         filter: FilterGroup = FilterGroup(),
         archived: ArchiveFilterMode = .exclude,
-        sort: SavedViewSort = .defaultRecent,
-        viewAs: SavedViewPresentation = .notes,
+        sort: ViewSort = .defaultRecent,
+        viewAs: ViewPresentation = .notes,
         notesLayout: NotesViewLayout = .list,
         todoLayout: TodoViewLayout = .nested,
         calendarLayout: CalendarViewLayout = .month,
@@ -1414,8 +1358,6 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         case showMatchingCount, showUnreadIndicator
     }
 
-    private enum LegacyKeys: String, CodingKey { case filter }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if decoder.requiresCanonicalSavedQuery {
@@ -1442,15 +1384,12 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
             case .group(let group): filter = group
             case .rule(let rule): filter = FilterGroup(id: "where", children: [.rule(rule)])
             }
-        } else if !decoder.requiresCanonicalSavedQuery {
-            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
-            filter = try legacy.decodeIfPresent(FilterGroup.self, forKey: .filter) ?? FilterGroup(id: "where")
         } else {
             filter = FilterGroup(id: "where")
         }
-        sort = try c.decodeIfPresent(SavedViewSort.self, forKey: .sort) ?? .defaultRecent
+        sort = try c.decodeIfPresent(ViewSort.self, forKey: .sort) ?? .defaultRecent
         archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived) ?? .exclude
-        viewAs = try c.decodeIfPresent(SavedViewPresentation.self, forKey: .viewAs) ?? .notes
+        viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs) ?? .notes
         notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout) ?? .list
         todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout) ?? .nested
         calendarLayout = try c.decodeIfPresent(CalendarViewLayout.self, forKey: .calendarLayout) ?? .month
@@ -1490,9 +1429,9 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
         return icon
     }
 
-    static var defaultHouseholdViews: [SavedView] {
+    static var defaultHouseholdViews: [WorkspaceView] {
         [
-            SavedView(
+            WorkspaceView(
                 id: "views/todos.md",
                 title: "Todos",
                 icon: "checklist",
@@ -1511,7 +1450,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
                 showMatchingCount: true,
                 showUnreadIndicator: false
             ),
-            SavedView(
+            WorkspaceView(
                 id: "views/calendar.md",
                 title: "Calendar",
                 icon: "calendar",
@@ -1529,7 +1468,7 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
                 showMatchingCount: false,
                 showUnreadIndicator: false
             ),
-            SavedView(
+            WorkspaceView(
                 id: "views/contacts.md",
                 title: "Contacts",
                 icon: "person.crop.circle",
@@ -1552,10 +1491,10 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
 
     static func makeNew(
         title: String,
-        viewAs: SavedViewPresentation,
+        viewAs: ViewPresentation,
         directory: String = "",
         scopeToDirectory: Bool = true
-    ) -> SavedView {
+    ) -> WorkspaceView {
         let cleanDir = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         var rules: [FilterNode] = []
         switch viewAs {
@@ -1573,14 +1512,14 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
             rules.append(.rule(FilterRule(id: "new-view-path-scope", field: .path, op: .inList, value: .stringList([cleanDir]))))
         }
 
-        let sort: SavedViewSort
+        let sort: ViewSort
         switch viewAs {
         case .calendar: sort = .defaultDueAscending
         case .contacts: sort = .defaultTitle
         case .notes, .todos, .kanban: sort = .defaultRecent
         }
 
-        return SavedView(
+        return WorkspaceView(
             title: title,
             icon: viewAs.defaultIcon,
             filter: FilterGroup(id: "where", match: .all, children: rules),
@@ -1595,27 +1534,27 @@ struct SavedView: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
-enum SavedViewResolution: Equatable {
-    case resolved(view: SavedView, basePath: String?)
+enum ViewResolution: Equatable {
+    case resolved(view: WorkspaceView, basePath: String?)
     case unresolvedBase(missingPath: String)
     case chainedExtensionNotAllowed(basePath: String)
 
-    var resolvedView: SavedView? {
+    var resolvedView: WorkspaceView? {
         if case .resolved(let view, _) = self { return view }
         return nil
     }
 }
 
 /// Parses and serializes file-backed `type: view` Markdown notes and resolves 1-level `extends`.
-enum SavedViewDocument {
+enum ViewDocument {
     static let fenceLanguage = "spiti-view"
 
     private struct BlockPayload: Codable {
         var extendsPath: String?
         var filter: FilterGroup?
         var archived: ArchiveFilterMode?
-        var sort: SavedViewSort?
-        var viewAs: SavedViewPresentation?
+        var sort: ViewSort?
+        var viewAs: ViewPresentation?
         var notesLayout: NotesViewLayout?
         var todoLayout: TodoViewLayout?
         var calendarLayout: CalendarViewLayout?
@@ -1653,7 +1592,7 @@ enum SavedViewDocument {
         return nil
     }
 
-    static func parse(path: String, markdown: String) -> SavedView? {
+    static func parse(path: String, markdown: String) -> WorkspaceView? {
         let doc = NoteDocument(markdown)
         guard doc.isView else { return nil }
         let noteSummary = NoteSummary(text: doc.body, pending: false, blocked: false, showsApproval: false)
@@ -1664,11 +1603,11 @@ enum SavedViewDocument {
         guard let json = extractViewBlockJSON(from: doc.body),
               let data = json.data(using: .utf8),
               let payload = try? JSONDecoder().decode(BlockPayload.self, from: data) else {
-            return SavedView(id: path, title: title, icon: icon, filter: FilterGroup(id: "where"))
+            return WorkspaceView(id: path, title: title, icon: icon, filter: FilterGroup(id: "where"))
         }
 
         let trimmedExtends = payload.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return SavedView(
+        return WorkspaceView(
             id: path,
             title: title,
             icon: icon,
@@ -1686,7 +1625,7 @@ enum SavedViewDocument {
         )
     }
 
-    static func serialize(_ view: SavedView, existingMarkdown: String? = nil) -> String {
+    static func serialize(_ view: WorkspaceView, existingMarkdown: String? = nil) -> String {
         let payload = BlockPayload(
             extendsPath: view.extendsPath,
             filter: view.filter,
@@ -1760,25 +1699,20 @@ enum SavedViewDocument {
         return FilterGroup(id: "resolved-where", match: .all, children: children)
     }
 
-    static func normalizedViewPath(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ \t\r\n"))
-        guard !trimmed.isEmpty else { return "" }
-        return trimmed.lowercased().hasSuffix(".md") ? trimmed : "\(trimmed).md"
-    }
-
     /// Resolves a file-backed view note, applying 1-level `extends` if present.
     static func resolve(
-        _ view: SavedView,
-        lookupView: (String) -> SavedView?
-    ) -> SavedViewResolution {
+        _ view: WorkspaceView,
+        lookupView: (String) -> WorkspaceView?
+    ) -> ViewResolution {
         guard let rawExtends = view.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawExtends.isEmpty else {
             return .resolved(view: view, basePath: nil)
         }
-        let basePath = normalizedViewPath(rawExtends)
-        guard let base = lookupView(basePath) else {
-            return .unresolvedBase(missingPath: basePath)
+        let normalizedExtends = WorkspacePath.normalize(rawExtends) ?? rawExtends
+        guard let base = lookupView(rawExtends) ?? (normalizedExtends != rawExtends ? lookupView(normalizedExtends) : nil) else {
+            return .unresolvedBase(missingPath: normalizedExtends)
         }
+        let basePath = base.id
         if let chained = base.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !chained.isEmpty {
             return .chainedExtensionNotAllowed(basePath: basePath)
         }
@@ -2165,12 +2099,12 @@ enum KanbanColumnValidator {
                 return "'\(key)' must be empty, but the view requires an assignee"
             case .equals:
                 let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if !val.isEmpty && val != SavedViewAssigneeToken.unassigned {
+                if !val.isEmpty && val != ViewAssigneeToken.unassigned {
                     return "'\(key)' must be empty, but the view requires an assignee"
                 }
             case .inList:
                 let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
-                if !list.isEmpty && !list.contains(SavedViewAssigneeToken.unassigned) {
+                if !list.isEmpty && !list.contains(ViewAssigneeToken.unassigned) {
                     return "'\(key)' must be empty, but the view requires an assignee"
                 }
             default:
@@ -2182,12 +2116,12 @@ enum KanbanColumnValidator {
                 return "'\(key)' = '\(colVal)' conflicts with the view requiring unassigned items"
             case .equals:
                 let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if val == SavedViewAssigneeToken.unassigned {
+                if val == ViewAssigneeToken.unassigned {
                     return "'\(key)' = '\(colVal)' conflicts with the view requiring unassigned items"
                 }
             case .inList:
                 let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
-                if list == [SavedViewAssigneeToken.unassigned] {
+                if list == [ViewAssigneeToken.unassigned] {
                     return "'\(key)' = '\(colVal)' conflicts with the view requiring unassigned items"
                 }
             default:
@@ -2199,7 +2133,7 @@ enum KanbanColumnValidator {
                 return "'\(key)' requires current user, but the view requires unassigned items"
             case .inList:
                 let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
-                if list == [SavedViewAssigneeToken.unassigned] {
+                if list == [ViewAssigneeToken.unassigned] {
                     return "'\(key)' requires current user, but the view requires unassigned items"
                 }
             default:
@@ -2211,14 +2145,14 @@ enum KanbanColumnValidator {
 }
 
 /// Computes deterministic initial folder path & frontmatter properties when creating a new card/note inside a view.
-struct SavedViewCreationDefaults: Equatable {
+struct ViewCreationDefaults: Equatable {
     var folderPath: String
     var properties: [(key: String, value: String)]
     var tags: [String]
     var assignedTo: String?
     var type: String?
 
-    static func == (lhs: SavedViewCreationDefaults, rhs: SavedViewCreationDefaults) -> Bool {
+    static func == (lhs: ViewCreationDefaults, rhs: ViewCreationDefaults) -> Bool {
         lhs.folderPath == rhs.folderPath
             && lhs.properties.count == rhs.properties.count
             && zip(lhs.properties, rhs.properties).allSatisfy { $0.key == $1.key && $0.value == $1.value }
@@ -2228,11 +2162,11 @@ struct SavedViewCreationDefaults: Equatable {
     }
 
     static func compute(
-        from view: SavedView,
+        from view: WorkspaceView,
         column: KanbanColumn? = nil,
         currentMemberReference: String? = nil,
         defaultFolder: String = ""
-    ) -> SavedViewCreationDefaults {
+    ) -> ViewCreationDefaults {
         var folderPath = defaultFolder
         var propertyMap: [String: (key: String, value: String)] = [:]
         var tags: [String] = []
@@ -2279,10 +2213,10 @@ struct SavedViewCreationDefaults: Equatable {
                 }
             case .assigned:
                 if rule.op == .inList || rule.op == .equals {
-                    let tokens = rule.value.listValue.filter { $0.lowercased() != SavedViewAssigneeToken.unassigned }
+                    let tokens = rule.value.listValue.filter { $0.lowercased() != ViewAssigneeToken.unassigned }
                     if tokens.count == 1 {
                         let token = tokens[0]
-                        if token.lowercased() == SavedViewAssigneeToken.currentUser {
+                        if token.lowercased() == ViewAssigneeToken.currentUser {
                             assignedTo = currentMemberReference
                         } else {
                             assignedTo = token
@@ -2355,7 +2289,7 @@ struct SavedViewCreationDefaults: Equatable {
         }
 
         let orderedProperties = propertyMap.values.sorted { $0.key.lowercased() < $1.key.lowercased() }
-        return SavedViewCreationDefaults(
+        return ViewCreationDefaults(
             folderPath: folderPath,
             properties: orderedProperties,
             tags: tags,
@@ -2374,8 +2308,8 @@ struct SavedViewCreationDefaults: Equatable {
     }
 }
 
-struct SavedViewSidebarSummary: Equatable, Hashable, Identifiable {
-    let view: SavedView
+struct ViewSidebarSummary: Equatable, Hashable, Identifiable {
+    let view: WorkspaceView
     let matchingCount: Int
     let hasUnread: Bool
 
@@ -2383,7 +2317,7 @@ struct SavedViewSidebarSummary: Equatable, Hashable, Identifiable {
 }
 
 /// Formats filter rules and groups into natural English phrases for pills and live previews.
-enum SavedViewRuleFormatter {
+enum ViewRuleFormatter {
     static func englishPhrase(for rule: FilterRule, roster: HouseholdRoster?) -> String {
         let isNegated = (rule.op == .notEquals || rule.op == .notInList)
 
@@ -2400,9 +2334,9 @@ enum SavedViewRuleFormatter {
             if rule.op == .isEmpty { return "Unassigned" }
             if rule.op == .exists { return "Assigned" }
             let tokens = rule.value.listValue
-            let hasUnassigned = tokens.contains { $0.lowercased() == SavedViewAssigneeToken.unassigned }
+            let hasUnassigned = tokens.contains { $0.lowercased() == ViewAssigneeToken.unassigned }
             let people = tokens
-                .filter { $0.lowercased() != SavedViewAssigneeToken.unassigned }
+                .filter { $0.lowercased() != ViewAssigneeToken.unassigned }
                 .map { displayAssigneeName($0, roster: roster) }
             if isNegated {
                 if hasUnassigned && people.isEmpty {
@@ -2552,7 +2486,7 @@ enum SavedViewRuleFormatter {
         case .today:
             return isNegated ? "Not \(fieldName.lowercased()) today" : "\(fieldName) today"
         case .next7Days, .past7Days:
-            if let window = preset.legacyWindow {
+            if let window = preset.dateWindow {
                 return dateWindowPhrase(fieldName: fieldName, window: window, isNegated: isNegated)
             }
             return preset.label
@@ -2592,8 +2526,8 @@ enum SavedViewRuleFormatter {
 
     private static func displayAssigneeName(_ token: String, roster: HouseholdRoster?) -> String {
         let lower = token.lowercased()
-        if lower == SavedViewAssigneeToken.currentUser || lower == "me" { return "current user" }
-        if lower == SavedViewAssigneeToken.unassigned { return "unassigned" }
+        if lower == ViewAssigneeToken.currentUser || lower == "me" { return "current user" }
+        if lower == ViewAssigneeToken.unassigned { return "unassigned" }
         if let uuid = UUID(uuidString: token),
            let member = roster?.members.first(where: { $0.id == uuid }) {
             return member.name

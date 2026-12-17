@@ -35,7 +35,7 @@ enum MarkdownBlockRendererRegistry {
                 return nil
             }
             return .cards(spec)
-        case SavedViewDocument.fenceLanguage:
+        case ViewDocument.fenceLanguage:
             guard let spec = InlineViewBlockParser.parse(code) else {
                 return nil
             }
@@ -872,7 +872,7 @@ private struct MarkdownLinkCard: View {
 // MARK: - Inline Saved View Block Spec & Parser
 
 /// Declarative specification for an embedded `` ```spiti-view `` fenced block inside a note.
-/// Shares the canonical `spiti-view` JSON schema with `SavedViewDocument` and adds optional
+/// Shares the canonical `spiti-view` JSON schema with `ViewDocument` and adds optional
 /// inline presentation fields (`title`, `icon`, `limit`).
 struct InlineViewBlockSpec: Codable, Equatable, Sendable {
     static let defaultLimit = 10
@@ -884,8 +884,8 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
     var extendsPath: String?
     var filter: FilterGroup?
     var archived: ArchiveFilterMode?
-    var sort: SavedViewSort?
-    var viewAs: SavedViewPresentation?
+    var sort: ViewSort?
+    var viewAs: ViewPresentation?
     var notesLayout: NotesViewLayout?
     var todoLayout: TodoViewLayout?
     var calendarLayout: CalendarViewLayout?
@@ -898,8 +898,8 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
         extendsPath: String? = nil,
         filter: FilterGroup? = nil,
         archived: ArchiveFilterMode? = nil,
-        sort: SavedViewSort? = nil,
-        viewAs: SavedViewPresentation? = nil,
+        sort: ViewSort? = nil,
+        viewAs: ViewPresentation? = nil,
         notesLayout: NotesViewLayout? = nil,
         todoLayout: TodoViewLayout? = nil,
         calendarLayout: CalendarViewLayout? = nil,
@@ -951,8 +951,8 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
             filter = nil
         }
         archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived)
-        sort = try c.decodeIfPresent(SavedViewSort.self, forKey: .sort)
-        viewAs = try c.decodeIfPresent(SavedViewPresentation.self, forKey: .viewAs)
+        sort = try c.decodeIfPresent(ViewSort.self, forKey: .sort)
+        viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs)
         notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout)
         todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout)
         calendarLayout = try c.decodeIfPresent(CalendarViewLayout.self, forKey: .calendarLayout)
@@ -1009,16 +1009,16 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
 
     func resolve(
         hostPath: String,
-        lookupView: (String) -> SavedView?,
+        lookupView: (String) -> WorkspaceView?,
         resolveRelativePath: ((String, String) -> String?)? = nil
     ) -> InlineViewResolution {
         let resolvedID = "\(hostPath)#inline-view"
         if let rawExtends = extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
            !rawExtends.isEmpty {
-            let directPath = SavedViewDocument.normalizedViewPath(rawExtends)
-            let base: SavedView?
+            let normalizedExtends = WorkspacePath.normalize(rawExtends) ?? rawExtends
+            let base: WorkspaceView?
             let resolvedBasePath: String
-            if let direct = lookupView(directPath) {
+            if let direct = lookupView(rawExtends) ?? (normalizedExtends != rawExtends ? lookupView(normalizedExtends) : nil) {
                 base = direct
                 resolvedBasePath = direct.id
             } else if let rel = resolveRelativePath?(rawExtends, hostPath),
@@ -1027,7 +1027,7 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
                 resolvedBasePath = relativeBase.id
             } else {
                 base = nil
-                resolvedBasePath = directPath
+                resolvedBasePath = normalizedExtends
             }
 
             guard let base else {
@@ -1039,7 +1039,7 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
             }
 
             let inlineFilter = filter ?? FilterGroup(id: "where")
-            let mergedFilter = SavedViewDocument.conjoin(base.filter, inlineFilter)
+            let mergedFilter = ViewDocument.conjoin(base.filter, inlineFilter)
             let mergedArchived = archived ?? base.archived
             let mergedSort = sort ?? base.sort
             let mergedViewAs = viewAs ?? base.viewAs
@@ -1056,7 +1056,7 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
                 || (notesLayout != nil && mergedNotesLayout != base.notesLayout)
                 || (calendarLayout != nil && mergedCalendarLayout != base.calendarLayout)
 
-            let merged = SavedView(
+            let merged = WorkspaceView(
                 id: resolvedID,
                 title: (title?.isEmpty == false ? title! : base.title),
                 icon: icon ?? base.icon,
@@ -1082,7 +1082,7 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
 
         let resolvedPresentation = viewAs ?? (todoLayout != nil ? .todos : .notes)
         let defaultTitle = resolvedPresentation == .todos ? "Todos" : resolvedPresentation.label
-        let standalone = SavedView(
+        let standalone = WorkspaceView(
             id: resolvedID,
             title: (title?.isEmpty == false ? title! : defaultTitle),
             icon: icon,
@@ -1110,7 +1110,7 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
     func resolve(in store: WorkspaceStore, hostPath: String) -> InlineViewResolution {
         resolve(
             hostPath: hostPath,
-            lookupView: { store.savedView(at: $0) },
+            lookupView: { store.view(at: $0) },
             resolveRelativePath: { rawTarget, fromPath in
                 store.index.pathCatalog.resolveMarkdownLink(rawTarget, from: fromPath)
             }
@@ -1119,7 +1119,7 @@ struct InlineViewBlockSpec: Codable, Equatable, Sendable {
 }
 
 enum InlineViewResolution: Equatable {
-    case resolved(view: SavedView, baseViewPath: String?, limit: Int, hasInlineOverrides: Bool)
+    case resolved(view: WorkspaceView, baseViewPath: String?, limit: Int, hasInlineOverrides: Bool)
     case unresolvedBase(missingPath: String)
     case chainedExtensionNotAllowed(basePath: String)
 }

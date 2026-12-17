@@ -6,7 +6,7 @@ struct ContactsTabView: View {
     let customTitle: String?
     let overrideContacts: [WorkspaceEntrySummary]?
     let nonMatchingPaths: Set<String>
-    let editableTitle: SavedViewInlineTitle?
+    let editableTitle: ViewInlineTitle?
     let onSelectContact: (String) -> Void
 
     @State private var showingNewContact = false
@@ -19,7 +19,7 @@ struct ContactsTabView: View {
         customTitle: String? = nil,
         overrideContacts: [WorkspaceEntrySummary]? = nil,
         nonMatchingPaths: Set<String> = [],
-        editableTitle: SavedViewInlineTitle? = nil,
+        editableTitle: ViewInlineTitle? = nil,
         onSelectContact: @escaping (String) -> Void
     ) {
         self.store = store
@@ -63,7 +63,7 @@ struct ContactsTabView: View {
                                         onSelectContact(contact.path)
                                     } label: {
                                         ContactListRow(contact: contact)
-                                            .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                                            .opacity(isNonMatching ? ViewStickyRetention.nonMatchingOpacity : 1.0)
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
@@ -386,7 +386,7 @@ struct ContactDetailView: View {
     private func openWeb(_ url: URL) {
         #if targetEnvironment(macCatalyst)
         if let validWeb = WorkspacePath.webURL(from: url.absoluteString),
-           WorkspaceNavigator.handleModifiedWebURLClick(validWeb, surface: .savedView, openWebLink: openWebLink) {
+           WorkspaceNavigator.handleModifiedWebURLClick(validWeb, surface: .view, openWebLink: openWebLink) {
             return
         }
         #endif

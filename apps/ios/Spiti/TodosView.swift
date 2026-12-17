@@ -17,7 +17,7 @@ struct TodosView: View {
     let includeMatchedCompletedInSections: Bool
     let externalSortOption: TodoSortOption?
     let todoLayout: TodoViewLayout
-    let editableTitle: SavedViewInlineTitle?
+    let editableTitle: ViewInlineTitle?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -266,7 +266,7 @@ struct TodosView: View {
         includeMatchedCompletedInSections: Bool = false,
         initialSortOption: TodoSortOption? = nil,
         todoLayout: TodoViewLayout = .nested,
-        editableTitle: SavedViewInlineTitle? = nil
+        editableTitle: ViewInlineTitle? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -409,7 +409,7 @@ struct TodosView: View {
                             }
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
-                            .opacity(isSectionNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+                            .opacity(isSectionNonMatching ? ViewStickyRetention.nonMatchingOpacity : 1.0)
                         }
                         .buttonStyle(.plain)
                         .accessibilityValue(isSectionNonMatching ? "No longer matches filter" : "")
@@ -1191,7 +1191,7 @@ private struct TodoUnfocusedItemRow: View {
             EmptyView()
         }
         }
-        .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+        .opacity(isNonMatching ? ViewStickyRetention.nonMatchingOpacity : 1.0)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isNonMatching)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             Button(action: onOpenRow) {
@@ -1382,7 +1382,7 @@ private struct TodoFlatItemRow: View {
             }
         }
         }
-        .opacity(isNonMatching ? SavedViewStickyRetention.nonMatchingOpacity : 1.0)
+        .opacity(isNonMatching ? ViewStickyRetention.nonMatchingOpacity : 1.0)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isNonMatching)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             Button(action: onOpenRow) {

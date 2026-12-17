@@ -3,7 +3,7 @@ import XCTest
 @testable import Spiti
 
 @MainActor
-final class SavedViewsTests: XCTestCase {
+final class ViewsTests: XCTestCase {
     private func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-saved-views-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -11,12 +11,12 @@ final class SavedViewsTests: XCTestCase {
     }
 
     func testPathPrefixMatching() {
-        XCTAssertTrue(SavedViewEvaluator.matchesPathPrefix("path1.md", prefix: "/path1"))
-        XCTAssertTrue(SavedViewEvaluator.matchesPathPrefix("path1/README.md", prefix: "/path1"))
-        XCTAssertTrue(SavedViewEvaluator.matchesPathPrefix("path1/path2.md", prefix: "/path1"))
-        XCTAssertTrue(SavedViewEvaluator.matchesPathPrefix("projects/move-to-platy-gialos/packing.md", prefix: "/projects/move-to-platy-gialos"))
-        XCTAssertFalse(SavedViewEvaluator.matchesPathPrefix("path10.md", prefix: "/path1"))
-        XCTAssertFalse(SavedViewEvaluator.matchesPathPrefix("other/path1.md", prefix: "/path1"))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("path1.md", prefix: "/path1"))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("path1/README.md", prefix: "/path1"))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("path1/path2.md", prefix: "/path1"))
+        XCTAssertTrue(ViewEvaluator.matchesPathPrefix("projects/move-to-platy-gialos/packing.md", prefix: "/projects/move-to-platy-gialos"))
+        XCTAssertFalse(ViewEvaluator.matchesPathPrefix("path10.md", prefix: "/path1"))
+        XCTAssertFalse(ViewEvaluator.matchesPathPrefix("other/path1.md", prefix: "/path1"))
     }
 
     func testComplexNestedAllAnyPredicateWithRelativeDatesTagsAndDynamicMe() throws {
@@ -86,7 +86,7 @@ final class SavedViewsTests: XCTestCase {
             children: [
                 .rule(FilterRule(field: .type, op: .equals, value: .string("todo"))),
                 .rule(FilterRule(field: .status, op: .notEquals, value: .string("done"))),
-                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser, SavedViewAssigneeToken.unassigned]))),
+                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser, ViewAssigneeToken.unassigned]))),
                 .rule(FilterRule(field: .path, op: .startsWith, value: .string("/projects/move-to-platy-gialos"))),
                 .group(FilterGroup(
                     match: .any,
@@ -100,10 +100,10 @@ final class SavedViewsTests: XCTestCase {
             ]
         )
 
-        let view = SavedView(
+        let view = WorkspaceView(
             title: "Move Tasks",
             filter: filter,
-            sort: SavedViewSort(field: .due, direction: .descending),
+            sort: ViewSort(field: .due, direction: .descending),
             viewAs: .todos,
             todoLayout: .nested,
             showMatchingCount: true,
@@ -111,7 +111,7 @@ final class SavedViewsTests: XCTestCase {
         )
 
         // Evaluate as Alice
-        let aliceContext = SavedViewEvaluator.Context(
+        let aliceContext = ViewEvaluator.Context(
             index: index,
             textForPath: { texts[$0] ?? "" },
             currentMemberID: aliceID,
@@ -119,7 +119,7 @@ final class SavedViewsTests: XCTestCase {
             now: now,
             calendar: calendar
         )
-        let aliceResult = SavedViewEvaluator.evaluate(view: view, context: aliceContext)
+        let aliceResult = ViewEvaluator.evaluate(view: view, context: aliceContext)
         XCTAssertEqual(aliceResult.matchingCount, 2)
         XCTAssertTrue(aliceResult.hasUnread)
         // Due date descending: utilities (Dec 25) before movers (Dec 15)
@@ -131,7 +131,7 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(moversItems, ["Call moving company #option1"])
 
         // Evaluate as Bob -> dynamic `current_user` switches from Alice to Bob!
-        let bobContext = SavedViewEvaluator.Context(
+        let bobContext = ViewEvaluator.Context(
             index: index,
             textForPath: { texts[$0] ?? "" },
             currentMemberID: bobID,
@@ -139,7 +139,7 @@ final class SavedViewsTests: XCTestCase {
             now: now,
             calendar: calendar
         )
-        let bobResult = SavedViewEvaluator.evaluate(view: view, context: bobContext)
+        let bobResult = ViewEvaluator.evaluate(view: view, context: bobContext)
         XCTAssertEqual(bobResult.matchingCount, 2)
         // Bob does not match movers.md (unseen), so unread is false for Bob!
         XCTAssertFalse(bobResult.hasUnread)
@@ -156,16 +156,16 @@ final class SavedViewsTests: XCTestCase {
 
         let store = try WorkspaceStore(rootDirectory: dir)
         store.seedDefaultViewNotesIfNeeded()
-        XCTAssertEqual(Set(store.allSavedViews.map(\.id)), Set(SavedView.defaultHouseholdViews.map(\.id)))
+        XCTAssertEqual(Set(store.allViews.map(\.id)), Set(WorkspaceView.defaultHouseholdViews.map(\.id)))
 
         // Add a regular note and verify view notes do NOT pollute ordinary note queries
         store.edit("projects/spiti/card.md", text: "---\nstatus: backlog\n---\n# Card 1\n")
-        let allNotesView = SavedView(id: "__all__", title: "All Notes", viewAs: .notes)
-        let evalAll = store.evaluateSavedView(allNotesView)
+        let allNotesView = WorkspaceView(id: "__all__", title: "All Notes", viewAs: .notes)
+        let evalAll = store.evaluateView(allNotesView)
         XCTAssertEqual(evalAll.entries.map(\.path), ["projects/spiti/card.md"])
 
         // Explicitly querying type == view includes view notes
-        let viewsOnly = SavedView(
+        let viewsOnly = WorkspaceView(
             id: "__views__",
             title: "Views",
             filter: FilterGroup(match: .all, children: [
@@ -173,11 +173,11 @@ final class SavedViewsTests: XCTestCase {
             ]),
             viewAs: .notes
         )
-        let evalViews = store.evaluateSavedView(viewsOnly)
+        let evalViews = store.evaluateView(viewsOnly)
         XCTAssertEqual(evalViews.entries.count, 3)
 
         // Custom file-backed view round-trips title, icon, layout, and filter
-        let custom = SavedView(
+        let custom = WorkspaceView(
             id: "views/move.md",
             title: "Move",
             icon: "📦",
@@ -186,7 +186,7 @@ final class SavedViewsTests: XCTestCase {
         )
         try store.saveViewNote(custom, at: custom.id)
         let reloaded = try WorkspaceStore(rootDirectory: dir)
-        let parsed = try XCTUnwrap(reloaded.savedView(at: "views/move.md"))
+        let parsed = try XCTUnwrap(reloaded.view(at: "views/move.md"))
         XCTAssertEqual(parsed.title, "Move")
         XCTAssertEqual(parsed.emojiIcon, "📦")
         XCTAssertEqual(parsed.todoLayout, .list)
@@ -208,7 +208,7 @@ final class SavedViewsTests: XCTestCase {
                 KanbanPropertyRule(key: "assigned_to", target: .value("dev-agent"))
             ]
         )
-        let baseBoard = SavedView(
+        let baseBoard = WorkspaceView(
             id: "views/project-board.md",
             title: "Project Board",
             filter: FilterGroup(match: .all, children: [
@@ -220,7 +220,7 @@ final class SavedViewsTests: XCTestCase {
         try store.saveViewNote(baseBoard, at: baseBoard.id)
 
         // Create a 1-level extended view note (leading slash in extends is normalized)
-        let scopedBoard = SavedView(
+        let scopedBoard = WorkspaceView(
             id: "projects/spiti/board.md",
             title: "Board",
             extendsPath: "/views/project-board.md",
@@ -231,29 +231,29 @@ final class SavedViewsTests: XCTestCase {
         )
         try store.saveViewNote(scopedBoard, at: scopedBoard.id)
 
-        let resolution = try XCTUnwrap(store.resolveSavedView(at: scopedBoard.id))
+        let resolution = try XCTUnwrap(store.resolveView(at: scopedBoard.id))
         guard case .resolved(let resolvedView, let basePath) = resolution else {
             return XCTFail("Expected resolved view, got \(resolution)")
         }
         XCTAssertEqual(basePath, "views/project-board.md")
         XCTAssertEqual(resolvedView.viewAs, .kanban)
 
-        let eval = store.evaluateSavedView(resolvedView)
+        let eval = store.evaluateView(resolvedView)
         XCTAssertTrue(eval.matchingNotePaths.contains("projects/spiti/a.md"))
         XCTAssertFalse(eval.matchingNotePaths.contains("projects/other/b.md"))
 
         // + New Card computes folder path + status + assigned_to while ignoring !=
-        let defaults = SavedViewCreationDefaults.compute(from: resolvedView, column: colBacklog)
+        let defaults = ViewCreationDefaults.compute(from: resolvedView, column: colBacklog)
         XCTAssertEqual(defaults.folderPath, "projects/spiti")
         XCTAssertEqual(defaults.assignedTo, "dev-agent")
         XCTAssertTrue(defaults.properties.contains { $0.key == "status" && $0.value == "backlog" })
 
         // 2nd-level extends is rejected cleanly
-        let level1 = SavedView(id: "views/l1.md", title: "L1", extendsPath: "views/project-board.md")
-        let level2 = SavedView(id: "views/l2.md", title: "L2", extendsPath: "views/l1.md")
+        let level1 = WorkspaceView(id: "views/l1.md", title: "L1", extendsPath: "views/project-board.md")
+        let level2 = WorkspaceView(id: "views/l2.md", title: "L2", extendsPath: "views/l1.md")
         try store.saveViewNote(level1, at: level1.id)
         try store.saveViewNote(level2, at: level2.id)
-        XCTAssertEqual(store.resolveSavedView(at: "views/l2.md"), .chainedExtensionNotAllowed(basePath: "views/l1.md"))
+        XCTAssertEqual(store.resolveView(at: "views/l2.md"), .chainedExtensionNotAllowed(basePath: "views/l1.md"))
     }
 
     func testPersonalPinningIsPerPersonAndPreservesRootAppearance() throws {
@@ -304,14 +304,14 @@ final class SavedViewsTests: XCTestCase {
         try store.reload()
         XCTAssertNotNil(store.index.entry(forPath: createdPath)?.createdAt)
 
-        let recentView = SavedView(
+        let recentView = WorkspaceView(
             title: "Recent Created",
             filter: FilterGroup(children: [
                 .rule(FilterRule(field: .createdAt, op: .greaterThanOrEqual, value: .date(.relativeDays(-7))))
             ]),
             viewAs: .notes
         )
-        let eval = store.evaluateSavedView(recentView)
+        let eval = store.evaluateView(recentView)
         XCTAssertTrue(eval.matchingNotePaths.contains(createdPath.lowercased()))
 
         // A note with missing createdAt does not match strict created_at range filter.
@@ -321,9 +321,9 @@ final class SavedViewsTests: XCTestCase {
             modifiedAtForPath: { _ in Date() },
             createdAtForPath: { _ in nil }
         )
-        let missingEval = SavedViewEvaluator.evaluate(
+        let missingEval = ViewEvaluator.evaluate(
             view: recentView,
-            context: SavedViewEvaluator.Context(
+            context: ViewEvaluator.Context(
                 index: missingIndex,
                 textForPath: { _ in "# Legacy\nNo created_at" },
                 currentMemberID: nil
@@ -347,7 +347,7 @@ final class SavedViewsTests: XCTestCase {
             """
         )
 
-        let doneView = SavedView(
+        let doneView = WorkspaceView(
             title: "Completed",
             filter: FilterGroup(
                 match: .all,
@@ -359,9 +359,9 @@ final class SavedViewsTests: XCTestCase {
             viewAs: .todos
         )
 
-        let eval = SavedViewEvaluator.evaluate(
+        let eval = ViewEvaluator.evaluate(
             view: doneView,
-            context: SavedViewEvaluator.Context(
+            context: ViewEvaluator.Context(
                 index: store.index,
                 textForPath: { store.text(for: $0) },
                 currentMemberID: nil,
@@ -381,7 +381,7 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(outline.sections[0].rows.map(\.item.displayText), ["Finished task #home"])
 
         // Empty nested group inside Any (OR) must NOT match everything
-        let emptyNestedOr = SavedView(
+        let emptyNestedOr = WorkspaceView(
             title: "Narrow OR",
             filter: FilterGroup(
                 match: .any,
@@ -392,13 +392,13 @@ final class SavedViewsTests: XCTestCase {
             ),
             viewAs: .notes
         )
-        let orEval = store.evaluateSavedView(emptyNestedOr)
+        let orEval = store.evaluateView(emptyNestedOr)
         XCTAssertEqual(orEval.matchingCount, 0)
 
         // Pinned view summary dictionary passed to sidebar controller must not crash
         let controller = WorkspaceSidebarOutlineController()
         controller.loadViewIfNeeded()
-        let dup = SavedViewSidebarSummary(view: doneView, matchingCount: 1, hasUnread: true)
+        let dup = ViewSidebarSummary(view: doneView, matchingCount: 1, hasUnread: true)
         controller.update(
             mode: .fullSidebar,
             tree: [],
@@ -427,36 +427,36 @@ final class SavedViewsTests: XCTestCase {
         )
 
         let tagged = FilterRule(field: .tags, op: .inList, value: .stringList(["1", "2"]))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: tagged, roster: roster), "Tagged #1 or #2")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: tagged, roster: roster), "Tagged #1 or #2")
 
         let notTagged = FilterRule(field: .tags, op: .notInList, value: .stringList(["1", "2"]))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: notTagged, roster: roster), "Not tagged #1 or #2")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: notTagged, roster: roster), "Not tagged #1 or #2")
 
-        let unassignedOnly = FilterRule(field: .assigned, op: .inList, value: .stringList([SavedViewAssigneeToken.unassigned]))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: unassignedOnly, roster: roster), "Unassigned")
+        let unassignedOnly = FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.unassigned]))
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: unassignedOnly, roster: roster), "Unassigned")
 
-        let currentUserOnly = FilterRule(field: .assigned, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser]))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: currentUserOnly, roster: roster), "Assigned to current user")
+        let currentUserOnly = FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser]))
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: currentUserOnly, roster: roster), "Assigned to current user")
 
         let unassignedAndPeople = FilterRule(
             field: .assigned,
             op: .inList,
-            value: .stringList([SavedViewAssigneeToken.unassigned, pabloID.uuidString, eleniID.uuidString, marinaID.uuidString])
+            value: .stringList([ViewAssigneeToken.unassigned, pabloID.uuidString, eleniID.uuidString, marinaID.uuidString])
         )
         XCTAssertEqual(
-            SavedViewRuleFormatter.englishPhrase(for: unassignedAndPeople, roster: roster),
+            ViewRuleFormatter.englishPhrase(for: unassignedAndPeople, roster: roster),
             "Unassigned or assigned to Pablo, Eleni, or Marina"
         )
 
         let assigned = FilterRule(field: .assigned, op: .inList, value: .stringList([marinaID.uuidString, eleniID.uuidString]))
         let combined = FilterGroup(match: .all, children: [.rule(notTagged), .rule(assigned)])
         XCTAssertEqual(
-            SavedViewRuleFormatter.englishSummary(for: combined, roster: roster),
+            ViewRuleFormatter.englishSummary(for: combined, roster: roster),
             "Not tagged #1 or #2 and Assigned to Marina or Eleni"
         )
 
         let textRule = FilterRule(field: .text, op: .contains, value: .string("plumber"))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: textRule, roster: roster), "Contains \"plumber\"")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: textRule, roster: roster), "Contains \"plumber\"")
 
         // RecentSearchesStore records, dedupes, persists, and clears
         let store = try WorkspaceStore(rootDirectory: dir)
@@ -472,9 +472,9 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertTrue(reloaded.recentSearches.isEmpty)
 
         // NotesViewLayout.cards persists cleanly
-        let cardView = SavedView(id: "cards-view", title: "Board", viewAs: .notes, notesLayout: .cards)
+        let cardView = WorkspaceView(id: "cards-view", title: "Board", viewAs: .notes, notesLayout: .cards)
         let encoded = try JSONEncoder().encode(cardView)
-        let decoded = try JSONDecoder().decode(SavedView.self, from: encoded)
+        let decoded = try JSONDecoder().decode(WorkspaceView.self, from: encoded)
         XCTAssertEqual(decoded.notesLayout, .cards)
     }
 
@@ -487,7 +487,7 @@ final class SavedViewsTests: XCTestCase {
         store.edit("done-list.md", text: "# Done List\n\n- [x] Already finished\n")
         store.edit("plain-note.md", text: "# Plain Note\n\nNo todos here.\n")
 
-        let openTodosAsNotes = SavedView(
+        let openTodosAsNotes = WorkspaceView(
             title: "Todos as Notes",
             filter: FilterGroup(
                 match: .all,
@@ -498,7 +498,7 @@ final class SavedViewsTests: XCTestCase {
             ),
             viewAs: .notes
         )
-        let result = store.evaluateSavedView(openTodosAsNotes)
+        let result = store.evaluateView(openTodosAsNotes)
         XCTAssertEqual(result.entries.map(\.path), ["kitchen.md"])
         XCTAssertEqual(result.matchingCount, 1)
     }
@@ -510,16 +510,16 @@ final class SavedViewsTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("errands.md", text: "# Errands\n\n- [ ] Buy milk\n- [ ] Buy eggs\n")
 
-        let openTodosView = SavedView.defaultHouseholdViews.first { $0.viewAs == .todos }!
-        let key = SavedViewStickyRetention.ResetKey(
+        let openTodosView = WorkspaceView.defaultHouseholdViews.first { $0.viewAs == .todos }!
+        let key = ViewStickyRetention.ResetKey(
             viewID: openTodosView.id,
             filter: openTodosView.filter,
             viewAs: openTodosView.viewAs,
             searchQuery: ""
         )
 
-        var retention = SavedViewStickyRetention()
-        let initialEval = store.evaluateSavedView(openTodosView)
+        var retention = ViewStickyRetention()
+        let initialEval = store.evaluateView(openTodosView)
         retention.sync(with: initialEval, key: key, index: store.index)
 
         let initialItems = initialEval.todoGroups.flatMap(\.allItems)
@@ -532,7 +532,7 @@ final class SavedViewsTests: XCTestCase {
         let toggled = store.editTodoBranch(milkItem, action: .toggle, expectedSource: store.text(for: "errands.md"))
         XCTAssertNotNil(toggled)
 
-        let afterToggleEval = store.evaluateSavedView(openTodosView)
+        let afterToggleEval = store.evaluateView(openTodosView)
         XCTAssertEqual(afterToggleEval.matchingCount, 1)
 
         let resolvedAfterToggle = retention.resolved(
@@ -558,7 +558,7 @@ final class SavedViewsTests: XCTestCase {
         // Toggle the remaining item ("Buy eggs") to done -> section STILL stays visible with openCount == 0
         let refreshedEggs = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.id == eggsItem.id })
         _ = store.editTodoBranch(refreshedEggs, action: .toggle, expectedSource: store.text(for: "errands.md"))
-        let afterAllDoneEval = store.evaluateSavedView(openTodosView)
+        let afterAllDoneEval = store.evaluateView(openTodosView)
         XCTAssertEqual(afterAllDoneEval.matchingCount, 0)
 
         let resolvedAllDone = retention.resolved(
@@ -579,7 +579,7 @@ final class SavedViewsTests: XCTestCase {
 
         // Live addition: collaborator adds a new open item -> immediately pops into view (full opacity)
         store.edit("kitchen.md", text: "# Kitchen\n\n- [ ] Fix sink\n")
-        let afterRemoteAddEval = store.evaluateSavedView(openTodosView)
+        let afterRemoteAddEval = store.evaluateView(openTodosView)
         let sinkItem = try XCTUnwrap(afterRemoteAddEval.todoGroups.flatMap(\.allItems).first { $0.displayText == "Fix sink" })
         let resolvedAfterAdd = retention.resolved(
             against: afterRemoteAddEval,
@@ -595,7 +595,7 @@ final class SavedViewsTests: XCTestCase {
         // Reopening "Buy milk" returns it to matching (not in nonMatchingTodoItemIDs)
         let refreshedMilk = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.id == milkItem.id })
         _ = store.editTodoBranch(refreshedMilk, action: .toggle, expectedSource: store.text(for: "errands.md"))
-        let afterReopenEval = store.evaluateSavedView(openTodosView)
+        let afterReopenEval = store.evaluateView(openTodosView)
         let resolvedAfterReopen = retention.resolved(
             against: afterReopenEval,
             key: key,
@@ -627,7 +627,7 @@ final class SavedViewsTests: XCTestCase {
         store.edit("urgent-a.md", text: "# Urgent A\n\nNeeds action #urgent\n")
         store.edit("urgent-b.md", text: "# Urgent B\n\nAlso #urgent\n")
 
-        let urgentNotesView = SavedView(
+        let urgentNotesView = WorkspaceView(
             id: "urgent-notes",
             title: "Urgent",
             filter: FilterGroup(children: [
@@ -635,19 +635,19 @@ final class SavedViewsTests: XCTestCase {
             ]),
             viewAs: .notes
         )
-        let key = SavedViewStickyRetention.ResetKey(
+        let key = ViewStickyRetention.ResetKey(
             viewID: urgentNotesView.id,
             filter: urgentNotesView.filter,
             viewAs: .notes,
             searchQuery: ""
         )
 
-        var retention = SavedViewStickyRetention()
-        retention.sync(with: store.evaluateSavedView(urgentNotesView), key: key, index: store.index)
+        var retention = ViewStickyRetention()
+        retention.sync(with: store.evaluateView(urgentNotesView), key: key, index: store.index)
 
         // Remove #urgent from urgent-a.md -> stays visible as non-matching
         store.edit("urgent-a.md", text: "# Urgent A\n\nResolved now\n")
-        let evalAfterUntag = store.evaluateSavedView(urgentNotesView)
+        let evalAfterUntag = store.evaluateView(urgentNotesView)
         let resolvedAfterUntag = retention.resolved(
             against: evalAfterUntag,
             key: key,
@@ -658,13 +658,13 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(resolvedAfterUntag.nonMatchingEntryPaths, ["urgent-a.md"])
 
         // Changing the search query resets retention immediately
-        let narrowedKey = SavedViewStickyRetention.ResetKey(
+        let narrowedKey = ViewStickyRetention.ResetKey(
             viewID: urgentNotesView.id,
             filter: urgentNotesView.filter,
             viewAs: .notes,
             searchQuery: "Urgent B"
         )
-        let narrowedEval = store.evaluateSavedView(urgentNotesView, extraSearchText: "Urgent B")
+        let narrowedEval = store.evaluateView(urgentNotesView, extraSearchText: "Urgent B")
         let resolvedNarrowed = retention.resolved(
             against: narrowedEval,
             key: narrowedKey,
@@ -676,7 +676,7 @@ final class SavedViewsTests: XCTestCase {
 
         // Deleting a retained note drops it even within the same session
         try store.softDelete("urgent-a.md")
-        let evalAfterDelete = store.evaluateSavedView(urgentNotesView)
+        let evalAfterDelete = store.evaluateView(urgentNotesView)
         let resolvedAfterDelete = retention.resolved(
             against: evalAfterDelete,
             key: key,
@@ -694,26 +694,26 @@ final class SavedViewsTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("errands.md", text: "# Errands\n\n- [ ] Buy milk\n- [ ] Buy eggs\n")
 
-        let openTodosView = SavedView.defaultHouseholdViews.first { $0.viewAs == .todos }!
-        let key = SavedViewStickyRetention.ResetKey(
+        let openTodosView = WorkspaceView.defaultHouseholdViews.first { $0.viewAs == .todos }!
+        let key = ViewStickyRetention.ResetKey(
             viewID: openTodosView.id,
             filter: openTodosView.filter,
             viewAs: .todos
         )
 
-        var retention = SavedViewStickyRetention()
-        let initialEval = store.evaluateSavedView(openTodosView)
+        var retention = ViewStickyRetention()
+        let initialEval = store.evaluateView(openTodosView)
         retention.sync(with: initialEval, key: key, index: store.index)
 
         // Check off "Buy eggs" -> retained non-matching
         let eggs = try XCTUnwrap(initialEval.todoGroups.flatMap(\.allItems).first { $0.displayText == "Buy eggs" })
         _ = store.editTodoBranch(eggs, action: .toggle, expectedSource: store.text(for: "errands.md"))
-        retention.sync(with: store.evaluateSavedView(openTodosView), key: key, index: store.index)
+        retention.sync(with: store.evaluateView(openTodosView), key: key, index: store.index)
 
         // Rename "Buy milk" above it to a longer string -> shifts "Buy eggs" byte offset!
         let milk = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.displayText == "Buy milk" })
         _ = store.editTodoBranch(milk, action: .rename("Buy organic oat milk"), expectedSource: store.text(for: "errands.md"))
-        let afterRenameEval = store.evaluateSavedView(openTodosView)
+        let afterRenameEval = store.evaluateView(openTodosView)
         let resolvedAfterRename = retention.resolved(against: afterRenameEval, key: key, view: openTodosView, index: store.index)
         let shiftedEggs = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.displayText == "Buy eggs" })
         XCTAssertNotEqual(shiftedEggs.id, eggs.id)
@@ -722,12 +722,12 @@ final class SavedViewsTests: XCTestCase {
 
         // Deleting the only open todo must NOT resurface an already-completed todo that shifts onto its offset
         store.edit("cleanup.md", text: "# Cleanup\n\n- [ ] Take out trash\n- [x] Already finished last week\n")
-        var deleteRetention = SavedViewStickyRetention()
-        let cleanupEval = store.evaluateSavedView(openTodosView)
+        var deleteRetention = ViewStickyRetention()
+        let cleanupEval = store.evaluateView(openTodosView)
         deleteRetention.sync(with: cleanupEval, key: key, index: store.index)
         let trash = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.displayText == "Take out trash" })
         _ = store.editTodoBranch(trash, action: .remove, expectedSource: store.text(for: "cleanup.md"))
-        let afterDeleteEval = store.evaluateSavedView(openTodosView)
+        let afterDeleteEval = store.evaluateView(openTodosView)
         let resolvedAfterDelete = deleteRetention.resolved(against: afterDeleteEval, key: key, view: openTodosView, index: store.index)
         let oldFinished = try XCTUnwrap(store.index.todos.sourceGroups.flatMap(\.allItems).first { $0.displayText == "Already finished last week" })
         XCTAssertFalse(resolvedAfterDelete.allowedTodoItemIDs.contains(oldFinished.id))
@@ -743,21 +743,21 @@ final class SavedViewsTests: XCTestCase {
         // 1. Deleted note recreated without matching tag must NOT reappear dimmed
         store.edit("urgent-a.md", text: "# Urgent A\n\nNeeds action #urgent\n")
         store.edit("urgent-b.md", text: "# Urgent B\n\nAlso #urgent\n")
-        let urgentNotesView = SavedView(
+        let urgentNotesView = WorkspaceView(
             id: "urgent-notes",
             title: "Urgent",
             filter: FilterGroup(children: [.rule(FilterRule(field: .tags, op: .inList, value: .stringList(["urgent"])))]),
             viewAs: .notes
         )
-        let notesKey = SavedViewStickyRetention.ResetKey(viewID: urgentNotesView.id, filter: urgentNotesView.filter, viewAs: .notes)
-        var notesRetention = SavedViewStickyRetention()
-        notesRetention.sync(with: store.evaluateSavedView(urgentNotesView), key: notesKey, index: store.index)
+        let notesKey = ViewStickyRetention.ResetKey(viewID: urgentNotesView.id, filter: urgentNotesView.filter, viewAs: .notes)
+        var notesRetention = ViewStickyRetention()
+        notesRetention.sync(with: store.evaluateView(urgentNotesView), key: notesKey, index: store.index)
 
         try store.softDelete("urgent-a.md")
-        notesRetention.sync(with: store.evaluateSavedView(urgentNotesView), key: notesKey, index: store.index)
+        notesRetention.sync(with: store.evaluateView(urgentNotesView), key: notesKey, index: store.index)
         store.edit("urgent-a.md", text: "# Brand New Note\n\nNo tag here\n")
         let resolvedRecreated = notesRetention.resolved(
-            against: store.evaluateSavedView(urgentNotesView),
+            against: store.evaluateView(urgentNotesView),
             key: notesKey,
             view: urgentNotesView,
             index: store.index
@@ -768,7 +768,7 @@ final class SavedViewsTests: XCTestCase {
         // 2. Calendar item changing from `due:` to `date:` stays retained and dimmed
         let todayISO = NoteDocument.formatISODate(Date())
         store.edit("dentist.md", text: "---\ndue: \(todayISO)\n---\n# Dentist\n")
-        let dueView = SavedView(
+        let dueView = WorkspaceView(
             id: "due-soon",
             title: "Due Soon",
             filter: FilterGroup(children: [
@@ -776,13 +776,13 @@ final class SavedViewsTests: XCTestCase {
             ]),
             viewAs: .calendar
         )
-        let calKey = SavedViewStickyRetention.ResetKey(viewID: dueView.id, filter: dueView.filter, viewAs: .calendar)
-        var calRetention = SavedViewStickyRetention()
-        calRetention.sync(with: store.evaluateSavedView(dueView), key: calKey, index: store.index)
+        let calKey = ViewStickyRetention.ResetKey(viewID: dueView.id, filter: dueView.filter, viewAs: .calendar)
+        var calRetention = ViewStickyRetention()
+        calRetention.sync(with: store.evaluateView(dueView), key: calKey, index: store.index)
 
         store.edit("dentist.md", text: "---\ndate: \(todayISO)\n---\n# Dentist\n")
         let resolvedCal = calRetention.resolved(
-            against: store.evaluateSavedView(dueView),
+            against: store.evaluateView(dueView),
             key: calKey,
             view: dueView,
             index: store.index
@@ -792,7 +792,7 @@ final class SavedViewsTests: XCTestCase {
 
         // 3. Search todo group excludes non-matching sibling from live count/preview, and open non-matching todo isn't counted as completed
         store.edit("project.md", text: "# Project\n\n- [ ] Parent task\n  - [ ] Child task #urgent\n- [ ] Second #urgent\n")
-        let urgentTodosView = SavedView(
+        let urgentTodosView = WorkspaceView(
             id: "urgent-todos",
             title: "Urgent Todos",
             filter: FilterGroup(children: [
@@ -801,14 +801,14 @@ final class SavedViewsTests: XCTestCase {
             ]),
             viewAs: .todos
         )
-        let todoKey = SavedViewStickyRetention.ResetKey(viewID: urgentTodosView.id, filter: urgentTodosView.filter, viewAs: .todos)
-        var todoRetention = SavedViewStickyRetention()
-        todoRetention.sync(with: store.evaluateSavedView(urgentTodosView), key: todoKey, index: store.index)
+        let todoKey = ViewStickyRetention.ResetKey(viewID: urgentTodosView.id, filter: urgentTodosView.filter, viewAs: .todos)
+        var todoRetention = ViewStickyRetention()
+        todoRetention.sync(with: store.evaluateView(urgentTodosView), key: todoKey, index: store.index)
 
         // Remove #urgent from Child task (remains unchecked) -> group still has Second #urgent live
         store.edit("project.md", text: "# Project\n\n- [ ] Parent task\n  - [ ] Child task\n- [ ] Second #urgent\n")
         let resolvedPartial = todoRetention.resolved(
-            against: store.evaluateSavedView(urgentTodosView),
+            against: store.evaluateView(urgentTodosView),
             key: todoKey,
             view: urgentTodosView,
             index: store.index
@@ -824,10 +824,10 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(partialOutline.completedCount, 0)
 
         // Remove #urgent from Second too -> whole group becomes non-matching (for .list layout dimming!)
-        todoRetention.sync(with: store.evaluateSavedView(urgentTodosView), key: todoKey, index: store.index)
+        todoRetention.sync(with: store.evaluateView(urgentTodosView), key: todoKey, index: store.index)
         store.edit("project.md", text: "# Project\n\n- [ ] Parent task\n  - [ ] Child task\n- [ ] Second\n")
         let resolvedAllStale = todoRetention.resolved(
-            against: store.evaluateSavedView(urgentTodosView),
+            against: store.evaluateView(urgentTodosView),
             key: todoKey,
             view: urgentTodosView,
             index: store.index
@@ -861,28 +861,28 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertFalse(ancestors.isEmpty)
 
         // Multi-path include (.inList) matches any selected path or descendant
-        let includeMultiView = SavedView(
+        let includeMultiView = WorkspaceView(
             title: "Kitchen or Errands",
             filter: FilterGroup(children: [
                 .rule(FilterRule(field: .path, op: .inList, value: .stringList(["/projects/kitchen", "/errands"])))
             ]),
             viewAs: .notes
         )
-        let included = store.evaluateSavedView(includeMultiView).matchingNotePaths
+        let included = store.evaluateView(includeMultiView).matchingNotePaths
         XCTAssertTrue(included.contains("projects/kitchen/readme.md"))
         XCTAssertTrue(included.contains("projects/kitchen/tiles.md"))
         XCTAssertTrue(included.contains("errands/groceries.md"))
         XCTAssertFalse(included.contains("projects/garden/roses.md"))
 
         // Multi-path exclude (.notInList) excludes all selected paths and their descendants
-        let excludeMultiView = SavedView(
+        let excludeMultiView = WorkspaceView(
             title: "Not Kitchen or Errands",
             filter: FilterGroup(children: [
                 .rule(FilterRule(field: .path, op: .notInList, value: .stringList(["/projects/kitchen", "/errands"])))
             ]),
             viewAs: .notes
         )
-        let excluded = store.evaluateSavedView(excludeMultiView).matchingNotePaths
+        let excluded = store.evaluateView(excludeMultiView).matchingNotePaths
         XCTAssertFalse(excluded.contains("projects/kitchen/tiles.md"))
         XCTAssertFalse(excluded.contains("errands/groceries.md"))
         XCTAssertTrue(excluded.contains("projects/garden/roses.md"))
@@ -902,14 +902,14 @@ final class SavedViewsTests: XCTestCase {
         - [ ] Water plants
         """)
 
-        let view = SavedView(
+        let view = WorkspaceView(
             title: "Exclude Groceries",
             filter: FilterGroup(children: [
                 .rule(FilterRule(field: .tags, op: .notInList, value: .stringList(["groceries"])))
             ]),
             viewAs: .notes
         )
-        let result = store.evaluateSavedView(view)
+        let result = store.evaluateView(view)
         XCTAssertFalse(result.matchingNotePaths.contains("mixed.md"))
         XCTAssertTrue(result.matchingNotePaths.contains("clean.md"))
     }
@@ -1041,18 +1041,18 @@ final class SavedViewsTests: XCTestCase {
     }
 
     func testSavedViewResultsViewMapsTodoSortOptions() {
-        XCTAssertEqual(SavedViewResultsView<EmptyView>.todoSortOption(for: .defaultDueAscending), .dueDate)
-        XCTAssertEqual(SavedViewResultsView<EmptyView>.todoSortOption(for: .defaultTitle), .pageName)
+        XCTAssertEqual(ViewResultsView<EmptyView>.todoSortOption(for: .defaultDueAscending), .dueDate)
+        XCTAssertEqual(ViewResultsView<EmptyView>.todoSortOption(for: .defaultTitle), .pageName)
         XCTAssertEqual(
-            SavedViewResultsView<EmptyView>.todoSortOption(for: SavedViewSort(field: .matchingCount, direction: .descending)),
+            ViewResultsView<EmptyView>.todoSortOption(for: ViewSort(field: .matchingCount, direction: .descending)),
             .mostTodos
         )
         XCTAssertEqual(
-            SavedViewResultsView<EmptyView>.todoSortOption(for: SavedViewSort(field: .updatedAt, direction: .ascending)),
+            ViewResultsView<EmptyView>.todoSortOption(for: ViewSort(field: .updatedAt, direction: .ascending)),
             .oldestFirst
         )
         XCTAssertEqual(
-            SavedViewResultsView<EmptyView>.todoSortOption(for: SavedViewSort(field: .updatedAt, direction: .descending)),
+            ViewResultsView<EmptyView>.todoSortOption(for: ViewSort(field: .updatedAt, direction: .descending)),
             .mostRecent
         )
     }
@@ -1101,7 +1101,7 @@ final class SavedViewsTests: XCTestCase {
             modifiedAtForPath: { _ in now },
             roster: roster
         )
-        let context = SavedViewEvaluator.Context(
+        let context = ViewEvaluator.Context(
             index: index,
             textForPath: { texts[$0] ?? "" },
             currentMemberID: pabloID,
@@ -1110,31 +1110,31 @@ final class SavedViewsTests: XCTestCase {
         )
 
         // 1. Mentions: Me matches plain + structured mentions, excludes assigned-only and email/code.
-        let mentionsMeView = SavedView(
+        let mentionsMeView = WorkspaceView(
             id: "mentions-me",
             title: "Mentions Me",
             filter: FilterGroup(children: [
-                .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser])))
+                .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))
             ]),
             viewAs: .notes
         )
-        let mentionsMeResult = SavedViewEvaluator.evaluate(view: mentionsMeView, context: context)
+        let mentionsMeResult = ViewEvaluator.evaluate(view: mentionsMeView, context: context)
         XCTAssertEqual(mentionsMeResult.matchingNotePaths, Set(["plain-mention.md", "structured-mention.md"]))
 
         // 2. Assigned: Me matches assigned-only, NEVER mention-only notes.
-        let assignedMeView = SavedView(
+        let assignedMeView = WorkspaceView(
             id: "assigned-me",
             title: "Assigned Me",
             filter: FilterGroup(children: [
-                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser])))
+                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))
             ]),
             viewAs: .notes
         )
-        let assignedMeResult = SavedViewEvaluator.evaluate(view: assignedMeView, context: context)
+        let assignedMeResult = ViewEvaluator.evaluate(view: assignedMeView, context: context)
         XCTAssertEqual(assignedMeResult.matchingNotePaths, Set(["assigned-only.md"]))
 
         // 3. Mentions: isEmpty matches assigned-only and email-and-code.
-        let noMentionsView = SavedView(
+        let noMentionsView = WorkspaceView(
             id: "no-mentions",
             title: "No Mentions",
             filter: FilterGroup(children: [
@@ -1142,24 +1142,24 @@ final class SavedViewsTests: XCTestCase {
             ]),
             viewAs: .notes
         )
-        let noMentionsResult = SavedViewEvaluator.evaluate(view: noMentionsView, context: context)
+        let noMentionsResult = ViewEvaluator.evaluate(view: noMentionsView, context: context)
         XCTAssertEqual(noMentionsResult.matchingNotePaths, Set(["assigned-only.md", "email-and-code.md"]))
 
         // 4. Nested Any(Assigned: Me OR Mentions: Me) combines both cleanly.
-        let eitherView = SavedView(
+        let eitherView = WorkspaceView(
             id: "either",
             title: "Assigned or Mentioned",
             filter: FilterGroup(match: .any, children: [
-                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser]))),
-                .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([SavedViewAssigneeToken.currentUser]))),
+                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser]))),
+                .rule(FilterRule(field: .mentions, op: .inList, value: .stringList([ViewAssigneeToken.currentUser]))),
             ]),
             viewAs: .notes
         )
-        let eitherResult = SavedViewEvaluator.evaluate(view: eitherView, context: context)
+        let eitherResult = ViewEvaluator.evaluate(view: eitherView, context: context)
         XCTAssertEqual(eitherResult.matchingNotePaths, Set(["assigned-only.md", "plain-mention.md", "structured-mention.md"]))
 
         // 5. Todos inheritance: page-level @Pablo inherited by both items; item-level @Eleni only on second item.
-        let eleniTodosView = SavedView(
+        let eleniTodosView = WorkspaceView(
             id: "eleni-todos",
             title: "Eleni Mentioned Todos",
             filter: FilterGroup(children: [
@@ -1167,11 +1167,11 @@ final class SavedViewsTests: XCTestCase {
             ]),
             viewAs: .todos
         )
-        let eleniTodos = SavedViewEvaluator.evaluate(view: eleniTodosView, context: context)
+        let eleniTodos = ViewEvaluator.evaluate(view: eleniTodosView, context: context)
         XCTAssertEqual(eleniTodos.matchingCount, 1)
         XCTAssertEqual(eleniTodos.todoGroups.first?.items.map { $0.displayText }, ["Ask @Eleni about keys"])
 
-        let pabloTodosView = SavedView(
+        let pabloTodosView = WorkspaceView(
             id: "pablo-todos",
             title: "Pablo Mentioned Todos",
             filter: FilterGroup(children: [
@@ -1179,12 +1179,12 @@ final class SavedViewsTests: XCTestCase {
             ]),
             viewAs: .todos
         )
-        let pabloTodos = SavedViewEvaluator.evaluate(view: pabloTodosView, context: context)
+        let pabloTodos = ViewEvaluator.evaluate(view: pabloTodosView, context: context)
         XCTAssertEqual(pabloTodos.matchingCount, 2)
 
         // 6. Tier 1 Search `@Pablo` matches notes mentioning Pablo.
-        let quickSearch = SavedViewEvaluator.evaluate(
-            view: SavedView(id: "search", title: "Search", viewAs: .notes),
+        let quickSearch = ViewEvaluator.evaluate(
+            view: WorkspaceView(id: "search", title: "Search", viewAs: .notes),
             extraSearchText: "@Pablo",
             context: context
         )
@@ -1269,28 +1269,28 @@ final class SavedViewsTests: XCTestCase {
         )
 
         // 1. `@me` matches only currentMemberID (Pablo), never `James` (contains "me").
-        let ctx = SavedViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: pabloID, roster: roster, now: now)
-        let atMe = SavedViewEvaluator.evaluate(view: SavedView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: ctx)
+        let ctx = ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: pabloID, roster: roster, now: now)
+        let atMe = ViewEvaluator.evaluate(view: WorkspaceView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: ctx)
         XCTAssertEqual(atMe.matchingNotePaths, Set(["pablo.md", "fix-sink.md", "parent.md"]))
         XCTAssertFalse(atMe.matchingNotePaths.contains("james.md"))
 
         // 2. `@me` with nil currentMemberID must not match `James`.
-        let nilCtx = SavedViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: roster, now: now)
-        let atMeNil = SavedViewEvaluator.evaluate(view: SavedView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: nilCtx)
+        let nilCtx = ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: roster, now: now)
+        let atMeNil = ViewEvaluator.evaluate(view: WorkspaceView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@me", context: nilCtx)
         XCTAssertTrue(atMeNil.matchingNotePaths.isEmpty)
 
         // 3. `@jose` matches accented `Joséf` diacritic-insensitively.
-        let atJose = SavedViewEvaluator.evaluate(view: SavedView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@jose", context: ctx)
+        let atJose = ViewEvaluator.evaluate(view: WorkspaceView(id: "s", title: "S", viewAs: .notes), extraSearchText: "@jose", context: ctx)
         XCTAssertEqual(atJose.matchingNotePaths, Set(["josef.md"]))
 
         // 4. Linked child todo note mentioning @Pablo matches Mentions: Pablo in Todos view.
-        let todosView = SavedView(
+        let todosView = WorkspaceView(
             id: "todos-pablo",
             title: "Todos Pablo",
             filter: FilterGroup(children: [.rule(FilterRule(field: .mentions, op: .inList, value: .stringList([pabloID.uuidString])))]),
             viewAs: .todos
         )
-        let todosResult = SavedViewEvaluator.evaluate(view: todosView, context: ctx)
+        let todosResult = ViewEvaluator.evaluate(view: todosView, context: ctx)
         XCTAssertEqual(todosResult.matchingCount, 1)
         XCTAssertEqual(todosResult.matchingNotePaths, Set(["parent.md"]))
     }
@@ -1304,8 +1304,8 @@ final class SavedViewsTests: XCTestCase {
 
         # Bare View
         """
-        let bareA = SavedViewDocument.parse(path: "views/bare.md", markdown: bareMarkdown)
-        let bareB = SavedViewDocument.parse(path: "views/bare.md", markdown: bareMarkdown)
+        let bareA = ViewDocument.parse(path: "views/bare.md", markdown: bareMarkdown)
+        let bareB = ViewDocument.parse(path: "views/bare.md", markdown: bareMarkdown)
         XCTAssertNotNil(bareA)
         XCTAssertEqual(bareA, bareB)
 
@@ -1324,8 +1324,8 @@ final class SavedViewsTests: XCTestCase {
         }
         ```
         """
-        let noWhereA = SavedViewDocument.parse(path: "views/all.md", markdown: noWhereMarkdown)
-        let noWhereB = SavedViewDocument.parse(path: "views/all.md", markdown: noWhereMarkdown)
+        let noWhereA = ViewDocument.parse(path: "views/all.md", markdown: noWhereMarkdown)
+        let noWhereB = ViewDocument.parse(path: "views/all.md", markdown: noWhereMarkdown)
         XCTAssertNotNil(noWhereA)
         XCTAssertEqual(noWhereA, noWhereB)
 
@@ -1344,13 +1344,13 @@ final class SavedViewsTests: XCTestCase {
         }
         ```
         """
-        let childA = SavedViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
-        let childB = SavedViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
-        let resolvedA = SavedViewDocument.resolve(childA) { path in
-            path == "views/all.md" ? SavedViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
+        let childA = ViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
+        let childB = ViewDocument.parse(path: "views/child.md", markdown: childMarkdown)!
+        let resolvedA = ViewDocument.resolve(childA) { path in
+            path == "views/all.md" ? ViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
         }
-        let resolvedB = SavedViewDocument.resolve(childB) { path in
-            path == "views/all.md" ? SavedViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
+        let resolvedB = ViewDocument.resolve(childB) { path in
+            path == "views/all.md" ? ViewDocument.parse(path: path, markdown: noWhereMarkdown) : nil
         }
         XCTAssertEqual(resolvedA, resolvedB)
 
@@ -1373,8 +1373,8 @@ final class SavedViewsTests: XCTestCase {
         }
         ```
         """
-        let dateA = SavedViewDocument.parse(path: "views/dates.md", markdown: legacyDateMarkdown)
-        let dateB = SavedViewDocument.parse(path: "views/dates.md", markdown: legacyDateMarkdown)
+        let dateA = ViewDocument.parse(path: "views/dates.md", markdown: legacyDateMarkdown)
+        let dateB = ViewDocument.parse(path: "views/dates.md", markdown: legacyDateMarkdown)
         XCTAssertNotNil(dateA)
         XCTAssertEqual(dateA, dateB)
     }
@@ -1417,12 +1417,12 @@ final class SavedViewsTests: XCTestCase {
         let singleRule = try? XCTUnwrap(state.builtRule)
         XCTAssertEqual(singleRule?.op, .equals)
         XCTAssertEqual(singleRule?.value, .string("planning"))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: singleRule!, roster: nil), "status is planning")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: singleRule!, roster: nil), "status is planning")
 
         state.isNegated = true
         let singleNegated = try? XCTUnwrap(state.builtRule)
         XCTAssertEqual(singleNegated?.op, .notEquals)
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: singleNegated!, roster: nil), "status is not planning")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: singleNegated!, roster: nil), "status is not planning")
 
         // Multiple values -> inList / notInList with .stringList
         state.isNegated = false
@@ -1430,7 +1430,7 @@ final class SavedViewsTests: XCTestCase {
         let multiRule = try? XCTUnwrap(state.builtRule)
         XCTAssertEqual(multiRule?.op, .inList)
         XCTAssertEqual(multiRule?.value, .stringList(["in-progress", "planning"]))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: multiRule!, roster: nil), "status is in-progress or planning")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: multiRule!, roster: nil), "status is in-progress or planning")
 
         // Round-trip initialization from multi-value rule
         let reloaded = FilterCriterionEditorState(existingRuleID: multiRule!.id, field: .property("status"), initialRule: multiRule)
@@ -1440,18 +1440,18 @@ final class SavedViewsTests: XCTestCase {
         state.isNegated = true
         let multiNegated = try? XCTUnwrap(state.builtRule)
         XCTAssertEqual(multiNegated?.op, .notInList)
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: multiNegated!, roster: nil), "status is not in-progress or planning")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: multiNegated!, roster: nil), "status is not in-progress or planning")
 
         // Presence operators
         state.presenceOp = .exists
         let existsRule = try? XCTUnwrap(state.builtRule)
         XCTAssertEqual(existsRule?.op, .exists)
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: existsRule!, roster: nil), "status is set")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: existsRule!, roster: nil), "status is set")
 
         state.presenceOp = .isEmpty
         let emptyRule = try? XCTUnwrap(state.builtRule)
         XCTAssertEqual(emptyRule?.op, .isEmpty)
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: emptyRule!, roster: nil), "status is empty")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: emptyRule!, roster: nil), "status is empty")
     }
 
     func testPropertyInListCanonicalQueryAndEvaluation() throws {
@@ -1485,10 +1485,10 @@ final class SavedViewsTests: XCTestCase {
         }
         ```
         """
-        let parsed = try XCTUnwrap(SavedViewDocument.parse(path: "views/active.md", markdown: viewMarkdown))
-        let result = SavedViewEvaluator.evaluate(
+        let parsed = try XCTUnwrap(ViewDocument.parse(path: "views/active.md", markdown: viewMarkdown))
+        let result = ViewEvaluator.evaluate(
             view: parsed,
-            context: SavedViewEvaluator.Context(
+            context: ViewEvaluator.Context(
                 index: index,
                 textForPath: { texts[$0] ?? "" },
                 currentMemberID: nil,
@@ -1609,14 +1609,14 @@ final class SavedViewsTests: XCTestCase {
         }
         ```
         """
-        let createdView = try XCTUnwrap(SavedViewDocument.parse(path: "views/recent.md", markdown: createdMarkdown))
-        let createdRes = SavedViewEvaluator.evaluate(
+        let createdView = try XCTUnwrap(ViewDocument.parse(path: "views/recent.md", markdown: createdMarkdown))
+        let createdRes = ViewEvaluator.evaluate(
             view: createdView,
-            context: SavedViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
+            context: ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
         )
         XCTAssertEqual(createdRes.matchingNotePaths, Set(["recent.md"]))
         if case .rule(let r) = createdView.filter.children.first {
-            XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: r, roster: nil), "Created after 7 hours ago")
+            XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: r, roster: nil), "Created after 7 hours ago")
         } else {
             XCTFail("Expected parsed created_at rule")
         }
@@ -1640,14 +1640,14 @@ final class SavedViewsTests: XCTestCase {
         }
         ```
         """
-        let propView = try XCTUnwrap(SavedViewDocument.parse(path: "views/silly.md", markdown: propMarkdown))
-        let propRes = SavedViewEvaluator.evaluate(
+        let propView = try XCTUnwrap(ViewDocument.parse(path: "views/silly.md", markdown: propMarkdown))
+        let propRes = ViewEvaluator.evaluate(
             view: propView,
-            context: SavedViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
+            context: ViewEvaluator.Context(index: index, textForPath: { texts[$0] ?? "" }, currentMemberID: nil, roster: nil, now: now)
         )
         XCTAssertEqual(propRes.matchingNotePaths, Set(["recent.md"]))
         if case .rule(let r) = propView.filter.children.first {
-            XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: r, roster: nil), "my-silly-date after 7 days ago")
+            XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: r, roster: nil), "my-silly-date after 7 days ago")
         } else {
             XCTFail("Expected parsed property:my-silly-date rule")
         }
@@ -1690,7 +1690,7 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(propRule.field, .property("my-silly-date"))
         XCTAssertEqual(propRule.op, .lessThan)
         XCTAssertEqual(propRule.value, .date(.relativeDays(0)))
-        XCTAssertEqual(SavedViewRuleFormatter.englishPhrase(for: propRule, roster: nil), "my-silly-date before today")
+        XCTAssertEqual(ViewRuleFormatter.englishPhrase(for: propRule, roster: nil), "my-silly-date before today")
     }
 
     @MainActor
@@ -1746,7 +1746,7 @@ final class SavedViewsTests: XCTestCase {
         store.edit("projects/spiti/task-a.md", text: "---\nstatus: in-progress\n---\n# Task A\n")
         store.edit("projects/other/task-b.md", text: "---\nstatus: in-progress\n---\n# Task B\n")
 
-        let view = SavedView.makeNew(
+        let view = WorkspaceView.makeNew(
             title: "Spiti Board",
             viewAs: .kanban,
             directory: "projects/spiti",
@@ -1762,17 +1762,17 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(createdPath, "projects/spiti/spiti-board.md")
         XCTAssertTrue(NoteDocument(store.text(for: createdPath)).isView)
 
-        let resolved = try XCTUnwrap(store.resolveSavedView(at: createdPath)?.resolvedView)
-        let result = store.evaluateSavedView(resolved)
+        let resolved = try XCTUnwrap(store.resolveView(at: createdPath)?.resolvedView)
+        let result = store.evaluateView(resolved)
         XCTAssertEqual(result.entries.map(\.path), ["projects/spiti/task-a.md"])
     }
 
     func testMakeNewViewRootOrUnscopedOmitsPathFilterAndSetsPresentationDefaults() {
-        let rootTodos = SavedView.makeNew(title: "All Todos", viewAs: .todos, directory: "", scopeToDirectory: true)
+        let rootTodos = WorkspaceView.makeNew(title: "All Todos", viewAs: .todos, directory: "", scopeToDirectory: true)
         XCTAssertEqual(rules(in: rootTodos.filter).map(\.field), [.type, .status])
         XCTAssertTrue(rootTodos.showMatchingCount)
 
-        let unscopedContacts = SavedView.makeNew(
+        let unscopedContacts = WorkspaceView.makeNew(
             title: "Everyone",
             viewAs: .contacts,
             directory: "projects/spiti",
@@ -1781,7 +1781,7 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(rules(in: unscopedContacts.filter).map(\.field), [.type])
         XCTAssertEqual(unscopedContacts.sort, .defaultTitle)
 
-        let scopedCalendar = SavedView.makeNew(
+        let scopedCalendar = WorkspaceView.makeNew(
             title: "Project Dates",
             viewAs: .calendar,
             directory: "/projects/spiti/",

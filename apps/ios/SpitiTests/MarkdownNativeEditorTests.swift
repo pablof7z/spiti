@@ -1104,7 +1104,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: scratchDir)
         let notePath = store.createNote(inDirectory: "", title: "Errands", body: "# Errands\n\nInitial line\n")
         let viewPath = "views/text-view.md"
-        let textView = SavedView(
+        let textView = WorkspaceView(
             id: viewPath,
             title: "Groceries View",
             filter: FilterGroup(match: .all, children: [
@@ -1123,7 +1123,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
 
         // Also verify .updatedAt filter invalidates on prose edit.
         let updatedViewPath = "views/updated-today.md"
-        let updatedView = SavedView(
+        let updatedView = WorkspaceView(
             id: updatedViewPath,
             title: "Updated Today",
             filter: FilterGroup(match: .all, children: [

@@ -605,7 +605,7 @@ final class WorkspaceLayoutTests: XCTestCase {
             color: .blue,
             rules: [KanbanPropertyRule(key: "status", target: .value("in-progress"))]
         )
-        let view = SavedView(
+        let view = WorkspaceView(
             id: "views/board.md",
             title: "Board",
             icon: nil,

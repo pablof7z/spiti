@@ -721,7 +721,7 @@ extension WorkspaceSearchIndex {
         archived: ArchiveFilterMode,
         contactsOnlyDefault: Bool,
         includeViewNotes: Bool,
-        context: SavedViewEvaluator.Context
+        context: ViewEvaluator.Context
     ) -> [Int32] {
         var universe: [Int32]
         switch archived {
@@ -765,7 +765,7 @@ extension WorkspaceSearchIndex {
     func planTodoGroupCandidates(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        context: SavedViewEvaluator.Context
+        context: ViewEvaluator.Context
     ) -> [Int32] {
         let universe: [Int32]
         switch archived {
@@ -803,7 +803,7 @@ extension WorkspaceSearchIndex {
     func planCalendarItemCandidates(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        context: SavedViewEvaluator.Context
+        context: ViewEvaluator.Context
     ) -> [Int32] {
         let universe: [Int32]
         switch archived {
@@ -852,7 +852,7 @@ extension WorkspaceSearchIndex {
     private func planGroup(
         _ group: FilterGroup,
         tables: PlannerTables,
-        context: SavedViewEvaluator.Context
+        context: ViewEvaluator.Context
     ) -> CandidatePlan {
         let nonEmptyChildren = group.children.filter { node in
             if case .group(let sub) = node { return !sub.children.isEmpty }
@@ -918,7 +918,7 @@ extension WorkspaceSearchIndex {
     private func planRule(
         _ rule: FilterRule,
         tables: PlannerTables,
-        context: SavedViewEvaluator.Context
+        context: ViewEvaluator.Context
     ) -> CandidatePlan {
         switch rule.field {
         case .tags:
@@ -1118,13 +1118,13 @@ extension WorkspaceSearchIndex {
         var lists: [[Int32]] = []
         for token in tokens {
             let lower = token.lowercased()
-            if lower == SavedViewAssigneeToken.unassigned {
+            if lower == ViewAssigneeToken.unassigned {
                 if let unassigned = tables.unassignedIDs {
                     lists.append(unassigned)
                 } else {
                     return .unindexed
                 }
-            } else if lower == SavedViewAssigneeToken.currentUser || lower == "me" {
+            } else if lower == ViewAssigneeToken.currentUser || lower == "me" {
                 if let currentMemberID, let ids = tables.byAssignedMember[currentMemberID] {
                     lists.append(ids)
                 }
@@ -1158,7 +1158,7 @@ extension WorkspaceSearchIndex {
         var lists: [[Int32]] = []
         for token in tokens {
             let lower = token.lowercased()
-            if lower == SavedViewAssigneeToken.currentUser || lower == "me" {
+            if lower == ViewAssigneeToken.currentUser || lower == "me" {
                 if let currentMemberID, let ids = tables.byMentionedMember[currentMemberID] {
                     lists.append(ids)
                 }
@@ -1181,7 +1181,7 @@ extension WorkspaceSearchIndex {
         op: FilterOperator,
         value: FilterValue,
         index: DayBucketIndex,
-        context: SavedViewEvaluator.Context
+        context: ViewEvaluator.Context
     ) -> CandidatePlan {
         switch op {
         case .exists:
@@ -1230,7 +1230,7 @@ extension WorkspaceSearchIndex {
                 guard let todayDay = utcDay(offsetDays: 0) else { return .unindexed }
                 return .bounded(index.docIDs(from: todayDay - 1, to: todayDay + 1))
             case .next7Days, .past7Days:
-                guard let window = preset.legacyWindow,
+                guard let window = preset.dateWindow,
                       let lo = utcDay(offsetDays: window.bounds.lowerBound),
                       let hi = utcDay(offsetDays: window.bounds.upperBound) else { return .unindexed }
                 return .bounded(index.docIDs(from: lo - 1, to: hi + 1))

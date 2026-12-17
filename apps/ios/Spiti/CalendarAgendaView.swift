@@ -141,7 +141,7 @@ struct CalendarAgendaRow: View {
                     .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
-            .opacity(nonMatchingItemIDs.contains(item.id) ? SavedViewStickyRetention.nonMatchingOpacity : 1)
+            .opacity(nonMatchingItemIDs.contains(item.id) ? ViewStickyRetention.nonMatchingOpacity : 1)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(fullRange.map { "\(item.title), \($0), \(item.sourceLabel)" }

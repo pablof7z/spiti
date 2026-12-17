@@ -5,8 +5,8 @@ struct RecentSearchEntry: Codable, Equatable, Hashable, Identifiable {
     var summary: String
     var query: String
     var filter: FilterGroup
-    var sort: SavedViewSort
-    var viewAs: SavedViewPresentation
+    var sort: ViewSort
+    var viewAs: ViewPresentation
     var notesLayout: NotesViewLayout
     var todoLayout: TodoViewLayout
     var calendarLayout: CalendarViewLayout
@@ -17,8 +17,8 @@ struct RecentSearchEntry: Codable, Equatable, Hashable, Identifiable {
         summary: String,
         query: String,
         filter: FilterGroup,
-        sort: SavedViewSort = .defaultRecent,
-        viewAs: SavedViewPresentation = .notes,
+        sort: ViewSort = .defaultRecent,
+        viewAs: ViewPresentation = .notes,
         notesLayout: NotesViewLayout = .list,
         todoLayout: TodoViewLayout = .nested,
         calendarLayout: CalendarViewLayout = .month,
@@ -39,7 +39,7 @@ struct RecentSearchEntry: Codable, Equatable, Hashable, Identifiable {
     /// Formats the display text dynamically from the saved filter and query using the current roster,
     /// falling back to the persisted summary if formatting yields empty text.
     func displaySummary(roster: HouseholdRoster?) -> String {
-        let formatted = SavedViewRuleFormatter.englishSummary(
+        let formatted = ViewRuleFormatter.englishSummary(
             for: filter,
             query: query,
             roster: roster
