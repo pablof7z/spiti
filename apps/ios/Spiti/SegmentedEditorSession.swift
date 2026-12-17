@@ -33,6 +33,28 @@ final class SegmentedEditorSession {
         case checklistItem(UUID)
         case table(UUID)
         case linkList(UUID)
+        case selectedBlock(UUID)
+    }
+
+    enum UndoSelection: Equatable {
+        case none
+        case title
+        case prose(blockIndex: Int, range: NSRange)
+        case selectedBlock(blockIndex: Int)
+    }
+
+    struct ScrollToBlockRequest: Equatable {
+        let id: UUID
+        let token: Int
+    }
+
+    static func isAtomicBlock(_ block: SegmentedBlock) -> Bool {
+        switch block {
+        case .image, .cards, .inlineView:
+            return true
+        case .prose, .checklist, .linkList, .table:
+            return false
+        }
     }
 
     enum LinkListFocusTarget: Equatable {
@@ -49,6 +71,17 @@ final class SegmentedEditorSession {
     var activeFocus: FocusTarget? = nil
     var linkListFocusRequest: LinkListFocusRequest? = nil
     @ObservationIgnored private var linkListFocusCounter: Int = 0
+    var responderFocusToken: Int = 0
+    var scrollToBlockRequest: ScrollToBlockRequest? = nil
+    @ObservationIgnored private var scrollToBlockCounter: Int = 0
+    @ObservationIgnored private var isTransitioningToSelectedBlock: Bool = false
+
+    var selectedBlockID: UUID? {
+        if case .selectedBlock(let id) = activeFocus {
+            return id
+        }
+        return nil
+    }
 
     var isAnyBlockFocused: Bool {
         activeFocus != nil || focusedProseID != nil || focusedItemID != nil
@@ -57,7 +90,7 @@ final class SegmentedEditorSession {
     func setWidgetFocus(_ target: FocusTarget?) {
         activeFocus = target
         switch target {
-        case .table, .linkList:
+        case .table, .linkList, .selectedBlock:
             focusedProseID = nil
             focusedItemID = nil
             onRequestActiveField?(nil)
@@ -103,8 +136,25 @@ final class SegmentedEditorSession {
     }
     var toolbarState = SegmentedToolbarState()
     var proseFocusOffset: Int?
+    var proseFocusSelection: NSRange?
     var proseFocusTokens: [UUID: Int] = [:]
     var itemFocusTokens: [UUID: Int] = [:]
+    @ObservationIgnored private var lastProseSelectionByBlockID: [UUID: NSRange] = [:]
+
+    /// Single document-level undo manager owned exclusively by `SegmentedEditorSession`.
+    /// `groupsByEvent` is disabled so structural block mutations never nest inside UIKit runloop groups.
+    @ObservationIgnored let undoManager: UndoManager = {
+        let manager = UndoManager()
+        manager.groupsByEvent = false
+        manager.levelsOfUndo = 100
+        return manager
+    }()
+    @ObservationIgnored private var isApplyingUndoRedo = false
+    @ObservationIgnored private var isTypingUndoGroupOpen = false
+    @ObservationIgnored private var lastTypingUndoTime: CFAbsoluteTime = 0
+    @ObservationIgnored private var lastTypingUndoBlockIndex: Int? = nil
+    @ObservationIgnored private var pendingSelectionBeforeTyping: UndoSelection? = nil
+    @ObservationIgnored var typingUndoCoalesceInterval: CFTimeInterval = 0.5
 
     var quickNoteDraft: String = ""
     var quickNoteBaseline: QuickNoteBaseline?
@@ -173,11 +223,224 @@ final class SegmentedEditorSession {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         pendingPersistScope = nil
+        if !preserveBlockIDs {
+            closeOpenTypingUndoGroupIfNeeded()
+            undoManager.removeAllActions()
+            pendingSelectionBeforeTyping = nil
+            lastProseSelectionByBlockID.removeAll()
+            activeFocus = nil
+            focusedProseID = nil
+            focusedItemID = nil
+        }
         parsed = preserveBlockIDs
             ? SegmentedDocumentCodec.parse(text, preservingIDsFrom: parsed.blocks)
             : SegmentedDocumentCodec.parse(text)
         persistedBody = text
         persistedDocument = parsed
+    }
+
+    func updateProseSelection(blockID: UUID, selection: NSRange) {
+        lastProseSelectionByBlockID[blockID] = selection
+    }
+
+    func captureCurrentSelection() -> UndoSelection {
+        if activeFocus == .title {
+            return .title
+        }
+        if case .selectedBlock(let id) = activeFocus,
+           let idx = parsed.blocks.firstIndex(where: { $0.id == id }) {
+            return .selectedBlock(blockIndex: idx)
+        }
+        if let id = focusedProseID,
+           let idx = parsed.blocks.firstIndex(where: { $0.id == id }) {
+            let range = lastProseSelectionByBlockID[id] ?? NSRange(location: 0, length: 0)
+            return .prose(blockIndex: idx, range: range)
+        }
+        return .none
+    }
+
+    private func closeOpenTypingUndoGroupIfNeeded() {
+        guard isTypingUndoGroupOpen else { return }
+        isTypingUndoGroupOpen = false
+        lastTypingUndoBlockIndex = nil
+        if undoManager.groupingLevel > 0 {
+            undoManager.endUndoGrouping()
+        }
+    }
+
+    private func requestScrollToBlock(_ id: UUID) {
+        scrollToBlockCounter &+= 1
+        scrollToBlockRequest = ScrollToBlockRequest(id: id, token: scrollToBlockCounter)
+    }
+
+    private func restoreSelection(_ selection: UndoSelection) {
+        switch selection {
+        case .title:
+            focusedProseID = nil
+            focusedItemID = nil
+            activeFocus = .title
+            onRequestActiveField?(.title)
+        case .selectedBlock(let idx):
+            guard idx >= 0, idx < parsed.blocks.count else {
+                responderFocusToken &+= 1
+                return
+            }
+            let block = parsed.blocks[idx]
+            if Self.isAtomicBlock(block) {
+                selectAtomicBlock(block.id)
+                requestScrollToBlock(block.id)
+            } else if case .prose(let id, _) = block {
+                focusProseBlock(id, at: 0)
+                requestScrollToBlock(id)
+            }
+        case .prose(let idx, let range):
+            guard idx >= 0, idx < parsed.blocks.count else {
+                responderFocusToken &+= 1
+                return
+            }
+            if case .prose(let id, let text) = parsed.blocks[idx] {
+                let maxLen = (text as NSString).length
+                let loc = max(0, min(range.location, maxLen))
+                let len = max(0, min(range.length, maxLen - loc))
+                focusProseBlock(id, selection: NSRange(location: loc, length: len))
+                requestScrollToBlock(id)
+            } else {
+                focusEndOfBlock(at: idx)
+            }
+        case .none:
+            responderFocusToken &+= 1
+        }
+    }
+
+    private func recordUndo(
+        from oldBody: String,
+        to newBody: String,
+        actionName: String?,
+        isStructural: Bool,
+        selectionBefore: UndoSelection,
+        selectionAfter: UndoSelection
+    ) {
+        guard !isApplyingUndoRedo, oldBody != newBody else { return }
+        let diff = SourceDifference(from: oldBody, to: newBody)
+        guard !diff.isEmpty else { return }
+        let inverseRange = NSRange(location: diff.range.location, length: (diff.replacement as NSString).length)
+        let originalSlice = (oldBody as NSString).substring(with: diff.range)
+
+        if isStructural {
+            closeOpenTypingUndoGroupIfNeeded()
+            undoManager.beginUndoGrouping()
+            undoManager.registerUndo(withTarget: self) { target in
+                target.applyUndoStep(
+                    inverseRange: inverseRange,
+                    expectedBody: newBody,
+                    replacement: originalSlice,
+                    selectionToRestore: selectionBefore,
+                    selectionBeforeUndo: selectionAfter,
+                    actionName: actionName
+                )
+            }
+            if let actionName, !actionName.isEmpty {
+                undoManager.setActionName(actionName)
+            }
+            undoManager.endUndoGrouping()
+        } else {
+            let now = CFAbsoluteTimeGetCurrent()
+            let currentBlockIdx: Int? = {
+                if case .prose(let idx, _) = selectionAfter { return idx }
+                return nil
+            }()
+            let shouldCoalesce = isTypingUndoGroupOpen
+                && currentBlockIdx != nil
+                && currentBlockIdx == lastTypingUndoBlockIndex
+                && (now - lastTypingUndoTime) <= typingUndoCoalesceInterval
+            if !shouldCoalesce {
+                closeOpenTypingUndoGroupIfNeeded()
+                undoManager.beginUndoGrouping()
+                isTypingUndoGroupOpen = true
+                lastTypingUndoBlockIndex = currentBlockIdx
+            }
+            lastTypingUndoTime = now
+            undoManager.registerUndo(withTarget: self) { target in
+                target.applyUndoStep(
+                    inverseRange: inverseRange,
+                    expectedBody: newBody,
+                    replacement: originalSlice,
+                    selectionToRestore: selectionBefore,
+                    selectionBeforeUndo: selectionAfter,
+                    actionName: actionName
+                )
+            }
+            if let actionName, !actionName.isEmpty {
+                undoManager.setActionName(actionName)
+            }
+        }
+    }
+
+    private func applyUndoStep(
+        inverseRange: NSRange,
+        expectedBody: String,
+        replacement: String,
+        selectionToRestore: UndoSelection,
+        selectionBeforeUndo: UndoSelection,
+        actionName: String?
+    ) {
+        guard allowsEditing else { return }
+        let currentBody = persistedBody
+        let shift = SourceDifference(from: expectedBody, to: currentBody)
+        guard let relocated = shift.rebase(inverseRange) else { return }
+        let currentNS = currentBody as NSString
+        guard relocated.location >= 0, NSMaxRange(relocated) <= currentNS.length else { return }
+
+        let restoredBody = currentNS.replacingCharacters(in: relocated, with: replacement)
+        guard restoredBody != currentBody else {
+            restoreSelection(selectionToRestore)
+            return
+        }
+
+        let redoRange = NSRange(location: relocated.location, length: (replacement as NSString).length)
+        let redoReplacement = currentNS.substring(with: relocated)
+
+        isApplyingUndoRedo = true
+        let saved = onEdit?(currentBody, restoredBody) ?? true
+        isApplyingUndoRedo = false
+        guard saved else { return }
+
+        undoManager.beginUndoGrouping()
+        undoManager.registerUndo(withTarget: self) { target in
+            target.applyUndoStep(
+                inverseRange: redoRange,
+                expectedBody: restoredBody,
+                replacement: redoReplacement,
+                selectionToRestore: selectionBeforeUndo,
+                selectionBeforeUndo: selectionToRestore,
+                actionName: actionName
+            )
+        }
+        if let actionName, !actionName.isEmpty {
+            undoManager.setActionName(actionName)
+        }
+        undoManager.endUndoGrouping()
+
+        persistedBody = restoredBody
+        parsed = SegmentedDocumentCodec.parse(restoredBody, preservingIDsFrom: parsed.blocks)
+        persistedDocument = parsed
+        restoreSelection(selectionToRestore)
+    }
+
+    func undo() {
+        guard allowsEditing else { return }
+        flushPendingPersist()
+        closeOpenTypingUndoGroupIfNeeded()
+        guard undoManager.canUndo else { return }
+        undoManager.undo()
+    }
+
+    func redo() {
+        guard allowsEditing else { return }
+        flushPendingPersist()
+        closeOpenTypingUndoGroupIfNeeded()
+        guard undoManager.canRedo else { return }
+        undoManager.redo()
     }
 
     func schedulePersist(scope: PersistenceScope = .document) {
@@ -205,18 +468,41 @@ final class SegmentedEditorSession {
         persist(scope: scope)
     }
 
-    func persist(scope: PersistenceScope = .document) {
+    func persist(
+        scope: PersistenceScope = .document,
+        undoActionName: String? = nil,
+        isStructural: Bool = false,
+        selectionBefore: UndoSelection? = nil,
+        selectionAfter: UndoSelection? = nil
+    ) {
         pendingPersistTask?.cancel()
         pendingPersistTask = nil
         let effectiveScope: PersistenceScope = (pendingPersistScope == .document || scope == .document) ? .document : .checklist
         pendingPersistScope = nil
+        _ = effectiveScope
 
         guard allowsEditing else { return }
-        let updated = SegmentedDocumentCodec.applyingChanges(from: persistedDocument, to: parsed, in: persistedBody)
-        guard updated != persistedBody else { return }
-        guard onEdit?(persistedBody, updated) == true else { return }
+        let oldBody = persistedBody
+        let updated = SegmentedDocumentCodec.applyingChanges(from: persistedDocument, to: parsed, in: oldBody)
+        guard updated != oldBody else {
+            pendingSelectionBeforeTyping = nil
+            return
+        }
+        guard onEdit?(oldBody, updated) == true else { return }
+        let beforeSel = selectionBefore ?? pendingSelectionBeforeTyping ?? captureCurrentSelection()
+        let afterSel = selectionAfter ?? captureCurrentSelection()
+        pendingSelectionBeforeTyping = nil
+
         persistedBody = updated
         persistedDocument = SegmentedDocumentCodec.parse(updated, preservingIDsFrom: parsed.blocks)
+        recordUndo(
+            from: oldBody,
+            to: updated,
+            actionName: undoActionName,
+            isStructural: isStructural,
+            selectionBefore: beforeSel,
+            selectionAfter: afterSel
+        )
     }
 
     func updateTitle(_ value: String) {
@@ -234,6 +520,9 @@ final class SegmentedEditorSession {
     func updateProse(blockID: UUID, text: String) {
         guard allowsEditing,
               let index = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return }
+        if pendingPersistScope == nil && pendingSelectionBeforeTyping == nil {
+            pendingSelectionBeforeTyping = captureCurrentSelection()
+        }
         parsed.blocks[index] = .prose(id: blockID, text: text)
         schedulePersist(scope: .document)
     }
@@ -265,6 +554,7 @@ final class SegmentedEditorSession {
             imageBlocks.append(contentsOf: SegmentedDocumentCodec.parse(markdown).blocks)
         }
         guard !imageBlocks.isEmpty else { return }
+        let beforeSelection = captureCurrentSelection()
 
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             switch target {
@@ -289,7 +579,13 @@ final class SegmentedEditorSession {
                 }
             }
         }
-        persist(scope: .document)
+        persist(
+            scope: .document,
+            undoActionName: imageBlocks.count == 1 ? "Insert Image" : "Insert Images",
+            isStructural: true,
+            selectionBefore: beforeSelection,
+            selectionAfter: captureCurrentSelection()
+        )
     }
 
     func dismissEditing() {
@@ -661,10 +957,215 @@ final class SegmentedEditorSession {
 
     func focusProseBlock(_ blockID: UUID, at offset: Int? = nil) {
         proseFocusOffset = offset
+        proseFocusSelection = offset.map { NSRange(location: $0, length: 0) }
         focusedItemID = nil
         onRequestActiveField?(nil)
+        activeFocus = .prose(blockID)
         focusedProseID = blockID
         proseFocusTokens[blockID, default: 0] += 1
+    }
+
+    func focusProseBlock(_ blockID: UUID, selection: NSRange) {
+        proseFocusOffset = selection.location
+        proseFocusSelection = selection
+        focusedItemID = nil
+        onRequestActiveField?(nil)
+        activeFocus = .prose(blockID)
+        focusedProseID = blockID
+        proseFocusTokens[blockID, default: 0] += 1
+    }
+
+    func selectAtomicBlock(_ blockID: UUID) {
+        guard allowsEditing,
+              let block = parsed.blocks.first(where: { $0.id == blockID }),
+              Self.isAtomicBlock(block) else { return }
+        flushPendingPersist()
+        commitQuickNoteIfNeeded()
+        isTransitioningToSelectedBlock = true
+        activeFocus = .selectedBlock(blockID)
+        focusedProseID = nil
+        focusedItemID = nil
+        onRequestActiveField?(nil)
+        responderFocusToken &+= 1
+        DispatchQueue.main.async { [weak self] in
+            self?.isTransitioningToSelectedBlock = false
+        }
+    }
+
+    func clearSelectedBlock() {
+        guard selectedBlockID != nil else { return }
+        activeFocus = nil
+    }
+
+    func deleteSelectedBlock() -> Bool {
+        guard let blockID = selectedBlockID else { return false }
+        return deleteAtomicBlock(blockID: blockID)
+    }
+
+    @discardableResult
+    func deleteAtomicBlock(blockID: UUID) -> Bool {
+        guard allowsEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              Self.isAtomicBlock(parsed.blocks[blockIndex]) else { return false }
+        flushPendingPersist()
+
+        let block = parsed.blocks[blockIndex]
+        let actionName: String
+        switch block {
+        case .image: actionName = "Delete Image"
+        case .cards: actionName = "Delete Cards"
+        case .inlineView: actionName = "Delete View"
+        default: actionName = "Delete Block"
+        }
+
+        let beforeSelection: UndoSelection = .selectedBlock(blockIndex: blockIndex)
+        let hadPrevProse: (id: UUID, length: Int)? = {
+            guard blockIndex > 0, case .prose(let prevID, let prevText) = parsed.blocks[blockIndex - 1] else { return nil }
+            return (prevID, (prevText as NSString).length)
+        }()
+        let hadNextProse: Bool = {
+            guard blockIndex + 1 < parsed.blocks.count, case .prose = parsed.blocks[blockIndex + 1] else { return false }
+            return true
+        }()
+
+        parsed.blocks.remove(at: blockIndex)
+
+        let afterSelection: UndoSelection
+        if let prev = hadPrevProse, hadNextProse {
+            mergeAdjacentProseBlocks()
+            afterSelection = .prose(blockIndex: blockIndex - 1, range: NSRange(location: prev.length, length: 0))
+            persist(
+                scope: .document,
+                undoActionName: actionName,
+                isStructural: true,
+                selectionBefore: beforeSelection,
+                selectionAfter: afterSelection
+            )
+            focusProseBlock(prev.id, at: prev.length)
+        } else if blockIndex < parsed.blocks.count, case .prose(let nextID, _) = parsed.blocks[blockIndex] {
+            afterSelection = .prose(blockIndex: blockIndex, range: NSRange(location: 0, length: 0))
+            persist(
+                scope: .document,
+                undoActionName: actionName,
+                isStructural: true,
+                selectionBefore: beforeSelection,
+                selectionAfter: afterSelection
+            )
+            focusProseBlock(nextID, at: 0)
+        } else if let prev = hadPrevProse {
+            afterSelection = .prose(blockIndex: blockIndex - 1, range: NSRange(location: prev.length, length: 0))
+            persist(
+                scope: .document,
+                undoActionName: actionName,
+                isStructural: true,
+                selectionBefore: beforeSelection,
+                selectionAfter: afterSelection
+            )
+            focusProseBlock(prev.id, at: prev.length)
+        } else if !parsed.blocks.isEmpty {
+            // Avoid silently arming an adjacent atomic block (e.g. [imageA, imageB]) for accidental deletion.
+            let gapID = UUID()
+            let insertIdx = min(blockIndex, parsed.blocks.count)
+            parsed.blocks.insert(.prose(id: gapID, text: ""), at: insertIdx)
+            afterSelection = .prose(blockIndex: insertIdx, range: NSRange(location: 0, length: 0))
+            persist(
+                scope: .document,
+                undoActionName: actionName,
+                isStructural: true,
+                selectionBefore: beforeSelection,
+                selectionAfter: afterSelection
+            )
+            focusProseBlock(gapID, at: 0)
+        } else {
+            activeFocus = nil
+            focusedProseID = nil
+            focusedItemID = nil
+            afterSelection = .none
+            persist(
+                scope: .document,
+                undoActionName: actionName,
+                isStructural: true,
+                selectionBefore: beforeSelection,
+                selectionAfter: afterSelection
+            )
+            responderFocusToken &+= 1
+        }
+        return true
+    }
+
+    func moveFocusFromSelectedBlock(direction: Int) -> Bool {
+        guard allowsEditing,
+              let blockID = selectedBlockID,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
+        if direction < 0 {
+            if blockIndex == 0 {
+                activeFocus = .title
+                focusedProseID = nil
+                focusedItemID = nil
+                onRequestActiveField?(.title)
+                return true
+            }
+            focusEndOfBlock(at: blockIndex - 1)
+            return true
+        } else if direction > 0 {
+            let nextIdx = blockIndex + 1
+            if nextIdx < parsed.blocks.count {
+                focusStartOfBlock(at: nextIdx)
+                return true
+            }
+            let newID = UUID()
+            parsed.blocks.append(.prose(id: newID, text: ""))
+            persist(scope: .document)
+            focusProseBlock(newID, at: 0)
+            return true
+        }
+        return false
+    }
+
+    func insertProseAfterSelectedBlock() -> Bool {
+        guard allowsEditing,
+              let blockID = selectedBlockID,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }) else { return false }
+        let nextIdx = blockIndex + 1
+        if nextIdx < parsed.blocks.count, case .prose(let nextID, _) = parsed.blocks[nextIdx] {
+            focusProseBlock(nextID, at: 0)
+            return true
+        }
+        let newID = UUID()
+        parsed.blocks.insert(.prose(id: newID, text: ""), at: nextIdx)
+        persist(scope: .document)
+        focusProseBlock(newID, at: 0)
+        return true
+    }
+
+    func focusStartOfBlock(at index: Int) {
+        guard index >= 0, index < parsed.blocks.count else {
+            let newID = UUID()
+            parsed.blocks.append(.prose(id: newID, text: ""))
+            persist(scope: .document)
+            focusProseBlock(newID, at: 0)
+            return
+        }
+        switch parsed.blocks[index] {
+        case .prose(let id, _):
+            focusProseBlock(id, at: 0)
+        case .checklist(_, let items):
+            if let first = items.first {
+                focusChecklistItem(first.id)
+            } else {
+                focusStartOfBlock(at: index + 1)
+            }
+        case .linkList(let listID, let items):
+            if allowsEditing, let first = visibleLinkListItems(in: items).first {
+                focusLinkList(blockID: listID, target: .item(first.id))
+            } else {
+                focusStartOfBlock(at: index + 1)
+            }
+        case .image(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
+            selectAtomicBlock(id)
+        case .table:
+            focusStartOfBlock(at: index + 1)
+        }
     }
 
     func focusChecklistItem(_ itemID: UUID) {
@@ -768,7 +1269,9 @@ final class SegmentedEditorSession {
             } else {
                 focusEndOfBlock(at: index - 1)
             }
-        case .image, .table, .cards, .inlineView:
+        case .image(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
+            selectAtomicBlock(id)
+        case .table:
             focusEndOfBlock(at: index - 1)
         }
     }
@@ -796,6 +1299,9 @@ final class SegmentedEditorSession {
         guard expectedBody == persistedBody else { return }
 
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if isTransitioningToSelectedBlock || selectedBlockID != nil {
+                return
+            }
             parsed.blocks.remove(at: blockIndex)
             mergeAdjacentProseBlocks()
             return
@@ -846,7 +1352,10 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .image, .table, .cards, .inlineView:
+                case .image(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _):
+                    selectAtomicBlock(id)
+                    return true
+                case .table:
                     nextIdx += 1
                 }
             }
@@ -886,37 +1395,73 @@ final class SegmentedEditorSession {
         }
 
         if case .prose(let prevID, let prevText) = parsed.blocks[blockIndex - 1] {
+            let beforeSel = UndoSelection.prose(blockIndex: blockIndex, range: NSRange(location: 0, length: 0))
             let joinOffset = (prevText as NSString).length
             let merged = isEmpty ? prevText : (prevText.isEmpty ? text : "\(prevText)\n\(text)")
             parsed.blocks[blockIndex - 1] = .prose(id: prevID, text: merged)
             parsed.blocks.remove(at: blockIndex)
             mergeAdjacentProseBlocks()
-            persist(scope: .document)
+            persist(
+                scope: .document,
+                undoActionName: "Delete",
+                isStructural: true,
+                selectionBefore: beforeSel,
+                selectionAfter: .prose(blockIndex: blockIndex - 1, range: NSRange(location: joinOffset, length: 0))
+            )
             focusProseBlock(prevID, at: joinOffset)
             return true
         }
 
-        if case .image = parsed.blocks[blockIndex - 1] {
-            parsed.blocks.remove(at: blockIndex - 1)
-            if isEmpty && blockIndex - 1 < parsed.blocks.count {
-                parsed.blocks.remove(at: blockIndex - 1)
-            }
-            mergeAdjacentProseBlocks()
-            persist(scope: .document)
-            focusEndOfBlock(at: min(blockIndex - 2, parsed.blocks.count - 1))
+        // Two-step atomic block deletion: first Backspace selects the preceding atomic block instead of deleting it.
+        if Self.isAtomicBlock(parsed.blocks[blockIndex - 1]) {
+            selectAtomicBlock(parsed.blocks[blockIndex - 1].id)
             return true
         }
 
         if isEmpty {
             parsed.blocks.remove(at: blockIndex)
             mergeAdjacentProseBlocks()
-            persist(scope: .document)
+            persist(scope: .document, undoActionName: "Delete", isStructural: true)
             focusEndOfBlock(at: min(blockIndex - 1, parsed.blocks.count - 1))
             return true
         }
 
         focusEndOfBlock(at: blockIndex - 1)
         return true
+    }
+
+    func handleProseForwardDeleteAtEnd(blockID: UUID) -> Bool {
+        guard allowsEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .prose(_, let text) = parsed.blocks[blockIndex] else { return false }
+        let nextIndex = blockIndex + 1
+        if nextIndex < parsed.blocks.count {
+            if Self.isAtomicBlock(parsed.blocks[nextIndex]) {
+                selectAtomicBlock(parsed.blocks[nextIndex].id)
+                return true
+            }
+            if case .prose(_, let nextText) = parsed.blocks[nextIndex] {
+                let joinOffset = (text as NSString).length
+                let beforeSel = UndoSelection.prose(blockIndex: blockIndex, range: NSRange(location: joinOffset, length: 0))
+                let merged = text.isEmpty ? nextText : (nextText.isEmpty ? text : "\(text)\n\(nextText)")
+                parsed.blocks[blockIndex] = .prose(id: blockID, text: merged)
+                parsed.blocks.remove(at: nextIndex)
+                mergeAdjacentProseBlocks()
+                persist(
+                    scope: .document,
+                    undoActionName: "Delete",
+                    isStructural: true,
+                    selectionBefore: beforeSel,
+                    selectionAfter: beforeSel
+                )
+                focusProseBlock(blockID, at: joinOffset)
+                return true
+            }
+        }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return handleProseForwardDeleteWhenEmpty(blockIndex: blockIndex)
+        }
+        return false
     }
 
     func handleProseForwardDeleteWhenEmpty(blockID: UUID) -> Bool {
@@ -1522,9 +2067,10 @@ final class SegmentedEditorSession {
         guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .table = parsed.blocks[blockIndex] else { return }
+        flushPendingPersist()
         parsed.blocks.remove(at: blockIndex)
         mergeAdjacentProseBlocks()
-        persist(scope: .document)
+        persist(scope: .document, undoActionName: "Delete Table", isStructural: true)
     }
 
     // MARK: - Cards Widget Mutations
@@ -1572,8 +2118,9 @@ final class SegmentedEditorSession {
         guard allowsEditing,
               let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
               case .inlineView = parsed.blocks[blockIndex] else { return }
+        flushPendingPersist()
         parsed.blocks.remove(at: blockIndex)
         mergeAdjacentProseBlocks()
-        persist(scope: .document)
+        persist(scope: .document, undoActionName: "Delete View", isStructural: true)
     }
 }

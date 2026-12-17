@@ -249,9 +249,77 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
     }
 }
 
+struct SourceDifference {
+    let range: NSRange
+    let replacement: String
+
+    init(from old: String, to new: String) {
+        let previous = old as NSString
+        let current = new as NSString
+        var start = 0
+        let sharedLength = min(previous.length, current.length)
+        while start < sharedLength && previous.character(at: start) == current.character(at: start) {
+            start += 1
+        }
+        if start < sharedLength {
+            start = min(
+                previous.rangeOfComposedCharacterSequence(at: start).location,
+                current.rangeOfComposedCharacterSequence(at: start).location
+            )
+        }
+        var suffix = 0
+        while suffix < sharedLength - start,
+              previous.character(at: previous.length - suffix - 1) == current.character(at: current.length - suffix - 1) {
+            suffix += 1
+        }
+        if suffix > 0 {
+            let oldStart = previous.length - suffix
+            let newStart = current.length - suffix
+            let trim = max(
+                previous.rangeOfComposedCharacterSequence(at: oldStart).location == oldStart
+                    ? 0 : NSMaxRange(previous.rangeOfComposedCharacterSequence(at: oldStart)) - oldStart,
+                current.rangeOfComposedCharacterSequence(at: newStart).location == newStart
+                    ? 0 : NSMaxRange(current.rangeOfComposedCharacterSequence(at: newStart)) - newStart
+            )
+            suffix = max(0, suffix - trim)
+        }
+        range = NSRange(location: start, length: previous.length - start - suffix)
+        replacement = current.substring(with: NSRange(location: start, length: current.length - start - suffix))
+    }
+
+    var isEmpty: Bool { range.length == 0 && replacement.isEmpty }
+    private var delta: Int { replacement.utf16.count - range.length }
+
+    func rebase(_ selection: NSRange) -> NSRange? {
+        if isEmpty || NSMaxRange(selection) <= range.location { return selection }
+        if selection.location >= NSMaxRange(range) {
+            return NSRange(location: selection.location + delta, length: selection.length)
+        }
+        return nil
+    }
+
+    func relocate(_ selection: NSRange) -> NSRange {
+        rebase(selection) ?? NSRange(location: range.location + replacement.utf16.count, length: 0)
+    }
+}
+
 final class MarkdownInputTextView: UITextView {
     var onDeleteAtStart: (() -> Bool)?
     var onForwardDeleteWhenEmpty: (() -> Bool)?
+    var onForwardDeleteAtEnd: (() -> Bool)?
+    var onUndo: (() -> Void)?
+    var onRedo: (() -> Void)?
+    var managesOwnUndo: Bool = true {
+        didSet {
+            if !managesOwnUndo {
+                if sourceUndoManager.isUndoRegistrationEnabled {
+                    sourceUndoManager.disableUndoRegistration()
+                }
+            } else if !isSuppressingNativeUndo && !hasOpenComposition && !sourceUndoManager.isUndoRegistrationEnabled {
+                sourceUndoManager.enableUndoRegistration()
+            }
+        }
+    }
     var onArrowUpAtStart: (() -> Bool)?
     var onArrowDownAtEnd: (() -> Bool)?
     var onCodeBackspace: (() -> Bool)?
@@ -293,20 +361,22 @@ final class MarkdownInputTextView: UITextView {
     #endif
 
     func beginSuppressingNativeUndo() {
-        guard !isSuppressingNativeUndo else { return }
+        guard managesOwnUndo, !isSuppressingNativeUndo else { return }
         isSuppressingNativeUndo = true
         sourceUndoManager.disableUndoRegistration()
     }
 
     func endSuppressingNativeUndo() {
-        guard isSuppressingNativeUndo else { return }
+        guard managesOwnUndo, isSuppressingNativeUndo else { return }
         isSuppressingNativeUndo = false
         sourceUndoManager.enableUndoRegistration()
     }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         if !hasOpenComposition {
-            sourceUndoManager.disableUndoRegistration()
+            if managesOwnUndo {
+                sourceUndoManager.disableUndoRegistration()
+            }
             hasOpenComposition = true
         }
         settingMarkedText = true
@@ -325,7 +395,9 @@ final class MarkdownInputTextView: UITextView {
     func finishCompositionIfNeeded(notify: Bool = true) {
         guard hasOpenComposition, !isComposing else { return }
         hasOpenComposition = false
-        sourceUndoManager.enableUndoRegistration()
+        if managesOwnUndo {
+            sourceUndoManager.enableUndoRegistration()
+        }
         if notify { onCompositionEnded?() }
     }
 
@@ -371,6 +443,14 @@ final class MarkdownInputTextView: UITextView {
                 commands.append(down)
             }
         }
+        if isEditable, !isComposing, !managesOwnUndo {
+            let undoCmd = UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(handleDocumentUndoCommand))
+            undoCmd.wantsPriorityOverSystemBehavior = true
+            commands.append(undoCmd)
+            let redoCmd = UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(handleDocumentRedoCommand))
+            redoCmd.wantsPriorityOverSystemBehavior = true
+            commands.append(redoCmd)
+        }
         if isEditable, !isComposing, selectedRange.length == 0 {
             if selectedRange.location == 0 {
                 let backspace = UIKeyCommand(input: UIKeyCommand.inputDelete, modifierFlags: [], action: #selector(handleBackspaceAtStartCommand))
@@ -405,6 +485,12 @@ final class MarkdownInputTextView: UITextView {
            onForwardDeleteWhenEmpty?() == true {
             return
         }
+    }
+    @objc private func handleDocumentUndoCommand() {
+        onUndo?()
+    }
+    @objc private func handleDocumentRedoCommand() {
+        onRedo?()
     }
 
     private func isCaretOnFirstVisualLine() -> Bool {
@@ -445,6 +531,11 @@ final class MarkdownInputTextView: UITextView {
             if textStorage.length == 0,
                key.keyCode == .keyboardDeleteForward,
                onForwardDeleteWhenEmpty?() == true {
+                return
+            }
+            if selectedRange.location >= textStorage.length,
+               key.keyCode == .keyboardDeleteForward,
+               onForwardDeleteAtEnd?() == true {
                 return
             }
             if key.keyCode == .keyboardUpArrow,
@@ -613,11 +704,17 @@ struct SegmentedProseTextView: UIViewRepresentable {
     let onInsertImages: ([UIImage], String, String) -> Void
     let onBackspaceAtStart: () -> Bool
     var onForwardDeleteWhenEmpty: () -> Bool = { false }
+    var onForwardDeleteAtEnd: () -> Bool = { false }
+    var managesOwnUndo: Bool = true
+    var onUndo: (() -> Void)? = nil
+    var onRedo: (() -> Void)? = nil
+    var onSelectionChanged: ((NSRange) -> Void)? = nil
     var onArrowUpAtStart: () -> Bool = { false }
     var onArrowDownAtEnd: () -> Bool = { false }
     var liveMarkers: [LiveCollaboratorMarker] = []
     var liveHighlights: [AuthoredRange] = []
     var requestedSourceOffset: Int? = nil
+    var requestedSourceSelection: NSRange? = nil
     var roster: HouseholdRoster? = nil
     var onSourceSelection: (Range<Int>?) -> Void = { _ in }
     var autocompleteItems: (SegmentedAutocompleteTrigger) -> [SegmentedAutocompleteItem] = { _ in [] }
@@ -667,11 +764,21 @@ struct SegmentedProseTextView: UIViewRepresentable {
         #if targetEnvironment(macCatalyst)
         tv.disableSystemTextSubstitutions()
         #endif
+        tv.managesOwnUndo = managesOwnUndo
+        tv.onUndo = { [weak coord = context.coordinator] in
+            coord?.parent.onUndo?()
+        }
+        tv.onRedo = { [weak coord = context.coordinator] in
+            coord?.parent.onRedo?()
+        }
         tv.onDeleteAtStart = { [weak coord = context.coordinator] in
             coord?.handleDeleteAtStart() ?? false
         }
         tv.onForwardDeleteWhenEmpty = { [weak coord = context.coordinator] in
             coord?.parent.onForwardDeleteWhenEmpty() ?? false
+        }
+        tv.onForwardDeleteAtEnd = { [weak coord = context.coordinator] in
+            coord?.handleForwardDeleteAtEnd() ?? false
         }
         tv.onArrowUpAtStart = { [weak coord = context.coordinator] in
             coord?.parent.onArrowUpAtStart() ?? false
@@ -1306,64 +1413,18 @@ struct SegmentedProseTextView: UIViewRepresentable {
             applyMarkdownEdit(MarkdownEdit(range: change.range, replacement: change.replacement, selection: selection))
         }
 
-        private struct SourceDifference {
-            let range: NSRange
-            let replacement: String
-
-            init(from old: String, to new: String) {
-                let previous = old as NSString
-                let current = new as NSString
-                var start = 0
-                let sharedLength = min(previous.length, current.length)
-                while start < sharedLength && previous.character(at: start) == current.character(at: start) {
-                    start += 1
-                }
-                if start < sharedLength {
-                    start = min(
-                        previous.rangeOfComposedCharacterSequence(at: start).location,
-                        current.rangeOfComposedCharacterSequence(at: start).location
-                    )
-                }
-                var suffix = 0
-                while suffix < sharedLength - start,
-                      previous.character(at: previous.length - suffix - 1) == current.character(at: current.length - suffix - 1) {
-                    suffix += 1
-                }
-                if suffix > 0 {
-                    let oldStart = previous.length - suffix
-                    let newStart = current.length - suffix
-                    let trim = max(
-                        previous.rangeOfComposedCharacterSequence(at: oldStart).location == oldStart
-                            ? 0 : NSMaxRange(previous.rangeOfComposedCharacterSequence(at: oldStart)) - oldStart,
-                        current.rangeOfComposedCharacterSequence(at: newStart).location == newStart
-                            ? 0 : NSMaxRange(current.rangeOfComposedCharacterSequence(at: newStart)) - newStart
-                    )
-                    suffix = max(0, suffix - trim)
-                }
-                range = NSRange(location: start, length: previous.length - start - suffix)
-                replacement = current.substring(with: NSRange(location: start, length: current.length - start - suffix))
-            }
-
-            var isEmpty: Bool { range.length == 0 && replacement.isEmpty }
-            private var delta: Int { replacement.utf16.count - range.length }
-
-            func rebase(_ selection: NSRange) -> NSRange? {
-                if isEmpty || NSMaxRange(selection) <= range.location { return selection }
-                if selection.location >= NSMaxRange(range) {
-                    return NSRange(location: selection.location + delta, length: selection.length)
-                }
-                return nil
-            }
-
-            func relocate(_ selection: NSRange) -> NSRange {
-                rebase(selection) ?? NSRange(location: range.location + replacement.utf16.count, length: 0)
-            }
-        }
-
         func placeRequestedCaret() {
             guard let tv = textView else { return }
-            let offset = parent.requestedSourceOffset ?? projection.source.utf16.count
-            let selection = NSRange(location: max(0, min(offset, projection.source.utf16.count)), length: 0)
+            let maxLen = projection.source.utf16.count
+            let selection: NSRange
+            if let requested = parent.requestedSourceSelection {
+                let loc = max(0, min(requested.location, maxLen))
+                let len = max(0, min(requested.length, maxLen - loc))
+                selection = NSRange(location: loc, length: len)
+            } else {
+                let offset = parent.requestedSourceOffset ?? maxLen
+                selection = NSRange(location: max(0, min(offset, maxLen)), length: 0)
+            }
             sourceCaret = nil
             tv.selectedRange = projection.displayRange(forSourceRange: selection)
         }
@@ -1492,7 +1553,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             guard edit.range.location >= 0, NSMaxRange(edit.range) <= old.length else { return }
             let updated = old.replacingCharacters(in: edit.range, with: edit.replacement)
             let priorSelection = sourceSelection
-            if !updated.utf16.elementsEqual(base.utf16), let undo = textView?.undoManager {
+            if parent.managesOwnUndo, !updated.utf16.elementsEqual(base.utf16), let undo = textView?.undoManager {
                 let inverseRange = NSRange(location: edit.range.location, length: edit.replacement.utf16.count)
                 let originalText = old.substring(with: edit.range)
                 undo.registerUndo(withTarget: self) { target in
@@ -1862,6 +1923,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 typingBold = false
             }
             let currentSourceSel = sourceSelection
+            parent.onSelectionChanged?(currentSourceSel)
             let nextCodeIdx = textView.isFirstResponder
                 ? fencedCodeBlocks.firstIndex(where: { $0.intersects(selection: currentSourceSel) })
                 : nil
@@ -1892,6 +1954,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 return true
             }
             return parent.onBackspaceAtStart()
+        }
+
+        func handleForwardDeleteAtEnd() -> Bool {
+            let sel = sourceSelection
+            guard sel.length == 0 else { return false }
+            // Only cross the block boundary when at the true end of the Markdown source (not before hidden trailing syntax).
+            guard sel.location >= projection.source.utf16.count else { return false }
+            return parent.onForwardDeleteAtEnd()
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -2584,7 +2654,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         private func finalizeNativeFastEdit(_ fastEdit: PendingNativeFastEdit, in tv: MarkdownInputTextView) {
             let delta = fastEdit.replacement.utf16.count - fastEdit.sourceRange.length
-            if let undo = tv.undoManager {
+            if parent.managesOwnUndo, let undo = tv.undoManager {
                 let inverseRange = NSRange(location: fastEdit.sourceRange.location, length: fastEdit.replacement.utf16.count)
                 let originalText = (fastEdit.priorSource as NSString).substring(with: fastEdit.sourceRange)
                 let updated = fastEdit.updatedSource

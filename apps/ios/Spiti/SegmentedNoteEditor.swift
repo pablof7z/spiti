@@ -334,6 +334,19 @@ struct SegmentedNoteEditor: View {
                                     onForwardDeleteWhenEmpty: {
                                         session.handleProseForwardDeleteWhenEmpty(blockID: blockID)
                                     },
+                                    onForwardDeleteAtEnd: {
+                                        session.handleProseForwardDeleteAtEnd(blockID: blockID)
+                                    },
+                                    managesOwnUndo: false,
+                                    onUndo: {
+                                        session.undo()
+                                    },
+                                    onRedo: {
+                                        session.redo()
+                                    },
+                                    onSelectionChanged: { range in
+                                        session.updateProseSelection(blockID: blockID, selection: range)
+                                    },
                                     onArrowUpAtStart: {
                                         session.moveFocusAcrossBlocks(fromProseID: blockID, delta: -1)
                                     },
@@ -343,6 +356,7 @@ struct SegmentedNoteEditor: View {
                                     liveMarkers: session.markers(for: blockID),
                                     liveHighlights: session.highlights(for: blockID),
                                     requestedSourceOffset: session.focusedProseID == blockID ? session.proseFocusOffset : nil,
+                                    requestedSourceSelection: session.focusedProseID == blockID ? session.proseFocusSelection : nil,
                                     roster: store.roster,
                                     onSourceSelection: { selection in
                                         guard session.focusedProseID == blockID, let span = session.sourceRange(for: blockID) else { return }
@@ -499,8 +513,18 @@ struct SegmentedNoteEditor: View {
                                     },
                                     onUpdateRawCode: { updatedRaw in
                                         session.updateCardsBlock(blockID: blockID, rawCode: updatedRaw)
+                                    },
+                                    onDelete: {
+                                        session.deleteAtomicBlock(blockID: blockID)
                                     }
                                 )
+                                .overlay {
+                                    if session.selectedBlockID == blockID {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(Color.primary.opacity(0.65), lineWidth: 2.5)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(
@@ -541,6 +565,13 @@ struct SegmentedNoteEditor: View {
                                         session.deleteInlineViewBlock(blockID: blockID)
                                     }
                                 )
+                                .overlay {
+                                    if session.selectedBlockID == blockID {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(Color.primary.opacity(0.65), lineWidth: 2.5)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(
@@ -616,42 +647,96 @@ struct SegmentedNoteEditor: View {
                                 )
 
                             case .image(let blockID, let alt, let target):
+                                let isSelected = session.selectedBlockID == blockID
+                                let isCursorPlaced = session.isAnyBlockFocused || activeField != nil
                                 Group {
                                     if let uiImage = imageProvider(target) {
                                         Button {
-                                            onTapImage(target, alt)
+                                            if allowsEditing && isCursorPlaced && !isSelected {
+                                                session.selectAtomicBlock(blockID)
+                                                onFocusChange(true)
+                                            } else {
+                                                onTapImage(target, alt)
+                                            }
                                         } label: {
                                             Image(uiImage: uiImage)
                                                 .resizable()
                                                 .scaledToFit()
                                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                                .overlay {
+                                                    if isSelected {
+                                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                            .stroke(Color.primary.opacity(0.7), lineWidth: 2.5)
+                                                            .allowsHitTesting(false)
+                                                    }
+                                                }
                                                 .frame(maxHeight: 360)
                                         }
                                         .buttonStyle(.plain)
+                                        .contextMenu {
+                                            Button {
+                                                onTapImage(target, alt)
+                                            } label: {
+                                                Label("View Full Size", systemImage: "arrow.up.left.and.arrow.down.right")
+                                            }
+                                            if allowsEditing {
+                                                Button(role: .destructive) {
+                                                    session.deleteAtomicBlock(blockID: blockID)
+                                                } label: {
+                                                    Label("Delete Image", systemImage: "trash")
+                                                }
+                                            }
+                                        }
                                         .accessibilityLabel(alt.isEmpty ? "Photo" : alt)
+                                        .accessibilityValue(isSelected ? "Selected" : "")
                                         .accessibilityIdentifier("inline-photo-card")
                                         .padding(.horizontal, 20)
                                         .padding(.vertical, 4)
                                     } else {
-                                        HStack(spacing: 10) {
-                                            Image(systemName: "photo")
-                                                .foregroundStyle(.secondary)
-                                            Text(alt.isEmpty ? "Image unavailable" : alt)
-                                                .font(.subheadline)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(2)
-                                            Spacer(minLength: 0)
+                                        Button {
+                                            if allowsEditing {
+                                                session.selectAtomicBlock(blockID)
+                                                onFocusChange(true)
+                                            }
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName: "photo")
+                                                    .foregroundStyle(.secondary)
+                                                Text(alt.isEmpty ? "Image unavailable" : alt)
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(2)
+                                                Spacer(minLength: 0)
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 12)
+                                            .background(
+                                                Color(uiColor: .secondarySystemGroupedBackground),
+                                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            )
+                                            .overlay {
+                                                if isSelected {
+                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                        .stroke(Color.primary.opacity(0.7), lineWidth: 2.5)
+                                                        .allowsHitTesting(false)
+                                                }
+                                            }
                                         }
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 12)
-                                        .background(
-                                            Color(uiColor: .secondarySystemGroupedBackground),
-                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        )
+                                        .buttonStyle(.plain)
+                                        .contextMenu {
+                                            if allowsEditing {
+                                                Button(role: .destructive) {
+                                                    session.deleteAtomicBlock(blockID: blockID)
+                                                } label: {
+                                                    Label("Delete Image", systemImage: "trash")
+                                                }
+                                            }
+                                        }
                                         .padding(.horizontal, 20)
                                         .padding(.vertical, 4)
                                         .accessibilityElement(children: .combine)
                                         .accessibilityLabel(alt.isEmpty ? "Image unavailable" : alt)
+                                        .accessibilityValue(isSelected ? "Selected" : "")
                                     }
                                 }
                                 .id(blockID)
@@ -700,7 +785,29 @@ struct SegmentedNoteEditor: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .modifier(PullDownQuickOpenModifier(isEnabled: activeField == nil))
+                .background(
+                    EditorCommandResponderView(
+                        isActive: allowsEditing,
+                        focusToken: session.responderFocusToken,
+                        sessionUndoManager: session.undoManager,
+                        onDeleteBackward: { session.deleteSelectedBlock() },
+                        onDeleteForward: { session.deleteSelectedBlock() },
+                        onMoveUp: { session.moveFocusFromSelectedBlock(direction: -1) },
+                        onMoveDown: { session.moveFocusFromSelectedBlock(direction: 1) },
+                        onReturn: { session.insertProseAfterSelectedBlock() },
+                        onEscape: { session.clearSelectedBlock() },
+                        onUndo: { session.undo() },
+                        onRedo: { session.redo() }
+                    )
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                )
                 .background(Color(uiColor: .systemBackground))
+                .onChange(of: session.scrollToBlockRequest?.token) { _, _ in
+                    if let req = session.scrollToBlockRequest {
+                        proxy.scrollTo(req.id, anchor: .center)
+                    }
+                }
                 .onChange(of: path) { oldPath, newPath in
                     guard oldPath != newPath else { return }
                     let promotedFromDraft = isDraftPromotion(from: oldPath, to: newPath)
@@ -1150,5 +1257,135 @@ private struct EditorImageBlockDropDelegate: DropDelegate {
             onDropImages(images, slot)
         }
         return true
+    }
+}
+
+/// Persistent invisible first-responder host that handles keyboard navigation, two-step atomic
+/// block deletion, and document-level Undo/Redo when a non-text block is selected or after
+/// deleting the last block in a note.
+private struct EditorCommandResponderView: UIViewRepresentable {
+    let isActive: Bool
+    let focusToken: Int
+    let sessionUndoManager: UndoManager
+    let onDeleteBackward: () -> Bool
+    let onDeleteForward: () -> Bool
+    let onMoveUp: () -> Bool
+    let onMoveDown: () -> Bool
+    let onReturn: () -> Bool
+    let onEscape: () -> Void
+    let onUndo: () -> Void
+    let onRedo: () -> Void
+
+    final class Coordinator {
+        var lastFocusToken: Int = 0
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> EditorCommandResponderUIView {
+        let view = EditorCommandResponderUIView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        sync(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: EditorCommandResponderUIView, context: Context) {
+        sync(uiView)
+        if isActive, focusToken != context.coordinator.lastFocusToken {
+            context.coordinator.lastFocusToken = focusToken
+            if uiView.window != nil, !uiView.isFirstResponder {
+                uiView.becomeFirstResponder()
+            } else if uiView.window == nil {
+                DispatchQueue.main.async { [weak uiView] in
+                    guard let uiView, uiView.window != nil, !uiView.isFirstResponder else { return }
+                    uiView.becomeFirstResponder()
+                }
+            }
+        }
+    }
+
+    private func sync(_ view: EditorCommandResponderUIView) {
+        view.isActive = isActive
+        view.sessionUndoManager = sessionUndoManager
+        view.onDeleteBackward = onDeleteBackward
+        view.onDeleteForward = onDeleteForward
+        view.onMoveUp = onMoveUp
+        view.onMoveDown = onMoveDown
+        view.onReturn = onReturn
+        view.onEscape = onEscape
+        view.onUndo = onUndo
+        view.onRedo = onRedo
+    }
+}
+
+private final class EditorCommandResponderUIView: UIView, UIKeyInput {
+    var isActive: Bool = true
+    weak var sessionUndoManager: UndoManager?
+    var onDeleteBackward: (() -> Bool)?
+    var onDeleteForward: (() -> Bool)?
+    var onMoveUp: (() -> Bool)?
+    var onMoveDown: (() -> Bool)?
+    var onReturn: (() -> Bool)?
+    var onEscape: (() -> Void)?
+    var onUndo: (() -> Void)?
+    var onRedo: (() -> Void)?
+
+    override var canBecomeFirstResponder: Bool { isActive }
+    override var undoManager: UndoManager? { sessionUndoManager }
+
+    var hasText: Bool { true }
+
+    func insertText(_ text: String) {
+        if text == "\n" || text == "\r" {
+            _ = onReturn?()
+        }
+    }
+
+    func deleteBackward() {
+        _ = onDeleteBackward?()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard isActive else { return super.keyCommands }
+        let undo = UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(handleUndo))
+        undo.wantsPriorityOverSystemBehavior = true
+        let redo = UIKeyCommand(input: "z", modifierFlags: [.command, .shift], action: #selector(handleRedo))
+        redo.wantsPriorityOverSystemBehavior = true
+        let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
+        esc.wantsPriorityOverSystemBehavior = true
+        return [undo, redo, esc] + (super.keyCommands ?? [])
+    }
+
+    @objc private func handleUndo() { onUndo?() }
+    @objc private func handleRedo() { onRedo?() }
+    @objc private func handleEscape() { onEscape?() }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if isActive,
+           presses.count == 1,
+           let key = presses.first?.key,
+           key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty {
+            switch key.keyCode {
+            case .keyboardDeleteOrBackspace:
+                if onDeleteBackward?() == true { return }
+            case .keyboardDeleteForward:
+                if onDeleteForward?() == true { return }
+            case .keyboardUpArrow, .keyboardLeftArrow:
+                if onMoveUp?() == true { return }
+            case .keyboardDownArrow, .keyboardRightArrow:
+                if onMoveDown?() == true { return }
+            case .keyboardReturnOrEnter:
+                if onReturn?() == true { return }
+            case .keyboardEscape:
+                onEscape?()
+                return
+            default:
+                break
+            }
+        }
+        super.pressesBegan(presses, with: event)
     }
 }

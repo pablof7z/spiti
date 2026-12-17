@@ -2476,4 +2476,128 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertTrue(WorkspaceMedia.canAcceptImageDrop([imageProvider]))
         XCTAssertFalse(WorkspaceMedia.canAcceptImageDrop([textProvider]))
     }
+
+    @MainActor
+    func testBackspaceAfterImageSelectsThenDeletesAndUndoRestoresImageAndSelection() throws {
+        let session = SegmentedEditorSession()
+        session.persistDebounceNanoseconds = 0
+        var persisted = "# Xmas gifts\n\nBefore\n\n![Photo](assets/gift.jpg)\n\nAfter\n"
+        session.onEdit = { _, updated in
+            persisted = updated
+            return true
+        }
+        session.loadFromBody(persisted, preserveBlockIDs: false)
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+
+        let imageID = session.parsed.blocks[1].id
+        let afterID = session.parsed.blocks[2].id
+        session.focusProseBlock(afterID, at: 0)
+
+        // First Backspace selects the image without deleting it.
+        XCTAssertTrue(session.handleProseBackspaceAtStart(blockID: afterID))
+        XCTAssertEqual(session.selectedBlockID, imageID)
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+        XCTAssertTrue(persisted.contains("![Photo](assets/gift.jpg)"))
+
+        // Second Backspace deletes the selected image.
+        XCTAssertTrue(session.deleteSelectedBlock())
+        XCTAssertNil(session.selectedBlockID)
+        XCTAssertFalse(persisted.contains("![Photo](assets/gift.jpg)"))
+        XCTAssertTrue(session.undoManager.canUndo)
+
+        // Undo brings back the image AND restores selection on it.
+        session.undo()
+        XCTAssertTrue(persisted.contains("![Photo](assets/gift.jpg)"))
+        XCTAssertEqual(session.parsed.blocks.count, 3)
+        XCTAssertEqual(session.selectedBlockID, session.parsed.blocks[1].id)
+
+        // Redo removes it again.
+        XCTAssertTrue(session.undoManager.canRedo)
+        session.redo()
+        XCTAssertFalse(persisted.contains("![Photo](assets/gift.jpg)"))
+    }
+
+    @MainActor
+    func testForwardDeleteAtEndOfProseBeforeImageSelectsThenDeletesAndUndoRestores() {
+        let session = SegmentedEditorSession()
+        session.persistDebounceNanoseconds = 0
+        var persisted = "# Xmas gifts\n\nLa increible historia\n\n![Photo](assets/gift.jpg)\n"
+        session.onEdit = { _, updated in
+            persisted = updated
+            return true
+        }
+        session.loadFromBody(persisted, preserveBlockIDs: false)
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+
+        let beforeID = session.parsed.blocks[0].id
+        let imageID = session.parsed.blocks[1].id
+        session.focusProseBlock(beforeID, at: "La increible historia".utf16.count)
+
+        // First Forward Delete selects the image.
+        XCTAssertTrue(session.handleProseForwardDeleteAtEnd(blockID: beforeID))
+        XCTAssertEqual(session.selectedBlockID, imageID)
+        XCTAssertTrue(persisted.contains("![Photo](assets/gift.jpg)"))
+
+        // Second Delete removes it.
+        XCTAssertTrue(session.deleteSelectedBlock())
+        XCTAssertFalse(persisted.contains("![Photo](assets/gift.jpg)"))
+
+        // Undo restores it.
+        session.undo()
+        XCTAssertTrue(persisted.contains("![Photo](assets/gift.jpg)"))
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+        XCTAssertEqual(session.selectedBlockID, session.parsed.blocks[1].id)
+    }
+
+    @MainActor
+    func testUndoAfterRemoteSyncEditPreservesRemoteTextWhileRestoringDeletedImage() {
+        let session = SegmentedEditorSession()
+        session.persistDebounceNanoseconds = 0
+        var persisted = "# Gifts\n\nTop\n\n![Photo](assets/gift.jpg)\n\nBottom\n"
+        session.onEdit = { _, updated in
+            persisted = updated
+            return true
+        }
+        session.loadFromBody(persisted, preserveBlockIDs: false)
+        let imageID = session.parsed.blocks[1].id
+
+        session.selectAtomicBlock(imageID)
+        XCTAssertTrue(session.deleteSelectedBlock())
+        XCTAssertFalse(persisted.contains("![Photo](assets/gift.jpg)"))
+
+        // Simulate remote collaborator appending text at the bottom of the note.
+        let remoteBody = persisted + "\nRemote collaborator note\n"
+        persisted = remoteBody
+        session.loadFromBody(remoteBody, preserveBlockIDs: true)
+
+        // Undo must restore the deleted image WITHOUT wiping the remote collaborator's paragraph.
+        XCTAssertTrue(session.undoManager.canUndo)
+        session.undo()
+        XCTAssertTrue(persisted.contains("![Photo](assets/gift.jpg)"))
+        XCTAssertTrue(persisted.contains("Remote collaborator note"))
+    }
+
+    @MainActor
+    func testConsecutiveImagesDeleteDoesNotArmAdjacentImageAndNoteSwitchClearsUndo() {
+        let session = SegmentedEditorSession()
+        session.persistDebounceNanoseconds = 0
+        var persisted = "# Gallery\n\n![One](assets/1.jpg)\n\n![Two](assets/2.jpg)\n"
+        session.onEdit = { _, updated in
+            persisted = updated
+            return true
+        }
+        session.loadFromBody(persisted, preserveBlockIDs: false)
+        XCTAssertEqual(session.parsed.blocks.count, 2)
+
+        let secondImageID = session.parsed.blocks[1].id
+        session.selectAtomicBlock(secondImageID)
+        XCTAssertTrue(session.deleteSelectedBlock())
+        // Deleting the second image must NOT immediately select the first image.
+        XCTAssertNil(session.selectedBlockID)
+        XCTAssertTrue(session.undoManager.canUndo)
+
+        // Switching to another note clears the undo stack so Cmd+Z cannot leak across notes.
+        session.loadFromBody("# Another Note\n\nHello\n", preserveBlockIDs: false)
+        XCTAssertFalse(session.undoManager.canUndo)
+    }
 }

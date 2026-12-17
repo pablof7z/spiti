@@ -13,6 +13,7 @@ struct SegmentedCardsSection: View {
 
     let onOpenLink: (String) -> Void
     let onUpdateRawCode: (String) -> Void
+    var onDelete: (() -> Void)? = nil
 
     @State private var showsEditorSheet = false
 
@@ -40,6 +41,13 @@ struct SegmentedCardsSection: View {
                             showsEditorSheet = true
                         } label: {
                             Label("Edit Cards…", systemImage: "square.grid.2x2")
+                        }
+                        if let onDelete {
+                            Button(role: .destructive) {
+                                onDelete()
+                            } label: {
+                                Label("Delete Cards", systemImage: "trash")
+                            }
                         }
                     }
                 }
