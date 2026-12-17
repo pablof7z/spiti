@@ -24,7 +24,6 @@ use crate::{
 };
 
 pub(crate) const GROUP_PRESENCE_ROOM: &str = "presence/group";
-pub(crate) const PUSH_V1: &[u8] = b"push/1";
 pub(crate) const PUSH_V2: &[u8] = b"push/2";
 
 const KIND: CrdtType = CrdtType::LoroEphemeralStore;
@@ -34,7 +33,6 @@ const LEASE: Duration = Duration::from_secs(8);
 const FRAME_STORE_TIMEOUT: i64 = i64::MAX;
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const UPDATE_INTERVAL: Duration = Duration::from_millis(16);
-const PRESENCE_LIMIT_V1: usize = 1024;
 const PRESENCE_LIMIT_V2: usize = 32 * 1024;
 const MAX_IN_FLIGHT: usize = 8;
 const MAX_ACTIVE_SLOTS_PER_PEER: usize = 64;
@@ -84,17 +82,6 @@ pub struct NotePresenceSummary {
     pub last_endpoint: String,
     pub last_presentity: Presentity,
     pub last_name: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Activity {
-    session: Uuid,
-    name: String,
-    editing: bool,
-    #[serde(default)]
-    selection_start: Option<u32>,
-    #[serde(default)]
-    selection_end: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,11 +137,6 @@ struct LocalSlot {
     expires_at: Option<Instant>,
 }
 
-struct RemoteV1 {
-    room: String,
-    activity: Option<Activity>,
-}
-
 #[derive(Default)]
 struct RemoteGroup {
     frame: GroupFrame,
@@ -166,13 +148,11 @@ struct PresenceState {
     viewed_room: Option<String>,
     local_slots: BTreeMap<SlotKey, LocalSlot>,
     local_recent: BTreeMap<String, RecentWire>,
-    remote_v1: BTreeMap<EndpointId, RemoteV1>,
     remote_group: BTreeMap<EndpointId, RemoteGroup>,
 }
 
 pub(crate) struct Presence {
     state: Mutex<PresenceState>,
-    local_v1: watch::Sender<Option<(String, Activity)>>,
     local_group_rev: watch::Sender<u64>,
     visible: watch::Sender<(u64, Vec<PeerPresence>)>,
     group_summary: watch::Sender<(u64, Vec<NotePresenceSummary>)>,
@@ -182,7 +162,6 @@ impl Default for Presence {
     fn default() -> Self {
         Self {
             state: Mutex::default(),
-            local_v1: watch::Sender::new(None),
             local_group_rev: watch::Sender::new(0),
             visible: watch::Sender::new((0, Vec::new())),
             group_summary: watch::Sender::new((0, Vec::new())),
@@ -245,7 +224,7 @@ impl Presence {
             );
         }
 
-        let v1_update = if let Some(room) = room {
+        if let Some(room) = room {
             let activity = if editing {
                 PresenceActivity::Editing
             } else {
@@ -267,34 +246,16 @@ impl Presence {
             );
             record_recent(
                 &mut state.local_recent,
-                room.clone(),
+                room,
                 now_ms,
                 Presentity::Member,
-                display_name.clone(),
+                display_name,
             );
-            Some((
-                room,
-                Activity {
-                    session,
-                    name: display_name,
-                    editing,
-                    selection_start,
-                    selection_end,
-                },
-            ))
         } else {
             state.local_slots.remove(&SlotKey::LocalMember);
-            None
-        };
+        }
 
         prune_recent(&mut state.local_recent, now_ms);
-        self.local_v1.send_if_modified(|local| {
-            if *local == v1_update {
-                return false;
-            }
-            *local = v1_update;
-            true
-        });
         self.bump_local_group();
         self.publish_locked(&state);
     }
@@ -312,17 +273,6 @@ impl Presence {
         }
         slot.selection_start = start;
         slot.selection_end = end;
-        self.local_v1.send_if_modified(|local| {
-            let Some((_, activity)) = local else {
-                return false;
-            };
-            if (activity.selection_start, activity.selection_end) == (start, end) {
-                return false;
-            }
-            activity.selection_start = start;
-            activity.selection_end = end;
-            true
-        });
         self.bump_local_group();
     }
 
@@ -440,13 +390,6 @@ impl Presence {
             );
         }
         prune_recent(&mut state.local_recent, now_ms);
-        self.local_v1.send_if_modified(|local| {
-            if local.is_none() {
-                return false;
-            }
-            *local = None;
-            true
-        });
         self.bump_local_group();
         self.publish_locked(&state);
     }
@@ -470,10 +413,6 @@ impl Presence {
             self.publish_locked(&state);
         }
         changed
-    }
-
-    pub fn local(&self) -> watch::Receiver<Option<(String, Activity)>> {
-        self.local_v1.subscribe()
     }
 
     pub fn local_group_changes(&self) -> watch::Receiver<u64> {
@@ -578,25 +517,6 @@ impl Presence {
                     }
                 }
             }
-            for (endpoint, peer) in &state.remote_v1 {
-                if peer.room == viewed_room
-                    && let Some(activity) = &peer.activity
-                {
-                    visible_peers.push(PeerPresence {
-                        endpoint: endpoint.to_string(),
-                        presentity: Presentity::Member,
-                        name: activity.name.clone(),
-                        editing: activity.editing,
-                        activity: if activity.editing {
-                            PresenceActivity::Editing
-                        } else {
-                            PresenceActivity::Viewing
-                        },
-                        selection_start: activity.selection_start,
-                        selection_end: activity.selection_end,
-                    });
-                }
-            }
             for (endpoint, group) in &state.remote_group {
                 let ep = endpoint.to_string();
                 for slot in &group.frame.slots {
@@ -651,28 +571,6 @@ impl Presence {
                 }
             }
         }
-        for (endpoint, peer) in &state.remote_v1 {
-            if let Some(activity) = &peer.activity {
-                add_active_summary(
-                    &mut by_room,
-                    &peer.room,
-                    now_ms,
-                    PeerPresence {
-                        endpoint: endpoint.to_string(),
-                        presentity: Presentity::Member,
-                        name: activity.name.clone(),
-                        editing: activity.editing,
-                        activity: if activity.editing {
-                            PresenceActivity::Editing
-                        } else {
-                            PresenceActivity::Viewing
-                        },
-                        selection_start: None,
-                        selection_end: None,
-                    },
-                );
-            }
-        }
         for (endpoint, group) in &state.remote_group {
             let ep = endpoint.to_string();
             for slot in &group.frame.slots {
@@ -721,28 +619,6 @@ impl Presence {
             *current = summaries;
             true
         });
-    }
-
-    fn register_v1(&self, peer: EndpointId, room: &str) -> Result<V1Subscription<'_>> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("presence unavailable"))?;
-        ensure!(
-            !state.remote_v1.contains_key(&peer),
-            "peer already has a presence session"
-        );
-        state.remote_v1.insert(
-            peer,
-            RemoteV1 {
-                room: room.into(),
-                activity: None,
-            },
-        );
-        Ok(V1Subscription {
-            presence: self,
-            peer,
-        })
     }
 
     fn register_group(&self, peer: EndpointId) -> Result<GroupSubscription<'_>> {
@@ -980,37 +856,6 @@ fn selection(start: Option<u32>, end: Option<u32>) -> (Option<u32>, Option<u32>)
         (Some(start), Some(end)) => (Some(start.min(end)), Some(start.max(end))),
         (Some(position), None) => (Some(position), Some(position)),
         _ => (None, None),
-    }
-}
-
-struct V1Subscription<'a> {
-    presence: &'a Presence,
-    peer: EndpointId,
-}
-
-impl V1Subscription<'_> {
-    fn update(&self, activity: Option<Activity>) -> Result<()> {
-        let mut state = self
-            .presence
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("presence unavailable"))?;
-        state
-            .remote_v1
-            .get_mut(&self.peer)
-            .expect("registered v1 subscription")
-            .activity = activity;
-        self.presence.publish_locked(&state);
-        Ok(())
-    }
-}
-
-impl Drop for V1Subscription<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.presence.state.lock() {
-            state.remote_v1.remove(&self.peer);
-            self.presence.publish_locked(&state);
-        }
     }
 }
 
@@ -1272,256 +1117,10 @@ fn decode_group(bytes: &[u8]) -> Result<GroupFrame> {
     }
 }
 
-#[allow(dead_code)]
-pub(crate) async fn request(
-    connection: &Connection,
-    room: &str,
-    proof: &[u8],
-    presence: &Presence,
-    access_changed: watch::Receiver<()>,
-    allowed: impl Fn() -> bool,
-) -> Result<()> {
-    let (send, recv) = connection.open_bi().await?;
-    let mut stream = PeerStream::new(send, recv);
-    ensure!(allowed(), "presence approval required");
-    stream
-        .send(&ProtocolMessage::JoinRequest {
-            crdt: KIND,
-            room_id: room.into(),
-            auth: proof.to_vec(),
-            version: PUSH_V1.to_vec(),
-        })
-        .await?;
-    ensure!(
-        matches!(next(&mut stream).await?, ProtocolMessage::JoinResponseOk {
-            crdt: KIND, room_id, permission: Permission::Write, extra: Some(extra), .. }
-            if room_id == room && extra == PUSH_V1),
-        "peer declined live presence"
-    );
-    let subscription = presence.register_v1(connection.remote_id(), room)?;
-    exchange_v1(
-        &mut stream,
-        room,
-        true,
-        &subscription,
-        access_changed,
-        allowed,
-    )
-    .await
-}
-
-pub(crate) async fn receive(
-    incoming: IncomingRoom,
-    peer: EndpointId,
-    presence: &Presence,
-    access_changed: watch::Receiver<()>,
-    allowed: impl Fn() -> bool,
-) -> Result<()> {
-    let IncomingRoom {
-        mut stream,
-        room_id,
-        version,
-        ..
-    } = incoming;
-    if version != PUSH_V1 || !allowed() {
-        stream
-            .send(&ProtocolMessage::JoinError {
-                crdt: KIND,
-                room_id,
-                code: JoinErrorCode::AuthFailed,
-                message: "Live presence approval required".into(),
-                receiver_version: None,
-                app_code: None,
-            })
-            .await?;
-        bail!("live presence approval required");
-    }
-    let subscription = presence.register_v1(peer, &room_id)?;
-    stream
-        .send(&ProtocolMessage::JoinResponseOk {
-            crdt: KIND,
-            room_id: room_id.clone(),
-            permission: Permission::Write,
-            version: Vec::new(),
-            extra: Some(PUSH_V1.to_vec()),
-        })
-        .await?;
-    exchange_v1(
-        &mut stream,
-        &room_id,
-        false,
-        &subscription,
-        access_changed,
-        allowed,
-    )
-    .await
-}
-
-async fn exchange_v1(
-    stream: &mut PeerStream,
-    room: &str,
-    requester: bool,
-    subscription: &V1Subscription<'_>,
-    mut access_changed: watch::Receiver<()>,
-    allowed: impl Fn() -> bool,
-) -> Result<()> {
-    let mut local = subscription.presence.local();
-    let mut heartbeat = interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut expires = Instant::now() + LEASE;
-    let mut outstanding = VecDeque::new();
-    let mut sent = None;
-    let mut refresh = true;
-    let mut next_send = Instant::now();
-    let mut is_allowed = allowed();
-    ensure!(is_allowed, "presence approval required");
-    loop {
-        let activity = local
-            .borrow_and_update()
-            .as_ref()
-            .filter(|(current, _)| current == room)
-            .map(|(_, activity)| activity.clone());
-        if requester && activity.is_none() {
-            stream
-                .send(&ProtocolMessage::Leave {
-                    crdt: KIND,
-                    room_id: room.into(),
-                })
-                .await?;
-            stream.finish()?;
-            return Ok(());
-        }
-        let mut pending = (refresh || activity != sent) && outstanding.len() < MAX_IN_FLIGHT;
-        if pending && Instant::now() >= next_send {
-            ensure!(is_allowed, "presence approval required");
-            let batch = send_update_v1(stream, room, activity.as_ref()).await?;
-            if requester {
-                outstanding.push_back(batch);
-            }
-            sent = activity;
-            refresh = false;
-            pending = false;
-            next_send = Instant::now() + UPDATE_INTERVAL;
-        }
-        tokio::select! {
-            _ = sleep_until(next_send), if pending => {},
-            _ = sleep_until(expires) => bail!("presence lease expired"),
-            result = local.changed() => result?,
-            result = access_changed.changed() => {
-                result?;
-                is_allowed = allowed();
-                ensure!(is_allowed, "presence approval required");
-            }
-            _ = heartbeat.tick() => refresh = true,
-            message = next(stream) => {
-                match message? {
-                    ProtocolMessage::DocUpdate { crdt: KIND, room_id, mut updates, batch_id }
-                        if room_id == room && updates.len() == 1 => {
-                        ensure!(is_allowed, "presence approval required");
-                        let update = decode_v1(&updates.pop().expect("checked update count"));
-                        let status = if update.is_ok() { UpdateStatusCode::Ok } else { UpdateStatusCode::InvalidUpdate };
-                        if let Ok(activity) = &update { subscription.update(activity.clone())?; }
-                        if !requester {
-                            stream.send(&ProtocolMessage::Ack {
-                                crdt: KIND, room_id, ref_id: batch_id, status,
-                            }).await?;
-                        }
-                        update?;
-                        expires = Instant::now() + LEASE;
-                    }
-                    ProtocolMessage::Ack { crdt: KIND, room_id, ref_id, status: UpdateStatusCode::Ok }
-                        if requester && room_id == room && outstanding.front() == Some(&ref_id) => {
-                        outstanding.pop_front();
-                    }
-                    ProtocolMessage::Leave { crdt: KIND, room_id }
-                        if !requester && room_id == room => return Ok(()),
-                    _ => bail!("unexpected presence message"),
-                }
-            }
-        }
-    }
-}
-
-async fn send_update_v1(
-    stream: &mut PeerStream,
-    room: &str,
-    activity: Option<&Activity>,
-) -> Result<BatchId> {
-    let ephemeral = EphemeralStore::new(FRAME_STORE_TIMEOUT);
-    if let Some(activity) = activity {
-        ephemeral.set("activity", LoroValue::from(serde_json::to_vec(activity)?));
-    }
-    let mut id = [0; 8];
-    id.copy_from_slice(&Uuid::new_v4().as_bytes()[..8]);
-    let batch_id = BatchId(id);
-    stream
-        .send(&ProtocolMessage::DocUpdate {
-            crdt: KIND,
-            room_id: room.into(),
-            updates: vec![ephemeral.encode_all()],
-            batch_id,
-        })
-        .await?;
-    Ok(batch_id)
-}
-
-fn decode_v1(bytes: &[u8]) -> Result<Option<Activity>> {
-    ensure!(
-        bytes.len() <= PRESENCE_LIMIT_V1,
-        "presence update is too large"
-    );
-    let ephemeral = EphemeralStore::new(FRAME_STORE_TIMEOUT);
-    ephemeral
-        .apply(bytes)
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    match ephemeral.get("activity") {
-        Some(LoroValue::Binary(bytes)) => {
-            let activity: Activity = serde_json::from_slice(bytes.as_slice())?;
-            ensure!(
-                !activity.name.is_empty()
-                    && activity.name.chars().count() <= 60
-                    && !activity.name.chars().any(|c| c.is_control()),
-                "invalid presence label"
-            );
-            Ok(Some(activity))
-        }
-        None => Ok(None),
-        _ => bail!("invalid presence"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use iroh::SecretKey;
-
-    #[test]
-    fn presence_frames_are_independent_of_the_senders_wall_clock() -> Result<()> {
-        // The serialized Loro entry carries the sender's clock in milliseconds.
-        #[derive(Serialize)]
-        struct Entry {
-            key: &'static str,
-            value: Option<LoroValue>,
-            timestamp: i64,
-        }
-
-        let activity = Activity {
-            session: Uuid::nil(),
-            name: "Editor".into(),
-            editing: true,
-            selection_start: Some(12),
-            selection_end: Some(12),
-        };
-        let entry = Entry {
-            key: "activity",
-            value: Some(LoroValue::from(serde_json::to_vec(&activity)?)),
-            timestamp: 0,
-        };
-        let frame = postcard::to_allocvec(&vec![entry])?;
-
-        assert!(decode_v1(&frame)? == Some(activity));
-        Ok(())
-    }
 
     #[test]
     fn group_frame_roundtrips_external_presentity_and_clamps_future_timestamps() -> Result<()> {

@@ -814,38 +814,4 @@ mod tests {
 
         Ok(())
     }
-
-    #[test]
-    fn open_time_migration_extracts_embedded_asset_rooms_and_deletes_them() -> Result<()> {
-        let tmp = tempdir()?;
-        let state = tmp.path().join("preblob.sqlite");
-        {
-            let mut store = CheckpointStore::open(&state)?;
-            let id = Uuid::new_v4();
-            let assets_doc = store.load(ASSETS_ROOM)?;
-            assets_doc
-                .document
-                .get_map("paths")
-                .insert(&id.to_string(), "old-folder/pic.jpg")?;
-            assets_doc.document.commit();
-            let room = format!("asset/{id}");
-            let asset_cp = store.load(&room)?;
-            asset_cp
-                .document
-                .get_map("asset")
-                .insert("data", loro::LoroValue::from(b"sample-jpeg".to_vec()))?;
-            asset_cp.document.commit();
-            store.save_all(&[(room.as_str(), &asset_cp), (ASSETS_ROOM, &assets_doc)])?;
-        }
-        // Reopening runs migrate_checkpoint_store_if_needed automatically.
-        let store = CheckpointStore::open(&state)?;
-        assert!(!store.has_rooms_with_prefix("asset/")?);
-        let catalog = AssetsCatalog::load(&store.load(ASSETS_ROOM)?.document)?;
-        let entries: Vec<_> = catalog.entries().collect();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path.as_str(), "old-folder/pic.jpg");
-        assert_eq!(entries[0].byte_len, 11);
-        assert!(store.blob_store().has_blob(&entries[0].blake3_hash));
-        Ok(())
-    }
 }

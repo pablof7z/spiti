@@ -136,11 +136,6 @@ impl PeerStream {
         Ok(())
     }
 
-    pub(crate) fn finish(&mut self) -> Result<()> {
-        self.writer.get_mut().finish()?;
-        Ok(())
-    }
-
     pub async fn receive(&mut self) -> Result<Option<ProtocolMessage>> {
         let Some(payload) = timeout(FRAME_TIMEOUT, self.reader.next()).await? else {
             return Ok(None);

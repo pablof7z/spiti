@@ -1546,17 +1546,14 @@ async fn serve_presence(
         let version = join.version.clone();
         let access_changed = lock(store)?.access_changes();
         let group_matches = join.auth == group_id.as_bytes();
-        if room == presence::GROUP_PRESENCE_ROOM && version == presence::PUSH_V2 {
-            presence::receive_group(join, remote, presence, access_changed, || {
-                group_matches && group_presence_allowed(store, group_id, own, remote)
-            })
-            .await?;
-        } else {
-            presence::receive(join, remote, presence, access_changed, || {
-                group_matches && note_presence_allowed(store, group_id, own, remote, &room)
-            })
-            .await?;
-        }
+        ensure!(
+            room == presence::GROUP_PRESENCE_ROOM && version == presence::PUSH_V2,
+            "unsupported presence protocol"
+        );
+        presence::receive_group(join, remote, presence, access_changed, || {
+            group_matches && group_presence_allowed(store, group_id, own, remote)
+        })
+        .await?;
         join = accept_join(&connection).await?;
     }
 }
@@ -1574,20 +1571,6 @@ fn group_presence_allowed(
         return false;
     };
     people.group.id == group_id && people.is_active_peer(&own) && people.is_active_peer(&remote)
-}
-
-fn note_presence_allowed(
-    store: &Mutex<CheckpointStore>,
-    group_id: Uuid,
-    own: EndpointId,
-    remote: EndpointId,
-    room: &str,
-) -> bool {
-    room.starts_with("note/")
-        && room_permission(store, group_id, own, remote, room)
-            .ok()
-            .flatten()
-            .is_some()
 }
 
 fn room_permission(
@@ -2359,13 +2342,12 @@ mod tests {
         let a_store = Mutex::new(a_store);
         let send = async {
             let access_changed = lock(&a_store)?.access_changes();
-            presence::request(
+            presence::request_group(
                 &connection,
-                &room,
                 invite.group.id.as_bytes(),
                 &sender,
                 access_changed,
-                || note_presence_allowed(&a_store, invite.group.id, a.id(), b_id, &room),
+                || group_presence_allowed(&a_store, invite.group.id, a.id(), b_id),
             )
             .await
         };

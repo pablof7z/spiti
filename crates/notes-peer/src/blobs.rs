@@ -7,11 +7,10 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::endpoint::Connection;
-use loro::LoroValue;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::{checkpoint::CheckpointStore, workspace::ASSETS_ROOM, workspace_path::AssetPath};
+use crate::workspace_path::AssetPath;
 
 const BLOB_OP_GET: u8 = 0x01;
 const BLOB_OP_PUT: u8 = 0x02;
@@ -428,75 +427,4 @@ pub async fn push_blob_to_peer(
     let mut status = [0u8; 1];
     timeout(STREAM_IO_TIMEOUT, recv.read_exact(&mut status)).await??;
     Ok(status[0] == STATUS_OK)
-}
-
-/// One-time open-time migration from pre-existing `asset/{uuid}` binary Loro rooms
-/// to disk-backed blobs + single-schema `ASSETS_ROOM` metadata (`paths`, `hashes`,
-/// `sizes`, `tombstones`). Removes all `asset/{uuid}` checkpoints once migrated.
-pub fn migrate_checkpoint_store_if_needed(
-    store: &mut CheckpointStore,
-    blob_store: &LocalBlobStore,
-) -> Result<()> {
-    let has_legacy_rooms = store.has_rooms_with_prefix("asset/")?;
-    let has_assets_room = store.contains(ASSETS_ROOM)?;
-    if !has_legacy_rooms && !has_assets_room {
-        return Ok(());
-    }
-
-    if has_assets_room {
-        let checkpoint = store.load(ASSETS_ROOM)?;
-        let paths_val = checkpoint.document.get_map("paths").get_deep_value();
-        let hashes_val = checkpoint.document.get_map("hashes").get_deep_value();
-        let tombstones_val = checkpoint.document.get_map("tombstones").get_deep_value();
-
-        if let (LoroValue::Map(paths), LoroValue::Map(hashes), LoroValue::Map(tombstones)) =
-            (paths_val, hashes_val, tombstones_val)
-        {
-            let mut mutated = false;
-            for (key, _) in paths.iter() {
-                if tombstones.contains_key(key) || hashes.contains_key(key) {
-                    continue;
-                }
-                let room = format!("asset/{key}");
-                if store.contains(&room)? {
-                    let asset_cp = store.load(&room)?;
-                    let bytes = match asset_cp.document.get_map("asset").get("data") {
-                        Some(loro::ValueOrContainer::Value(LoroValue::Binary(b))) => Some(b),
-                        _ => None,
-                    };
-                    if let Some(bytes) = bytes {
-                        let mut cursor = std::io::Cursor::new(bytes.as_slice());
-                        let (hash, len) = blob_store.ingest_reader(&mut cursor)?;
-                        let hex = blake3::Hash::from_bytes(hash).to_hex().to_string();
-                        checkpoint
-                            .document
-                            .get_map("hashes")
-                            .insert(key, hex.as_str())?;
-                        checkpoint
-                            .document
-                            .get_map("sizes")
-                            .insert(key, len as i64)?;
-                        mutated = true;
-                        continue;
-                    }
-                }
-                // No binary payload available for this pre-blob entry; tombstone it so
-                // AssetsCatalog::load stays strictly single-schema.
-                checkpoint
-                    .document
-                    .get_map("tombstones")
-                    .insert(key, true)?;
-                mutated = true;
-            }
-            if mutated {
-                checkpoint.document.commit();
-                store.save(ASSETS_ROOM, &checkpoint)?;
-            }
-        }
-    }
-
-    if has_legacy_rooms {
-        store.delete_rooms_with_prefix("asset/")?;
-    }
-    Ok(())
 }
