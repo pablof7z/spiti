@@ -638,7 +638,7 @@ pub(crate) struct EditArgs {
     )]
     pub(crate) replace: Option<Vec<String>>,
 
-    /// Replace note body from FILE (or `-` for stdin)
+    /// Replace note body from FILE (or `-` for stdin; body only — pass properties via `--prop` / `--prop-json`)
     #[arg(long = "content-file", value_name = "FILE")]
     pub(crate) content_file: Option<String>,
 

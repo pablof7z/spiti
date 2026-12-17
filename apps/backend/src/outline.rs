@@ -912,6 +912,25 @@ fn assign_item_slugs(items: &mut [ParsedItem]) {
     }
 }
 
+/// Rejects YAML frontmatter fences inside `content` fields so properties are always passed
+/// through structured CLI flags (`--prop` / `--prop-json`) or top-level patch keys.
+fn ensure_no_leading_frontmatter(md: &str) -> Result<()> {
+    let trimmed = md.strip_prefix('\u{feff}').unwrap_or(md).trim_start();
+    let first_line = trimmed
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('\r');
+    if first_line == "---" {
+        anyhow::bail!(
+            "content must contain note body only (do not include YAML frontmatter `---`); \
+             pass properties via `--prop KEY=VALUE` / `--prop-json KEY=JSON` (`spiti edit`) \
+             or top-level patch keys (`spiti apply`)"
+        );
+    }
+    Ok(())
+}
+
 /// Renders a new note + recursively collects any materialized Option A child notes.
 pub fn render_note_tree(
     path: &WorkspacePath,
@@ -933,15 +952,19 @@ pub fn render_note_tree(
     if let Some(content) = content {
         match content {
             ContentInput::Markdown(md) => {
+                ensure_no_leading_frontmatter(md)?;
                 let trimmed = md.trim();
                 if !trimmed.is_empty() {
                     parts.push(trimmed.to_owned());
                 }
             }
             ContentInput::Blocks(blocks) => {
-                for block in blocks {
+                for (idx, block) in blocks.iter().enumerate() {
                     match block {
                         ContentBlockInput::Markdown(md) => {
+                            if idx == 0 {
+                                ensure_no_leading_frontmatter(md)?;
+                            }
                             let trimmed = md.trim();
                             if !trimmed.is_empty() {
                                 parts.push(trimmed.to_owned());

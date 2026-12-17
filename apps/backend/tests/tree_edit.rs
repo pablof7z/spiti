@@ -1458,3 +1458,68 @@ fn edit_json_move_to_combines_edits_and_move_atomically() {
     let (code, stdout, _) = d.run_spiti(&["apply"], Some(&bad.to_string()), Some("s2"));
     assert_eq!(code, 3, "move_to + delete must block: {stdout}");
 }
+
+#[test]
+fn content_rejects_inline_yaml_frontmatter_and_accepts_cli_props() {
+    let d = TestDaemon::start();
+
+    // 1. `spiti edit --content-file -` must reject YAML frontmatter inside body content.
+    let raw_with_fm = "---\nstatus: done\n---\n\nBody text.\n";
+    let (code, _stdout, stderr) = d.run_spiti(
+        &["edit", "/work/arch", "--content-file", "-"],
+        Some(raw_with_fm),
+        Some("s1"),
+    );
+    assert_ne!(code, 0, "expected frontmatter in --content-file to fail");
+    assert!(
+        stderr.contains("--prop"),
+        "error should direct caller to --prop / --prop-json: {stderr}"
+    );
+    assert!(
+        d.read_disk("work/arch.md").is_none(),
+        "rejected edit must not create the note"
+    );
+
+    // 2. `spiti apply` must also reject YAML frontmatter inside `"content"`.
+    let bad_apply = json!({
+        "/work/arch": {
+            "title": "Architecture",
+            "content": "---\nstatus: done\n---\n\nBody text."
+        }
+    });
+    let (code, _stdout, stderr) = d.run_spiti(&["apply"], Some(&bad_apply.to_string()), Some("s1"));
+    assert_ne!(code, 0, "expected frontmatter in apply content to fail");
+    assert!(
+        stderr.contains("top-level patch keys"),
+        "error should direct caller to top-level patch keys: {stderr}"
+    );
+
+    // 3. Passing properties via --prop and body-only Markdown via --content-file succeeds
+    //    and places YAML frontmatter on line 1 above the H1 title.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/work/arch",
+            "--title",
+            "Architecture & review",
+            "--prop",
+            "status=done",
+            "--prop",
+            "mosaico=true",
+            "--content-file",
+            "-",
+        ],
+        Some("- **What:** Clean body.\n"),
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "valid --prop + body --content-file failed: stderr={stderr}, stdout={stdout}"
+    );
+    let saved = d.read_disk("work/arch.md").expect("note should exist");
+    assert!(
+        saved.starts_with("---\nmosaico: \"true\"\nstatus: done\n---\n\n# Architecture & review\n\n- **What:** Clean body.\n")
+            || saved.starts_with("---\nmosaico: true\nstatus: done\n---\n\n# Architecture & review\n\n- **What:** Clean body.\n"),
+        "unexpected rendered note:\n{saved}"
+    );
+}

@@ -95,8 +95,16 @@ fn output(output: Output, status: i32) -> Result<Value> {
 #[test]
 fn property_crud_upsert_preserves_note_content_and_detects_conflicts() -> Result<()> {
     let peer = Peer::start("Synthetic Properties")?;
-    let draft = "---\n# Keep this comment\nOther: ok\n---\n\n# Keep the body\n";
-    output(peer.apply(json!({ "/note": { "content": draft } }))?, 0)?;
+    let expected = "---\nOther: ok\n---\n\n# Keep the body\n";
+    output(
+        peer.apply(json!({
+            "/note": {
+                "Other": "ok",
+                "title": "Keep the body"
+            }
+        }))?,
+        0,
+    )?;
 
     let property = |args: &[&str]| {
         let mut request = vec!["prop"];
@@ -187,7 +195,7 @@ fn property_crud_upsert_preserves_note_content_and_detects_conflicts() -> Result
     )?;
     let read_note = peer.cli(&["read", "/note"])?;
     assert_eq!(read_note.status.code(), Some(0));
-    assert_eq!(String::from_utf8(read_note.stdout)?, draft);
+    assert_eq!(String::from_utf8(read_note.stdout)?, expected);
     Ok(())
 }
 
