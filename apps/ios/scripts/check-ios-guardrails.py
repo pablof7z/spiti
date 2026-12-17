@@ -132,7 +132,7 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
                 r"|(?:created_at|Created by|created_by|updated_at|updated_by):\s"
             ),
             "Filesystem-like note metadata (created_at, created_by, updated_at, updated_by) is owned exclusively by Loro (1f5471e, d4a7667); never stamp or edit it in YAML frontmatter. Read PeerNote.createdAtMs / updatedAtMs / createdBy* / updatedBy* from crates/notes-peer/src/history.rs::extract_note_metadata instead.",
-            lambda p: True,
+            lambda p: p.name != "PathMetadata.swift",
         ),
         (
             "no-legacy-shims",

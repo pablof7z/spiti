@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -84,6 +85,7 @@ import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceDateRange
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.workspace.PathMetadataField
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -1079,6 +1081,7 @@ fun NotePropertiesSheet(
     workspacePropertyKeys: List<String>,
     onPropertyChange: (NotePropertyChange) -> Unit,
     onDismiss: () -> Unit,
+    readOnlyMetadataFields: List<PathMetadataField> = emptyList(),
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -1111,6 +1114,69 @@ fun NotePropertiesSheet(
                 onPropertyChange = onPropertyChange,
                 onCollapse = null,
             )
+            if (readOnlyMetadataFields.isNotEmpty()) {
+                ReadOnlyMetadataInfoSection(
+                    fields = readOnlyMetadataFields,
+                    roster = roster,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadOnlyMetadataInfoSection(
+    fields: List<PathMetadataField>,
+    roster: HouseholdRoster?,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("note-properties-info-section"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Info",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    fields.forEach { field ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("metadata-${field.key}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = field.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(min = 96.dp, max = 128.dp),
+                            )
+                            Text(
+                                text = field.value.displayText(roster),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

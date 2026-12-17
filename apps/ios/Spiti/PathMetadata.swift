@@ -1,0 +1,178 @@
+import Foundation
+
+/// Source of a metadata field attached to a workspace note path.
+/// Precedence order is fixed: `loro > presence > plugin > frontmatter`, so lower-precedence
+/// sources (such as stale YAML frontmatter keys) can never override authoritative CRDT metadata.
+enum PathMetadataSource: Hashable, Comparable {
+    case loro
+    case presence
+    case plugin(String)
+    case frontmatter
+
+    var precedence: Int {
+        switch self {
+        case .loro: return 0
+        case .presence: return 1
+        case .plugin: return 2
+        case .frontmatter: return 3
+        }
+    }
+
+    var idPrefix: String {
+        switch self {
+        case .loro: return "loro"
+        case .presence: return "presence"
+        case .plugin(let name): return "plugin-\(name)"
+        case .frontmatter: return "frontmatter"
+        }
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.precedence != rhs.precedence {
+            return lhs.precedence < rhs.precedence
+        }
+        if case .plugin(let leftName) = lhs, case .plugin(let rightName) = rhs {
+            return leftName < rightName
+        }
+        return false
+    }
+}
+
+enum PathMetadataValue: Equatable, Hashable {
+    case date(Date)
+    case person(id: UUID?, name: String)
+    case text(String)
+
+    func displayText(roster: HouseholdRoster? = nil) -> String {
+        switch self {
+        case .date(let date):
+            return date.formatted(date: .abbreviated, time: .shortened)
+        case .person(let id, let fallbackName):
+            if let id, let member = roster?.members.first(where: { $0.id == id }) {
+                return member.choiceLabel(in: roster!)
+            }
+            return fallbackName
+        case .text(let value):
+            return value
+        }
+    }
+}
+
+struct PathMetadataField: Identifiable, Equatable, Hashable {
+    let key: String
+    let label: String
+    let value: PathMetadataValue
+    let isReadOnly: Bool
+    let source: PathMetadataSource
+
+    var id: String { "\(source.idPrefix)-\(key)" }
+}
+
+/// Push-based per-path metadata store. Each subsystem (Loro, Presence, Plugins, Frontmatter)
+/// pushes only its own slice for changed paths without triggering re-reads of other sources.
+struct PathMetadataStore: Equatable {
+    private var slicesByPath: [String: [PathMetadataSource: [PathMetadataField]]] = [:]
+
+    mutating func update(path: String, source: PathMetadataSource, fields: [PathMetadataField]) {
+        if fields.isEmpty {
+            slicesByPath[path]?.removeValue(forKey: source)
+            if slicesByPath[path]?.isEmpty == true {
+                slicesByPath.removeValue(forKey: path)
+            }
+        } else {
+            slicesByPath[path, default: [:]][source] = fields
+        }
+    }
+
+    mutating func replaceSource(_ source: PathMetadataSource, byPath: [String: [PathMetadataField]]) {
+        for path in Array(slicesByPath.keys) where byPath[path] == nil {
+            slicesByPath[path]?.removeValue(forKey: source)
+            if slicesByPath[path]?.isEmpty == true {
+                slicesByPath.removeValue(forKey: path)
+            }
+        }
+        for (path, fields) in byPath {
+            update(path: path, source: source, fields: fields)
+        }
+    }
+
+    mutating func removePath(_ path: String) {
+        slicesByPath.removeValue(forKey: path)
+    }
+
+    mutating func removeAll() {
+        slicesByPath.removeAll()
+    }
+
+    /// Returns merged metadata fields for `path` ordered by source precedence, deduplicated by key
+    /// so higher-precedence sources (e.g. Loro) always win over lower-precedence ones.
+    func fields(for path: String) -> [PathMetadataField] {
+        guard let bySource = slicesByPath[path], !bySource.isEmpty else { return [] }
+        var seenKeys = Set<String>()
+        var result: [PathMetadataField] = []
+        for source in bySource.keys.sorted() {
+            guard let sourceFields = bySource[source] else { continue }
+            for field in sourceFields {
+                let normalizedKey = field.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if seenKeys.insert(normalizedKey).inserted {
+                    result.append(field)
+                }
+            }
+        }
+        return result
+    }
+
+    func readOnlyFields(for path: String) -> [PathMetadataField] {
+        fields(for: path).filter(\.isReadOnly)
+    }
+
+    static func loroFields(
+        createdAt: Date?,
+        createdByID: UUID?,
+        createdByName: String?,
+        updatedAt: Date?,
+        updatedByID: UUID?,
+        updatedByName: String?
+    ) -> [PathMetadataField] {
+        var fields: [PathMetadataField] = []
+        if let createdAt, createdAt > .distantPast {
+            fields.append(PathMetadataField(
+                key: "created_at",
+                label: "Created",
+                value: .date(createdAt),
+                isReadOnly: true,
+                source: .loro
+            ))
+        }
+        if let createdByName = createdByName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !createdByName.isEmpty {
+            fields.append(PathMetadataField(
+                key: "created_by",
+                label: "Created by",
+                value: .person(id: createdByID, name: createdByName),
+                isReadOnly: true,
+                source: .loro
+            ))
+        }
+        if let updatedAt, updatedAt > .distantPast {
+            fields.append(PathMetadataField(
+                key: "updated_at",
+                label: "Updated",
+                value: .date(updatedAt),
+                isReadOnly: true,
+                source: .loro
+            ))
+        }
+        if let updatedByName = updatedByName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !updatedByName.isEmpty {
+            fields.append(PathMetadataField(
+                key: "updated_by",
+                label: "Updated by",
+                value: .person(id: updatedByID, name: updatedByName),
+                isReadOnly: true,
+                source: .loro
+            ))
+        }
+        return fields
+    }
+}

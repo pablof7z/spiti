@@ -34,6 +34,10 @@ import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
+import io.f7z.spiti.domain.workspace.PathMetadataField
+import io.f7z.spiti.domain.workspace.PathMetadataSource
+import io.f7z.spiti.domain.workspace.PathMetadataStore
+import io.f7z.spiti.domain.workspace.PathMetadataValue
 import io.f7z.spiti.domain.workspace.PresenceInput
 import io.f7z.spiti.domain.workspace.SeenChangeStore
 import io.f7z.spiti.domain.workspace.SeenNoteFingerprint
@@ -167,6 +171,7 @@ data class WorkspaceUiState(
     val notesMap: Map<String, String> = emptyMap(),
     val createdAtByPath: Map<String, Long> = emptyMap(),
     val updatedAtByPath: Map<String, Long> = emptyMap(),
+    val pathMetadata: PathMetadataStore = PathMetadataStore(),
     val pendingPaths: Set<String> = emptySet(),
     val unseenPaths: Set<String> = emptySet(),
     val hasUnseenContacts: Boolean = false,
@@ -219,6 +224,9 @@ data class WorkspaceUiState(
 
     fun isPinned(path: String): Boolean = pinnedPaths.any { it.equals(path, ignoreCase = true) }
 
+    fun readOnlyMetadataFields(path: String): List<PathMetadataField> =
+        pathMetadata.readOnlyFields(path)
+
     fun viewDefinition(path: String): WorkspaceView? {
         val resolved = index.notePaths.existingLink(path, WorkspacePath.ROOT_README)
             ?: index.notePaths.resolveLogical(path)
@@ -256,6 +264,7 @@ data class WorkspaceUiState(
             notesMap == other.notesMap &&
             createdAtByPath == other.createdAtByPath &&
             updatedAtByPath == other.updatedAtByPath &&
+            pathMetadata == other.pathMetadata &&
             pendingPaths == other.pendingPaths &&
             unseenPaths == other.unseenPaths &&
             hasUnseenContacts == other.hasUnseenContacts &&
@@ -755,7 +764,33 @@ class WorkspaceStore(
             )
         }
         val deduped = roster?.deduplicatedPresence(inputs) ?: inputs
-        _uiState.update { it.copy(collaborators = deduped) }
+        val activePath = openPathForPresence
+        val presenceByPath = if (activePath != null && deduped.isNotEmpty()) {
+            val names = deduped.mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }.distinct()
+            if (names.isNotEmpty()) {
+                mapOf(
+                    activePath to listOf(
+                        PathMetadataField(
+                            key = "active_presence",
+                            label = "Active",
+                            value = PathMetadataValue.Text(names.joinToString(", ")),
+                            isReadOnly = true,
+                            source = PathMetadataSource.Presence,
+                        )
+                    )
+                )
+            } else {
+                emptyMap()
+            }
+        } else {
+            emptyMap()
+        }
+        _uiState.update {
+            it.copy(
+                collaborators = deduped,
+                pathMetadata = it.pathMetadata.replaceSource(PathMetadataSource.Presence, presenceByPath),
+            )
+        }
     }
 
     private suspend fun reloadActiveStateLocked(
@@ -796,12 +831,21 @@ class WorkspaceStore(
         val notesMap = LinkedHashMap<String, String>(snapshotData.savedNotes.size)
         val createdAtMap = LinkedHashMap<String, Long>(snapshotData.savedNotes.size)
         val updatedAtMap = LinkedHashMap<String, Long>(snapshotData.savedNotes.size)
+        val loroMetadataByPath = LinkedHashMap<String, List<PathMetadataField>>(snapshotData.savedNotes.size)
         val pending = HashSet<String>()
         val fingerprints = ArrayList<SeenNoteFingerprint>(snapshotData.savedNotes.size)
         for (n in snapshotData.savedNotes) {
             notesMap[n.path] = n.markdown
             createdAtMap[n.path] = n.createdAtMs
             updatedAtMap[n.path] = n.updatedAtMs
+            loroMetadataByPath[n.path] = PathMetadataStore.loroFields(
+                createdAtMs = n.createdAtMs.takeIf { it > 0L },
+                createdById = n.createdById,
+                createdByName = n.createdByName,
+                updatedAtMs = n.updatedAtMs.takeIf { it > 0L },
+                updatedById = n.updatedById,
+                updatedByName = n.updatedByName,
+            )
             if (n.pending) pending.add(n.path)
             fingerprints.add(
                 SeenNoteFingerprint(
@@ -948,6 +992,8 @@ class WorkspaceStore(
                 notesMap = notesMap,
                 createdAtByPath = createdAtMap,
                 updatedAtByPath = updatedAtMap,
+                pathMetadata = (if (current.activeGroupId != snapshotData.groupId) PathMetadataStore() else current.pathMetadata)
+                    .replaceSource(PathMetadataSource.Loro, loroMetadataByPath),
                 pendingPaths = pending,
                 unseenPaths = nextUnseen,
                 hasUnseenContacts = hasUnseenContacts,
@@ -1522,6 +1568,7 @@ class WorkspaceStore(
                                     notesMap = emptyMap(),
                                     createdAtByPath = emptyMap(),
                                     updatedAtByPath = emptyMap(),
+                                    pathMetadata = PathMetadataStore(),
                                     pendingPaths = emptySet(),
                                     unseenPaths = emptySet(),
                                     hasUnseenContacts = false,
@@ -2098,12 +2145,35 @@ class WorkspaceStore(
         updatePresenceLocked()
     }
 
+    private fun optimisticLoroMetadata(state: WorkspaceUiState, path: String): PathMetadataStore {
+        val nowMs = System.currentTimeMillis()
+        val existing = state.pathMetadata.fields(path).associateBy { it.key }
+        val createdAtMs = (existing["created_at"]?.value as? PathMetadataValue.Date)?.epochMs
+            ?: state.createdAtByPath[path]?.takeIf { it > 0L }
+            ?: nowMs
+        val existingCreator = existing["created_by"]?.value as? PathMetadataValue.Person
+        val currentMember = state.roster?.currentMember
+        val currentName = state.resolvedDisplayName.takeIf { it.isNotBlank() }
+        val fields = PathMetadataStore.loroFields(
+            createdAtMs = createdAtMs,
+            createdById = existingCreator?.id ?: currentMember?.id,
+            createdByName = existingCreator?.name ?: currentName,
+            updatedAtMs = nowMs,
+            updatedById = currentMember?.id,
+            updatedByName = currentName,
+        )
+        return state.pathMetadata.update(path, PathMetadataSource.Loro, fields)
+    }
+
     private fun acknowledgeEditorSave(destination: WorkspaceDestination.Draft?, draft: EditorDraft, markdown: String) {
         editorDraft = editorDraft?.takeUnless { it === draft }?.copy(base = markdown)
         _uiState.update { state ->
-            if (destination == null) state.copy(editorSaveIssue = null) else state.copy(
+            val savedPath = destination?.persistedPath ?: state.destination.activeNotePath
+            val nextMetadata = if (savedPath != null) optimisticLoroMetadata(state, savedPath) else state.pathMetadata
+            if (destination == null) state.copy(editorSaveIssue = null, pathMetadata = nextMetadata) else state.copy(
                 destination = destination.copy(acknowledgedSource = draft.markdown),
                 notesMap = state.notesMap + (checkNotNull(destination.persistedPath) to markdown),
+                pathMetadata = nextMetadata,
                 editorSaveIssue = null,
             )
         }
@@ -2210,6 +2280,7 @@ class WorkspaceStore(
                     if (latestExisting == markdown) return@withLock
                     val notes = activeNotes ?: return@withLock
                     val gid = _uiState.value.activeGroupId ?: return@withLock
+                    _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
                     withContext(Dispatchers.IO) {
                         notes.saveNote(path, markdown)
                         notes.nudgeSync()
@@ -2303,6 +2374,7 @@ class WorkspaceStore(
                         setError("This note changed. Open the latest copy and try again.")
                         return@withLock
                     }
+                    _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
                     withContext(Dispatchers.IO) { notes.nudgeSync() }
                     reloadActiveStateLocked(notes, groupId, latest.activeGroupName)
                 }
@@ -2878,6 +2950,7 @@ class WorkspaceStore(
                         setError("This note changed. Open the latest copy and try again.")
                         return@withLock
                     }
+                    _uiState.update { it.copy(pathMetadata = optimisticLoroMetadata(it, path)) }
                     withContext(Dispatchers.IO) { notes.nudgeSync() }
                     reloadActiveStateLocked(notes, groupId, _uiState.value.activeGroupName)
                 }

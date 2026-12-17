@@ -1937,6 +1937,7 @@ struct NotePropertiesInspectorView: View {
     var pageIconImage: UIImage? = nil
     var workspacePropertyKeys: [String] = []
     var allowedPropertyValues: [String: [String]] = [:]
+    var readOnlyMetadataFields: [PathMetadataField] = []
     var isSheetPresentation: Bool = false
     let onSaveIcon: (String?) throws -> Void
     let onChange: (NotePropertiesView.Change) throws -> Void
@@ -2015,6 +2016,23 @@ struct NotePropertiesInspectorView: View {
                         Color(uiColor: .secondarySystemGroupedBackground),
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                     )
+
+                    if !readOnlyMetadataFields.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Info")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(HighContrastTint.secondaryText)
+                                .padding(.bottom, 2)
+                            readOnlyMetadataSection
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .accessibilityIdentifier("note-properties-info-section")
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -2060,6 +2078,20 @@ struct NotePropertiesInspectorView: View {
                     onChange: onChange,
                     onHide: onDismiss
                 )
+
+                if !readOnlyMetadataFields.isEmpty {
+                    Divider()
+                        .opacity(0.45)
+                        .padding(.top, 4)
+
+                    Text("Info")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HighContrastTint.secondaryText)
+                        .padding(.bottom, 2)
+
+                    readOnlyMetadataSection
+                        .accessibilityIdentifier("note-properties-info-section")
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -2067,6 +2099,47 @@ struct NotePropertiesInspectorView: View {
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var readOnlyMetadataSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(readOnlyMetadataFields) { field in
+                let formatted = field.value.displayText(roster: roster)
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(field.label)
+                            .font(.subheadline)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                        Text(formatted)
+                            .font(.subheadline)
+                            .foregroundStyle(Color(.label))
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 2)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("metadata-\(field.key)")
+                } else {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(field.label)
+                            .font(.subheadline)
+                            .foregroundStyle(HighContrastTint.secondaryText)
+                            .lineLimit(1)
+                            .frame(width: effectiveKeyColumnWidth, alignment: .leading)
+                        Text(formatted)
+                            .font(.subheadline)
+                            .foregroundStyle(Color(.label))
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: PropertyPanelMetrics.rowMinHeight, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("metadata-\(field.key)")
+                }
+            }
+        }
     }
 
     @ViewBuilder

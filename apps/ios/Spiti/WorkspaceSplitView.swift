@@ -234,6 +234,7 @@ struct WorkspaceSplitView: View {
                     forNotePath: target.path,
                     noteType: target.noteType
                 ),
+                readOnlyMetadataFields: store.readOnlyMetadataFields(for: target.path),
                 isSheetPresentation: false,
                 onSaveIcon: target.onSaveIcon,
                 onChange: target.onChange,

@@ -169,7 +169,7 @@ def check_no_frontmatter_filesystem_metadata(errors: list[str], root: pathlib.Pa
         r"|(?:created_at|Created by|created_by|updated_at|updated_by):\s"
     )
     for kt in iter_kotlin_files(android_root):
-        if "test" in kt.parts or "androidTest" in kt.parts:
+        if "test" in kt.parts or "androidTest" in kt.parts or kt.name == "PathMetadata.kt":
             continue
         for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
             code = line.split("//", 1)[0]

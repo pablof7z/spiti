@@ -131,6 +131,7 @@ import io.f7z.spiti.domain.markdown.Utf16Range
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
 import io.f7z.spiti.domain.views.AppearanceSettings
 import io.f7z.spiti.domain.workspace.HouseholdRoster
+import io.f7z.spiti.domain.workspace.PathMetadataField
 import io.f7z.spiti.domain.workspace.PresenceInput
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
@@ -199,6 +200,7 @@ fun SegmentedNoteEditorScreen(
             notesMap = state.notesMap,
             appearance = state.resolvedAppearance(notePath),
             assetRevision = state.assetRevision,
+            readOnlyMetadataFields = state.readOnlyMetadataFields(notePath),
             onSaveNote = onSaveNote,
             onSaveLinkedNote = onSaveLinkedNote,
             onCreateCompanion = onCreateCompanion,
@@ -230,6 +232,7 @@ fun SegmentedNoteEditorScreen(
     notesMap: Map<String, String>,
     appearance: AppearanceSettings = AppearanceSettings.DEFAULT,
     assetRevision: Int = 0,
+    readOnlyMetadataFields: List<PathMetadataField> = emptyList(),
     onSaveNote: (path: String, markdown: String) -> Unit,
     onSaveLinkedNote: (PromotedSubNoteResult) -> Unit,
     onCreateCompanion: (suspend (expectedParent: String, title: String, updateParent: (String) -> String) -> Boolean)? = null,
@@ -365,6 +368,7 @@ fun SegmentedNoteEditorScreen(
             workspacePropertyKeys = workspaceIndex.allPropertyKeys,
             onPropertyChange = ::applyPropertyChange,
             onDismiss = { showPropertiesSheet = false },
+            readOnlyMetadataFields = readOnlyMetadataFields,
         )
     }
 

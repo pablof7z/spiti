@@ -80,6 +80,27 @@ final class WorkspaceStore: ObservableObject {
         }
         if activeChanged {
             activePresenceByPath = activeByPath
+            var presenceFieldsByPath: [String: [PathMetadataField]] = [:]
+            for (path, peers) in activeByPath where !peers.isEmpty {
+                var seenNames = Set<String>()
+                let names = peers.compactMap { peer -> String? in
+                    let trimmed = peer.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, seenNames.insert(trimmed.lowercased()).inserted else { return nil }
+                    return trimmed
+                }
+                if !names.isEmpty {
+                    presenceFieldsByPath[path] = [
+                        PathMetadataField(
+                            key: "active_presence",
+                            label: "Active",
+                            value: .text(names.joined(separator: ", ")),
+                            isReadOnly: true,
+                            source: .presence
+                        )
+                    ]
+                }
+            }
+            pathMetadata.replaceSource(.presence, byPath: presenceFieldsByPath)
         }
         groupPresenceTick += 1
     }
@@ -87,6 +108,7 @@ final class WorkspaceStore: ObservableObject {
     private var markdown: [String: String] = [:]
     private var createdAtByPath: [String: Date] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
+    private(set) var pathMetadata = PathMetadataStore()
     private var cachedAssets: [String: Data] = [:]
     enum ResolvedNoteIcon: Equatable {
         case imageAsset(String)
@@ -895,24 +917,57 @@ final class WorkspaceStore: ObservableObject {
         let files = Dictionary(saved.map { ($0.path, $0.markdown) }, uniquingKeysWith: { first, _ in first })
         var dates: [String: Date] = [:]
         var createdDates: [String: Date] = [:]
+        var loroFieldsByPath: [String: [PathMetadataField]] = [:]
         for note in saved {
+            let resolvedCreatedAt: Date?
             if note.createdAtMs > 0 {
-                createdDates[note.path] = Date(timeIntervalSince1970: TimeInterval(note.createdAtMs) / 1000.0)
+                let d = Date(timeIntervalSince1970: TimeInterval(note.createdAtMs) / 1000.0)
+                createdDates[note.path] = d
+                resolvedCreatedAt = d
             } else if let existing = createdAtByPath[note.path] {
                 createdDates[note.path] = existing
+                resolvedCreatedAt = existing
+            } else {
+                resolvedCreatedAt = nil
             }
+            let resolvedUpdatedAt: Date
             #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
             if let overrideDate = reviewModifiedAtOverrides[note.path] {
                 dates[note.path] = overrideDate
-                continue
+                resolvedUpdatedAt = overrideDate
+            } else if note.updatedAtMs > 0 {
+                let d = Date(timeIntervalSince1970: TimeInterval(note.updatedAtMs) / 1000.0)
+                dates[note.path] = d
+                resolvedUpdatedAt = d
+            } else {
+                let d = modifiedAtByPath[note.path] ?? .distantPast
+                dates[note.path] = d
+                resolvedUpdatedAt = d
+            }
+            #else
+            if note.updatedAtMs > 0 {
+                let d = Date(timeIntervalSince1970: TimeInterval(note.updatedAtMs) / 1000.0)
+                dates[note.path] = d
+                resolvedUpdatedAt = d
+            } else {
+                let d = modifiedAtByPath[note.path] ?? .distantPast
+                dates[note.path] = d
+                resolvedUpdatedAt = d
             }
             #endif
-            if note.updatedAtMs > 0 {
-                dates[note.path] = Date(timeIntervalSince1970: TimeInterval(note.updatedAtMs) / 1000.0)
-            } else {
-                dates[note.path] = modifiedAtByPath[note.path] ?? .distantPast
+            let fields = PathMetadataStore.loroFields(
+                createdAt: resolvedCreatedAt,
+                createdByID: note.createdById.flatMap(UUID.init(uuidString:)),
+                createdByName: note.createdByName,
+                updatedAt: resolvedUpdatedAt > .distantPast ? resolvedUpdatedAt : nil,
+                updatedByID: note.updatedById.flatMap(UUID.init(uuidString:)),
+                updatedByName: note.updatedByName
+            )
+            if !fields.isEmpty {
+                loroFieldsByPath[note.path] = fields
             }
         }
+        pathMetadata.replaceSource(.loro, byPath: loroFieldsByPath)
         let pending = Set(saved.filter(\.pending).map(\.path))
         let remoteRoster = snapshot.remoteRoster
         if groupID != snapshot.remoteGroupID { groupID = snapshot.remoteGroupID }
@@ -1281,6 +1336,11 @@ final class WorkspaceStore: ObservableObject {
             cachedSidebarTick = sidebarRevisionTick
         }
         return cachedSidebarTree
+    }
+
+    func readOnlyMetadataFields(for rawPath: String) -> [PathMetadataField] {
+        guard let path = notePath(rawPath) else { return [] }
+        return pathMetadata.readOnlyFields(for: path)
     }
 
     func createdAt(for rawPath: String) -> Date? {
@@ -1741,6 +1801,7 @@ final class WorkspaceStore: ObservableObject {
             markdown.removeValue(forKey: item.path)
             createdAtByPath.removeValue(forKey: item.path)
             modifiedAtByPath.removeValue(forKey: item.path)
+            pathMetadata.removePath(item.path)
             sidebarSignatureByPath.removeValue(forKey: item.path)
             pendingPaths.remove(item.path)
             latestNoteFingerprints.removeValue(forKey: item.path.lowercased())
@@ -1866,10 +1927,36 @@ final class WorkspaceStore: ObservableObject {
             }
             sidebarSignatureByPath[path] = newSig
             markdown[path] = text
-            if createdAtByPath[path] == nil {
+            let isNewPath = (createdAtByPath[path] == nil)
+            if isNewPath {
                 createdAtByPath[path] = now
             }
             modifiedAtByPath[path] = now
+            let existingLoro = pathMetadata.fields(for: path).filter { $0.source == .loro }
+            let existingCreator = existingLoro.first(where: { $0.key == "created_by" })
+            let currentMember = roster?.currentMember
+            let currentName = currentMember?.name ?? (displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : displayName)
+            let createdByID: UUID?
+            let createdByName: String?
+            if !isNewPath, case .person(let id, let name)? = existingCreator?.value {
+                createdByID = id
+                createdByName = name
+            } else {
+                createdByID = currentMember?.id
+                createdByName = currentName
+            }
+            pathMetadata.update(
+                path: path,
+                source: .loro,
+                fields: PathMetadataStore.loroFields(
+                    createdAt: createdAtByPath[path],
+                    createdByID: createdByID,
+                    createdByName: createdByName,
+                    updatedAt: now,
+                    updatedByID: currentMember?.id,
+                    updatedByName: currentName
+                )
+            )
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
             if !pendingPaths.contains(path) { pendingPaths.insert(path) }
@@ -2183,6 +2270,7 @@ final class WorkspaceStore: ObservableObject {
             markdown.removeValue(forKey: oldPath)
             createdAtByPath.removeValue(forKey: oldPath)
             modifiedAtByPath.removeValue(forKey: oldPath)
+            pathMetadata.removePath(oldPath)
             sidebarSignatureByPath.removeValue(forKey: oldPath)
             failedDrafts.removeValue(forKey: oldPath)
             failedLinkSaves.removeValue(forKey: oldPath)

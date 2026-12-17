@@ -3504,6 +3504,7 @@ struct WorkspaceDocumentScreen: View {
                     forNotePath: effectivePath,
                     noteType: document.noteType
                 ),
+                readOnlyMetadataFields: store.readOnlyMetadataFields(for: effectivePath),
                 isSheetPresentation: true,
                 onSaveIcon: handleIconSave,
                 onChange: handlePropertyChange,

@@ -868,6 +868,7 @@ private fun ShellMainContent(
                     }
                 },
                 onDismiss = { showPropertiesSheet = false },
+                readOnlyMetadataFields = state.readOnlyMetadataFields(activeNotePath),
             )
         }
     }
