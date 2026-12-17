@@ -708,9 +708,7 @@ pub fn query_candidate_rooms(
         return Ok(None);
     }
 
-    let where_clause = view_json.get("where");
-    let filter_obj = view_json.get("filter");
-    let clauses = extract_top_level_and_clauses(where_clause, filter_obj);
+    let clauses = extract_top_level_and_clauses(view_json.get("where"));
     if clauses.is_empty() {
         return Ok(None);
     }
@@ -1008,25 +1006,10 @@ struct SimpleClause {
     values: Vec<String>,
 }
 
-fn extract_top_level_and_clauses(
-    where_clause: Option<&JsonValue>,
-    filter_obj: Option<&JsonValue>,
-) -> Vec<SimpleClause> {
+fn extract_top_level_and_clauses(where_clause: Option<&JsonValue>) -> Vec<SimpleClause> {
     let mut out = Vec::new();
     if let Some(w) = where_clause {
         collect_shorthand_and(w, &mut out);
-    }
-    if let Some(f) = filter_obj
-        && f.get("match").and_then(JsonValue::as_str) == Some("all")
-        && let Some(children) = f.get("children").and_then(JsonValue::as_array)
-    {
-        for child in children {
-            if let Some(rule) = child.get("rule").and_then(|r| r.get("_0")) {
-                if let Some(clause) = parse_canonical_rule(rule) {
-                    out.push(clause);
-                }
-            }
-        }
     }
     out
 }
@@ -1058,42 +1041,6 @@ fn collect_shorthand_and(node: &JsonValue, out: &mut Vec<SimpleClause>) {
             collect_shorthand_and(item, out);
         }
     }
-}
-
-fn parse_canonical_rule(rule: &JsonValue) -> Option<SimpleClause> {
-    let field = match rule.get("field")? {
-        JsonValue::String(s) => normalize_field_name(s),
-        JsonValue::Object(map) => {
-            if map.get("kind").and_then(JsonValue::as_str) == Some("property") {
-                format!("property:{}", map.get("key")?.as_str()?)
-            } else {
-                normalize_field_name(map.get("kind")?.as_str()?)
-            }
-        }
-        _ => return None,
-    };
-    let op = rule.get("op")?.as_str()?.to_owned();
-    let mut values = Vec::new();
-    if let Some(val) = rule.get("value").and_then(JsonValue::as_object) {
-        if let Some(s) = val
-            .get("string")
-            .and_then(|v| v.get("_0"))
-            .and_then(JsonValue::as_str)
-        {
-            values.push(s.to_owned());
-        } else if let Some(arr) = val
-            .get("stringList")
-            .and_then(|v| v.get("_0"))
-            .and_then(JsonValue::as_array)
-        {
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    values.push(s.to_owned());
-                }
-            }
-        }
-    }
-    Some(SimpleClause { field, op, values })
 }
 
 fn normalize_field_name(raw: &str) -> String {

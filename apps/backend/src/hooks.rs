@@ -623,21 +623,7 @@ pub fn load_view_notes_from_store(
         extra_notes.push(view_note.clone());
     }
 
-    let extends_path = extract_spiti_view_extends(&view_note.text).or_else(|| {
-        Frontmatter::parse(&view_note.text)
-            .and_then(|fm| fm.properties_map())
-            .ok()
-            .and_then(|props| {
-                props.into_iter().find_map(|(k, v)| {
-                    if normalized_key(&k) == "extends" {
-                        let s = scalar_value_string(&v);
-                        (!s.is_empty()).then_some(s)
-                    } else {
-                        None
-                    }
-                })
-            })
-    });
+    let extends_path = extract_spiti_view_extends(&view_note.text);
 
     if let Some(raw_extends) = extends_path {
         let base_note = load_note_from_catalog(store, &raw_extends, "base view note")?;
@@ -2781,7 +2767,7 @@ mod tests {
         let base_doc = LoroDoc::new();
         base_doc
             .get_text("content")
-            .insert(0, "---\ntype: view\n---\n```json\n{}\n```\n")?;
+            .insert(0, "---\ntype: view\n---\n```spiti-view\n{}\n```\n")?;
         base_doc.commit();
         store.save(
             &format!("note/{base_uuid}"),
@@ -2794,7 +2780,7 @@ mod tests {
         let child_doc = LoroDoc::new();
         child_doc.get_text("content").insert(
             0,
-            "---\ntype: view\nextends: /views/base\n---\n```json\n{}\n```\n",
+            "---\ntype: view\n---\n\n# Child\n\n```spiti-view\n{\"extends\": \"/views/base\", \"viewAs\": \"notes\"}\n```\n",
         )?;
         child_doc.commit();
         store.save(
@@ -2818,26 +2804,6 @@ mod tests {
         let self_notes = load_view_notes_from_store(&store, "views/child", "views/child.md")?;
         assert_eq!(self_notes.len(), 1);
         assert_eq!(self_notes[0].path, "views/base.md");
-
-        // Real file-backed view notes store `"extends"` inside the ```spiti-view JSON fence.
-        let fence_child = LoroDoc::new();
-        fence_child.get_text("content").insert(
-            0,
-            "---\ntype: view\n---\n\n# Child\n\n```spiti-view\n{\"extends\": \"/views/base\", \"viewAs\": \"notes\"}\n```\n",
-        )?;
-        fence_child.commit();
-        store.save(
-            &format!("note/{child_uuid}"),
-            &RoomCheckpoint {
-                document: fence_child,
-                confirmed_coverage: None,
-            },
-        )?;
-        let fence_notes =
-            load_view_notes_from_store(&store, "/views/child", "projects/spiti/a.md")?;
-        assert_eq!(fence_notes.len(), 2);
-        assert_eq!(fence_notes[0].path, "views/child.md");
-        assert_eq!(fence_notes[1].path, "views/base.md");
         Ok(())
     }
 
