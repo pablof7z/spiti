@@ -22,6 +22,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   18. no-hardcoded-property-skips: do not hardcode frontmatter key-name skips (e.g. `if canon == "views"`) in `crates/notes-peer/src/search_index.rs`; parse YAML blocks structurally.
   19. no-new-legacy-compat: Spiti+ has zero backwards compatibility; per-file ceiling ratchet blocks any new `legacy*` / `backward(s)-compat` / `compat-shim` lines in Swift, Rust, or backend code both locally and in CI.
   20. mac-catalyst-typing-perf-guards: keep the `showWritingTools(_:)` `canPerformAction` short-circuit in `SegmentedProseTextView.swift` and `FSEventStreamCreate` in `NotesFolder.swift` (`FolderWatcher`) on Mac Catalyst so typing lag and idle polling loops cannot regress.
+  21. no-outer-inspector-on-navigation: in `WorkspaceSplitView.swift`, attach `.inspector(isPresented:)` inside the `NavigationSplitView` `detail:` column or inside `NavigationStack`, never on the outer `Group` or detached `splitDetailContent` (fixes `f387845` and `224b3f1`).
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -637,6 +638,44 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
                     f"Found {len(hits)} legacy/backwards-compat reference(s) (ceiling {ceiling}). "
                     "Spiti+ has ZERO backwards compatibility — migrate callers to the canonical representation and delete legacy shims instead of adding compat code."
                 )
+
+    # Rule 21: no-outer-inspector-on-navigation in WorkspaceSplitView.swift
+    # In `var body: some View`, `.inspector(isPresented:)` may only appear inside `NavigationSplitView`'s
+    # `detail: { ... }` block (never on the outer Group wrapping NavigationSplitView [f387845] and never
+    # on `splitDetailContent` in the sidebar-free `else` branch outside NavigationStack [224b3f1]).
+    split_view_file = root / "apps" / "ios" / "Spiti" / "WorkspaceSplitView.swift"
+    if split_view_file.is_file():
+        rel = split_view_file.relative_to(root)
+        raw_lines = split_view_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        in_body = False
+        body_depth = 0
+        detail_depth: int | None = None
+        for lineno, raw in enumerate(raw_lines, start=1):
+            code = strip_line_comment(raw)
+            if not in_body and re.search(r"\bvar\s+body\s*:\s*some\s+View\b", code):
+                in_body = True
+                body_depth = code.count("{") - code.count("}")
+                continue
+            if not in_body:
+                continue
+            if detail_depth is None and re.search(r"\bdetail\s*:\s*\{", code):
+                before_detail_open = code.split("detail", 1)[0]
+                detail_depth = body_depth + before_detail_open.count("{") - before_detail_open.count("}")
+            if ".inspector(" in code and detail_depth is None:
+                check_line_rule(
+                    rel,
+                    lineno,
+                    raw,
+                    "no-outer-inspector-on-navigation",
+                    "Do not attach .inspector(isPresented:) outside NavigationSplitView's detail: column or outside NavigationStack in WorkspaceSplitView.swift; outer inspectors break Mac Catalyst sidebarTrackingSeparator and detached-window toolbars (f387845, 224b3f1).",
+                    today,
+                    errors,
+                )
+            body_depth += code.count("{") - code.count("}")
+            if detail_depth is not None and body_depth <= detail_depth:
+                detail_depth = None
+            if body_depth <= 0:
+                in_body = False
 
     return errors
 
