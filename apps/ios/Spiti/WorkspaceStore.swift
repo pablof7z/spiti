@@ -294,22 +294,59 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
+    private var cachedPathCatalogPaths: [String]?
+    private var cachedPathCatalog: LogicalPathCatalog?
+    private var cachedAppearanceSettingsKey: AppearanceCacheKey?
+    private var cachedAppearanceByScope: [String: ResolvedAppearance] = [:]
+
+    private struct AppearanceCacheKey: Equatable {
+        let groupKey: String
+        let local: LocalSettingsDocument
+        let shared: [String: SettingsNode]
+    }
+
+    /// Cached `LogicalPathCatalog` invalidated only when the set of storage paths changes,
+    /// avoiding full `WorkspaceIndex` rebuilds (and Rust `LogicalPathResolver` FFI) on body edits.
+    var pathCatalog: LogicalPathCatalog {
+        if let cached = cachedPathCatalog, cachedPathCatalogPaths == paths {
+            return cached
+        }
+        let catalog = LogicalPathCatalog(storagePaths: paths)
+        cachedPathCatalogPaths = paths
+        cachedPathCatalog = catalog
+        return catalog
+    }
+
     func resolvedAppearance(forNotePath notePath: String?) -> ResolvedAppearance {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: index.pathCatalog) } ?? "/"
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: pathCatalog) } ?? "/"
         return resolvedAppearance(forScopePath: scope)
     }
 
     func resolvedAppearance(forScopePath scopePath: String) -> ResolvedAppearance {
-        LayeredSettingsResolver.resolveAppearance(
+        let key = AppearanceCacheKey(
             groupKey: settingsGroupKey,
-            path: scopePath,
             local: localSettings,
             shared: sharedPathSettings
         )
+        if cachedAppearanceSettingsKey != key {
+            cachedAppearanceSettingsKey = key
+            cachedAppearanceByScope.removeAll(keepingCapacity: true)
+        }
+        if let cached = cachedAppearanceByScope[scopePath] {
+            return cached
+        }
+        let resolved = LayeredSettingsResolver.resolveAppearance(
+            groupKey: key.groupKey,
+            path: scopePath,
+            local: key.local,
+            shared: key.shared
+        )
+        cachedAppearanceByScope[scopePath] = resolved
+        return resolved
     }
 
     func resolvedFont(forNotePath notePath: String?) -> ResolvedFont {
-        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: index.pathCatalog) } ?? "/"
+        let scope = notePath.map { LayeredSettingsResolver.scopePath(forNotePath: $0, in: pathCatalog) } ?? "/"
         return resolvedFont(forScopePath: scope)
     }
 
@@ -1216,7 +1253,8 @@ final class WorkspaceStore: ObservableObject {
                         local: local,
                         shared: shared
                     ).value
-                } : nil
+                } : nil,
+                pathCatalog: pathCatalog
             )
             cachedIndexTick = revisionTick
             cachedIndexRosterSignature = currentRosterSignature
@@ -3023,7 +3061,7 @@ final class WorkspaceStore: ObservableObject {
     var appleCalendarMirrorDebounceMilliseconds: Int = 350
 
     func reconcileAppleCalendarMirrorsIfNeeded() {
-        guard appleCalendarMirror.hasAnyEnabledMirror else { return }
+        guard !ProcessInfo.isBenchmarkIsolated, appleCalendarMirror.hasAnyEnabledMirror else { return }
         pendingCalendarMirrorReconcileTask?.cancel()
         let delayMs = appleCalendarMirrorDebounceMilliseconds
         pendingCalendarMirrorReconcileTask = Task { @MainActor [weak self] in

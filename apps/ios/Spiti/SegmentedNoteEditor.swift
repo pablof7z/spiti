@@ -116,6 +116,7 @@ struct SegmentedNoteEditor: View {
         session.path = path
         session.showsProperties = showsProperties
         session.liveMarkers = liveMarkers
+        session.onInsertPhoto = onInsertPhoto
         session.liveHighlights = liveHighlights
         session.onEdit = onEdit
         session.onHideProperties = onHideProperties
@@ -864,7 +865,7 @@ struct SegmentedNoteEditor: View {
                 }
             }
         }
-        .modifier(SegmentedEditorToolbarModifier(session: session, onInsertPhoto: onInsertPhoto))
+        .modifier(SegmentedEditorToolbarModifier(session: session))
         .onAppear {
             syncSessionContext()
             session.allowsEditing = allowsEditing
@@ -934,7 +935,6 @@ struct SegmentedNoteEditor: View {
 /// re-evaluate the toolbar or trigger Mac Catalyst `NSToolbar` / `NSMenu` rebuilds.
 private struct SegmentedEditorToolbarModifier: ViewModifier {
     let session: SegmentedEditorSession
-    let onInsertPhoto: () -> Void
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
 
     func body(content: Content) -> some View {
@@ -970,7 +970,7 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
 
     @ViewBuilder
     private func editingToolbarControls(state: SegmentedToolbarState) -> some View {
-        let actions = SegmentedEditorToolbarActions.forSession(session, onInsertPhoto: onInsertPhoto)
+        let actions = SegmentedEditorToolbarActions.forSession(session, onInsertPhoto: { session.onInsertPhoto?() })
 
         Menu {
             ForEach(SegmentedEditorToolbarSpec.headingLevels) { option in
@@ -1158,6 +1158,10 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let rawWidth = proposal.width ?? 680
         let width = rawWidth.isFinite ? max(1, rawWidth) : 680
+        let currentText = uiView.text ?? ""
+        if let cachedHeight = context.coordinator.cachedHeight(forWidth: width, text: currentText, font: font) {
+            return CGSize(width: width, height: cachedHeight)
+        }
         if abs(uiView.textContainer.size.width - width) > 0.25
             || uiView.textContainer.size.height != .greatestFiniteMagnitude {
             uiView.textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
@@ -1165,13 +1169,37 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
         uiView.layoutManager.ensureLayout(for: uiView.textContainer)
         let used = uiView.layoutManager.usedRect(for: uiView.textContainer)
         let minHeight = ceil(font.lineHeight)
-        return CGSize(width: width, height: max(minHeight, ceil(used.height)))
+        let height = max(minHeight, ceil(used.height))
+        context.coordinator.recordMeasuredHeight(height, forWidth: width, text: currentText, font: font)
+        return CGSize(width: width, height: height)
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: MacPlainTitleTextView
         weak var placeholderLabel: UILabel?
         var isSyncing = false
+        private var lastMeasuredText: String?
+        private var lastMeasuredFont: UIFont?
+        private var cachedHeightByRoundedWidth: [Int: CGFloat] = [:]
+
+        func cachedHeight(forWidth width: CGFloat, text: String, font: UIFont) -> CGFloat? {
+            guard lastMeasuredText == text, lastMeasuredFont == font else {
+                return nil
+            }
+            return cachedHeightByRoundedWidth[Int((width * 2).rounded())]
+        }
+
+        func recordMeasuredHeight(_ height: CGFloat, forWidth width: CGFloat, text: String, font: UIFont) {
+            if lastMeasuredText != text || lastMeasuredFont != font {
+                lastMeasuredText = text
+                lastMeasuredFont = font
+                cachedHeightByRoundedWidth.removeAll(keepingCapacity: true)
+            }
+            if cachedHeightByRoundedWidth.count >= 8 {
+                cachedHeightByRoundedWidth.removeAll(keepingCapacity: true)
+            }
+            cachedHeightByRoundedWidth[Int((width * 2).rounded())] = height
+        }
 
         init(_ parent: MacPlainTitleTextView) {
             self.parent = parent

@@ -81,6 +81,10 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         store.groupName != nil
     }
 
+    var needsOnboarding: Bool {
+        !ProcessInfo.isBenchmarkIsolated && sharingEnabled && !isLinked && store.folder == nil
+    }
+
     func stopSharing() async {
         setActive(false)
         await pausing?.value
@@ -473,7 +477,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         groupPresenceUpdates?.cancel()
         download.clear()
         refreshActivity()
-        guard sharingEnabled, active, store.roster?.currentMember != nil else {
+        guard sharingEnabled, active, !ProcessInfo.isBenchmarkIsolated, store.roster?.currentMember != nil else {
             collaborators = []
             liveMarkers = []
             lastPeerSelection.removeAll()

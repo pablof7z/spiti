@@ -663,6 +663,9 @@ main() {
     drive)
       cmd_drive "$@"
       ;;
+    real-app-typing)
+      python3 "$SCRIPT_DIR/real-app-typing.py" "$@"
+      ;;
     snapshot-db)
       cmd_snapshot_db "$@"
       ;;

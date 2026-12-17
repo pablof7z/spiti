@@ -75,6 +75,7 @@ final class SegmentedEditorSession {
     var scrollToBlockRequest: ScrollToBlockRequest? = nil
     @ObservationIgnored private var scrollToBlockCounter: Int = 0
     @ObservationIgnored private var isTransitioningToSelectedBlock: Bool = false
+    @ObservationIgnored var onInsertPhoto: (() -> Void)? = nil
 
     var selectedBlockID: UUID? {
         if case .selectedBlock(let id) = activeFocus {

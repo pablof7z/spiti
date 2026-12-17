@@ -301,7 +301,8 @@ struct WorkspaceIndex {
             modifiedAtForPath: (String) -> Date,
             createdAtForPath: (String) -> Date? = { _ in nil },
             roster: HouseholdRoster? = nil,
-            isHiddenScope: ((String) -> Bool)? = nil
+            isHiddenScope: ((String) -> Bool)? = nil,
+            pathCatalog: LogicalPathCatalog? = nil
         ) -> WorkspaceIndex {
             let currentCalendar = Calendar.current
             let currentRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
@@ -336,7 +337,7 @@ struct WorkspaceIndex {
                 return page
             }
             pages = livePages
-            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope)
+            return WorkspaceIndex.assemble(ordered, isHiddenScope: isHiddenScope, pathCatalog: pathCatalog)
         }
     }
 
@@ -413,9 +414,10 @@ struct WorkspaceIndex {
 
     private static func assemble(
         _ pages: [Page],
-        isHiddenScope: ((String) -> Bool)? = nil
+        isHiddenScope: ((String) -> Bool)? = nil,
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
     ) -> WorkspaceIndex {
-        let pathCatalog = LogicalPathCatalog(storagePaths: pages.map(\.summary.path))
+        let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: pages.map(\.summary.path))
         // Pass 1: collect companion directories of all directly archived non-root notes.
         var archivedDirsByLowerPrefix: [String: String] = [:]
         for page in pages where page.summary.isDirectlyArchived {

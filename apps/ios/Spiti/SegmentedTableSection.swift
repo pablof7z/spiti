@@ -362,6 +362,47 @@ struct SegmentedTableSection: View {
     }
 }
 
+@MainActor
+private enum MarkdownInlineCellCache {
+    struct Key: Hashable {
+        let markdown: String
+        let isHeader: Bool
+        let bodyFont: String
+        let fontSize: String
+        let accentRGBA: UInt32
+        let rosterMembers: [String]
+        let linkMetadataTick: Int
+    }
+
+    static func rgbaKey(for color: Color) -> UInt32 {
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let ri = UInt32(max(0, min(255, Int((r * 255).rounded()))))
+        let gi = UInt32(max(0, min(255, Int((g * 255).rounded()))))
+        let bi = UInt32(max(0, min(255, Int((b * 255).rounded()))))
+        let ai = UInt32(max(0, min(255, Int((a * 255).rounded()))))
+        return (ri << 24) | (gi << 16) | (bi << 8) | ai
+    }
+
+    private static var entries: [Key: AttributedString] = [:]
+    private static let maxEntries = 512
+
+    static func attributedString(for key: Key, build: () -> AttributedString) -> AttributedString {
+        if let cached = entries[key] {
+            return cached
+        }
+        if entries.count >= maxEntries {
+            entries.removeAll(keepingCapacity: true)
+        }
+        let built = build()
+        entries[key] = built
+        return built
+    }
+}
+
 /// Lightweight inline Markdown text renderer for unfocused table cells.
 /// Uses `MarkdownProseParser` directly (no per-cell `BlockCache`, `VStack`, or `confirmationDialog`)
 /// so large tables stay fast while matching Spiti+ link, inline-code, hashtag, and mention styling.
@@ -422,6 +463,21 @@ private struct MarkdownInlineCellView: View {
     private var attributedText: AttributedString {
         let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return AttributedString(" ") }
+        let cacheKey = MarkdownInlineCellCache.Key(
+            markdown: markdown,
+            isHeader: isHeader,
+            bodyFont: appearance.bodyFont.rawValue,
+            fontSize: appearance.fontSize.rawValue,
+            accentRGBA: MarkdownInlineCellCache.rgbaKey(for: accentColor),
+            rosterMembers: roster?.choices.map { "\($0.id.uuidString)|\($0.name)" } ?? [],
+            linkMetadataTick: workspaceRevisionTick
+        )
+        return MarkdownInlineCellCache.attributedString(for: cacheKey) {
+            buildAttributedText()
+        }
+    }
+
+    private func buildAttributedText() -> AttributedString {
         let baseFont = AppearanceTypography.uiFont(
             for: appearance.bodyFont,
             textStyle: .subheadline,

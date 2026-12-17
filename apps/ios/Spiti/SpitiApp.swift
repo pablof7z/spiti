@@ -259,6 +259,131 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
 }
 #endif
 
+extension ProcessInfo {
+    /// Strict isolated benchmark mode: requires `SPITI_BENCHMARK_ISOLATED=1` AND a storage
+    /// directory inside `/tmp/` or `NSTemporaryDirectory()`. Disables all P2P sync, presence,
+    /// hooks, Apple Calendar mirrors, restart coordinator, and command-server sockets so
+    /// performance profiling against a read-only snapshot of a real group has zero side effects.
+    static let benchmarkStorageDirectory: URL? = {
+        let env = processInfo.environment
+        guard env["SPITI_BENCHMARK_ISOLATED"] == "1",
+              let rawDir = env["SPITI_BENCHMARK_STORAGE_DIR"],
+              !rawDir.isEmpty else {
+            return nil
+        }
+        let resolved = URL(fileURLWithPath: rawDir, isDirectory: true).standardizedFileURL
+        let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).standardizedFileURL.path
+        let path = resolved.path
+        guard path.hasPrefix("/tmp/") || path.hasPrefix("/private/tmp/") || path.hasPrefix(tempRoot) else {
+            return nil
+        }
+        return resolved
+    }()
+
+    static let isBenchmarkIsolated: Bool = (benchmarkStorageDirectory != nil)
+
+    static let benchmarkSuiteID: String = {
+        processInfo.environment["SPITI_BENCHMARK_SUITE_ID"] ?? UUID().uuidString
+    }()
+
+    static let benchmarkOpenPath: String? = {
+        guard isBenchmarkIsolated else { return nil }
+        let raw = processInfo.environment["SPITI_BENCHMARK_OPEN_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (raw?.isEmpty == false) ? raw : nil
+    }()
+
+    static let benchmarkAutotypeSeconds: Double? = {
+        guard isBenchmarkIsolated,
+              let raw = processInfo.environment["SPITI_BENCHMARK_AUTOTYPE_SECONDS"],
+              let seconds = Double(raw),
+              seconds > 0 else {
+            return nil
+        }
+        return seconds
+    }()
+}
+
+#if targetEnvironment(macCatalyst)
+@MainActor
+private enum SpitiBenchmarkDriver {
+    private static var hasStarted = false
+
+    static func startIfNeeded(seconds: Double) {
+        guard ProcessInfo.isBenchmarkIsolated, !hasStarted else { return }
+        hasStarted = true
+        Task { @MainActor in
+            let deadline = Date().addingTimeInterval(15)
+            var targetTextView: MarkdownInputTextView?
+            while Date() < deadline {
+                if let found = findEditorTextView() {
+                    targetTextView = found
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let tv = targetTextView else {
+                fputs("SPITI_BENCHMARK_ERROR no_editor_text_view\n", stderr)
+                fflush(stderr)
+                exit(2)
+            }
+            if !tv.isFirstResponder {
+                tv.becomeFirstResponder()
+            }
+            let endOffset = tv.textStorage.length
+            tv.selectedRange = NSRange(location: endOffset, length: 0)
+            try? await Task.sleep(for: .milliseconds(300))
+
+            let pid = ProcessInfo.processInfo.processIdentifier
+            print("SPITI_BENCHMARK_READY pid=\(pid)")
+            fflush(stdout)
+
+            let phrase = Array("The quick brown fox jumps over the lazy dog; does typing stay smooth? ")
+            let runEnd = Date().addingTimeInterval(seconds)
+            var keysTyped = 0
+            while Date() < runEnd {
+                let ch = String(phrase[keysTyped % phrase.count])
+                let range = tv.selectedRange
+                let allow = tv.delegate?.textView?(tv, shouldChangeTextIn: range, replacementText: ch) ?? true
+                if allow {
+                    tv.insertText(ch)
+                }
+                keysTyped += 1
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+            // Wait one debounce cycle so final save flushes cleanly before exit.
+            try? await Task.sleep(for: .milliseconds(500))
+            print("SPITI_BENCHMARK_DONE keys=\(keysTyped)")
+            fflush(stdout)
+            exit(0)
+        }
+    }
+
+    private static func findEditorTextView() -> MarkdownInputTextView? {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                if let tv = findFirstMarkdownInputTextView(in: window) {
+                    return tv
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func findFirstMarkdownInputTextView(in view: UIView) -> MarkdownInputTextView? {
+        if let tv = view as? MarkdownInputTextView, tv.isEditable, !tv.isHidden, tv.alpha > 0.01 {
+            return tv
+        }
+        for subview in view.subviews {
+            if let found = findFirstMarkdownInputTextView(in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
+}
+#endif
+
 @main
 struct SpitiApp: App {
     #if targetEnvironment(macCatalyst)
@@ -319,6 +444,10 @@ struct SpitiApp: App {
            let defaults = UserDefaults(suiteName: "SpitiUnitTestHost.\(ProcessInfo.processInfo.processIdentifier)") {
             return defaults
         }
+        if ProcessInfo.isBenchmarkIsolated,
+           let defaults = UserDefaults(suiteName: "SpitiBenchmark.\(ProcessInfo.benchmarkSuiteID)") {
+            return defaults
+        }
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         if let id = ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_ID"],
            let defaults = UserDefaults(suiteName: "SpitiUIReview.\(id)") {
@@ -334,6 +463,9 @@ struct SpitiApp: App {
                 .appendingPathComponent("SpitiUnitTestHost", isDirectory: true)
                 .appendingPathComponent(String(ProcessInfo.processInfo.processIdentifier), isDirectory: true)
         }
+        if let benchmarkDir = ProcessInfo.benchmarkStorageDirectory {
+            return benchmarkDir
+        }
         var directory = URL.applicationSupportDirectory
             .appendingPathComponent("Spiti", isDirectory: true)
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
@@ -348,7 +480,7 @@ struct SpitiApp: App {
     }
 
     private func needsOnboarding(_ sync: WorkspaceSyncCoordinator) -> Bool {
-        sync.sharingEnabled && !sync.isLinked && sync.store.folder == nil
+        sync.needsOnboarding
     }
 
     private var canOpenSettings: Bool {
@@ -522,7 +654,7 @@ private struct WorkspaceWindowHost: View {
     #endif
 
     private func needsOnboarding(_ sync: WorkspaceSyncCoordinator) -> Bool {
-        sync.sharingEnabled && !sync.isLinked && sync.store.folder == nil
+        sync.needsOnboarding
     }
 
     private func openSettings() {
@@ -580,7 +712,9 @@ private struct WorkspaceWindowHost: View {
         #if targetEnvironment(macCatalyst)
         .frame(minWidth: 640, minHeight: 480)
         .onAppear {
-            MacRestartCoordinator.shared.startIfNeeded()
+            if !ProcessInfo.isBenchmarkIsolated {
+                MacRestartCoordinator.shared.startIfNeeded()
+            }
             if let hostedScene {
                 configureMacWindow(hostedScene)
             }
@@ -760,6 +894,14 @@ private struct WorkspaceWindowHost: View {
         }
         if let hostedScene {
             configureMacWindow(hostedScene)
+        }
+        if ProcessInfo.isBenchmarkIsolated {
+            if let openPath = ProcessInfo.benchmarkOpenPath {
+                pendingDeepLink = SpitiNoteDeepLink(groupID: session.store.groupID, path: openPath)
+            }
+            if let seconds = ProcessInfo.benchmarkAutotypeSeconds {
+                SpitiBenchmarkDriver.startIfNeeded(seconds: seconds)
+            }
         }
         #endif
     }
@@ -2026,7 +2168,7 @@ private struct SpitiRoot: View {
     @State private var pendingExternalSwitch: JoinedGroupEntry?
 
     private var needsOnboarding: Bool {
-        sync.sharingEnabled && !sync.isLinked && sync.store.folder == nil
+        sync.needsOnboarding
     }
 
     private func configureAgentStore() {
