@@ -13,11 +13,11 @@ import io.f7z.spiti.domain.views.KanbanMove
 import io.f7z.spiti.domain.views.KanbanPropertyRule
 import io.f7z.spiti.domain.views.KanbanRuleKind
 import io.f7z.spiti.domain.views.KanbanRuleTarget
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewDocument
-import io.f7z.spiti.domain.views.SavedViewEvaluator
-import io.f7z.spiti.domain.views.SavedViewPresentation
-import io.f7z.spiti.domain.views.SavedViewQueryWire
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewDocument
+import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewQueryWire
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -43,12 +43,12 @@ class KanbanParityTests {
         val priority = column("priority", rule("priority", "HIGH"))
         val done = column("done", rule("status", "done"), startsFolded = true)
         val config = KanbanBoardConfig(listOf(priority, KanbanBoardConfig.fallback(), done))
-        val view = SavedView(title = "Board", viewAs = SavedViewPresentation.KANBAN, kanbanConfig = config)
-        val context = SavedViewEvaluator.Context(
+        val view = WorkspaceView(title = "Board", viewAs = ViewPresentation.KANBAN, kanbanConfig = config)
+        val context = ViewEvaluator.Context(
             WorkspaceIndex.build(notes.keys.toList(), notes::getValue),
             notes::getValue, memberId, unseenPaths = setOf("loose.md"),
         )
-        val result = SavedViewEvaluator.evaluate(view, context = context)
+        val result = ViewEvaluator.evaluate(view, context = context)
         val buckets = checkNotNull(result.kanbanBoard).buckets
         assertEquals(listOf("done.md", "priority.md"), buckets[0].cards.map { it.entry.path }.sorted())
         assertEquals(listOf("loose.md"), buckets[1].cards.map { it.entry.path })
@@ -58,7 +58,7 @@ class KanbanParityTests {
         val inputWithoutFallback = view.copy(kanbanConfig = KanbanBoardConfig(listOf(priority, done)))
         assertEquals(
             setOf("done.md", "priority.md"),
-            SavedViewEvaluator.evaluate(inputWithoutFallback, context = context).matchingNotePaths,
+            ViewEvaluator.evaluate(inputWithoutFallback, context = context).matchingNotePaths,
         )
     }
 
@@ -75,11 +75,11 @@ class KanbanParityTests {
         )
         val todo = column("todo", rule("status", "todo")).copy(childPropertyKey = " Status ")
         val done = column("done", rule("status", "done"))
-        val view = SavedView(id = "views/board.md", title = "Board", viewAs = SavedViewPresentation.KANBAN,
+        val view = WorkspaceView(id = "views/board.md", title = "Board", viewAs = ViewPresentation.KANBAN,
             kanbanConfig = KanbanBoardConfig(listOf(todo, done), KanbanChildNotesMode.GROUPED))
-        val context = SavedViewEvaluator.Context(WorkspaceIndex.build(notes.keys.toList(), notes::getValue),
+        val context = ViewEvaluator.Context(WorkspaceIndex.build(notes.keys.toList(), notes::getValue),
             notes::getValue, memberId, unseenPaths = setOf("foo/bar.md"))
-        val result = SavedViewEvaluator.evaluate(view, context = context)
+        val result = ViewEvaluator.evaluate(view, context = context)
         assertEquals(3, result.matchingCount)
         assertTrue(result.hasUnread)
         val roots = checkNotNull(result.kanbanBoard).buckets.flatMap { it.cards }
@@ -89,27 +89,27 @@ class KanbanParityTests {
         assertEquals(setOf("readme.md", "foo.md", "invisible/child.md", "foo/readme.md", "foo/bar.md"), result.matchingNotePaths)
         val hidden = view.copy(kanbanConfig = view.effectiveKanbanConfig.copy(childNotes = KanbanChildNotesMode.HIDDEN))
         assertEquals(setOf("readme.md", "foo.md", "invisible/child.md"),
-            SavedViewEvaluator.evaluate(hidden, context = context).matchingNotePaths)
-        assertEquals(setOf("foo/bar.md"), SavedViewEvaluator.evaluate(view, "Bar task", context).matchingNotePaths)
+            ViewEvaluator.evaluate(hidden, context = context).matchingNotePaths)
+        assertEquals(setOf("foo/bar.md"), ViewEvaluator.evaluate(view, "Bar task", context).matchingNotePaths)
         val archivedNotes = notes + ("foo/bar.md" to NoteDocument(notes.getValue("foo/bar.md")).settingArchived(true))
         val archiveIndex = WorkspaceIndex.build(archivedNotes.keys.toList(), archivedNotes::getValue)
         val archiveView = view.copy(
             archived = ArchiveFilterMode.INCLUDE,
             kanbanConfig = view.effectiveKanbanConfig.copy(columns = listOf(todo.copy(childPropertyKey = "archived"), done)),
         )
-        val archivedBoard = checkNotNull(SavedViewEvaluator.evaluate(archiveView,
-            context = SavedViewEvaluator.Context(archiveIndex, archivedNotes::getValue, memberId),
+        val archivedBoard = checkNotNull(ViewEvaluator.evaluate(archiveView,
+            context = ViewEvaluator.Context(archiveIndex, archivedNotes::getValue, memberId),
         ).kanbanBoard)
         assertEquals("true", archivedBoard.buckets.flatMap { it.cards }.single { it.entry.path == "foo.md" }
             .children.single { it.entry.path == "foo/bar.md" }.propertyValue)
-        val saved = checkNotNull(SavedViewDocument.parse(view.id, SavedViewDocument.serialize(view)))
+        val saved = checkNotNull(ViewDocument.parse(view.id, ViewDocument.serialize(view)))
         assertEquals(KanbanChildNotesMode.GROUPED, saved.effectiveKanbanConfig.childNotes)
         assertEquals("Status", saved.effectiveKanbanConfig.columns.first().childPropertyKey)
-        val legacy = view.copy(kanbanConfig = KanbanBoardConfig(listOf(done)))
-        val legacyMarkdown = SavedViewDocument.serialize(legacy)
-        assertTrue(!legacyMarkdown.contains("childNotes") && !legacyMarkdown.contains("childPropertyKey"))
+        val minimal = view.copy(kanbanConfig = KanbanBoardConfig(listOf(done)))
+        val minimalMarkdown = ViewDocument.serialize(minimal)
+        assertTrue(!minimalMarkdown.contains("childNotes") && !minimalMarkdown.contains("childPropertyKey"))
         assertEquals(KanbanChildNotesMode.SEPARATE,
-            SavedViewDocument.parse(view.id, legacyMarkdown)?.effectiveKanbanConfig?.childNotes)
+            ViewDocument.parse(view.id, minimalMarkdown)?.effectiveKanbanConfig?.childNotes)
     }
 
     @Test
@@ -154,11 +154,11 @@ class KanbanParityTests {
         val planning = column("planning", rule("status", "planning"))
         val config = KanbanBoardConfig(listOf(inbox, planning))
         val global = """{"all":[["path","not in",["/archive"]],{"any":[["path","under","/inbox"],["property:status","exists"]]}]}"""
-        val view = SavedView(
+        val view = WorkspaceView(
             title = "Work",
-            viewAs = SavedViewPresentation.KANBAN,
+            viewAs = ViewPresentation.KANBAN,
             kanbanConfig = config,
-            filter = SavedViewQueryWire.decodeFilter(Json.parseToJsonElement(global)),
+            filter = ViewQueryWire.decodeFilter(Json.parseToJsonElement(global)),
         )
         val inInbox = create(view, inbox) as KanbanCreation.Ready
         assertEquals("inbox/field-notes.md", inInbox.path)
@@ -169,7 +169,7 @@ class KanbanParityTests {
         assertEquals("field-notes-2.md", createsAtRoot.path)
         assertEquals("planning", NoteDocument(createsAtRoot.markdown).propertyValue("status"))
 
-        val narrower = view.copy(filter = SavedViewQueryWire.decodeFilter(
+        val narrower = view.copy(filter = ViewQueryWire.decodeFilter(
             Json.parseToJsonElement("""{"all":[$global,["path","under","projects/spiti"]]}"""),
         ))
         assertNotNull(KanbanBoard.unreachableReason(inbox, narrower.filter, alice))
@@ -180,7 +180,7 @@ class KanbanParityTests {
         assertTrue(NoteDocument(inProject.markdown).body.endsWith("An observation\n"))
     }
 
-    private fun create(view: SavedView, column: KanbanColumn, occupied: Set<String> = emptySet()) =
+    private fun create(view: WorkspaceView, column: KanbanColumn, occupied: Set<String> = emptySet()) =
         KanbanBoard.create(view, column, "Field notes", "An observation", occupied, alice, now, ZoneOffset.UTC)
 
     private fun column(id: String, vararg rules: KanbanPropertyRule, startsFolded: Boolean = false) =

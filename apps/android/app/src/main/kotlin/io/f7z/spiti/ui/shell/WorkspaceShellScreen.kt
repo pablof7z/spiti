@@ -71,9 +71,9 @@ import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.views.SettingsPathTarget
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewDocument
-import io.f7z.spiti.domain.views.SavedViewResolution
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewDocument
+import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.state.AgentStore
@@ -96,7 +96,7 @@ import io.f7z.spiti.ui.editor.PendingSubNoteEditorScreen
 import io.f7z.spiti.ui.editor.LocalLinkRowArchive
 import io.f7z.spiti.ui.editor.SegmentedNoteEditorScreen
 import io.f7z.spiti.ui.views.ContactDetailScreen
-import io.f7z.spiti.ui.views.SavedViewScreen
+import io.f7z.spiti.ui.views.ViewScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -297,7 +297,7 @@ fun WorkspaceShellScreen(
                     onRecordRecentSearch = { entry -> store.recordRecentSearch(entry) },
                     onDeleteRecentSearch = { id -> store.deleteRecentSearch(id) },
                     onClearRecentSearches = { store.clearRecentSearches() },
-                    onSaveView = { view -> store.upsertSavedView(view) },
+                    onSaveView = { view -> store.upsertView(view) },
                     onSaveNote = { path, markdown -> store.saveNote(path, markdown) },
                     onCreateCalendarNote = { path, markdown ->
                         store.createViewNote(state.activeGroupId, path, markdown)
@@ -394,7 +394,7 @@ private fun ShellMainContent(
         if (draftDestination != null || activeNotePath == null || !parsedDoc.isView) {
             null
         } else {
-            state.viewDefinition(activeNotePath) ?: SavedViewDocument.parse(activeNotePath, persistedMarkdown)
+            state.viewDefinition(activeNotePath) ?: ViewDocument.parse(activeNotePath, persistedMarkdown)
         }
     }
 
@@ -708,7 +708,7 @@ private fun ShellMainContent(
                             state = state,
                             store = store,
                             onOpenTag = onOpenSearchTag,
-                            onDelete = store::deleteSavedView,
+                            onDelete = store::deleteView,
                         )
                     } else if (activePending != null) {
                         BackHandler { pendingSubNote = null }
@@ -825,7 +825,7 @@ private fun ShellMainContent(
             addCommand("open-search", "Quick Open and Search", "Navigation", perform = onOpenSearch)
             addCommand("open-home", "Home", "Navigation") { store.selectDestination(WorkspaceDestination.Home) }
             addCommand("open-agent", "Agent", "Navigation") { store.selectDestination(WorkspaceDestination.Agent) }
-            for (view in state.allSavedViews) {
+            for (view in state.allViews) {
                 addCommand("view:${view.id}", view.title, "Views") { store.selectDestination(WorkspaceDestination.Note(view.id)) }
             }
             for (group in state.joinedGroups) {
@@ -898,21 +898,21 @@ private fun ShellMainContent(
 
 @Composable
 private fun WorkspaceViewContent(
-    definition: SavedView,
+    definition: WorkspaceView,
     state: WorkspaceUiState,
     store: WorkspaceStore,
     canPin: Boolean = true,
     onOpenTag: (String) -> Unit,
-    onDelete: ((SavedView) -> Unit)? = null,
+    onDelete: ((WorkspaceView) -> Unit)? = null,
     sourceMarkdown: String? = state.notesMap[definition.id],
-    onSave: suspend (SavedView, SavedView, String?) -> String? = { draft, baseline, expectedSource ->
-        store.saveSavedView(state.activeGroupId, draft, baseline, expectedSource)
+    onSave: suspend (WorkspaceView, WorkspaceView, String?) -> String? = { draft, baseline, expectedSource ->
+        store.saveView(state.activeGroupId, draft, baseline, expectedSource)
     },
-    resolve: (SavedView) -> SavedViewResolution = { draft ->
-        SavedViewDocument.resolve(draft, state::viewDefinition)
+    resolve: (WorkspaceView) -> ViewResolution = { draft ->
+        ViewDocument.resolve(draft, state::viewDefinition)
     },
 ) {
-    SavedViewScreen(
+    ViewScreen(
         view = definition,
         index = state.index,
         notesMap = state.notesMap,
@@ -937,7 +937,7 @@ private fun WorkspaceViewContent(
     )
 }
 
-private fun WorkspaceUiState.baseViewCandidates(excluding: String?): List<SavedView> = fileViews.values
+private fun WorkspaceUiState.baseViewCandidates(excluding: String?): List<WorkspaceView> = fileViews.values
     .filter { it.extendsPath.isNullOrBlank() && !it.id.equals(excluding, ignoreCase = true) }
     .sortedBy { it.title.lowercase() }
 

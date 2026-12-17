@@ -3,7 +3,6 @@ package io.f7z.spiti.domain.views
 import io.f7z.spiti.domain.markdown.MemberReference
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.workspace.HouseholdRoster
-import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -11,24 +10,16 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 import java.util.UUID
 
 @Serializable
-enum class SavedViewPresentation(val rawValue: String, val label: String, val defaultIcon: String) {
+enum class ViewPresentation(val rawValue: String, val label: String, val defaultIcon: String) {
     @SerialName("notes")
     NOTES("notes", "Notes", "doc.text.magnifyingglass"),
 
@@ -93,7 +84,7 @@ enum class CalendarViewLayout(val rawValue: String, val label: String) {
 }
 
 @Serializable
-enum class SavedViewSortField(val rawValue: String, val label: String) {
+enum class ViewSortField(val rawValue: String, val label: String) {
     @SerialName("updatedAt")
     UPDATED_AT("updatedAt", "Updated Date"),
 
@@ -111,7 +102,7 @@ enum class SavedViewSortField(val rawValue: String, val label: String) {
 }
 
 @Serializable
-enum class SavedViewSortDirection(val rawValue: String, val label: String) {
+enum class ViewSortDirection(val rawValue: String, val label: String) {
     @SerialName("ascending")
     ASCENDING("ascending", "Ascending"),
 
@@ -120,14 +111,14 @@ enum class SavedViewSortDirection(val rawValue: String, val label: String) {
 }
 
 @Serializable
-data class SavedViewSort(
-    val field: SavedViewSortField,
-    val direction: SavedViewSortDirection
+data class ViewSort(
+    val field: ViewSortField,
+    val direction: ViewSortDirection
 ) {
     companion object {
-        val DEFAULT_RECENT = SavedViewSort(SavedViewSortField.UPDATED_AT, SavedViewSortDirection.DESCENDING)
-        val DEFAULT_DUE_ASCENDING = SavedViewSort(SavedViewSortField.DUE, SavedViewSortDirection.ASCENDING)
-        val DEFAULT_TITLE = SavedViewSort(SavedViewSortField.TITLE, SavedViewSortDirection.ASCENDING)
+        val DEFAULT_RECENT = ViewSort(ViewSortField.UPDATED_AT, ViewSortDirection.DESCENDING)
+        val DEFAULT_DUE_ASCENDING = ViewSort(ViewSortField.DUE, ViewSortDirection.ASCENDING)
+        val DEFAULT_TITLE = ViewSort(ViewSortField.TITLE, ViewSortDirection.ASCENDING)
     }
 }
 
@@ -140,7 +131,6 @@ enum class FilterMatchMode(val rawValue: String, val label: String) {
     ANY("any", "Any")
 }
 
-@Serializable(with = FilterFieldSerializer::class)
 sealed class FilterField {
     data object Type : FilterField()
     data object Status : FilterField()
@@ -258,47 +248,6 @@ sealed class FilterField {
     }
 }
 
-object FilterFieldSerializer : KSerializer<FilterField> {
-    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("FilterField")
-
-    override fun deserialize(decoder: Decoder): FilterField {
-        val jsonDecoder = decoder as? JsonDecoder
-            ?: return FilterField.fromRawString(decoder.decodeString())
-        return when (val element = jsonDecoder.decodeJsonElement()) {
-            is JsonPrimitive -> FilterField.fromRawString(element.content)
-            is JsonObject -> {
-                val kind = element["kind"]?.jsonPrimitive?.content
-                    ?: throw SerializationException("Expected kind in FilterField object")
-                if (kind == "property") {
-                    val key = element["key"]?.jsonPrimitive?.content
-                        ?: throw SerializationException("Expected key for property FilterField")
-                    FilterField.Property(key)
-                } else {
-                    FilterField.fromRawString(kind)
-                }
-            }
-            else -> throw SerializationException("Unexpected JSON for FilterField")
-        }
-    }
-
-    override fun serialize(encoder: Encoder, value: FilterField) {
-        val jsonEncoder = encoder as? JsonEncoder
-        if (value is FilterField.Property) {
-            val obj = buildJsonObject {
-                put("kind", JsonPrimitive("property"))
-                put("key", JsonPrimitive(value.key))
-            }
-            if (jsonEncoder != null) {
-                jsonEncoder.encodeJsonElement(obj)
-            } else {
-                encoder.encodeString("property:${value.key}")
-            }
-            return
-        }
-        encoder.encodeString(value.wireName)
-    }
-}
-
 internal val FilterField.wireName: String
     get() = when (this) {
         FilterField.Type -> "type"
@@ -413,7 +362,6 @@ enum class RelativeDateDirection(val wireValue: String, val label: String) {
     }
 }
 
-@Serializable(with = FilterDateValueSerializer::class)
 sealed class FilterDateValue {
     data class Absolute(val iso: String) : FilterDateValue()
     data class RelativeDays(val days: Int) : FilterDateValue()
@@ -458,81 +406,6 @@ enum class DateWindowDirection(val label: String) {
     @SerialName("next") NEXT("Next"),
 }
 
-object FilterDateValueSerializer : KSerializer<FilterDateValue> {
-    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("FilterDateValue")
-
-    override fun deserialize(decoder: Decoder): FilterDateValue {
-        val jsonDecoder = decoder as? JsonDecoder
-            ?: throw SerializationException("FilterDateValue requires JSON")
-        val obj = jsonDecoder.decodeJsonElement().jsonObject
-        val json = jsonDecoder.json
-        return when {
-            "absolute" in obj -> {
-                val iso = obj["absolute"]!!.jsonObject["_0"]!!.jsonPrimitive.content
-                FilterDateValue.Absolute(iso)
-            }
-            "relativeDays" in obj -> {
-                val days = json.decodeFromJsonElement<Int>(obj["relativeDays"]!!.jsonObject["_0"]!!)
-                FilterDateValue.RelativeDays(days)
-            }
-            "relative" in obj -> {
-                val rel = obj.getValue("relative").jsonObject
-                FilterDateValue.Relative(
-                    amount = json.decodeFromJsonElement<Int>(rel.getValue("amount")),
-                    unit = json.decodeFromJsonElement<RelativeDateUnit>(rel.getValue("unit")),
-                    direction = json.decodeFromJsonElement<RelativeDateDirection>(rel.getValue("direction")),
-                )
-            }
-            "window" in obj -> {
-                val window = obj.getValue("window").jsonObject.getValue("_0").jsonObject
-                FilterDateValue.Window(
-                    json.decodeFromJsonElement<DateWindowDirection>(window.getValue("direction")),
-                    json.decodeFromJsonElement<Int>(window.getValue("days")),
-                )
-            }
-            "preset" in obj -> {
-                val preset = json.decodeFromJsonElement<DateFilterPreset>(obj["preset"]!!.jsonObject["_0"]!!)
-                FilterDateValue.Preset(preset)
-            }
-            else -> throw SerializationException("Unknown FilterDateValue case: ${obj.keys}")
-        }
-    }
-
-    override fun serialize(encoder: Encoder, value: FilterDateValue) {
-        val jsonEncoder = encoder as? JsonEncoder
-            ?: throw SerializationException("FilterDateValue requires JSON")
-        val json = jsonEncoder.json
-        val obj = when (value) {
-            is FilterDateValue.Absolute -> buildJsonObject {
-                put("absolute", buildJsonObject { put("_0", JsonPrimitive(value.iso)) })
-            }
-            is FilterDateValue.RelativeDays -> buildJsonObject {
-                put("relativeDays", buildJsonObject { put("_0", JsonPrimitive(value.days)) })
-            }
-            is FilterDateValue.Relative -> buildJsonObject {
-                put("relative", buildJsonObject {
-                    put("amount", JsonPrimitive(value.amount))
-                    put("unit", json.encodeToJsonElement(value.unit))
-                    put("direction", json.encodeToJsonElement(value.direction))
-                })
-            }
-            is FilterDateValue.Window -> buildJsonObject {
-                put("window", buildJsonObject {
-                    put("_0", buildJsonObject {
-                        put("direction", json.encodeToJsonElement(value.direction))
-                        put("days", JsonPrimitive(value.days))
-                    })
-                })
-            }
-            is FilterDateValue.Preset -> buildJsonObject {
-                put("preset", buildJsonObject { put("_0", json.encodeToJsonElement(value.preset)) })
-            }
-        }
-        jsonEncoder.encodeJsonElement(obj)
-    }
-}
-
-@Serializable(with = FilterValueSerializer::class)
 sealed class FilterValue {
     data class Str(val value: String) : FilterValue()
     data class StringList(val values: List<String>) : FilterValue()
@@ -555,55 +428,6 @@ sealed class FilterValue {
         }
 }
 
-object FilterValueSerializer : KSerializer<FilterValue> {
-    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("FilterValue")
-
-    override fun deserialize(decoder: Decoder): FilterValue {
-        val jsonDecoder = decoder as? JsonDecoder
-            ?: throw SerializationException("FilterValue requires JSON")
-        val obj = jsonDecoder.decodeJsonElement().jsonObject
-        val json = jsonDecoder.json
-        return when {
-            "string" in obj -> {
-                val s = obj["string"]!!.jsonObject["_0"]!!.jsonPrimitive.content
-                FilterValue.Str(s)
-            }
-            "stringList" in obj -> {
-                val list = json.decodeFromJsonElement<List<String>>(obj["stringList"]!!.jsonObject["_0"]!!)
-                FilterValue.StringList(list)
-            }
-            "date" in obj -> {
-                val d = json.decodeFromJsonElement<FilterDateValue>(obj["date"]!!.jsonObject["_0"]!!)
-                FilterValue.DateVal(d)
-            }
-            "none" in obj -> FilterValue.None
-            else -> throw SerializationException("Unknown FilterValue case: ${obj.keys}")
-        }
-    }
-
-    override fun serialize(encoder: Encoder, value: FilterValue) {
-        val jsonEncoder = encoder as? JsonEncoder
-            ?: throw SerializationException("FilterValue requires JSON")
-        val json = jsonEncoder.json
-        val obj = when (value) {
-            is FilterValue.Str -> buildJsonObject {
-                put("string", buildJsonObject { put("_0", JsonPrimitive(value.value)) })
-            }
-            is FilterValue.StringList -> buildJsonObject {
-                put("stringList", buildJsonObject { put("_0", json.encodeToJsonElement(value.values)) })
-            }
-            is FilterValue.DateVal -> buildJsonObject {
-                put("date", buildJsonObject { put("_0", json.encodeToJsonElement(value.value)) })
-            }
-            FilterValue.None -> buildJsonObject {
-                put("none", buildJsonObject {})
-            }
-        }
-        jsonEncoder.encodeJsonElement(obj)
-    }
-}
-
-@Serializable
 data class FilterRule(
     val id: String = UUID.randomUUID().toString(),
     val field: FilterField,
@@ -611,7 +435,7 @@ data class FilterRule(
     val value: FilterValue = FilterValue.None
 )
 
-@Serializable
+@Serializable(with = FilterGroupWireSerializer::class)
 data class FilterGroup(
     val id: String = UUID.randomUUID().toString(),
     val match: FilterMatchMode = FilterMatchMode.ALL,
@@ -631,7 +455,22 @@ data class FilterGroup(
         }
 }
 
-@Serializable(with = FilterNodeSerializer::class)
+object FilterGroupWireSerializer : KSerializer<FilterGroup> {
+    override val descriptor: SerialDescriptor = JsonElement.serializer().descriptor
+
+    override fun deserialize(decoder: Decoder): FilterGroup {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("FilterGroup requires JSON")
+        return ViewQueryWire.decodeFilter(jsonDecoder.decodeJsonElement())
+    }
+
+    override fun serialize(encoder: Encoder, value: FilterGroup) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("FilterGroup requires JSON")
+        jsonEncoder.encodeJsonElement(ViewQueryWire.encodeFilter(value))
+    }
+}
+
 sealed class FilterNode {
     data class Rule(val rule: FilterRule) : FilterNode()
     data class Group(val group: FilterGroup) : FilterNode()
@@ -643,57 +482,20 @@ sealed class FilterNode {
         }
 }
 
-object FilterNodeSerializer : KSerializer<FilterNode> {
-    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("FilterNode")
-
-    override fun deserialize(decoder: Decoder): FilterNode {
-        val jsonDecoder = decoder as? JsonDecoder
-            ?: throw SerializationException("FilterNode requires JSON")
-        val obj = jsonDecoder.decodeJsonElement().jsonObject
-        val json = jsonDecoder.json
-        return when {
-            "rule" in obj -> {
-                val r = json.decodeFromJsonElement<FilterRule>(obj["rule"]!!.jsonObject["_0"]!!)
-                FilterNode.Rule(r)
-            }
-            "group" in obj -> {
-                val g = json.decodeFromJsonElement<FilterGroup>(obj["group"]!!.jsonObject["_0"]!!)
-                FilterNode.Group(g)
-            }
-            else -> throw SerializationException("Unknown FilterNode case: ${obj.keys}")
-        }
-    }
-
-    override fun serialize(encoder: Encoder, value: FilterNode) {
-        val jsonEncoder = encoder as? JsonEncoder
-            ?: throw SerializationException("FilterNode requires JSON")
-        val json = jsonEncoder.json
-        val obj = when (value) {
-            is FilterNode.Rule -> buildJsonObject {
-                put("rule", buildJsonObject { put("_0", json.encodeToJsonElement(value.rule)) })
-            }
-            is FilterNode.Group -> buildJsonObject {
-                put("group", buildJsonObject { put("_0", json.encodeToJsonElement(value.group)) })
-            }
-        }
-        jsonEncoder.encodeJsonElement(obj)
-    }
-}
-
-object SavedViewAssigneeToken {
+object ViewAssigneeToken {
     const val CURRENT_USER = "current_user"
     const val UNASSIGNED = "unassigned"
 }
 
 @Serializable
-data class SavedView(
+data class WorkspaceView(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
     val icon: String? = null,
     val isPinned: Boolean = true,
     val filter: FilterGroup = FilterGroup(),
-    val sort: SavedViewSort = SavedViewSort.DEFAULT_RECENT,
-    val viewAs: SavedViewPresentation = SavedViewPresentation.NOTES,
+    val sort: ViewSort = ViewSort.DEFAULT_RECENT,
+    val viewAs: ViewPresentation = ViewPresentation.NOTES,
     val notesLayout: NotesViewLayout = NotesViewLayout.LIST,
     val todoLayout: TodoViewLayout = TodoViewLayout.NESTED,
     val calendarLayout: CalendarViewLayout = CalendarViewLayout.MONTH,
@@ -719,15 +521,15 @@ data class SavedView(
         }
 }
 
-data class SavedViewSidebarSummary(
-    val view: SavedView,
+data class ViewSidebarSummary(
+    val view: WorkspaceView,
     val matchingCount: Int,
     val hasUnread: Boolean
 ) {
     val id: String get() = view.id
 }
 
-object SavedViewRuleFormatter {
+object ViewRuleFormatter {
     fun englishPhrase(rule: FilterRule, roster: HouseholdRoster?): String {
         val isNegated = rule.op == FilterOperator.NOT_EQUALS || rule.op == FilterOperator.NOT_IN_LIST
 
@@ -751,9 +553,9 @@ object SavedViewRuleFormatter {
                 FilterOperator.EXISTS -> "Assigned"
                 else -> {
                     val tokens = rule.value.listValue
-                    val hasUnassigned = tokens.any { it.equals(SavedViewAssigneeToken.UNASSIGNED, ignoreCase = true) }
+                    val hasUnassigned = tokens.any { it.equals(ViewAssigneeToken.UNASSIGNED, ignoreCase = true) }
                     val people = tokens
-                        .filterNot { it.equals(SavedViewAssigneeToken.UNASSIGNED, ignoreCase = true) }
+                        .filterNot { it.equals(ViewAssigneeToken.UNASSIGNED, ignoreCase = true) }
                         .map { displayAssigneeName(it, roster) }
                     if (isNegated) {
                         when {
@@ -939,8 +741,8 @@ object SavedViewRuleFormatter {
 
     private fun displayAssigneeName(token: String, roster: HouseholdRoster?): String {
         val lower = token.lowercase(Locale.ROOT)
-        if (lower == SavedViewAssigneeToken.CURRENT_USER || lower == "me") return "current user"
-        if (lower == SavedViewAssigneeToken.UNASSIGNED) return "unassigned"
+        if (lower == ViewAssigneeToken.CURRENT_USER || lower == "me") return "current user"
+        if (lower == ViewAssigneeToken.UNASSIGNED) return "unassigned"
         val uuid = MemberReference.parseUuid(token)
         if (uuid != null) {
             roster?.memberById(uuid)?.let { return it.name }

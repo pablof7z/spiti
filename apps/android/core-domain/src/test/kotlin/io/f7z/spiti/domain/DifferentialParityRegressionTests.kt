@@ -17,12 +17,12 @@ import io.f7z.spiti.domain.views.FilterNode
 import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewEvaluator
-import io.f7z.spiti.domain.views.SavedViewPresentation
-import io.f7z.spiti.domain.views.SavedViewSort
-import io.f7z.spiti.domain.views.SavedViewSortDirection
-import io.f7z.spiti.domain.views.SavedViewSortField
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewSort
+import io.f7z.spiti.domain.views.ViewSortDirection
+import io.f7z.spiti.domain.views.ViewSortField
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.workspace.DomainPlainSummary
 import io.f7z.spiti.domain.workspace.HouseholdMember
@@ -47,7 +47,7 @@ import java.util.TimeZone
 class DifferentialParityRegressionTests {
 
     @Test
-    fun `emoji validation across WorkspaceIndex, WorkspaceSidebarTree, and SavedView uses NoteDocument isEmoji`() {
+    fun `emoji validation across WorkspaceIndex, WorkspaceSidebarTree, and WorkspaceView uses NoteDocument isEmoji`() {
         val accepted = listOf("👨‍👩‍👧", "🇬🇷", "👩🏽‍🤝‍👩🏻", "❤️", "©️")
         val rejected = listOf("©", "®", "™", "☀", "❤", "plain")
 
@@ -70,14 +70,14 @@ class DifferentialParityRegressionTests {
             val path = "accepted-$idx.md"
             assertEquals("WorkspaceIndex should accept $icon", icon, index.entry(path)?.icon)
             assertEquals("WorkspaceSidebarTree should accept $icon", icon, WorkspaceSidebarTree.sidebarSignature(path, notes[path]).icon)
-            assertEquals("SavedView should accept $icon", icon, SavedView(id = "v-$idx", title = "V", icon = icon).emojiIcon)
+            assertEquals("WorkspaceView should accept $icon", icon, WorkspaceView(id = "v-$idx", title = "V", icon = icon).emojiIcon)
         }
 
         rejected.forEachIndexed { idx, symbol ->
             val path = "rejected-$idx.md"
             assertNull("WorkspaceIndex should reject $symbol", index.entry(path)?.icon)
             assertNull("WorkspaceSidebarTree should reject $symbol", WorkspaceSidebarTree.sidebarSignature(path, notes[path]).icon)
-            assertNull("SavedView should reject $symbol", SavedView(id = "r-$idx", title = "R", icon = symbol).emojiIcon)
+            assertNull("WorkspaceView should reject $symbol", WorkspaceView(id = "r-$idx", title = "R", icon = symbol).emojiIcon)
         }
     }
 
@@ -178,10 +178,10 @@ class DifferentialParityRegressionTests {
         val contactRecord = ContactRecordMapper.fromNoteDocument("contacts/elena.md", notes["contacts/elena.md"]!!)!!
         assertEquals(listOf("electrician", "athens", "emergency"), contactRecord.tags)
 
-        val view = SavedView(
+        val view = WorkspaceView(
             id = "thin-space-tag",
             title = "Thin Tag",
-            viewAs = SavedViewPresentation.NOTES,
+            viewAs = ViewPresentation.NOTES,
             filter = FilterGroup(
                 id = "g",
                 children = listOf(
@@ -196,9 +196,9 @@ class DifferentialParityRegressionTests {
                 ),
             ),
         )
-        val eval = SavedViewEvaluator.evaluate(
+        val eval = ViewEvaluator.evaluate(
             view = view,
-            context = SavedViewEvaluator.Context(
+            context = ViewEvaluator.Context(
                 index = index,
                 textForPath = { notes[it].orEmpty() },
                 currentMemberId = null,
@@ -280,7 +280,7 @@ class DifferentialParityRegressionTests {
     }
 
     @Test
-    fun `saved view decodes explicit null fields, rejects flat todoLayout, and SavedViewEvaluator treats empty hashtag query as no match`() {
+    fun `saved view decodes explicit null fields, rejects flat todoLayout, and ViewEvaluator treats empty hashtag query as no match`() {
         val withNullsJson = """
             {
               "id": "views/with-nulls.md",
@@ -298,15 +298,15 @@ class DifferentialParityRegressionTests {
               "order": null
             }
         """.trimIndent()
-        val decoded = SettingsNode.settingsJson.decodeFromString<SavedView>(withNullsJson)
+        val decoded = SettingsNode.settingsJson.decodeFromString<WorkspaceView>(withNullsJson)
         assertEquals("Explicit Nulls", decoded.title)
         assertNull(decoded.icon)
-        assertEquals(SavedViewPresentation.NOTES, decoded.viewAs)
+        assertEquals(ViewPresentation.NOTES, decoded.viewAs)
 
         val badFlatJson = """{"id":"views/bad-flat.md","title":"Unsupported Flat","todoLayout":"flat"}"""
-        assertTrue(runCatching { SettingsNode.settingsJson.decodeFromString<SavedView>(badFlatJson) }.isFailure)
+        assertTrue(runCatching { SettingsNode.settingsJson.decodeFromString<WorkspaceView>(badFlatJson) }.isFailure)
 
-        // SavedViewEvaluator query "#" must return empty results
+        // ViewEvaluator query "#" must return empty results
         val notes = mapOf(
             "a.md" to "# Tagged Note\n- [ ] Task #urgent\n",
             "b.md" to "# Untagged Note\nPlain text.\n",
@@ -316,10 +316,10 @@ class DifferentialParityRegressionTests {
             textForPath = { notes[it].orEmpty() },
             zoneId = ZoneOffset.UTC,
         )
-        val hashQueryView = SavedView(
+        val hashQueryView = WorkspaceView(
             id = "hash-only",
             title = "Hash Only",
-            viewAs = SavedViewPresentation.NOTES,
+            viewAs = ViewPresentation.NOTES,
             filter = FilterGroup(
                 id = "g",
                 children = listOf(
@@ -334,9 +334,9 @@ class DifferentialParityRegressionTests {
                 ),
             ),
         )
-        val res = SavedViewEvaluator.evaluate(
+        val res = ViewEvaluator.evaluate(
             view = hashQueryView,
-            context = SavedViewEvaluator.Context(
+            context = ViewEvaluator.Context(
                 index = index,
                 textForPath = { notes[it].orEmpty() },
                 currentMemberId = null,
@@ -397,10 +397,10 @@ class DifferentialParityRegressionTests {
                 roster.choices.map { it.name },
             )
 
-            // SavedViewEvaluator title sort uses case-insensitive Collator
-            val titleSorted = SavedViewEvaluator.sortEntries(
+            // ViewEvaluator title sort uses case-insensitive Collator
+            val titleSorted = ViewEvaluator.sortEntries(
                 entries = index.entries,
-                sort = SavedViewSort(SavedViewSortField.TITLE, SavedViewSortDirection.ASCENDING),
+                sort = ViewSort(ViewSortField.TITLE, ViewSortDirection.ASCENDING),
             ).map { it.title }
             assertTrue(titleSorted.indexOf("Éclair") < titleSorted.indexOf("item"))
             assertTrue(titleSorted.indexOf("item") < titleSorted.indexOf("Zoo"))

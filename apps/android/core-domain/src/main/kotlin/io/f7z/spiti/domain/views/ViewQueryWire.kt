@@ -10,8 +10,8 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.longOrNull
 import kotlin.math.abs
 
-/** Spiti's shared compact query grammar. Existing Android settings retain their legacy decoder. */
-object SavedViewQueryWire {
+/** Spiti's shared compact query grammar. */
+object ViewQueryWire {
     private val operators = mapOf(
         "=" to FilterOperator.EQUALS,
         "!=" to FilterOperator.NOT_EQUALS,
@@ -25,21 +25,20 @@ object SavedViewQueryWire {
         ">=" to FilterOperator.GREATER_THAN_OR_EQUAL,
     )
 
-    fun encodeSort(sort: SavedViewSort): JsonPrimitive =
-        JsonPrimitive((if (sort.direction == SavedViewSortDirection.DESCENDING) "-" else "") + sort.field.rawValue)
+    fun encodeSort(sort: ViewSort): JsonPrimitive =
+        JsonPrimitive((if (sort.direction == ViewSortDirection.DESCENDING) "-" else "") + sort.field.rawValue)
 
-    fun decodeSort(wire: JsonElement): SavedViewSort {
+    fun decodeSort(wire: JsonElement): ViewSort {
         if (wire is JsonObject) return SettingsNode.settingsJson.decodeFromJsonElement(wire)
         val raw = wire.requiredString("sort")
-        val field = SavedViewSortField.entries.firstOrNull { it.rawValue == raw.removePrefix("-") }
+        val field = ViewSortField.entries.firstOrNull { it.rawValue == raw.removePrefix("-") }
             ?: throw SerializationException("Unknown sort: $raw")
-        val direction = if (raw.startsWith("-")) SavedViewSortDirection.DESCENDING else SavedViewSortDirection.ASCENDING
-        return SavedViewSort(field, direction)
+        val direction = if (raw.startsWith("-")) ViewSortDirection.DESCENDING else ViewSortDirection.ASCENDING
+        return ViewSort(field, direction)
     }
 
     fun decodeFilter(wire: JsonElement?): FilterGroup {
         if (wire == null || wire == JsonNull) return FilterGroup(id = "where")
-        if (wire is JsonObject && "match" in wire) return SettingsNode.settingsJson.decodeFromJsonElement(wire)
         return when (val node = decodeNode(wire, "where", collapseWindow = false)) {
             is FilterNode.Group -> node.group
             is FilterNode.Rule -> FilterGroup(id = "where", children = listOf(node))
@@ -54,7 +53,6 @@ object SavedViewQueryWire {
             val (key, value) = wire.entries.singleOrNull()
                 ?: throw SerializationException("Expected one all or any group")
             val match = FilterMatchMode.entries.firstOrNull { it.rawValue == key }
-            if (match == null && key in setOf("rule", "group")) return SettingsNode.settingsJson.decodeFromJsonElement(wire)
             if (match == null || value !is JsonArray) throw SerializationException("Expected one all or any group")
             val children = value.mapIndexed { index, child -> decodeNode(child, "$id/$key/$index") }
             val group = FilterGroup(id = id, match = match, children = children)

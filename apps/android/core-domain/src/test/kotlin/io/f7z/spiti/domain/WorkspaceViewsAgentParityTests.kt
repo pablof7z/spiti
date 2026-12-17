@@ -36,14 +36,14 @@ import io.f7z.spiti.domain.views.QuickOpenItem
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewEvaluator
-import io.f7z.spiti.domain.views.SavedViewPresentation
-import io.f7z.spiti.domain.views.SavedViewRuleFormatter
-import io.f7z.spiti.domain.views.SavedViewSort
-import io.f7z.spiti.domain.views.SavedViewSortDirection
-import io.f7z.spiti.domain.views.SavedViewSortField
-import io.f7z.spiti.domain.views.SavedViewStickyRetention
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewRuleFormatter
+import io.f7z.spiti.domain.views.ViewSort
+import io.f7z.spiti.domain.views.ViewSortDirection
+import io.f7z.spiti.domain.views.ViewSortField
+import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.SettingsPathTarget
 import io.f7z.spiti.domain.views.TodoSortOption
@@ -112,12 +112,12 @@ class WorkspaceViewsAgentParityTests {
             "projects/README.md" to "# Projects README",
         )
         val index = WorkspaceIndex.build(notes.keys.toList(), textForPath = notes::getValue)
-        val context = SavedViewEvaluator.Context(index, notes::getValue, currentMemberId = null)
+        val context = ViewEvaluator.Context(index, notes::getValue, currentMemberId = null)
         fun matches(prefix: String, op: FilterOperator): Set<String> {
             val filter = FilterGroup(children = listOf(FilterNode.Rule(
                 FilterRule(field = FilterField.Path, op = op, value = FilterValue.Str(prefix)),
             )))
-            return SavedViewEvaluator.evaluate(SavedView(title = "Path filter", filter = filter), context = context)
+            return ViewEvaluator.evaluate(WorkspaceView(title = "Path filter", filter = filter), context = context)
                 .matchingNotePaths
         }
 
@@ -183,10 +183,10 @@ class WorkspaceViewsAgentParityTests {
         }
     }
 
-    // MARK: - T017 Settings & SavedViews JSON parity
+    // MARK: - T017 Settings & Views JSON parity
 
     @Test
-    fun `settings round-trip fixture preserves unknown keys and exact SavedView Codable AST`() {
+    fun `settings round-trip fixture preserves unknown keys and exact WorkspaceView Codable AST`() {
         val fixture = readFixtureJson("settings/settings-roundtrip.json")
         val rootObj = fixture["rootSettingsJson"]!!.jsonObject
         val rootJsonText = rootObj.toString()
@@ -211,7 +211,7 @@ class WorkspaceViewsAgentParityTests {
         // Reject unsupported `"todoLayout": "flat"` matching Swift TodoViewLayout
         val flatJson = """{"id":"v-flat","title":"Flat","todoLayout":"flat"}"""
         val flatFailure = runCatching {
-            SettingsNode.settingsJson.decodeFromString<SavedView>(flatJson)
+            SettingsNode.settingsJson.decodeFromString<WorkspaceView>(flatJson)
         }
         assertTrue(flatFailure.isFailure)
 
@@ -378,19 +378,19 @@ class WorkspaceViewsAgentParityTests {
             val path = po["path"]!!.jsonPrimitive.content
             val prefix = po["prefix"]!!.jsonPrimitive.content
             val expected = po["expected"]!!.jsonPrimitive.boolean
-            assertEquals("Prefix check failed for $path vs $prefix", expected, SavedViewEvaluator.matchesPathPrefix(path, prefix))
+            assertEquals("Prefix check failed for $path vs $prefix", expected, ViewEvaluator.matchesPathPrefix(path, prefix))
         }
 
-        val savedViewsByName = mutableMapOf<String, SavedView>()
+        val viewsByName = mutableMapOf<String, WorkspaceView>()
         for (evalElem in fixture["evaluations"]!!.jsonArray) {
             val eo = evalElem.jsonObject
             val name = eo["name"]!!.jsonPrimitive.content
-            val view = eo["view"]?.let { SettingsNode.settingsJson.decodeFromJsonElement(SavedView.serializer(), it) }
-                ?: savedViewsByName[eo["useSameViewAs"]!!.jsonPrimitive.content]!!
-            savedViewsByName[name] = view
+            val view = eo["view"]?.jsonObject?.let(::decodeCorpusView)
+                ?: viewsByName[eo["useSameViewAs"]!!.jsonPrimitive.content]!!
+            viewsByName[name] = view
 
             val memberId = eo["currentMemberId"]!!.jsonPrimitive.content
-            val ctx = SavedViewEvaluator.Context(
+            val ctx = ViewEvaluator.Context(
                 index = index,
                 textForPath = { p -> textByPath[p].orEmpty() },
                 currentMemberId = memberId,
@@ -398,7 +398,7 @@ class WorkspaceViewsAgentParityTests {
                 now = nowInstant,
                 zoneId = ZoneOffset.UTC
             )
-            val result = SavedViewEvaluator.evaluate(view, context = ctx)
+            val result = ViewEvaluator.evaluate(view, context = ctx)
             assertEquals("matchingCount mismatch on $name", eo["expectedMatchingCount"]!!.jsonPrimitive.int, result.matchingCount)
             eo["expectedHasUnread"]?.jsonPrimitive?.boolean?.let { expectedUnread ->
                 assertEquals("hasUnread mismatch on $name", expectedUnread, result.hasUnread)
@@ -430,19 +430,19 @@ class WorkspaceViewsAgentParityTests {
             }
         }
 
-        // SavedViewStickyRetention verification
-        val openView = savedViewsByName["notes_view_inherits_todo_type_predicate"]!!
-        val retention = SavedViewStickyRetention()
+        // ViewStickyRetention verification
+        val openView = viewsByName["notes_view_inherits_todo_type_predicate"]!!
+        val retention = ViewStickyRetention()
         val moversPath = "projects/move-to-platy-gialos/movers.md"
-        val aliceCtx = SavedViewEvaluator.Context(
+        val aliceCtx = ViewEvaluator.Context(
             index = index,
             textForPath = { p -> textByPath[p].orEmpty() },
             currentMemberId = fixture["members"]!!.jsonObject["aliceId"]!!.jsonPrimitive.content,
             now = nowInstant,
             zoneId = ZoneOffset.UTC
         )
-        val initialEval = SavedViewEvaluator.evaluate(openView, context = aliceCtx)
-        val key = SavedViewStickyRetention.ResetKey(openView.id, openView.filter, openView.viewAs)
+        val initialEval = ViewEvaluator.evaluate(openView, context = aliceCtx)
+        val key = ViewStickyRetention.ResetKey(openView.id, openView.filter, openView.viewAs)
         retention.sync(initialEval, key, index)
 
         val bobId = fixture["members"]!!.jsonObject["bobId"]!!.jsonPrimitive.content
@@ -458,9 +458,9 @@ class WorkspaceViewsAgentParityTests {
             createdAtMsForPath = { p -> createdByPath[p] ?: 0L },
             zoneId = ZoneOffset.UTC
         )
-        val mutatedEval = SavedViewEvaluator.evaluate(
+        val mutatedEval = ViewEvaluator.evaluate(
             openView,
-            context = SavedViewEvaluator.Context(
+            context = ViewEvaluator.Context(
                 index = mutatedIndex,
                 textForPath = { p -> mutatedText[p].orEmpty() },
                 currentMemberId = aliceCtx.currentMemberId,
@@ -1004,6 +1004,83 @@ class WorkspaceViewsAgentParityTests {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    private fun decodeCorpusView(obj: JsonObject): WorkspaceView {
+        val filterObj = obj["where"] ?: obj["filter"]
+        val filter = if (filterObj is JsonObject && "match" in filterObj) {
+            decodeCorpusFilterGroup(filterObj)
+        } else {
+            io.f7z.spiti.domain.views.ViewQueryWire.decodeFilter(filterObj)
+        }
+        val withoutFilter = JsonObject(obj - "filter" - "where")
+        return SettingsNode.settingsJson.decodeFromJsonElement(WorkspaceView.serializer(), withoutFilter)
+            .copy(filter = filter)
+    }
+
+    private fun decodeCorpusFilterGroup(obj: JsonObject): io.f7z.spiti.domain.views.FilterGroup {
+        val match = SettingsNode.settingsJson.decodeFromJsonElement(
+            io.f7z.spiti.domain.views.FilterMatchMode.serializer(),
+            obj.getValue("match"),
+        )
+        val children = obj["children"]?.jsonArray.orEmpty().map { childElem ->
+            val childObj = childElem.jsonObject
+            when {
+                "rule" in childObj -> {
+                    val ruleObj = childObj.getValue("rule").jsonObject.getValue("_0").jsonObject
+                    val fieldElem = ruleObj.getValue("field")
+                    val field = when (fieldElem) {
+                        is JsonPrimitive -> io.f7z.spiti.domain.views.FilterField.fromRawString(fieldElem.content)
+                        is JsonObject -> io.f7z.spiti.domain.views.FilterField.Property(fieldElem.getValue("key").jsonPrimitive.content)
+                        else -> error("Unexpected field: $fieldElem")
+                    }
+                    val op = SettingsNode.settingsJson.decodeFromJsonElement(
+                        io.f7z.spiti.domain.views.FilterOperator.serializer(),
+                        ruleObj.getValue("op"),
+                    )
+                    val valueObj = ruleObj.getValue("value").jsonObject
+                    val value = when {
+                        "string" in valueObj -> io.f7z.spiti.domain.views.FilterValue.Str(
+                            valueObj.getValue("string").jsonObject.getValue("_0").jsonPrimitive.content
+                        )
+                        "stringList" in valueObj -> io.f7z.spiti.domain.views.FilterValue.StringList(
+                            valueObj.getValue("stringList").jsonObject.getValue("_0").jsonArray.map { it.jsonPrimitive.content }
+                        )
+                        "date" in valueObj -> {
+                            val dateObj = valueObj.getValue("date").jsonObject.getValue("_0").jsonObject
+                            val dateVal = when {
+                                "relativeDays" in dateObj -> io.f7z.spiti.domain.views.FilterDateValue.RelativeDays(
+                                    dateObj.getValue("relativeDays").jsonObject.getValue("_0").jsonPrimitive.int
+                                )
+                                "absolute" in dateObj -> io.f7z.spiti.domain.views.FilterDateValue.Absolute(
+                                    dateObj.getValue("absolute").jsonObject.getValue("_0").jsonPrimitive.content
+                                )
+                                else -> error("Unexpected date value: $dateObj")
+                            }
+                            io.f7z.spiti.domain.views.FilterValue.DateVal(dateVal)
+                        }
+                        else -> io.f7z.spiti.domain.views.FilterValue.None
+                    }
+                    io.f7z.spiti.domain.views.FilterNode.Rule(
+                        io.f7z.spiti.domain.views.FilterRule(
+                            id = ruleObj.getValue("id").jsonPrimitive.content,
+                            field = field,
+                            op = op,
+                            value = value,
+                        )
+                    )
+                }
+                "group" in childObj -> io.f7z.spiti.domain.views.FilterNode.Group(
+                    decodeCorpusFilterGroup(childObj.getValue("group").jsonObject.getValue("_0").jsonObject)
+                )
+                else -> error("Unexpected filter child: $childObj")
+            }
+        }
+        return io.f7z.spiti.domain.views.FilterGroup(
+            id = obj["id"]?.jsonPrimitive?.content ?: "where",
+            match = match,
+            children = children,
+        )
     }
 
     // MARK: - T017 Invites & deep links fixture tests

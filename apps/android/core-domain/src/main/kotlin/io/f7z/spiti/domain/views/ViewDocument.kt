@@ -15,17 +15,17 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 
-sealed interface SavedViewResolution {
-    val resolvedView: SavedView? get() = (this as? Resolved)?.view
+sealed interface ViewResolution {
+    val resolvedView: WorkspaceView? get() = (this as? Resolved)?.view
 
-    data class Resolved(val view: SavedView, val basePath: String? = null) : SavedViewResolution
-    data class UnresolvedBase(val missingPath: String) : SavedViewResolution
-    data class ChainedExtensionNotAllowed(val basePath: String) : SavedViewResolution
+    data class Resolved(val view: WorkspaceView, val basePath: String? = null) : ViewResolution
+    data class UnresolvedBase(val missingPath: String) : ViewResolution
+    data class ChainedExtensionNotAllowed(val basePath: String) : ViewResolution
 }
 
-object SavedViewDocument {
-    val starterViews: List<SavedView> = listOf(
-        SavedView(
+object ViewDocument {
+    val starterViews: List<WorkspaceView> = listOf(
+        WorkspaceView(
             id = "views/todos.md",
             title = "Todos",
             icon = "checklist",
@@ -52,8 +52,8 @@ object SavedViewDocument {
                     )
                 )
             ),
-            sort = SavedViewSort.DEFAULT_RECENT,
-            viewAs = SavedViewPresentation.TODOS,
+            sort = ViewSort.DEFAULT_RECENT,
+            viewAs = ViewPresentation.TODOS,
             notesLayout = NotesViewLayout.LIST,
             todoLayout = TodoViewLayout.NESTED,
             calendarLayout = CalendarViewLayout.MONTH,
@@ -61,7 +61,7 @@ object SavedViewDocument {
             showUnreadIndicator = false,
             order = 0,
         ),
-        SavedView(
+        WorkspaceView(
             id = "views/calendar.md",
             title = "Calendar",
             icon = "calendar",
@@ -80,8 +80,8 @@ object SavedViewDocument {
                     )
                 )
             ),
-            sort = SavedViewSort.DEFAULT_DUE_ASCENDING,
-            viewAs = SavedViewPresentation.CALENDAR,
+            sort = ViewSort.DEFAULT_DUE_ASCENDING,
+            viewAs = ViewPresentation.CALENDAR,
             notesLayout = NotesViewLayout.LIST,
             todoLayout = TodoViewLayout.NESTED,
             calendarLayout = CalendarViewLayout.MONTH,
@@ -89,7 +89,7 @@ object SavedViewDocument {
             showUnreadIndicator = false,
             order = 1,
         ),
-        SavedView(
+        WorkspaceView(
             id = "views/contacts.md",
             title = "Contacts",
             icon = "person.crop.circle",
@@ -108,8 +108,8 @@ object SavedViewDocument {
                     )
                 )
             ),
-            sort = SavedViewSort.DEFAULT_TITLE,
-            viewAs = SavedViewPresentation.CONTACTS,
+            sort = ViewSort.DEFAULT_TITLE,
+            viewAs = ViewPresentation.CONTACTS,
             notesLayout = NotesViewLayout.LIST,
             todoLayout = TodoViewLayout.NESTED,
             calendarLayout = CalendarViewLayout.MONTH,
@@ -140,21 +140,21 @@ object SavedViewDocument {
         return null
     }
 
-    fun parse(path: String, markdown: String): SavedView? {
+    fun parse(path: String, markdown: String): WorkspaceView? {
         val doc = NoteDocument(markdown)
         if (!doc.isView) return null
         val title = doc.title?.takeUnless { it.isBlank() } ?: WorkspacePath.displayName(path)
         val icon = doc.propertyValue("icon")
-        val defaults = SavedView(id = path, title = title, icon = icon, isPinned = false, filter = FilterGroup(id = "where"))
+        val defaults = WorkspaceView(id = path, title = title, icon = icon, isPinned = false, filter = FilterGroup(id = "where"))
         val json = extractViewBlockJSON(doc.body) ?: return defaults
         return runCatching {
             val wire = wireJson.parseToJsonElement(json) as? JsonObject ?: throw SerializationException("Expected view object")
             defaults.copy(
                 extendsPath = wire.string("extends")?.trim()?.ifEmpty { null },
-                filter = SavedViewQueryWire.decodeFilter(wire["where"]),
+                filter = ViewQueryWire.decodeFilter(wire["where"]),
                 archived = wire.decode<ArchiveFilterMode>("archived") ?: defaults.archived,
-                sort = wire["sort"]?.takeUnless { it == JsonNull }?.let(SavedViewQueryWire::decodeSort) ?: defaults.sort,
-                viewAs = wire.decode<SavedViewPresentation>("viewAs") ?: defaults.viewAs,
+                sort = wire["sort"]?.takeUnless { it == JsonNull }?.let(ViewQueryWire::decodeSort) ?: defaults.sort,
+                viewAs = wire.decode<ViewPresentation>("viewAs") ?: defaults.viewAs,
                 notesLayout = wire.decode<NotesViewLayout>("notesLayout") ?: defaults.notesLayout,
                 todoLayout = wire.decode<TodoViewLayout>("todoLayout") ?: defaults.todoLayout,
                 calendarLayout = wire.decode<CalendarViewLayout>("calendarLayout") ?: defaults.calendarLayout,
@@ -165,7 +165,7 @@ object SavedViewDocument {
         }.getOrDefault(defaults)
     }
 
-    fun serialize(view: SavedView, existingMarkdown: String? = null): String {
+    fun serialize(view: WorkspaceView, existingMarkdown: String? = null): String {
         var doc = NoteDocument(existingMarkdown.orEmpty())
         val priorFields = extractViewBlockJSON(doc.body)?.let { json ->
             runCatching { wireJson.parseToJsonElement(json) as? JsonObject }.getOrNull()
@@ -175,9 +175,9 @@ object SavedViewDocument {
         if (icon != doc.propertyValue("icon")) doc = NoteDocument(doc.settingRawIconProperty(icon))
         val fields = priorFields.filterKeys { it !in wireKeys }.toMutableMap()
         view.extendsPath?.takeUnless { it.isBlank() }?.let { fields["extends"] = JsonPrimitive(it) }
-        fields["where"] = SavedViewQueryWire.encodeFilter(view.filter)
+        fields["where"] = ViewQueryWire.encodeFilter(view.filter)
         if (view.archived != ArchiveFilterMode.EXCLUDE) fields["archived"] = wireJson.encodeToJsonElement(view.archived)
-        fields["sort"] = SavedViewQueryWire.encodeSort(view.sort)
+        fields["sort"] = ViewQueryWire.encodeSort(view.sort)
         fields["viewAs"] = wireJson.encodeToJsonElement(view.viewAs)
         fields["notesLayout"] = wireJson.encodeToJsonElement(view.notesLayout)
         fields["todoLayout"] = wireJson.encodeToJsonElement(view.todoLayout)
@@ -188,12 +188,6 @@ object SavedViewDocument {
         val canonical = SettingsNode.canonicalizeObject(JsonObject(fields))
         val title = view.title.trim().ifEmpty { WorkspacePath.displayName(view.id) }
         return doc.replacingBody("# $title\n\n```spiti-view\n${wireJson.encodeToString(canonical)}\n```\n")
-    }
-
-    fun normalizedViewPath(raw: String): String {
-        val trimmed = raw.trim(' ', '/', '\t', '\r', '\n')
-        if (trimmed.isEmpty() || trimmed.endsWith(".md", ignoreCase = true)) return trimmed
-        return "$trimmed.md"
     }
 
     fun conjoin(base: FilterGroup, overlay: FilterGroup): FilterGroup {
@@ -213,16 +207,16 @@ object SavedViewDocument {
         return FilterGroup(id = "resolved-where", children = terms(base, "base") + terms(overlay, "overlay"))
     }
 
-    fun resolve(view: SavedView, lookupView: (String) -> SavedView?): SavedViewResolution {
-        val basePath = view.extendsPath?.takeUnless { it.isBlank() }?.let(::normalizedViewPath)
-            ?: return SavedViewResolution.Resolved(view)
-        val base = lookupView(basePath) ?: return SavedViewResolution.UnresolvedBase(basePath)
-        if (!base.extendsPath.isNullOrBlank()) return SavedViewResolution.ChainedExtensionNotAllowed(basePath)
-        return SavedViewResolution.Resolved(view.copy(
+    fun resolve(view: WorkspaceView, lookupView: (String) -> WorkspaceView?): ViewResolution {
+        val rawExtends = view.extendsPath?.trim()?.ifEmpty { null }
+            ?: return ViewResolution.Resolved(view)
+        val base = lookupView(rawExtends) ?: return ViewResolution.UnresolvedBase(rawExtends)
+        if (!base.extendsPath.isNullOrBlank()) return ViewResolution.ChainedExtensionNotAllowed(base.id)
+        return ViewResolution.Resolved(view.copy(
             filter = conjoin(base.filter, view.filter),
             archived = if (view.archived == ArchiveFilterMode.EXCLUDE) base.archived else view.archived,
             kanbanConfig = view.kanbanConfig ?: base.kanbanConfig,
-        ), basePath)
+        ), base.id)
     }
 
     private fun JsonObject.decodeKanban(): KanbanBoardConfig? {

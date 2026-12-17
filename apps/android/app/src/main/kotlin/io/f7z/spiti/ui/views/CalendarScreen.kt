@@ -87,7 +87,7 @@ import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.DayCellRect
 import io.f7z.spiti.domain.views.DragPoint
 import io.f7z.spiti.domain.views.IcsExporter
-import io.f7z.spiti.domain.views.SavedViewStickyRetention
+import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.WorkspaceCalendarItem
 import io.f7z.spiti.domain.views.WorkspaceCalendarItemKind
 import io.f7z.spiti.domain.views.WorkspaceCalendarSnapshot
@@ -163,7 +163,7 @@ fun CalendarScreen(
     groupId: String? = null,
     isReadOnly: Boolean = false,
     statusMessage: String? = null,
-    embeddedInSavedView: Boolean = false,
+    embeddedInView: Boolean = false,
     newEventTrigger: Int = 0,
     defaultDestinationDirectory: String? = null,
     onOpenPage: (String) -> Unit,
@@ -1039,7 +1039,7 @@ private fun ExpandedMonthDayCell(
                 shape = RoundedCornerShape(4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .alpha(if (isNonMatching) SavedViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
+                    .alpha(if (isNonMatching) ViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
                     .clickable { onOpenPage(item.pagePath) },
             ) {
                 val time = item.shortTimeLabel(day, zoneId)
@@ -1351,7 +1351,7 @@ private fun WeekCalendarPane(
                                 .offset(x = xOffset + 1.dp, y = yOffset)
                                 .width(maxOf(16.dp, widthDp - 2.dp))
                                 .height(heightDp)
-                                .alpha(if (isNonMatching) SavedViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
+                                .alpha(if (isNonMatching) ViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
                                 .clickable { onOpenPage(block.item.pagePath) },
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
@@ -1595,7 +1595,7 @@ private fun CalendarItemCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isNonMatching) SavedViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f),
+            .alpha(if (isNonMatching) ViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f),
     ) {
         Row(
             modifier = Modifier

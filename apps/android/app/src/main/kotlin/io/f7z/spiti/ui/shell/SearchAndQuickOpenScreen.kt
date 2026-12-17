@@ -77,13 +77,13 @@ import io.f7z.spiti.domain.views.QuickOpenPathFormatting
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewEvaluationResult
-import io.f7z.spiti.domain.views.SavedViewEvaluator
-import io.f7z.spiti.domain.views.SavedViewPresentation
-import io.f7z.spiti.domain.views.SavedViewRuleFormatter
-import io.f7z.spiti.domain.views.SavedViewSort
-import io.f7z.spiti.domain.views.SavedViewStickyRetention
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewEvaluationResult
+import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewRuleFormatter
+import io.f7z.spiti.domain.views.ViewSort
+import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
@@ -94,9 +94,9 @@ import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
 import io.f7z.spiti.ui.views.ActiveFilterPillsBar
 import io.f7z.spiti.ui.views.CalendarScreen
 import io.f7z.spiti.ui.views.ContactsScreen
-import io.f7z.spiti.ui.views.NotesSavedViewContent
-import io.f7z.spiti.ui.views.SaveSavedViewSheet
-import io.f7z.spiti.ui.views.SavedViewFilterEditorSheet
+import io.f7z.spiti.ui.views.NotesViewContent
+import io.f7z.spiti.ui.views.SaveViewSheet
+import io.f7z.spiti.ui.views.ViewFilterEditorSheet
 import io.f7z.spiti.ui.views.TodosScreen
 import io.f7z.spiti.ui.views.ViewDisplayOptionsMenu
 import java.util.Locale
@@ -124,7 +124,7 @@ fun SearchAndQuickOpenScreen(
     onRecordRecentSearch: (RecentSearchEntry) -> Unit = {},
     onDeleteRecentSearch: (String) -> Unit = {},
     onClearRecentSearches: () -> Unit = {},
-    onSaveView: (SavedView) -> Unit = {},
+    onSaveView: (WorkspaceView) -> Unit = {},
     onSaveNote: (path: String, markdown: String) -> Unit = { _, _ -> },
     onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
     onDismiss: () -> Unit,
@@ -150,8 +150,8 @@ fun SearchAndQuickOpenScreen(
             }
         )
     }
-    var sort by remember { mutableStateOf(SavedViewSort.DEFAULT_RECENT) }
-    var viewAs by remember { mutableStateOf(SavedViewPresentation.NOTES) }
+    var sort by remember { mutableStateOf(ViewSort.DEFAULT_RECENT) }
+    var viewAs by remember { mutableStateOf(ViewPresentation.NOTES) }
     var notesLayout by remember { mutableStateOf(NotesViewLayout.LIST) }
     var todoLayout by remember { mutableStateOf(TodoViewLayout.NESTED) }
     var calendarLayout by remember { mutableStateOf(CalendarViewLayout.MONTH) }
@@ -166,7 +166,7 @@ fun SearchAndQuickOpenScreen(
     var showSaveViewSheet by remember { mutableStateOf(false) }
 
     val recordSearchIfMeaningful: () -> Unit = {
-        val summary = SavedViewRuleFormatter.englishSummary(filterGroup, query, roster).trim()
+        val summary = ViewRuleFormatter.englishSummary(filterGroup, query, roster).trim()
         if (summary.isNotEmpty()) {
             val entry = RecentSearchEntry(
                 summary = summary,
@@ -209,13 +209,13 @@ fun SearchAndQuickOpenScreen(
 
     val hasActiveSearch = query.trim().isNotEmpty() ||
         !filterGroup.isEmpty ||
-        viewAs != SavedViewPresentation.NOTES ||
+        viewAs != ViewPresentation.NOTES ||
         notesLayout != NotesViewLayout.LIST ||
-        sort != SavedViewSort.DEFAULT_RECENT
+        sort != ViewSort.DEFAULT_RECENT
 
     val isPureQuickOpenMode = filterGroup.isEmpty &&
-        viewAs == SavedViewPresentation.NOTES &&
-        sort == SavedViewSort.DEFAULT_RECENT &&
+        viewAs == ViewPresentation.NOTES &&
+        sort == ViewSort.DEFAULT_RECENT &&
         notesLayout == NotesViewLayout.LIST
 
     val previewView = remember(
@@ -226,7 +226,7 @@ fun SearchAndQuickOpenScreen(
         todoLayout,
         calendarLayout,
     ) {
-        SavedView(
+        WorkspaceView(
             id = "__search_preview__",
             title = "Search",
             filter = composedFilter,
@@ -239,7 +239,7 @@ fun SearchAndQuickOpenScreen(
     }
 
     val evalContext = remember(index, notesMap, roster, unseenPaths) {
-        SavedViewEvaluator.Context(
+        ViewEvaluator.Context(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
             currentMemberId = roster?.currentMemberId,
@@ -249,15 +249,15 @@ fun SearchAndQuickOpenScreen(
 
     val evaluation = remember(hasActiveSearch, isPureQuickOpenMode, previewView, query, evalContext) {
         if (hasActiveSearch && !isPureQuickOpenMode) {
-            SavedViewEvaluator.evaluate(previewView, extraSearchText = query, context = evalContext)
+            ViewEvaluator.evaluate(previewView, extraSearchText = query, context = evalContext)
         } else {
-            SavedViewEvaluationResult.EMPTY
+            ViewEvaluationResult.EMPTY
         }
     }
 
-    val stickyRetention = remember { SavedViewStickyRetention() }
+    val stickyRetention = remember { ViewStickyRetention() }
     val retentionKey = remember(previewView.filter, viewAs, query) {
-        SavedViewStickyRetention.ResetKey(
+        ViewStickyRetention.ResetKey(
             viewId = "__search_preview__",
             filter = previewView.filter,
             viewAs = viewAs,
@@ -495,7 +495,7 @@ fun SearchAndQuickOpenScreen(
 
                 else -> {
                     when (viewAs) {
-                        SavedViewPresentation.TODOS -> {
+                        ViewPresentation.TODOS -> {
                             TodosScreen(
                                 index = index,
                                 notesMap = notesMap,
@@ -505,7 +505,7 @@ fun SearchAndQuickOpenScreen(
                                 allowedItemIds = resolved.allowedTodoItemIds,
                                 nonMatchingItemIds = resolved.nonMatchingTodoItemIds,
                                 nonMatchingGroupPaths = resolved.nonMatchingTodoGroupPaths,
-                                embeddedInSavedView = true,
+                                embeddedInView = true,
                                 searchQueryOverride = query,
                                 onOpenPage = { path ->
                                     recordSearchIfMeaningful()
@@ -515,7 +515,7 @@ fun SearchAndQuickOpenScreen(
                             )
                         }
 
-                        SavedViewPresentation.CALENDAR -> {
+                        ViewPresentation.CALENDAR -> {
                             CalendarScreen(
                                 items = resolved.calendarItems,
                                 nonMatchingItemIds = resolved.nonMatchingCalendarItemIds,
@@ -526,7 +526,7 @@ fun SearchAndQuickOpenScreen(
                                 existingPaths = notesMap.keys,
                                 viewTitle = "Search Results",
                                 groupId = groupId,
-                                embeddedInSavedView = true,
+                                embeddedInView = true,
                                 onOpenPage = { path ->
                                     recordSearchIfMeaningful()
                                     onOpenNote(path)
@@ -535,7 +535,7 @@ fun SearchAndQuickOpenScreen(
                             )
                         }
 
-                        SavedViewPresentation.CONTACTS -> {
+                        ViewPresentation.CONTACTS -> {
                             ContactsScreen(
                                 index = index,
                                 notesMap = notesMap,
@@ -543,7 +543,7 @@ fun SearchAndQuickOpenScreen(
                                 activeScope = activeScope,
                                 overrideContacts = resolved.entries,
                                 nonMatchingPaths = resolved.nonMatchingEntryPaths,
-                                embeddedInSavedView = true,
+                                embeddedInView = true,
                                 searchQueryOverride = query,
                                 onOpenContact = { path ->
                                     recordSearchIfMeaningful()
@@ -553,8 +553,8 @@ fun SearchAndQuickOpenScreen(
                             )
                         }
 
-                        SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> {
-                            NotesSavedViewContent(
+                        ViewPresentation.NOTES, ViewPresentation.KANBAN -> {
+                            NotesViewContent(
                                 entries = resolved.entries,
                                 nonMatchingPaths = resolved.nonMatchingEntryPaths,
                                 layout = notesLayout,
@@ -571,7 +571,7 @@ fun SearchAndQuickOpenScreen(
     }
 
     if (showFilterSheet) {
-        SavedViewFilterEditorSheet(
+        ViewFilterEditorSheet(
             filter = filterGroup,
             index = index,
             roster = roster,
@@ -589,9 +589,9 @@ fun SearchAndQuickOpenScreen(
     }
 
     if (showSaveViewSheet) {
-        val defaultSummary = SavedViewRuleFormatter.englishSummary(filterGroup, query, roster)
+        val defaultSummary = ViewRuleFormatter.englishSummary(filterGroup, query, roster)
             .ifBlank { viewAs.label }
-        SaveSavedViewSheet(
+        SaveViewSheet(
             initialTitle = defaultSummary,
             initialIcon = null,
             initialPinned = true,
@@ -601,7 +601,7 @@ fun SearchAndQuickOpenScreen(
                     activeScope = activeScope,
                     includingTextQuery = query,
                 )
-                val newView = SavedView(
+                val newView = WorkspaceView(
                     title = title,
                     icon = icon,
                     isPinned = pinToSidebar,
@@ -708,7 +708,7 @@ private fun QuickOpenIdleAndRecentBody(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (entry.viewAs != SavedViewPresentation.NOTES) {
+                            if (entry.viewAs != ViewPresentation.NOTES) {
                                 Text(
                                     text = entry.viewAs.label,
                                     style = MaterialTheme.typography.labelSmall,

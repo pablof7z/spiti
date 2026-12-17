@@ -33,9 +33,9 @@ import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.LocalSettingsDocument
 import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.RecentSearchesStore
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewDocument
-import io.f7z.spiti.domain.views.SavedViewPresentation
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewDocument
+import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdMember
@@ -46,7 +46,7 @@ import io.f7z.spiti.ui.settings.AppearanceSettingsScreen
 import io.f7z.spiti.ui.shell.SearchAndQuickOpenScreen
 import io.f7z.spiti.ui.theme.SpitiTheme
 import io.f7z.spiti.ui.views.ContactsScreen
-import io.f7z.spiti.ui.views.SavedViewScreen
+import io.f7z.spiti.ui.views.ViewScreen
 import io.f7z.spiti.ui.views.TodosScreen
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonPrimitive
@@ -84,16 +84,16 @@ class ViewsAndSearchUiTest {
     )
 
     @Test
-    fun savedViewFilterCurrentUserAndSaveWritesViewNote() {
+    fun viewFilterCurrentUserAndSaveWritesViewNote() {
         val pabloRef = testRoster().currentMember!!.reference
-        val starterTodos = SavedViewDocument.starterViews.first()
+        val starterTodos = ViewDocument.starterViews.first()
         val notes = mutableMapOf(
             "README.md" to "# Home\n",
-            starterTodos.id to SavedViewDocument.serialize(starterTodos),
+            starterTodos.id to ViewDocument.serialize(starterTodos),
             "tasks/mine.md" to "---\n\"Assigned to\": \"$pabloRef\"\n---\n# My Chores\n\n- [ ] Pay electric bill\n",
             "tasks/unassigned.md" to "# Open Repairs\n\n- [ ] Fix hinge\n",
         )
-        var savedViewCaptured: SavedView? = null
+        var viewCaptured: WorkspaceView? = null
 
         composeRule.setContent {
             val index = remember {
@@ -103,15 +103,15 @@ class ViewsAndSearchUiTest {
                 mutableStateOf(starterTodos)
             }
             SpitiTheme {
-                SavedViewScreen(
+                ViewScreen(
                     view = activeView,
                     index = index,
                     notesMap = notes,
                     roster = testRoster(),
                     onSaveView = { updated, _, _ ->
-                        notes[updated.id] = SavedViewDocument.serialize(updated, notes[updated.id])
-                        activeView = checkNotNull(SavedViewDocument.parse(updated.id, notes[updated.id]!!))
-                        savedViewCaptured = activeView
+                        notes[updated.id] = ViewDocument.serialize(updated, notes[updated.id])
+                        activeView = checkNotNull(ViewDocument.parse(updated.id, notes[updated.id]!!))
+                        viewCaptured = activeView
                         null
                     },
                     onOpenPage = {},
@@ -138,12 +138,12 @@ class ViewsAndSearchUiTest {
         }
         composeRule.onNodeWithText("Pay electric bill").assertIsDisplayed()
 
-        // Save the modified file-backed SavedView
+        // Save the modified file-backed WorkspaceView
         composeRule.onNodeWithTag("saved-view-save-button").performClick()
         composeRule.waitForIdle()
 
-        val reparsed = SavedViewDocument.parse(starterTodos.id, notes[starterTodos.id].orEmpty())
-        assertEquals(starterTodos.id, savedViewCaptured?.id)
+        val reparsed = ViewDocument.parse(starterTodos.id, notes[starterTodos.id].orEmpty())
+        assertEquals(starterTodos.id, viewCaptured?.id)
         assertTrue(reparsed != null && reparsed.filter.ruleCount >= 3)
     }
 
@@ -214,10 +214,10 @@ class ViewsAndSearchUiTest {
             "events/README.md" to "# Events\n",
             "events/picnic.md" to "---\ndate: $todayIso\n---\n# Family Picnic\n",
         )
-        val view = SavedView(
+        val view = WorkspaceView(
             id = "events-calendar",
             title = "Events Calendar",
-            viewAs = SavedViewPresentation.CALENDAR,
+            viewAs = ViewPresentation.CALENDAR,
             calendarLayout = CalendarViewLayout.MONTH,
             filter = FilterGroup(children = listOf(
                 FilterNode.Rule(FilterRule(
@@ -239,7 +239,7 @@ class ViewsAndSearchUiTest {
                 WorkspaceSidebarTree.build(index.entries) { notes[it].orEmpty() }
             }
             SpitiTheme {
-                SavedViewScreen(
+                ViewScreen(
                     view = view,
                     index = index,
                     notesMap = notes,
@@ -358,7 +358,7 @@ class ViewsAndSearchUiTest {
             "trips/packing.md" to "# Packing List\n\nBring sunblock #travel\n",
         )
         var openedPath: String? = null
-        val savedViewNotes = mutableMapOf<String, String>()
+        val viewNotes = mutableMapOf<String, String>()
 
         composeRule.setContent {
             val index = remember {
@@ -374,7 +374,7 @@ class ViewsAndSearchUiTest {
                     onCreateNote = {},
                     onSaveView = { view ->
                         val path = "views/${view.title.lowercase().replace(' ', '-')}.md"
-                        savedViewNotes[path] = SavedViewDocument.serialize(view.copy(id = path))
+                        viewNotes[path] = ViewDocument.serialize(view.copy(id = path))
                     },
                     onDismiss = {},
                 )
@@ -393,8 +393,8 @@ class ViewsAndSearchUiTest {
 
         // Verify persisted as a file-backed view note & recent search recorded
         val savedPath = "views/packing-search.md"
-        val parsedSavedView = savedViewNotes[savedPath]?.let { SavedViewDocument.parse(savedPath, it) }
-        assertEquals("Packing Search", parsedSavedView?.title)
+        val parsedView = viewNotes[savedPath]?.let { ViewDocument.parse(savedPath, it) }
+        assertEquals("Packing Search", parsedView?.title)
         assertTrue(recentStore.entries.isNotEmpty())
 
         // Tapping Quick Open result opens it

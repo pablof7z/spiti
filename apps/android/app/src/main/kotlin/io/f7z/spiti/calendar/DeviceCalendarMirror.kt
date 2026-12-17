@@ -7,10 +7,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewDocument
-import io.f7z.spiti.domain.views.SavedViewEvaluator
-import io.f7z.spiti.domain.views.SavedViewPresentation
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewDocument
+import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.toCalendarMirrorEvent
 import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceUiState
@@ -81,7 +81,7 @@ class DeviceCalendarMirror(
             val state = workspace.value
             if (state.activeGroupId != key.groupId || state.syncStatus == SyncStatus.APPROVAL_REQUIRED) return@withLock
             val definition = definition(key, state) ?: return@withLock
-            if (definition.viewAs != SavedViewPresentation.CALENDAR) return@withLock
+            if (definition.viewAs != ViewPresentation.CALENDAR) return@withLock
             if (saveMode(key, CalendarMirrorMode.ENABLED)) reconcile(key, state)
         }
     }
@@ -134,7 +134,7 @@ class DeviceCalendarMirror(
                 setMessage(key, "The base view is unavailable. The calendar has kept its last events.")
                 return
             }
-            if (view.viewAs != SavedViewPresentation.CALENDAR) {
+            if (view.viewAs != ViewPresentation.CALENDAR) {
                 if (saveMode(key, CalendarMirrorMode.REMOVE_PENDING)) removePending(key)
                 return
             }
@@ -144,9 +144,9 @@ class DeviceCalendarMirror(
             }
             val roster = state.roster
             val member = roster?.currentMember
-            val items = SavedViewEvaluator.evaluate(
+            val items = ViewEvaluator.evaluate(
                 view = view,
-                context = SavedViewEvaluator.Context(
+                context = ViewEvaluator.Context(
                     index = state.index,
                     textForPath = { state.notesMap[it].orEmpty() },
                     currentMemberId = roster?.currentMemberId,
@@ -164,11 +164,11 @@ class DeviceCalendarMirror(
         }
     }
 
-    private fun definition(key: CalendarMirrorKey, state: WorkspaceUiState): SavedView? =
-        state.viewDefinition(key.viewId) ?: state.allSavedViews.firstOrNull { it.id == key.viewId }
+    private fun definition(key: CalendarMirrorKey, state: WorkspaceUiState): WorkspaceView? =
+        state.viewDefinition(key.viewId) ?: state.allViews.firstOrNull { it.id == key.viewId }
 
-    private fun resolve(key: CalendarMirrorKey, state: WorkspaceUiState, definition: SavedView): SavedView? =
-        SavedViewDocument.resolve(definition, state::viewDefinition).resolvedView
+    private fun resolve(key: CalendarMirrorKey, state: WorkspaceUiState, definition: WorkspaceView): WorkspaceView? =
+        ViewDocument.resolve(definition, state::viewDefinition).resolvedView
 
     private fun removePending(key: CalendarMirrorKey) {
         if (!hasPermissions()) {

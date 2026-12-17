@@ -89,7 +89,7 @@ import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.MarkdownBlocks
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.SegmentedDocumentCodec
-import io.f7z.spiti.domain.views.SavedViewStickyRetention
+import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoDueFilter
 import io.f7z.spiti.domain.views.TodoSortOption
 import io.f7z.spiti.domain.views.TodoViewLayout
@@ -124,7 +124,7 @@ fun TodosScreen(
     initialSortOption: TodoSortOption = TodoSortOption.MOST_RECENT,
     statusMessage: String? = null,
     isReadOnly: Boolean = false,
-    embeddedInSavedView: Boolean = false,
+    embeddedInView: Boolean = false,
     searchQueryOverride: String? = null,
     onOpenPage: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
@@ -347,7 +347,7 @@ fun TodosScreen(
                 }
             }
 
-            if (!embeddedInSavedView) {
+            if (!embeddedInView) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -530,7 +530,7 @@ fun TodosScreen(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .alpha(if (isNonMatching) SavedViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
+                                    .alpha(if (isNonMatching) ViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
                                     .testTag("todo-list-row-${section.page.pagePath}"),
                             ) {
                                 Row(
@@ -957,7 +957,7 @@ private fun TodoItemSwipeRow(
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .padding(start = (indentDepth * 18).dp, top = 2.dp, bottom = 2.dp)
-                .alpha(if (isNonMatching) SavedViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
+                .alpha(if (isNonMatching) ViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
                 .testTag("todos-row-${item.id}"),
             verticalAlignment = Alignment.CenterVertically,
         ) {

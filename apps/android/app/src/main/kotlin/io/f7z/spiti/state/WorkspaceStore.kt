@@ -25,11 +25,11 @@ import io.f7z.spiti.domain.views.QuickOpenItem
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewDocument
-import io.f7z.spiti.domain.views.SavedViewEvaluationResult
-import io.f7z.spiti.domain.views.SavedViewEvaluator
-import io.f7z.spiti.domain.views.SavedViewSidebarSummary
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewDocument
+import io.f7z.spiti.domain.views.ViewEvaluationResult
+import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewSidebarSummary
 import io.f7z.spiti.domain.views.SettingsNode
 import io.f7z.spiti.domain.workspace.HouseholdMember
 import io.f7z.spiti.domain.workspace.HouseholdRoster
@@ -173,11 +173,11 @@ data class WorkspaceUiState(
     val autoHidePropertyKeys: List<String> = WorkspaceStore.DEFAULT_AUTO_HIDE_KEYS,
     val sharedPathSettings: Map<String, SettingsNode> = emptyMap(),
     val localSettings: LocalSettingsDocument = LocalSettingsDocument(),
-    val fileViews: Map<String, SavedView> = emptyMap(),
+    val fileViews: Map<String, WorkspaceView> = emptyMap(),
     val pinnedPaths: List<String> = emptyList(),
     val index: WorkspaceIndex = WorkspaceIndex(emptyList(), emptyList(), emptyList()),
     val sidebarTree: List<WorkspaceSidebarNode> = emptyList(),
-    val savedViewSummaries: List<SavedViewSidebarSummary> = emptyList(),
+    val viewSummaries: List<ViewSidebarSummary> = emptyList(),
     val pinnedItems: List<WorkspaceEntrySummary> = emptyList(),
     val linkedDevices: List<LinkedDeviceSummary> = emptyList(),
     val destination: WorkspaceDestination = WorkspaceDestination.Home,
@@ -214,12 +214,17 @@ data class WorkspaceUiState(
     val canMutateGroupSettings: Boolean
         get() = activeGroupId != null && syncStatus != SyncStatus.APPROVAL_REQUIRED
 
-    val allSavedViews: List<SavedView>
+    val allViews: List<WorkspaceView>
         get() = fileViews.values.toList()
 
     fun isPinned(path: String): Boolean = pinnedPaths.any { it.equals(path, ignoreCase = true) }
 
-    fun viewDefinition(path: String): SavedView? = fileViews[path.lowercase(Locale.ROOT)]
+    fun viewDefinition(path: String): WorkspaceView? {
+        val resolved = index.notePaths.existingLink(path, WorkspacePath.ROOT_README)
+            ?: index.notePaths.resolveLogical(path)
+            ?: path.trim().trimStart('/')
+        return fileViews[resolved.lowercase(Locale.ROOT)]
+    }
 
     fun resolvedAppearance(forNotePath: String? = destination.activeNotePath): AppearanceSettings {
         val scope = forNotePath?.let { LayeredSettingsResolver.scopePath(it) } ?: "/"
@@ -261,7 +266,7 @@ data class WorkspaceUiState(
             pinnedPaths == other.pinnedPaths &&
             index == other.index &&
             sidebarTree == other.sidebarTree &&
-            savedViewSummaries == other.savedViewSummaries &&
+            viewSummaries == other.viewSummaries &&
             pinnedItems == other.pinnedItems &&
             linkedDevices == other.linkedDevices &&
             destination == other.destination &&
@@ -872,19 +877,25 @@ class WorkspaceStore(
         val allFileViews = withContext(Dispatchers.Default) {
             builtIndex.entries.asSequence()
                 .filter { it.isView && !it.isArchived }
-                .mapNotNull { entry -> SavedViewDocument.parse(entry.path, notesMap[entry.path].orEmpty()) }
+                .mapNotNull { entry -> ViewDocument.parse(entry.path, notesMap[entry.path].orEmpty()) }
                 .associateBy { it.id.lowercase(Locale.ROOT) }
+        }
+        fun lookupFileView(wanted: String): WorkspaceView? {
+            val resolved = builtIndex.notePaths.existingLink(wanted, WorkspacePath.ROOT_README)
+                ?: builtIndex.notePaths.resolveLogical(wanted)
+                ?: wanted.trim().trimStart('/')
+            return allFileViews[resolved.lowercase(Locale.ROOT)]
         }
         val personKey = snapshotData.roster?.currentMemberId ?: LocalSettingsDocument.LOCAL_GROUP_KEY
         val personalPins = root.pinnedPathsForPerson(personKey)
             ?: builtIndex.entries.filter { it.isPinned && !it.isArchived }.map { it.path }
-        val pinnedViews = personalPins.mapNotNull { allFileViews[it.lowercase(Locale.ROOT)] }
+        val pinnedViews = personalPins.mapNotNull(::lookupFileView)
             .mapNotNull { view ->
-                SavedViewDocument.resolve(view) { wanted -> allFileViews[wanted.lowercase(Locale.ROOT)] }
+                ViewDocument.resolve(view, ::lookupFileView)
                     .resolvedView?.copy(isPinned = true)
             }
             .distinctBy { it.id }
-        val evalCtx = SavedViewEvaluator.Context(
+        val evalCtx = ViewEvaluator.Context(
             index = builtIndex,
             textForPath = { notesMap[it] ?: "" },
             currentMemberId = snapshotData.roster?.currentMember?.id,
@@ -892,7 +903,7 @@ class WorkspaceStore(
             roster = snapshotData.roster,
         )
         val viewSummaries = withContext(Dispatchers.Default) {
-            pinnedViews.map { SavedViewEvaluator.sidebarSummary(it, evalCtx) }
+            pinnedViews.map { ViewEvaluator.sidebarSummary(it, evalCtx) }
         }
 
         val updatedRegistry = syncRegistryNameIfChanged(
@@ -949,7 +960,7 @@ class WorkspaceStore(
                 pinnedPaths = personalPins,
                 index = builtIndex,
                 sidebarTree = tree,
-                savedViewSummaries = viewSummaries,
+                viewSummaries = viewSummaries,
                 pinnedItems = personalPins.mapNotNull(builtIndex::entry)
                     .filterNot { it.isView || it.isArchived },
                 linkedDevices = devices,
@@ -1018,8 +1029,8 @@ class WorkspaceStore(
                             }
                             notes.saveNote(WorkspacePath.ROOT_README, "# $trimmedGroup\n")
                             notes.applyWorkspaceChanges(
-                                SavedViewDocument.starterViews.map { view ->
-                                    PeerNoteWrite(view.id, SavedViewDocument.serialize(view))
+                                ViewDocument.starterViews.map { view ->
+                                    PeerNoteWrite(view.id, ViewDocument.serialize(view))
                                 },
                                 emptyList(),
                             )
@@ -1027,7 +1038,7 @@ class WorkspaceStore(
                                 ?: LocalSettingsDocument.LOCAL_GROUP_KEY
                             val rootNode = SettingsNode()
                                 .withDefaultViewsSeeded(true)
-                                .withPinnedPathsForPerson(creatorKey, SavedViewDocument.starterViews.map { it.id })
+                                .withPinnedPathsForPerson(creatorKey, ViewDocument.starterViews.map { it.id })
                             notes.setPathSettings("/", rootNode.toJsonString())
                             storageLayout.saveProfile(UserProfile(displayName = trimmedDisplay))
                         } catch (t: Throwable) {
@@ -1516,7 +1527,7 @@ class WorkspaceStore(
                                     hasUnseenContacts = false,
                                     index = WorkspaceIndex(emptyList(), emptyList(), emptyList()),
                                     sidebarTree = emptyList(),
-                                    savedViewSummaries = emptyList(),
+                                    viewSummaries = emptyList(),
                                     pinnedItems = emptyList(),
                                     fileViews = emptyMap(),
                                     pinnedPaths = emptyList(),
@@ -2450,16 +2461,16 @@ class WorkspaceStore(
         }
     }
 
-    fun evaluateSavedView(view: SavedView, extraSearch: String = ""): SavedViewEvaluationResult {
+    fun evaluateView(view: WorkspaceView, extraSearch: String = ""): ViewEvaluationResult {
         val state = _uiState.value
-        val ctx = SavedViewEvaluator.Context(
+        val ctx = ViewEvaluator.Context(
             index = state.index,
             textForPath = { state.notesMap[it].orEmpty() },
             currentMemberId = state.roster?.currentMember?.id,
             unseenPaths = state.unseenPaths,
             roster = state.roster,
         )
-        return SavedViewEvaluator.evaluate(view, extraSearchText = extraSearch, context = ctx)
+        return ViewEvaluator.evaluate(view, extraSearchText = extraSearch, context = ctx)
     }
 
     fun quickSearch(query: String): List<QuickOpenItem> {
@@ -2651,20 +2662,20 @@ class WorkspaceStore(
         }
     }
 
-    fun upsertSavedView(view: SavedView) {
+    fun upsertView(view: WorkspaceView) {
         val state = _uiState.value
         val groupId = state.activeGroupId ?: return
-        val expected = state.allSavedViews.firstOrNull { it.id == view.id }
+        val expected = state.allViews.firstOrNull { it.id == view.id }
         val expectedSource = expected?.let { state.notesMap[it.id] }
         scope.launch {
-            saveSavedView(groupId, view, expected, expectedSource)?.let(::setError)
+            saveView(groupId, view, expected, expectedSource)?.let(::setError)
         }
     }
 
-    suspend fun saveSavedView(
+    suspend fun saveView(
         groupId: String?,
-        view: SavedView,
-        expected: SavedView?,
+        view: WorkspaceView,
+        expected: WorkspaceView?,
         expectedSource: String?,
     ): String? = try {
         storeMutex.withLock {
@@ -2673,7 +2684,7 @@ class WorkspaceStore(
             if (groupId == null || state.activeGroupId != groupId || notes == null || !state.canMutateGroupSettings) {
                 return@withLock "This household is read-only."
             }
-            val current = state.allSavedViews.firstOrNull { it.id == view.id }
+            val current = state.allViews.firstOrNull { it.id == view.id }
             if (current != expected || state.notesMap[view.id] != expectedSource) {
                 return@withLock "This view changed. Your draft is still open."
             }
@@ -2681,7 +2692,7 @@ class WorkspaceStore(
                 val path = if (expectedSource != null) view.id else availablePath(
                     "views", WorkspacePath.slugify(view.title), state.notesMap.keys,
                 )
-                val markdown = SavedViewDocument.serialize(view.copy(id = path), expectedSource)
+                val markdown = ViewDocument.serialize(view.copy(id = path), expectedSource)
                 val accepted = when {
                     expectedSource == null -> notes.createNoteIfAbsent(path, markdown)
                     expectedSource == markdown -> true
@@ -2702,18 +2713,18 @@ class WorkspaceStore(
         "Couldn’t save the view. Your draft is still open."
     }
 
-    fun deleteSavedView(view: SavedView) {
+    fun deleteView(view: WorkspaceView) {
         val origin = _uiState.value
         val groupId = origin.activeGroupId ?: return
         val expectedSource = origin.notesMap[view.id] ?: return
-        if (origin.allSavedViews.none { it == view }) return
+        if (origin.allViews.none { it == view }) return
         scope.launch {
             try {
                 storeMutex.withLock {
                     val state = _uiState.value
                     val notes = activeNotes ?: return@withLock
                     if (state.activeGroupId != groupId || !state.canMutateGroupSettings) return@withLock
-                    val current = state.allSavedViews.firstOrNull { it.id == view.id }
+                    val current = state.allViews.firstOrNull { it.id == view.id }
                     if (current != view || state.notesMap[view.id] != expectedSource) {
                         setError("This view changed. Open the latest copy and try again.")
                         return@withLock

@@ -44,14 +44,14 @@ import io.f7z.spiti.domain.views.KanbanBucket
 import io.f7z.spiti.domain.views.KanbanCardItem
 import io.f7z.spiti.domain.views.KanbanChildCard
 import io.f7z.spiti.domain.views.KanbanChildNotesMode
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewPresentation
-import io.f7z.spiti.domain.views.SavedViewDocument
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import io.f7z.spiti.ui.theme.SpitiTheme
 import io.f7z.spiti.ui.views.KanbanColumnsDialog
 import io.f7z.spiti.ui.views.KanbanScreen
-import io.f7z.spiti.ui.views.SavedViewScreen
+import io.f7z.spiti.ui.views.ViewScreen
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,7 +67,7 @@ class KanbanBoardUiTest {
     @Test
     fun foldMoveAndCreateUseTheViewAndNoteCallbacks() {
         val notes = mutableStateMapOf("projects/card.md" to "# Existing card")
-        val base = SavedView(
+        val base = WorkspaceView(
             id = "views/base.md",
             title = "Projects",
             filter = FilterGroup(children = listOf(FilterNode.Rule(FilterRule(
@@ -81,17 +81,17 @@ class KanbanBoardUiTest {
         var savedConfig = KanbanBoardConfig.defaults
         val opened = mutableListOf<String>()
         composeRule.setContent {
-            var view by remember { mutableStateOf(SavedView(
+            var view by remember { mutableStateOf(WorkspaceView(
                 id = "views/work.md",
                 title = "Work",
-                viewAs = SavedViewPresentation.KANBAN,
+                viewAs = ViewPresentation.KANBAN,
                 kanbanConfig = savedConfig,
                 extendsPath = base.id,
             )) }
             val snapshot = notes.toMap()
             val index = remember(snapshot) { WorkspaceIndex.build(snapshot.keys.toList(), snapshot::getValue) }
             SpitiTheme {
-                SavedViewScreen(
+                ViewScreen(
                     view = view,
                     index = index,
                     notesMap = snapshot,
@@ -110,7 +110,7 @@ class KanbanBoardUiTest {
                             null
                         }
                     },
-                    resolveForEvaluation = { draft -> SavedViewDocument.resolve(draft) { base } },
+                    resolveForEvaluation = { draft -> ViewDocument.resolve(draft) { base } },
                     onMoveKanbanNote = { path, previous, markdown ->
                         assertEquals(notes[path], previous)
                         notes[path] = markdown
@@ -264,17 +264,17 @@ class KanbanBoardUiTest {
 
     @Test
     fun missingBaseHidesFallbackResultsAndCanBeReplaced() {
-        val replacement = SavedView(id = "views/work-base.md", title = "Work base")
+        val replacement = WorkspaceView(id = "views/work-base.md", title = "Work base")
         var storedBase: String? = null
         composeRule.setContent {
-            var view by remember { mutableStateOf(SavedView(
+            var view by remember { mutableStateOf(WorkspaceView(
                 id = "views/work.md",
                 title = "Work",
-                viewAs = SavedViewPresentation.KANBAN,
+                viewAs = ViewPresentation.KANBAN,
                 extendsPath = "views/missing.md",
             )) }
             SpitiTheme {
-                SavedViewScreen(
+                ViewScreen(
                     view = view,
                     index = WorkspaceIndex.build(emptyList(), { "" }),
                     notesMap = emptyMap(),
@@ -286,7 +286,7 @@ class KanbanBoardUiTest {
                     onOpenPage = {},
                     onSaveNote = { _, _ -> },
                     resolveForEvaluation = { draft ->
-                        SavedViewDocument.resolve(draft) { path -> replacement.takeIf { it.id == path } }
+                        ViewDocument.resolve(draft) { path -> replacement.takeIf { it.id == path } }
                     },
                     baseViewCandidates = listOf(replacement),
                 )
@@ -303,12 +303,12 @@ class KanbanBoardUiTest {
 
     @Test
     fun remoteEditPreservesTheLocalDraftUntilReloadIsChosen() {
-        var published by mutableStateOf(SavedView(id = "views/work.md", title = "Work"))
+        var published by mutableStateOf(WorkspaceView(id = "views/work.md", title = "Work"))
         var source by mutableStateOf("# Work\n")
         var saves = 0
         composeRule.setContent {
             SpitiTheme {
-                SavedViewScreen(
+                ViewScreen(
                     view = published,
                     sourceMarkdown = source,
                     index = WorkspaceIndex.build(emptyList(), { "" }),

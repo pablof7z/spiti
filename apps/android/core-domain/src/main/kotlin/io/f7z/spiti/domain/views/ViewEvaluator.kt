@@ -13,7 +13,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 
-data class SavedViewEvaluationResult(
+data class ViewEvaluationResult(
     val entries: List<WorkspaceEntrySummary>,
     val todoGroups: List<WorkspaceTodoPageGroup>,
     val calendarItems: List<WorkspaceCalendarItem>,
@@ -23,7 +23,7 @@ data class SavedViewEvaluationResult(
     val kanbanBoard: KanbanBoardResult? = null,
 ) {
     companion object {
-        val EMPTY = SavedViewEvaluationResult(
+        val EMPTY = ViewEvaluationResult(
             entries = emptyList(),
             todoGroups = emptyList(),
             calendarItems = emptyList(),
@@ -34,7 +34,7 @@ data class SavedViewEvaluationResult(
     }
 }
 
-object SavedViewEvaluator {
+object ViewEvaluator {
     class Context(
         val index: WorkspaceIndex,
         val textForPath: (String) -> String,
@@ -50,10 +50,10 @@ object SavedViewEvaluator {
     }
 
     fun evaluate(
-        view: SavedView,
+        view: WorkspaceView,
         extraSearchText: String = "",
         context: Context
-    ): SavedViewEvaluationResult {
+    ): ViewEvaluationResult {
         var effectiveGroup = view.filter
         val trimmedExtra = extraSearchText.trim()
         if (trimmedExtra.isNotEmpty()) {
@@ -79,9 +79,9 @@ object SavedViewEvaluator {
         val effectiveArchived = effectiveArchiveMode(view.archived, effectiveGroup)
 
         return when (view.viewAs) {
-            SavedViewPresentation.TODOS -> evaluateTodos(effectiveGroup, effectiveArchived, view.sort, context)
-            SavedViewPresentation.CALENDAR -> evaluateCalendar(effectiveGroup, effectiveArchived, view.sort, context)
-            SavedViewPresentation.KANBAN -> {
+            ViewPresentation.TODOS -> evaluateTodos(effectiveGroup, effectiveArchived, view.sort, context)
+            ViewPresentation.CALENDAR -> evaluateCalendar(effectiveGroup, effectiveArchived, view.sort, context)
+            ViewPresentation.KANBAN -> {
                 val base = evaluateEntries(effectiveGroup, effectiveArchived, view.sort, false, context)
                 val board = KanbanBoard.bucket(
                     base.entries,
@@ -105,11 +105,11 @@ object SavedViewEvaluator {
                     kanbanBoard = board,
                 )
             }
-            SavedViewPresentation.CONTACTS, SavedViewPresentation.NOTES -> evaluateEntries(
+            ViewPresentation.CONTACTS, ViewPresentation.NOTES -> evaluateEntries(
                 group = effectiveGroup,
                 archived = effectiveArchived,
                 sort = view.sort,
-                contactsOnlyDefault = view.viewAs == SavedViewPresentation.CONTACTS,
+                contactsOnlyDefault = view.viewAs == ViewPresentation.CONTACTS,
                 context = context
             )
         }
@@ -146,12 +146,12 @@ object SavedViewEvaluator {
         }
     }
 
-    fun sidebarSummary(view: SavedView, context: Context): SavedViewSidebarSummary {
+    fun sidebarSummary(view: WorkspaceView, context: Context): ViewSidebarSummary {
         if (!view.showMatchingCount && !view.showUnreadIndicator) {
-            return SavedViewSidebarSummary(view = view, matchingCount = 0, hasUnread = false)
+            return ViewSidebarSummary(view = view, matchingCount = 0, hasUnread = false)
         }
         val result = evaluate(view, context = context)
-        return SavedViewSidebarSummary(
+        return ViewSidebarSummary(
             view = view,
             matchingCount = result.matchingCount,
             hasUnread = result.hasUnread
@@ -169,9 +169,9 @@ object SavedViewEvaluator {
     private fun evaluateTodos(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        sort: SavedViewSort,
+        sort: ViewSort,
         context: Context
-    ): SavedViewEvaluationResult {
+    ): ViewEvaluationResult {
         val matchedGroups = mutableListOf<WorkspaceTodoPageGroup>()
         val matchingPaths = mutableSetOf<String>()
         var totalMatchingItems = 0
@@ -245,7 +245,7 @@ object SavedViewEvaluator {
 
         val sortedGroups = sortTodoGroups(matchedGroups, sort, context.index)
         val hasUnread = matchingPaths.any { it in context.unseenPaths }
-        return SavedViewEvaluationResult(
+        return ViewEvaluationResult(
             entries = sortedGroups.mapNotNull { context.index.entry(it.pagePath) },
             todoGroups = sortedGroups,
             calendarItems = emptyList(),
@@ -258,9 +258,9 @@ object SavedViewEvaluator {
     private fun evaluateCalendar(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        sort: SavedViewSort,
+        sort: ViewSort,
         context: Context
-    ): SavedViewEvaluationResult {
+    ): ViewEvaluationResult {
         val matched = mutableListOf<WorkspaceCalendarItem>()
         val matchingPaths = mutableSetOf<String>()
 
@@ -306,7 +306,7 @@ object SavedViewEvaluator {
 
         val sorted = sortCalendarItems(matched, sort, context.index)
         val hasUnread = matchingPaths.any { it in context.unseenPaths }
-        return SavedViewEvaluationResult(
+        return ViewEvaluationResult(
             entries = emptyList(),
             todoGroups = emptyList(),
             calendarItems = sorted,
@@ -319,10 +319,10 @@ object SavedViewEvaluator {
     private fun evaluateEntries(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        sort: SavedViewSort,
+        sort: ViewSort,
         contactsOnlyDefault: Boolean,
         context: Context
-    ): SavedViewEvaluationResult {
+    ): ViewEvaluationResult {
         val searchIndex = context.index.searchIndex
         val todoGroupsByPath = searchIndex.todoGroupByLowerPath
         val calendarPathsLower = searchIndex.calendarLowerPaths
@@ -409,7 +409,7 @@ object SavedViewEvaluator {
 
         val sorted = sortEntries(matched, sort)
         val hasUnread = matchingPaths.any { it in context.unseenPaths }
-        return SavedViewEvaluationResult(
+        return ViewEvaluationResult(
             entries = sorted,
             todoGroups = emptyList(),
             calendarItems = emptyList(),
@@ -547,10 +547,10 @@ object SavedViewEvaluator {
 
         fun matchesToken(token: String): Boolean {
             val lower = token.lowercase(Locale.ROOT)
-            if (allowsUnassigned && lower == SavedViewAssigneeToken.UNASSIGNED) {
+            if (allowsUnassigned && lower == ViewAssigneeToken.UNASSIGNED) {
                 return memberIds.isEmpty()
             }
-            if (lower == SavedViewAssigneeToken.CURRENT_USER || lower == "me") {
+            if (lower == ViewAssigneeToken.CURRENT_USER || lower == "me") {
                 val me = currentMemberId ?: return false
                 return memberIds.any { it.equals(me, ignoreCase = true) }
             }
@@ -738,18 +738,18 @@ object SavedViewEvaluator {
         }
     }
 
-    fun sortEntries(entries: List<WorkspaceEntrySummary>, sort: SavedViewSort): List<WorkspaceEntrySummary> {
-        val asc = sort.direction == SavedViewSortDirection.ASCENDING
+    fun sortEntries(entries: List<WorkspaceEntrySummary>, sort: ViewSort): List<WorkspaceEntrySummary> {
+        val asc = sort.direction == ViewSortDirection.ASCENDING
         return entries.sortedWith { lhs, rhs ->
             val cmp = when (sort.field) {
-                SavedViewSortField.UPDATED_AT, SavedViewSortField.MATCHING_COUNT -> {
+                ViewSortField.UPDATED_AT, ViewSortField.MATCHING_COUNT -> {
                     if (lhs.updatedAtMs != rhs.updatedAtMs) {
                         if (asc) lhs.updatedAtMs.compareTo(rhs.updatedAtMs) else rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
                     } else 0
                 }
-                SavedViewSortField.CREATED_AT -> compareOptional(lhs.createdAt, rhs.createdAt, asc)
-                SavedViewSortField.DUE -> compareOptional(lhs.dueDate, rhs.dueDate, asc)
-                SavedViewSortField.TITLE -> {
+                ViewSortField.CREATED_AT -> compareOptional(lhs.createdAt, rhs.createdAt, asc)
+                ViewSortField.DUE -> compareOptional(lhs.dueDate, rhs.dueDate, asc)
+                ViewSortField.TITLE -> {
                     val t = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
                     if (asc) t else -t
                 }
@@ -760,25 +760,25 @@ object SavedViewEvaluator {
 
     fun sortTodoGroups(
         groups: List<WorkspaceTodoPageGroup>,
-        sort: SavedViewSort,
+        sort: ViewSort,
         index: WorkspaceIndex
     ): List<WorkspaceTodoPageGroup> {
-        val asc = sort.direction == SavedViewSortDirection.ASCENDING
+        val asc = sort.direction == ViewSortDirection.ASCENDING
         return groups.sortedWith { lhs, rhs ->
             val cmp = when (sort.field) {
-                SavedViewSortField.UPDATED_AT -> if (lhs.updatedAtMs != rhs.updatedAtMs) {
+                ViewSortField.UPDATED_AT -> if (lhs.updatedAtMs != rhs.updatedAtMs) {
                     if (asc) lhs.updatedAtMs.compareTo(rhs.updatedAtMs) else rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
                 } else 0
-                SavedViewSortField.CREATED_AT -> compareOptional(
+                ViewSortField.CREATED_AT -> compareOptional(
                     index.entry(lhs.pagePath)?.createdAt,
                     index.entry(rhs.pagePath)?.createdAt,
                     asc
                 )
-                SavedViewSortField.DUE -> compareOptional(lhs.dueDate, rhs.dueDate, asc)
-                SavedViewSortField.MATCHING_COUNT -> if (lhs.items.size != rhs.items.size) {
+                ViewSortField.DUE -> compareOptional(lhs.dueDate, rhs.dueDate, asc)
+                ViewSortField.MATCHING_COUNT -> if (lhs.items.size != rhs.items.size) {
                     if (asc) lhs.items.size.compareTo(rhs.items.size) else rhs.items.size.compareTo(lhs.items.size)
                 } else 0
-                SavedViewSortField.TITLE -> {
+                ViewSortField.TITLE -> {
                     val t = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
                     if (asc) t else -t
                 }
@@ -789,25 +789,25 @@ object SavedViewEvaluator {
 
     fun sortCalendarItems(
         items: List<WorkspaceCalendarItem>,
-        sort: SavedViewSort,
+        sort: ViewSort,
         index: WorkspaceIndex
     ): List<WorkspaceCalendarItem> {
-        val asc = sort.direction == SavedViewSortDirection.ASCENDING
+        val asc = sort.direction == ViewSortDirection.ASCENDING
         return items.sortedWith { lhs, rhs ->
             val cmp = when (sort.field) {
-                SavedViewSortField.DUE -> if (lhs.startEpochMs != rhs.startEpochMs) {
+                ViewSortField.DUE -> if (lhs.startEpochMs != rhs.startEpochMs) {
                     if (asc) lhs.startEpochMs.compareTo(rhs.startEpochMs) else rhs.startEpochMs.compareTo(lhs.startEpochMs)
                 } else 0
-                SavedViewSortField.UPDATED_AT, SavedViewSortField.MATCHING_COUNT ->
+                ViewSortField.UPDATED_AT, ViewSortField.MATCHING_COUNT ->
                     if (lhs.updatedAtMs != rhs.updatedAtMs) {
                         if (asc) lhs.updatedAtMs.compareTo(rhs.updatedAtMs) else rhs.updatedAtMs.compareTo(lhs.updatedAtMs)
                     } else 0
-                SavedViewSortField.CREATED_AT -> compareOptional(
+                ViewSortField.CREATED_AT -> compareOptional(
                     index.entry(lhs.pagePath)?.createdAt,
                     index.entry(rhs.pagePath)?.createdAt,
                     asc
                 )
-                SavedViewSortField.TITLE -> {
+                ViewSortField.TITLE -> {
                     val t = DomainCollator.compareCaseInsensitive(lhs.title, rhs.title)
                     if (asc) t else -t
                 }
@@ -826,7 +826,7 @@ object SavedViewEvaluator {
     }
 }
 
-class SavedViewStickyRetention {
+class ViewStickyRetention {
     companion object {
         const val NON_MATCHING_OPACITY = 0.55
     }
@@ -834,7 +834,7 @@ class SavedViewStickyRetention {
     data class ResetKey(
         val viewId: String,
         val filter: FilterGroup,
-        val viewAs: SavedViewPresentation,
+        val viewAs: ViewPresentation,
         val searchQuery: String = "",
         val kanbanConfig: KanbanBoardConfig? = null,
     ) {
@@ -886,10 +886,10 @@ class SavedViewStickyRetention {
         val calendarItems: List<WorkspaceCalendarItem>,
         val nonMatchingCalendarItemIds: Set<String>
     ) {
-        fun isEmpty(forPresentation: SavedViewPresentation): Boolean = when (forPresentation) {
-            SavedViewPresentation.TODOS -> allowedTodoItemIds.isEmpty()
-            SavedViewPresentation.CALENDAR -> calendarItems.isEmpty()
-            SavedViewPresentation.NOTES, SavedViewPresentation.CONTACTS, SavedViewPresentation.KANBAN -> entries.isEmpty()
+        fun isEmpty(forPresentation: ViewPresentation): Boolean = when (forPresentation) {
+            ViewPresentation.TODOS -> allowedTodoItemIds.isEmpty()
+            ViewPresentation.CALENDAR -> calendarItems.isEmpty()
+            ViewPresentation.NOTES, ViewPresentation.CONTACTS, ViewPresentation.KANBAN -> entries.isEmpty()
         }
     }
 
@@ -903,7 +903,7 @@ class SavedViewStickyRetention {
         private set
     private var lastPageTodoSignatures: Map<String, List<PageTodoSignature>> = emptyMap()
 
-    fun sync(evaluation: SavedViewEvaluationResult, key: ResetKey, index: WorkspaceIndex) {
+    fun sync(evaluation: ViewEvaluationResult, key: ResetKey, index: WorkspaceIndex) {
         val liveTodos = evaluation.todoGroups.flatMap { it.allItems }.map {
             RetainedTodo(
                 id = it.id,
@@ -959,9 +959,9 @@ class SavedViewStickyRetention {
     }
 
     fun resolved(
-        evaluation: SavedViewEvaluationResult,
+        evaluation: ViewEvaluationResult,
         key: ResetKey,
-        view: SavedView,
+        view: WorkspaceView,
         index: WorkspaceIndex
     ): Resolved {
         val sameSession = resetKey == key
@@ -1011,7 +1011,7 @@ class SavedViewStickyRetention {
                     )
                 )
             }
-            resolvedTodoGroups = SavedViewEvaluator.sortTodoGroups(groups, view.sort, index)
+            resolvedTodoGroups = ViewEvaluator.sortTodoGroups(groups, view.sort, index)
             nonMatchingTodoGroupPaths = staleGroupPaths
         }
 
@@ -1029,7 +1029,7 @@ class SavedViewStickyRetention {
                 nonMatchingEntryPaths = emptySet()
             } else {
                 nonMatchingEntryPaths = surviving.mapTo(mutableSetOf()) { it.path.lowercase(Locale.ROOT) }
-                resolvedEntries = SavedViewEvaluator.sortEntries(evaluation.entries + surviving, view.sort)
+                resolvedEntries = ViewEvaluator.sortEntries(evaluation.entries + surviving, view.sort)
             }
         }
 
@@ -1048,7 +1048,7 @@ class SavedViewStickyRetention {
                 nonMatchingCalendarIds = emptySet()
             } else {
                 nonMatchingCalendarIds = surviving.mapTo(mutableSetOf()) { it.id }
-                resolvedCalendarItems = SavedViewEvaluator.sortCalendarItems(
+                resolvedCalendarItems = ViewEvaluator.sortCalendarItems(
                     evaluation.calendarItems + surviving,
                     view.sort,
                     index

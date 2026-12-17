@@ -82,7 +82,7 @@ import io.f7z.spiti.domain.views.ContactRecordMapper
 import io.f7z.spiti.domain.views.ImportedContact
 import io.f7z.spiti.domain.views.LabeledContactValue
 import io.f7z.spiti.domain.views.LabeledPostalAddress
-import io.f7z.spiti.domain.views.SavedViewStickyRetention
+import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
@@ -111,7 +111,7 @@ fun ContactsScreen(
     existingPaths: Set<String> = notesMap.keys,
     overrideContacts: List<WorkspaceEntrySummary>? = null,
     nonMatchingPaths: Set<String> = emptySet(),
-    embeddedInSavedView: Boolean = false,
+    embeddedInView: Boolean = false,
     isReadOnly: Boolean = false,
     searchQueryOverride: String? = null,
     statusMessage: String? = null,
@@ -526,7 +526,7 @@ private fun ContactRowCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isNonMatching) SavedViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
+            .alpha(if (isNonMatching) ViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
             .testTag("contact-row-${contact.path}"),
     ) {
         Row(

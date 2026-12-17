@@ -129,16 +129,16 @@ import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.NotesViewLayout
-import io.f7z.spiti.domain.views.SavedView
-import io.f7z.spiti.domain.views.SavedViewAssigneeToken
-import io.f7z.spiti.domain.views.SavedViewEvaluator
-import io.f7z.spiti.domain.views.SavedViewPresentation
-import io.f7z.spiti.domain.views.SavedViewResolution
-import io.f7z.spiti.domain.views.SavedViewRuleFormatter
-import io.f7z.spiti.domain.views.SavedViewSort
-import io.f7z.spiti.domain.views.SavedViewSortDirection
-import io.f7z.spiti.domain.views.SavedViewSortField
-import io.f7z.spiti.domain.views.SavedViewStickyRetention
+import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewAssigneeToken
+import io.f7z.spiti.domain.views.ViewEvaluator
+import io.f7z.spiti.domain.views.ViewPresentation
+import io.f7z.spiti.domain.views.ViewResolution
+import io.f7z.spiti.domain.views.ViewRuleFormatter
+import io.f7z.spiti.domain.views.ViewSort
+import io.f7z.spiti.domain.views.ViewSortDirection
+import io.f7z.spiti.domain.views.ViewSortField
+import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.TodoViewLayout
 import io.f7z.spiti.domain.workspace.HouseholdRoster
 import io.f7z.spiti.domain.workspace.WorkspaceEntrySummary
@@ -264,9 +264,9 @@ object HashtagPalette {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun BrokenSavedViewContent(
-    resolution: SavedViewResolution?,
-    candidates: List<SavedView>,
+internal fun BrokenViewContent(
+    resolution: ViewResolution?,
+    candidates: List<WorkspaceView>,
     canRepair: Boolean,
     onReplaceBase: (String?) -> Unit,
     modifier: Modifier = Modifier,
@@ -274,11 +274,11 @@ internal fun BrokenSavedViewContent(
     val title: String
     val description: String
     when (resolution) {
-        is SavedViewResolution.UnresolvedBase -> {
+        is ViewResolution.UnresolvedBase -> {
             title = "Base View Not Found"
             description = "This view extends “${resolution.missingPath}”, which no longer exists."
         }
-        is SavedViewResolution.ChainedExtensionNotAllowed -> {
+        is ViewResolution.ChainedExtensionNotAllowed -> {
             title = "Nested View Extension"
             description = "“${resolution.basePath}” already extends another view. Only one level of extension is supported."
         }
@@ -318,7 +318,7 @@ internal fun BrokenSavedViewContent(
 }
 
 @Composable
-private fun SavedViewSaveStatus(conflict: Boolean, error: String?, reload: () -> Unit) {
+private fun ViewSaveStatus(conflict: Boolean, error: String?, reload: () -> Unit) {
     if (conflict) {
         Column {
             Text("This view changed. Your draft is still open.", color = MaterialTheme.colorScheme.error)
@@ -330,8 +330,8 @@ private fun SavedViewSaveStatus(conflict: Boolean, error: String?, reload: () ->
 }
 
 @Composable
-internal fun SavedViewScreen(
-    view: SavedView,
+internal fun ViewScreen(
+    view: WorkspaceView,
     index: WorkspaceIndex,
     notesMap: Map<String, String>,
     roster: HouseholdRoster? = null,
@@ -341,17 +341,17 @@ internal fun SavedViewScreen(
     groupId: String? = null,
     canMutateHouseholdViews: Boolean = true,
     isReadOnly: Boolean = false,
-    onSaveView: suspend (draft: SavedView, baseline: SavedView, expectedSource: String?) -> String?,
+    onSaveView: suspend (draft: WorkspaceView, baseline: WorkspaceView, expectedSource: String?) -> String?,
     sourceMarkdown: String? = null,
-    onDeleteView: ((SavedView) -> Unit)? = null,
+    onDeleteView: ((WorkspaceView) -> Unit)? = null,
     onOpenPage: (String) -> Unit,
     onSaveNote: (path: String, markdown: String) -> Unit,
     onCreateContactNote: (path: String, markdown: String) -> Unit = onSaveNote,
     onCreateCalendarNote: suspend (path: String, markdown: String) -> String? = { p, m -> onSaveNote(p, m); null },
     onOpenTagSearch: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
-    resolveForEvaluation: (SavedView) -> SavedViewResolution = { SavedViewResolution.Resolved(it) },
-    baseViewCandidates: List<SavedView> = emptyList(),
+    resolveForEvaluation: (WorkspaceView) -> ViewResolution = { ViewResolution.Resolved(it) },
+    baseViewCandidates: List<WorkspaceView> = emptyList(),
     canPin: Boolean = true,
     onMoveKanbanNote: (path: String, previousMarkdown: String, markdown: String) -> Unit =
         { path, _, markdown -> onSaveNote(path, markdown) },
@@ -392,7 +392,7 @@ internal fun SavedViewScreen(
     var calendarNewEventTrigger by remember { mutableIntStateOf(0) }
     var showFilterPills by remember(groupId, view.id) { mutableStateOf(false) }
 
-    val stickyRetention = remember(groupId, view.id) { SavedViewStickyRetention() }
+    val stickyRetention = remember(groupId, view.id) { ViewStickyRetention() }
 
     val liveDraftView = remember(
         baseline,
@@ -457,7 +457,7 @@ internal fun SavedViewScreen(
         }
     }
 
-    fun persist(draft: SavedView) {
+    fun persist(draft: WorkspaceView) {
         if (!canWrite || saving || hasConflict) return
         val expected = baseline
         val expectedSource = baselineSource
@@ -477,8 +477,8 @@ internal fun SavedViewScreen(
     val effectiveView = resolution.resolvedView
     if (effectiveView == null) {
         Column(modifier.fillMaxSize()) {
-            SavedViewSaveStatus(hasConflict && !saving, saveError, ::loadLatest)
-            BrokenSavedViewContent(
+            ViewSaveStatus(hasConflict && !saving, saveError, ::loadLatest)
+            BrokenViewContent(
                 resolution = resolution,
                 candidates = baseViewCandidates,
                 canRepair = canWrite && !saving && !hasConflict,
@@ -509,14 +509,14 @@ internal fun SavedViewScreen(
     val updateBoardConfig: (KanbanBoardConfig) -> Unit = { config ->
         if (config != boardConfig) {
             draftKanbanConfig = config
-            if (!isDirty && baseline.viewAs == SavedViewPresentation.KANBAN) {
+            if (!isDirty && baseline.viewAs == ViewPresentation.KANBAN) {
                 persist(liveDraftView.copy(kanbanConfig = config))
             }
         }
     }
 
     val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths, roster) {
-        SavedViewEvaluator.Context(
+        ViewEvaluator.Context(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
             currentMemberId = kanbanIdentity.memberId,
@@ -527,7 +527,7 @@ internal fun SavedViewScreen(
     }
 
     val evaluation = remember(effectiveView, inlineSearchQuery, evalContext) {
-        SavedViewEvaluator.evaluate(
+        ViewEvaluator.evaluate(
             view = effectiveView,
             extraSearchText = inlineSearchQuery,
             context = evalContext,
@@ -535,12 +535,12 @@ internal fun SavedViewScreen(
     }
 
     val retentionKey = remember(view.id, effectiveView.filter, effectiveView.viewAs, inlineSearchQuery, boardConfig) {
-        SavedViewStickyRetention.ResetKey(
+        ViewStickyRetention.ResetKey(
             viewId = view.id,
             filter = effectiveView.filter,
             viewAs = effectiveView.viewAs,
             searchQuery = inlineSearchQuery,
-            kanbanConfig = boardConfig.takeIf { liveDraftView.viewAs == SavedViewPresentation.KANBAN },
+            kanbanConfig = boardConfig.takeIf { liveDraftView.viewAs == ViewPresentation.KANBAN },
         )
     }
 
@@ -694,7 +694,7 @@ internal fun SavedViewScreen(
                         onShowUnreadIndicatorChange = { draftShowUnread = it },
                         showViewSettings = !isReadOnly,
                         kanbanAvailable = true,
-                        onEditKanbanColumns = if (draftViewAs == SavedViewPresentation.KANBAN && canWrite) {
+                        onEditKanbanColumns = if (draftViewAs == ViewPresentation.KANBAN && canWrite) {
                             { showKanbanColumns = true }
                         } else null,
                         onOpenViewSettings = { showMetadataSheet = true },
@@ -703,12 +703,12 @@ internal fun SavedViewScreen(
                             showRenameDialog = true
                         },
                         onEditIcon = { showIconPicker = true },
-                        onManageCalendarMirror = if (view.viewAs == SavedViewPresentation.CALENDAR &&
+                        onManageCalendarMirror = if (view.viewAs == ViewPresentation.CALENDAR &&
                             calendarMirror != null && calendarMirrorKey != null
                         ) {
                             { showCalendarMirrorSettings = true }
                         } else null,
-                        onExportIcs = if (draftViewAs == SavedViewPresentation.CALENDAR && resolved.calendarItems.isNotEmpty()) {
+                        onExportIcs = if (draftViewAs == ViewPresentation.CALENDAR && resolved.calendarItems.isNotEmpty()) {
                             {
                                 scope.launch {
                                     exportCalendarIcs(
@@ -741,7 +741,7 @@ internal fun SavedViewScreen(
                     }
                 }
 
-                SavedViewSaveStatus(hasConflict && !saving, saveError, ::loadLatest)
+                ViewSaveStatus(hasConflict && !saving, saveError, ::loadLatest)
 
                 // Inline filter search field
                 OutlinedTextField(
@@ -764,7 +764,7 @@ internal fun SavedViewScreen(
                         .testTag("saved-view-search-field"),
                 )
 
-                if (!draftFilter.isEmpty && (showFilterPills || draftViewAs == SavedViewPresentation.NOTES)) {
+                if (!draftFilter.isEmpty && (showFilterPills || draftViewAs == ViewPresentation.NOTES)) {
                     ActiveFilterPillsBar(
                         filter = draftFilter,
                         roster = roster,
@@ -781,7 +781,7 @@ internal fun SavedViewScreen(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (draftViewAs) {
-                SavedViewPresentation.TODOS -> {
+                ViewPresentation.TODOS -> {
                     val includeMatchedCompleted = remember(draftFilter) {
                         filterReferencesCompletedStatus(draftFilter)
                     }
@@ -796,14 +796,14 @@ internal fun SavedViewScreen(
                         nonMatchingGroupPaths = resolved.nonMatchingTodoGroupPaths,
                         includeMatchedCompletedInSections = includeMatchedCompleted,
                         isReadOnly = isReadOnly,
-                        embeddedInSavedView = true,
+                        embeddedInView = true,
                         searchQueryOverride = inlineSearchQuery,
                         onOpenPage = onOpenPage,
                         onSaveNote = onSaveNote,
                     )
                 }
 
-                SavedViewPresentation.CALENDAR -> {
+                ViewPresentation.CALENDAR -> {
                     CalendarScreen(
                         items = resolved.calendarItems,
                         nonMatchingItemIds = resolved.nonMatchingCalendarItemIds,
@@ -815,7 +815,7 @@ internal fun SavedViewScreen(
                         viewTitle = liveDraftView.title,
                         groupId = groupId,
                         isReadOnly = isReadOnly,
-                        embeddedInSavedView = true,
+                        embeddedInView = true,
                         newEventTrigger = calendarNewEventTrigger,
                         defaultDestinationDirectory = CalendarDestinationPickerModel.defaultDirectory(effectiveView.filter),
                         onOpenPage = onOpenPage,
@@ -823,7 +823,7 @@ internal fun SavedViewScreen(
                     )
                 }
 
-                SavedViewPresentation.CONTACTS -> {
+                ViewPresentation.CONTACTS -> {
                     ContactsScreen(
                         index = index,
                         notesMap = notesMap,
@@ -831,7 +831,7 @@ internal fun SavedViewScreen(
                         activeScope = activeScope,
                         overrideContacts = resolved.entries,
                         nonMatchingPaths = resolved.nonMatchingEntryPaths,
-                        embeddedInSavedView = true,
+                        embeddedInView = true,
                         isReadOnly = isReadOnly,
                         searchQueryOverride = inlineSearchQuery,
                         onOpenContact = onOpenPage,
@@ -839,7 +839,7 @@ internal fun SavedViewScreen(
                     )
                 }
 
-                SavedViewPresentation.KANBAN -> {
+                ViewPresentation.KANBAN -> {
                     KanbanScreen(
                         viewKey = "$groupId:${view.id}",
                         board = evaluation.kanbanBoard ?: KanbanBoardResult(emptyList()),
@@ -877,8 +877,8 @@ internal fun SavedViewScreen(
                     )
                 }
 
-                SavedViewPresentation.NOTES -> {
-                    NotesSavedViewContent(
+                ViewPresentation.NOTES -> {
+                    NotesViewContent(
                         entries = resolved.entries,
                         nonMatchingPaths = resolved.nonMatchingEntryPaths,
                         layout = draftNotesLayout,
@@ -916,7 +916,7 @@ internal fun SavedViewScreen(
     }
 
     if (showFilterSheet) {
-        SavedViewFilterEditorSheet(
+        ViewFilterEditorSheet(
             filter = draftFilter,
             index = index,
             roster = roster,
@@ -934,7 +934,7 @@ internal fun SavedViewScreen(
     }
 
     if (showMetadataSheet) {
-        SaveSavedViewSheet(
+        SaveViewSheet(
             initialTitle = liveDraftView.title,
             initialIcon = draftIcon,
             initialPinned = draftPinned,
@@ -1012,7 +1012,7 @@ internal fun SavedViewScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun NotesSavedViewContent(
+fun NotesViewContent(
     entries: List<WorkspaceEntrySummary>,
     nonMatchingPaths: Set<String> = emptySet(),
     layout: NotesViewLayout = NotesViewLayout.LIST,
@@ -1092,7 +1092,7 @@ private fun NoteViewCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isNonMatching) SavedViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
+            .alpha(if (isNonMatching) ViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
             .testTag("notes-entry-${entry.path}"),
     ) {
         Column(
@@ -1173,10 +1173,10 @@ private fun NoteViewCard(
 
 @Composable
 fun ViewDisplayOptionsMenu(
-    sort: SavedViewSort,
-    onSortChange: (SavedViewSort) -> Unit,
-    viewAs: SavedViewPresentation,
-    onViewAsChange: (SavedViewPresentation) -> Unit,
+    sort: ViewSort,
+    onSortChange: (ViewSort) -> Unit,
+    viewAs: ViewPresentation,
+    onViewAsChange: (ViewPresentation) -> Unit,
     notesLayout: NotesViewLayout,
     onNotesLayoutChange: (NotesViewLayout) -> Unit,
     todoLayout: TodoViewLayout,
@@ -1222,7 +1222,7 @@ fun ViewDisplayOptionsMenu(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
-            SavedViewPresentation.entries.filter { kanbanAvailable || it != SavedViewPresentation.KANBAN }.forEach { mode ->
+            ViewPresentation.entries.filter { kanbanAvailable || it != ViewPresentation.KANBAN }.forEach { mode ->
                 DropdownMenuItem(
                     text = { Text(mode.label) },
                     leadingIcon = { PresentationIcon(mode, modifier = Modifier.size(18.dp)) },
@@ -1254,7 +1254,7 @@ fun ViewDisplayOptionsMenu(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
             when (viewAs) {
-                SavedViewPresentation.NOTES -> NotesViewLayout.entries.forEach { opt ->
+                ViewPresentation.NOTES -> NotesViewLayout.entries.forEach { opt ->
                     DropdownMenuItem(
                         text = { Text(opt.label) },
                         leadingIcon = {
@@ -1272,7 +1272,7 @@ fun ViewDisplayOptionsMenu(
                         },
                     )
                 }
-                SavedViewPresentation.TODOS -> TodoViewLayout.entries.forEach { opt ->
+                ViewPresentation.TODOS -> TodoViewLayout.entries.forEach { opt ->
                     DropdownMenuItem(
                         text = { Text(opt.label) },
                         trailingIcon = {
@@ -1284,7 +1284,7 @@ fun ViewDisplayOptionsMenu(
                         },
                     )
                 }
-                SavedViewPresentation.CALENDAR -> CalendarViewLayout.entries.forEach { opt ->
+                ViewPresentation.CALENDAR -> CalendarViewLayout.entries.forEach { opt ->
                     DropdownMenuItem(
                         text = { Text(opt.label) },
                         trailingIcon = {
@@ -1296,7 +1296,7 @@ fun ViewDisplayOptionsMenu(
                         },
                     )
                 }
-                SavedViewPresentation.CONTACTS, SavedViewPresentation.KANBAN -> {}
+                ViewPresentation.CONTACTS, ViewPresentation.KANBAN -> {}
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -1306,14 +1306,14 @@ fun ViewDisplayOptionsMenu(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
-            SavedViewSortField.entries.forEach { field ->
+            ViewSortField.entries.forEach { field ->
                 val selected = sort.field == field
                 DropdownMenuItem(
                     text = { Text(field.label) },
                     trailingIcon = {
                         if (selected) {
                             Icon(
-                                imageVector = if (sort.direction == SavedViewSortDirection.DESCENDING) {
+                                imageVector = if (sort.direction == ViewSortDirection.DESCENDING) {
                                     Icons.Default.ArrowDownward
                                 } else {
                                     Icons.Default.ArrowUpward
@@ -1324,10 +1324,10 @@ fun ViewDisplayOptionsMenu(
                     },
                     onClick = {
                         val next = if (selected) {
-                            val flipped = if (sort.direction == SavedViewSortDirection.DESCENDING) {
-                                SavedViewSortDirection.ASCENDING
+                            val flipped = if (sort.direction == ViewSortDirection.DESCENDING) {
+                                ViewSortDirection.ASCENDING
                             } else {
-                                SavedViewSortDirection.DESCENDING
+                                ViewSortDirection.DESCENDING
                             }
                             sort.copy(direction = flipped)
                         } else {
@@ -1473,7 +1473,7 @@ fun ActiveFilterPillsBar(
                 }
             }
 
-            val phrase = SavedViewRuleFormatter.englishPhrase(rule, roster)
+            val phrase = ViewRuleFormatter.englishPhrase(rule, roster)
             val isNegated = rule.op == FilterOperator.NOT_EQUALS || rule.op == FilterOperator.NOT_IN_LIST
 
             Surface(
@@ -1544,7 +1544,7 @@ private enum class FilterEditorCategory(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SavedViewFilterEditorSheet(
+fun ViewFilterEditorSheet(
     filter: FilterGroup,
     index: WorkspaceIndex,
     roster: HouseholdRoster?,
@@ -1636,7 +1636,7 @@ fun SavedViewFilterEditorSheet(
                 if (currentRules.isNotEmpty()) {
                     Text("Active Rules", style = MaterialTheme.typography.labelLarge)
                     currentRules.forEach { rule ->
-                        val phrase = SavedViewRuleFormatter.englishPhrase(rule, roster)
+                        val phrase = ViewRuleFormatter.englishPhrase(rule, roster)
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = RoundedCornerShape(10.dp),
@@ -1942,15 +1942,15 @@ private fun FilterRuleCriterionEditor(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         FilterChip(
-                            selected = SavedViewAssigneeToken.CURRENT_USER in selectedTokens,
-                            onClick = { toggleToken(SavedViewAssigneeToken.CURRENT_USER) },
+                            selected = ViewAssigneeToken.CURRENT_USER in selectedTokens,
+                            onClick = { toggleToken(ViewAssigneeToken.CURRENT_USER) },
                             label = { Text("Current user") },
                             modifier = Modifier.testTag("filter-assigned-current-user"),
                         )
                         if (draft.field == FilterField.Assigned) {
                             FilterChip(
-                                selected = SavedViewAssigneeToken.UNASSIGNED in selectedTokens,
-                                onClick = { toggleToken(SavedViewAssigneeToken.UNASSIGNED) },
+                                selected = ViewAssigneeToken.UNASSIGNED in selectedTokens,
+                                onClick = { toggleToken(ViewAssigneeToken.UNASSIGNED) },
                                 label = { Text("Unassigned") },
                                 modifier = Modifier.testTag("filter-assigned-unassigned"),
                             )
@@ -2259,7 +2259,7 @@ private fun FilterRuleCriterionEditor(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SaveSavedViewSheet(
+fun SaveViewSheet(
     initialTitle: String,
     initialIcon: String? = null,
     initialPinned: Boolean = true,
@@ -2438,16 +2438,16 @@ fun SaveSavedViewSheet(
 
 @Composable
 private fun PresentationIcon(
-    presentation: SavedViewPresentation,
+    presentation: ViewPresentation,
     modifier: Modifier = Modifier,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     val vector = when (presentation) {
-        SavedViewPresentation.NOTES -> Icons.Default.Description
-        SavedViewPresentation.KANBAN -> Icons.Default.ViewColumn
-        SavedViewPresentation.TODOS -> Icons.Default.CheckCircle
-        SavedViewPresentation.CALENDAR -> Icons.Default.CalendarMonth
-        SavedViewPresentation.CONTACTS -> Icons.Default.Contacts
+        ViewPresentation.NOTES -> Icons.Default.Description
+        ViewPresentation.KANBAN -> Icons.Default.ViewColumn
+        ViewPresentation.TODOS -> Icons.Default.CheckCircle
+        ViewPresentation.CALENDAR -> Icons.Default.CalendarMonth
+        ViewPresentation.CONTACTS -> Icons.Default.Contacts
     }
     Icon(imageVector = vector, contentDescription = null, tint = tint, modifier = modifier)
 }

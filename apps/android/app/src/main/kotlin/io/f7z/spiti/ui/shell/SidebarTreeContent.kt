@@ -80,7 +80,7 @@ import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.domain.views.SettingsPathTarget
-import io.f7z.spiti.domain.views.SavedViewPresentation
+import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.workspace.SidebarUnseenKind
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.domain.workspace.WorkspaceSidebarIconKind
@@ -194,13 +194,13 @@ fun SidebarTreeContent(
                 )
             }
 
-            if (state.savedViewSummaries.isNotEmpty()) {
+            if (state.viewSummaries.isNotEmpty()) {
                 item(key = "section-views") {
                     SidebarSectionLabel(title = "Views")
                 }
 
                 items(
-                    items = state.savedViewSummaries,
+                    items = state.viewSummaries,
                     key = { "view-${it.id}" },
                 ) { summary ->
                     val view = summary.view
@@ -211,7 +211,7 @@ fun SidebarTreeContent(
                         null
                     }
                     val showDot = summary.hasUnread ||
-                        (view.viewAs == SavedViewPresentation.CONTACTS && state.hasUnseenContacts)
+                        (view.viewAs == ViewPresentation.CONTACTS && state.hasUnseenContacts)
 
                     SidebarDestinationRow(
                         label = view.title,
@@ -225,10 +225,10 @@ fun SidebarTreeContent(
                             } else {
                                 Icon(
                                     imageVector = when (view.viewAs) {
-                                        SavedViewPresentation.TODOS -> Icons.Default.CheckCircle
-                                        SavedViewPresentation.CALENDAR -> Icons.Default.CalendarMonth
-                                        SavedViewPresentation.CONTACTS -> Icons.Default.Contacts
-                                        SavedViewPresentation.NOTES, SavedViewPresentation.KANBAN -> Icons.Default.Description
+                                        ViewPresentation.TODOS -> Icons.Default.CheckCircle
+                                        ViewPresentation.CALENDAR -> Icons.Default.CalendarMonth
+                                        ViewPresentation.CONTACTS -> Icons.Default.Contacts
+                                        ViewPresentation.NOTES, ViewPresentation.KANBAN -> Icons.Default.Description
                                     },
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),

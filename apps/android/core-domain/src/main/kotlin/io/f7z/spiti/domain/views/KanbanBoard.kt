@@ -278,7 +278,7 @@ object KanbanBoard {
     }
 
     fun create(
-        view: SavedView,
+        view: WorkspaceView,
         column: KanbanColumn,
         title: String,
         description: String,
@@ -318,10 +318,10 @@ object KanbanBoard {
                     if (first != null) earlierColumn = first.title
                     continue
                 }
-                val context = SavedViewEvaluator.Context(
+                val context = ViewEvaluator.Context(
                     index, { draft }, identity.memberId, now = now, zoneId = zone, currentMemberNames = identity.names,
                 )
-                if (SavedViewEvaluator.evaluate(view.copy(viewAs = SavedViewPresentation.NOTES), context = context).matchingCount > 0) {
+                if (ViewEvaluator.evaluate(view.copy(viewAs = ViewPresentation.NOTES), context = context).matchingCount > 0) {
                     return KanbanCreation.Ready(path, draft)
                 }
             }
@@ -333,7 +333,7 @@ object KanbanBoard {
     }
 
     private fun draftMarkdown(
-        view: SavedView,
+        view: WorkspaceView,
         branch: List<FilterRule>,
         column: KanbanColumn,
         title: String,
@@ -355,9 +355,9 @@ object KanbanBoard {
                 FilterField.Type -> if (value.lowercase(Locale.ROOT) in setOf("note", "notes", "todo", "todos", "calendar")) markdown
                     else document.settingType(value)
                 FilterField.Assigned -> when (value.lowercase(Locale.ROOT)) {
-                    SavedViewAssigneeToken.CURRENT_USER, "me" ->
+                    ViewAssigneeToken.CURRENT_USER, "me" ->
                         document.settingPerson(NoteDocument.PersonField.ASSIGNED_TO, identity.reference)
-                    SavedViewAssigneeToken.UNASSIGNED -> markdown
+                    ViewAssigneeToken.UNASSIGNED -> markdown
                     else -> document.settingPerson(NoteDocument.PersonField.ASSIGNED_TO, value)
                 }
                 FilterField.Status -> setProperty(document, "status", value)
@@ -389,7 +389,7 @@ object KanbanBoard {
         if (paths.isEmpty()) return listOf("")
         return paths.flatten().distinct().sortedByDescending(String::length)
             .filter { candidate ->
-                paths.all { options -> options.any { SavedViewEvaluator.matchesPathPrefix("$candidate/probe.md", it) } }
+                paths.all { options -> options.any { ViewEvaluator.matchesPathPrefix("$candidate/probe.md", it) } }
             }
             .map { if (it.endsWith(".md", ignoreCase = true)) WorkspacePath.parentDirectory(it) else it }
             .distinct()
@@ -400,7 +400,7 @@ object KanbanBoard {
         val excluded = branch.filter { it.field == FilterField.Path && it.op in setOf(FilterOperator.NOT_EQUALS, FilterOperator.NOT_IN_LIST) }
         if (folders.none { folder ->
                 excluded.none { rule ->
-                    rule.value.listValue.any { SavedViewEvaluator.matchesPathPrefix("$folder/probe.md".trimStart('/'), it) }
+                    rule.value.listValue.any { ViewEvaluator.matchesPathPrefix("$folder/probe.md".trimStart('/'), it) }
                 }
             }) return false
         val constraints = column.rules.associateBy { canonicalKey(it.key) }
@@ -419,8 +419,8 @@ object KanbanBoard {
             val matchesUser = target.kind == KanbanRuleKind.CURRENT_USER || (actual != null && identity.matches(actual))
             val found = if (rule.field == FilterField.Assigned) {
                 wanted.any { token -> when (token) {
-                    SavedViewAssigneeToken.UNASSIGNED -> empty
-                    SavedViewAssigneeToken.CURRENT_USER, "me" -> matchesUser
+                    ViewAssigneeToken.UNASSIGNED -> empty
+                    ViewAssigneeToken.CURRENT_USER, "me" -> matchesUser
                     else -> actual?.let { (HouseholdMember.idForReference(it) ?: it) == token } == true
                 } }
             } else actual in wanted || (target.kind == KanbanRuleKind.CURRENT_USER && wanted.any(identity::matches))

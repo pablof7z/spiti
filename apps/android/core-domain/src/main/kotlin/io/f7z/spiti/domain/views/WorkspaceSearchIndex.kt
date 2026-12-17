@@ -343,7 +343,7 @@ class WorkspaceSearchIndex internal constructor(
         archived: ArchiveFilterMode,
         contactsOnlyDefault: Boolean,
         includeViewNotes: Boolean,
-        context: SavedViewEvaluator.Context,
+        context: ViewEvaluator.Context,
     ): IntArray {
         var universe = when (archived) {
             ArchiveFilterMode.EXCLUDE -> activeEntryIds
@@ -386,7 +386,7 @@ class WorkspaceSearchIndex internal constructor(
     internal fun planTodoGroupCandidates(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        context: SavedViewEvaluator.Context,
+        context: ViewEvaluator.Context,
     ): IntArray {
         val universe = when (archived) {
             ArchiveFilterMode.EXCLUDE -> todoGroupsActive
@@ -423,7 +423,7 @@ class WorkspaceSearchIndex internal constructor(
     internal fun planCalendarItemCandidates(
         group: FilterGroup,
         archived: ArchiveFilterMode,
-        context: SavedViewEvaluator.Context,
+        context: ViewEvaluator.Context,
     ): IntArray {
         val universe = when (archived) {
             ArchiveFilterMode.EXCLUDE -> calItemsActive
@@ -466,7 +466,7 @@ class WorkspaceSearchIndex internal constructor(
     private fun planGroup(
         group: FilterGroup,
         tables: PlannerTables,
-        context: SavedViewEvaluator.Context,
+        context: ViewEvaluator.Context,
     ): CandidatePlan {
         val nonEmpty = group.children.filter { node ->
             node !is FilterNode.Group || node.group.children.isNotEmpty()
@@ -528,7 +528,7 @@ class WorkspaceSearchIndex internal constructor(
     private fun planRule(
         rule: FilterRule,
         tables: PlannerTables,
-        context: SavedViewEvaluator.Context,
+        context: ViewEvaluator.Context,
     ): CandidatePlan = when (val field = rule.field) {
         FilterField.Tags -> planTags(rule.op, rule.value, tables)
         FilterField.Path -> planPath(rule.op, rule.value, tables)
@@ -678,11 +678,11 @@ class WorkspaceSearchIndex internal constructor(
         for (token in tokens) {
             val lower = token.lowercase(Locale.ROOT)
             when {
-                lower == SavedViewAssigneeToken.UNASSIGNED -> {
+                lower == ViewAssigneeToken.UNASSIGNED -> {
                     val u = tables.unassignedIds ?: return CandidatePlan.Unindexed
                     lists.add(u)
                 }
-                lower == SavedViewAssigneeToken.CURRENT_USER || lower == "me" -> {
+                lower == ViewAssigneeToken.CURRENT_USER || lower == "me" -> {
                     currentMemberId?.lowercase(Locale.ROOT)?.let { tables.byAssignedMember[it] }?.let { lists.add(it) }
                 }
                 else -> tables.byAssignedMember[lower]?.let { lists.add(it) }
@@ -709,7 +709,7 @@ class WorkspaceSearchIndex internal constructor(
         for (token in tokens) {
             val lower = token.lowercase(Locale.ROOT)
             when {
-                lower == SavedViewAssigneeToken.CURRENT_USER || lower == "me" -> {
+                lower == ViewAssigneeToken.CURRENT_USER || lower == "me" -> {
                     currentMemberId?.lowercase(Locale.ROOT)?.let { tables.byMentionedMember[it] }?.let { lists.add(it) }
                 }
                 else -> tables.byMentionedMember[lower]?.let { lists.add(it) }
@@ -727,7 +727,7 @@ class WorkspaceSearchIndex internal constructor(
         op: FilterOperator,
         value: FilterValue,
         index: DayBucketIndex,
-        context: SavedViewEvaluator.Context,
+        context: ViewEvaluator.Context,
     ): CandidatePlan {
         when (op) {
             FilterOperator.EXISTS -> return CandidatePlan.Bounded(index.presentDocIds)
