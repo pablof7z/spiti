@@ -137,6 +137,21 @@ def main() -> None:
             group, "edit", path, *properties,
             env={**os.environ, "SPITI_SESSION_ID": "mosaico-hook"},
         )
+        # Emit an initial short-TTL presence lease immediately on dispatch; the
+        # Mosaico presence bridge renews it while the session is in a working turn.
+        subprocess.run(
+            [
+                "spiti", "presence", "set", path,
+                "--group", group,
+                "--system", "mosaico",
+                "--id", handle,
+                "--name", handle,
+                "--working",
+                "--status", "Starting...",
+                "--ttl", "20",
+            ],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
         receipt.unlink()
 
 

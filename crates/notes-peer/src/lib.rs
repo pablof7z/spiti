@@ -20,7 +20,7 @@ pub use pairing::{
     DevicePairingHost, PairedGroupResult, PairingTransferResult, is_valid_pairing_token,
     pair_with_device,
 };
-mod presence;
+pub mod presence;
 pub mod search_index;
 pub mod session;
 pub mod transport;

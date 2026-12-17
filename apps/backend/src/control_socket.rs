@@ -15,6 +15,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    cli_path::{display_storage_path, missing_note_error, resolve_existing_with_hint},
     daemon::GroupManager,
     force::{ForceFlags, ForceOption},
     guarded_edit::{self, GuardedRequest},
@@ -23,6 +24,7 @@ use crate::{
     workspace_peer::ReadNoteOutcome,
     write_tx::EditSession,
 };
+use notes_peer::presence::PresenceActivity;
 
 fn default_true() -> bool {
     true
@@ -115,6 +117,32 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         baseline_session_id: Option<String>,
     },
+    PresenceSet {
+        #[serde(default)]
+        group: Option<String>,
+        path: String,
+        system: String,
+        id: String,
+        name: String,
+        activity: PresenceActivity,
+        #[serde(default = "default_presence_ttl_secs")]
+        ttl_secs: u64,
+    },
+    PresenceClear {
+        #[serde(default)]
+        group: Option<String>,
+        path: String,
+        system: String,
+        id: String,
+    },
+    PresenceList {
+        #[serde(default)]
+        group: Option<String>,
+    },
+}
+
+fn default_presence_ttl_secs() -> u64 {
+    15
 }
 
 #[derive(Debug, Serialize)]
@@ -395,12 +423,34 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let presence = entry.peer.group_presence().unwrap_or_default();
+                    let presence_json: Vec<serde_json::Value> = presence
+                        .into_iter()
+                        .map(|item| {
+                            serde_json::json!({
+                                "path": item.path,
+                                "activeCount": item.active.len(),
+                                "lastSeenMs": item.last_seen_ms,
+                                "lastEndpoint": item.last_endpoint,
+                                "lastPresentity": item.last_presentity,
+                                "lastName": item.last_name,
+                                "active": item.active.into_iter().map(|p| serde_json::json!({
+                                    "endpoint": p.endpoint,
+                                    "presentity": p.presentity,
+                                    "name": p.name,
+                                    "editing": p.editing,
+                                    "activity": p.activity,
+                                })).collect::<Vec<_>>(),
+                            })
+                        })
+                        .collect();
                     ControlResponse::Ok {
                         ok: true,
                         body: serde_json::json!({
                             "group_id": group_id_str,
                             "memberId": current_member_id,
                             "members": members,
+                            "presence": presence_json,
                             "notes": notes.into_iter().map(|note| serde_json::json!({
                                 "path": note.path,
                                 "text": note.markdown,
@@ -689,6 +739,178 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 Err(err) => ControlResponse::Error {
                     ok: false,
                     error: "invalid_request".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        ControlRequest::PresenceSet {
+            group,
+            path,
+            system,
+            id,
+            name,
+            activity,
+            ttl_secs,
+        } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let workspace = entry.workspace.clone();
+            let peer = entry.peer.clone();
+            match tokio::task::spawn_blocking(move || -> Result<(String, String)> {
+                let resolver = workspace.load_path_resolver()?;
+                let (logical, existing, hint) = resolve_existing_with_hint(&path, &resolver)?;
+                let Some(storage) = existing else {
+                    anyhow::bail!("{}", missing_note_error(&logical, hint.as_ref()));
+                };
+                let canonical_logical = resolver.logical_for_storage(&storage).as_str().to_owned();
+                peer.publish_external_presence(
+                    storage.as_str().to_owned(),
+                    system,
+                    id,
+                    name,
+                    activity,
+                    ttl_secs.clamp(1, 300),
+                )
+                .map_err(|err| anyhow::anyhow!("publish presence failed: {err}"))?;
+                Ok((canonical_logical, storage.as_str().to_owned()))
+            })
+            .await
+            {
+                Ok(Ok((logical, _))) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({
+                        "path": logical,
+                        "ttl_secs": ttl_secs.clamp(1, 300),
+                    }),
+                },
+                Ok(Err(err)) => ControlResponse::Error {
+                    ok: false,
+                    error: "presence_failed".into(),
+                    message: err.to_string(),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "presence_failed".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        ControlRequest::PresenceClear {
+            group,
+            path,
+            system,
+            id,
+        } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let workspace = entry.workspace.clone();
+            let peer = entry.peer.clone();
+            match tokio::task::spawn_blocking(move || -> Result<(String, bool)> {
+                let resolver = workspace.load_path_resolver()?;
+                let (logical, existing, _hint) = resolve_existing_with_hint(&path, &resolver)?;
+                let Some(storage) = existing else {
+                    return Ok((logical.as_str().to_owned(), false));
+                };
+                let canonical_logical = resolver.logical_for_storage(&storage).as_str().to_owned();
+                let cleared = peer
+                    .clear_external_presence(storage.as_str().to_owned(), system, id)
+                    .map_err(|err| anyhow::anyhow!("clear presence failed: {err}"))?;
+                Ok((canonical_logical, cleared))
+            })
+            .await
+            {
+                Ok(Ok((logical, cleared))) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({
+                        "path": logical,
+                        "cleared": cleared,
+                    }),
+                },
+                Ok(Err(err)) => ControlResponse::Error {
+                    ok: false,
+                    error: "presence_failed".into(),
+                    message: err.to_string(),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "presence_failed".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        ControlRequest::PresenceList { group } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let workspace = entry.workspace.clone();
+            let peer = entry.peer.clone();
+            let group_label = manager.group_label(&entry).await;
+            match tokio::task::spawn_blocking(move || -> Result<Vec<serde_json::Value>> {
+                let resolver = workspace.load_path_resolver()?;
+                let items = peer
+                    .group_presence()
+                    .map_err(|err| anyhow::anyhow!("read presence failed: {err}"))?;
+                Ok(items
+                    .into_iter()
+                    .map(|item| {
+                        let logical = display_storage_path(&item.path, &resolver);
+                        serde_json::json!({
+                            "path": logical,
+                            "active": item.active.into_iter().map(|p| serde_json::json!({
+                                "endpoint": p.endpoint,
+                                "presentity": p.presentity,
+                                "name": p.name,
+                                "editing": p.editing,
+                                "activity": p.activity,
+                            })).collect::<Vec<_>>(),
+                            "last_seen_ms": item.last_seen_ms,
+                            "last_endpoint": item.last_endpoint,
+                            "last_presentity": item.last_presentity,
+                            "last_name": item.last_name,
+                        })
+                    })
+                    .collect())
+            })
+            .await
+            {
+                Ok(Ok(entries)) => ControlResponse::Ok {
+                    ok: true,
+                    body: serde_json::json!({
+                        "group": group_label,
+                        "presence": entries,
+                    }),
+                },
+                Ok(Err(err)) => ControlResponse::Error {
+                    ok: false,
+                    error: "presence_failed".into(),
+                    message: err.to_string(),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "presence_failed".into(),
                     message: err.to_string(),
                 },
             }

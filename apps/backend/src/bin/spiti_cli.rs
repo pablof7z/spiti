@@ -346,6 +346,21 @@ pub(crate) enum Command {
         action: HookCommand,
     },
 
+    /// Publish, clear, or list delegated group presence on notes
+    #[command(
+        display_order = 303,
+        disable_help_subcommand = true,
+        after_long_help = styled_examples(&[
+            "spiti presence ls -g personal",
+            "spiti presence set /projects/spiti/work/hello -g personal --system mosaico --id gale-agy --name gale-agy --working --ttl 15",
+            "spiti presence clear /projects/spiti/work/hello -g personal --system mosaico --id gale-agy",
+        ])
+    )]
+    Presence {
+        #[command(subcommand)]
+        action: PresenceCommand,
+    },
+
     /// Generate shell completion scripts
     #[command(
         display_order = 401,
@@ -972,6 +987,99 @@ pub(crate) struct GroupLeaveArgs {
 
     #[command(flatten)]
     pub(crate) daemon: DaemonArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PresenceCommand {
+    /// Publish or renew a TTL-leased external presence entry on a note
+    Set(PresenceSetArgs),
+    /// Clear an active external presence entry on a note
+    Clear(PresenceClearArgs),
+    /// List active and recent group-level presence across notes
+    Ls(PresenceListArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PresenceSetArgs {
+    /// Logical path of the note
+    #[arg(value_name = "PATH")]
+    pub(crate) path: String,
+
+    /// External system slug (e.g. mosaico)
+    #[arg(long, value_name = "SYSTEM")]
+    pub(crate) system: String,
+
+    /// Stable actor identifier within the external system
+    #[arg(long, value_name = "ID")]
+    pub(crate) id: String,
+
+    /// Display name for the external actor
+    #[arg(long, value_name = "NAME")]
+    pub(crate) name: String,
+
+    /// Mark the actor as actively working (default when --status is passed)
+    #[arg(long)]
+    pub(crate) working: bool,
+
+    /// Mark the actor as editing
+    #[arg(long)]
+    pub(crate) editing: bool,
+
+    /// Optional short status text when working (e.g. "Starting...")
+    #[arg(long, value_name = "TEXT")]
+    pub(crate) status: Option<String>,
+
+    /// Lease duration in seconds before notes-peer expires the entry (1-300)
+    #[arg(long, default_value_t = 15, value_name = "SECS")]
+    pub(crate) ttl: u64,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub(crate) json: bool,
+
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
+
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PresenceClearArgs {
+    /// Logical path of the note
+    #[arg(value_name = "PATH")]
+    pub(crate) path: String,
+
+    /// External system slug (e.g. mosaico)
+    #[arg(long, value_name = "SYSTEM")]
+    pub(crate) system: String,
+
+    /// Stable actor identifier within the external system
+    #[arg(long, value_name = "ID")]
+    pub(crate) id: String,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub(crate) json: bool,
+
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
+
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PresenceListArgs {
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub(crate) json: bool,
+
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
+
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
 }
 
 #[derive(Debug, Subcommand)]

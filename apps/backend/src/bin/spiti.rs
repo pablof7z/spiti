@@ -38,8 +38,8 @@ use spiti::{
 use spiti_cli::{
     ApplyArgs, AttachArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs,
     GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs, MoveArgs,
-    ParseOutcome, PropCommand, ReadArgs, build_cli_command, cli_styles, generate_completions,
-    parse_cli_from,
+    ParseOutcome, PresenceCommand, PropCommand, ReadArgs, build_cli_command, cli_styles,
+    generate_completions, parse_cli_from,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -156,6 +156,99 @@ async fn run(cli: Cli) -> Result<()> {
             run_daemon(&cfg).await
         }
         Command::Hook { action } => run_hooks(action).await,
+        Command::Presence { action } => run_presence(action).await,
+    }
+}
+
+async fn run_presence(action: PresenceCommand) -> Result<()> {
+    match action {
+        PresenceCommand::Set(args) => {
+            let socket = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            let activity = if args.working || args.status.is_some() {
+                notes_peer::presence::PresenceActivity::Working {
+                    status: args.status,
+                }
+            } else if args.editing {
+                notes_peer::presence::PresenceActivity::Editing
+            } else {
+                notes_peer::presence::PresenceActivity::Viewing
+            };
+            let resp = rpc_call(
+                &socket,
+                &ControlRequest::PresenceSet {
+                    group,
+                    path: args.path,
+                    system: args.system,
+                    id: args.id,
+                    name: args.name,
+                    activity,
+                    ttl_secs: args.ttl,
+                },
+            )
+            .await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            }
+            Ok(())
+        }
+        PresenceCommand::Clear(args) => {
+            let socket = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            let resp = rpc_call(
+                &socket,
+                &ControlRequest::PresenceClear {
+                    group,
+                    path: args.path,
+                    system: args.system,
+                    id: args.id,
+                },
+            )
+            .await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            }
+            Ok(())
+        }
+        PresenceCommand::Ls(args) => {
+            let socket = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            let resp = rpc_call(&socket, &ControlRequest::PresenceList { group }).await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+                return Ok(());
+            }
+            let entries = resp
+                .get("presence")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for entry in entries {
+                let path = entry.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let active = entry
+                    .get("active")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|p| p.get("name").and_then(|v| v.as_str()))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default();
+                let last_name = entry
+                    .get("last_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let last_seen_ms = entry
+                    .get("last_seen_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                println!(
+                    "{path}\tactive=[{active}]\tlast={last_name}\tlast_seen_ms={last_seen_ms}"
+                );
+            }
+            Ok(())
+        }
     }
 }
 
