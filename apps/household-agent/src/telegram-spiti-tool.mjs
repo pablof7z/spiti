@@ -17,7 +17,7 @@ function isSafePatch(value) {
 
 async function spiti(args, input, signal) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.SPITI_BIN, ['--group', process.env.SPITI_GROUP, ...args], {
+    const child = spawn(process.env.SPITI_BIN, [...args, '--group', process.env.SPITI_GROUP], {
       signal, timeout: 30_000, stdio: ['pipe', 'pipe', 'pipe'],
     });
     let output = '';
@@ -56,7 +56,7 @@ export default function register(pi) {
     },
     async execute(_id, { action, path, patch }, signal) {
       if (path !== undefined && !publicPath(path)) throw new Error('Use a relative workspace path.');
-      if (action === 'list') return spiti(['list', ...(path ? [path] : []), '--json'], undefined, signal);
+      if (action === 'list') return spiti(['ls', ...(path ? [path] : []), '--json'], undefined, signal);
       if (action === 'read' && path) return spiti(['read', path, '--json', '--depth', '1'], undefined, signal);
       if (action === 'edit' && typeof patch === 'string' && patch.length <= 64_000) {
         const edits = JSON.parse(patch);
@@ -64,7 +64,7 @@ export default function register(pi) {
           || !Object.keys(edits).length || !Object.keys(edits).every(publicPath) || !isSafePatch(edits)) {
           throw new Error('Use relative note paths and non-deleting patches.');
         }
-        return spiti(['edit', '--json'], JSON.stringify(edits), signal);
+        return spiti(['apply'], JSON.stringify(edits), signal);
       }
       throw new Error('Specify list, read with a path, or edit with a JSON patch.');
     },

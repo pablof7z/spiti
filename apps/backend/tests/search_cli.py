@@ -29,9 +29,9 @@ def exercise(cli, engine):
         shutil.copy2(engine, root / "spiti-search-engine")
         state = root / "state"
         socket = root / "peer.sock"
-        fixture = [local_cli, "--state-dir", state, "--socket", socket]
-        group = run(fixture + ["group", "create", "Search fixture", "--display-name", "CLI fixture"]).stdout.strip()
-        with subprocess.Popen(fixture + ["daemon"],
+        daemon_flags = ["--state-dir", state, "--socket", socket]
+        group = run([local_cli, "group", "create", "Search fixture", "--display-name", "CLI fixture", *daemon_flags]).stdout.strip()
+        with subprocess.Popen([local_cli, "daemon", *daemon_flags],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as peer:
             try:
                 deadline = time.monotonic() + 10
@@ -45,7 +45,7 @@ def exercise(cli, engine):
 
 
 def exercise_search(cli, socket, group, root):
-    command = [cli, "--socket", socket, "--group", group]
+    rpc_flags = ["--socket", socket, "--group", group]
     alice = "57b1164d-5747-46aa-9bc5-86aa1f5a751f"
     bob = "d62821f9-0ccd-4a80-9b14-0e61ed0a76b3"
     zone = "Asia/Tokyo"
@@ -81,14 +81,8 @@ def exercise_search(cli, socket, group, root):
             '```spiti-view\n{"viewAs":"notes","where":["path","under","/projects/move"]}\n```\n'
         ),
     }
-    manifest = root / "edits.json"
-    edits = []
-    for index, (path, markdown) in enumerate(entries.items()):
-        source = f"draft-{index}.md"
-        (root / source).write_text(markdown)
-        edits.append({"path": path, "file": source})
-    manifest.write_text(json.dumps({"version": 1, "edits": edits}))
-    run(command + ["edit", "--manifest", manifest])
+    patches = {path: {"content": markdown} for path, markdown in entries.items()}
+    run([cli, "apply", "-", *rpc_flags], data=json.dumps(patches))
 
     view = {
         "id": "test", "title": "Move tasks", "viewAs": "todos",
@@ -107,7 +101,7 @@ def exercise_search(cli, socket, group, root):
     }
 
     def search(args, query=None):
-        return json.loads(run(command + ["search", *args], data=query).stdout)
+        return json.loads(run([cli, "search", *args, *rpc_flags], data=query).stdout)
 
     query = {
         "viewAs": "todos",
@@ -152,7 +146,7 @@ def exercise_search(cli, socket, group, root):
         ({"where": ["tags", "contains", "option1"]}, "Operator contains does not apply"),
         ({"where": ["assigned", "in", []]}, "Expected a non-empty list"),
     ]:
-        rejected = run(command + ["search", "--view", "-"], data=json.dumps(invalid), check=False)
+        rejected = run([cli, "search", "--view", "-", *rpc_flags], data=json.dumps(invalid), check=False)
         assert rejected.returncode != 0 and not rejected.stdout and message in rejected.stderr, rejected
 
     contacts = search(["--view", "-", "--text", "Niki"], json.dumps(
@@ -173,8 +167,8 @@ def exercise_search(cli, socket, group, root):
     folder_view_hits = search(["--view", "/views/move-overview"])
     assert f"/{prefix}" in folder_view_hits["matchingNotePaths"], folder_view_hits
     assert "readme.md" not in json.dumps(folder_view_hits).lower(), folder_view_hits
-    wrong_group = run([cli, "--socket", socket, "--group", "95f1e05a-c2ec-4d4e-9df5-6d3b8f5a25e5",
-                       "search", "--text", "Utilities"], check=False)
+    wrong_group = run([cli, "search", "--text", "Utilities", "--socket", socket,
+                       "--group", "95f1e05a-c2ec-4d4e-9df5-6d3b8f5a25e5"], check=False)
     assert wrong_group.returncode != 0 and not wrong_group.stdout, wrong_group
     print("Spiti search passed nested rules, member and time zone overrides, contacts, empty results, and group isolation")
 

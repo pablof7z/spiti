@@ -44,12 +44,12 @@ async fn spiti_pair_enrolls_and_syncs_as_an_existing_member() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("state");
     let sock = temp.path().join("spiti.sock");
-    assert!(success(run(&state, &sock, &["pair", "--help"])).contains("Add a Device"));
+    assert!(success(run(&state, &sock, &["device", "pair", "--help"])).contains("Add a Device"));
     assert!(
         !run(
             &state,
             &sock,
-            &["pair", "https://notes.f7z.io/invite#peer.fake"]
+            &["device", "pair", "https://notes.f7z.io/invite#peer.fake"]
         )
         .status
         .success()
@@ -99,7 +99,7 @@ async fn spiti_pair_enrolls_and_syncs_as_an_existing_member() {
         let wait = tokio::spawn(async move { host.wait_for_pairing().await.unwrap() });
         let mut child = command(&state, &sock)
             .env("SPITI_ALLOW_LOOPBACK", "1")
-            .args(["pair", "--name", "Test daemon", "-"])
+            .args(["device", "pair", "--name", "Test daemon", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -145,15 +145,50 @@ async fn spiti_pair_enrolls_and_syncs_as_an_existing_member() {
             .unwrap();
         assert_eq!(device.device_id.as_deref(), Some(device_id.trim()));
         assert_eq!(device.device_name.as_deref(), Some("Test daemon"));
-        let listed = run(&state, &sock, &["--group", slug, "list", "--json"]);
+        let listed = run(&state, &sock, &["ls", "--group", slug, "--json"]);
         assert!(success(listed).contains(&group_id));
     }
 
+    // Exercise `spiti device ls` on the paired groups.
+    let dev_list: serde_json::Value = serde_json::from_str(&success(run(
+        &state,
+        &sock,
+        &["device", "ls", "--group", "cabin", "--json"],
+    )))
+    .unwrap();
+    let cabin_devices = dev_list["devices"].as_array().unwrap();
+    assert_eq!(cabin_devices.len(), 2);
+    let other_endpoint = cabin_devices
+        .iter()
+        .find(|d| d["is_current_endpoint"] == false)
+        .unwrap()["endpoint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
     let mut last_error = String::new();
     for _ in 0..100 {
-        let note = run(&state, &sock, &["--group", "home", "read", "/plan"]);
+        let note = run(&state, &sock, &["read", "/plan", "--group", "home"]);
         if note.status.success() {
             assert!(success(note).contains("Written on the source device"));
+            // Also verify `spiti device rm` removes a remote linked device cleanly.
+            let rm_out = run(
+                &state,
+                &sock,
+                &[
+                    "device",
+                    "rm",
+                    &other_endpoint,
+                    "--group",
+                    "cabin",
+                    "--json",
+                ],
+            );
+            assert!(
+                rm_out.status.success(),
+                "device rm failed: {}",
+                String::from_utf8_lossy(&rm_out.stderr)
+            );
             return;
         }
         last_error = String::from_utf8_lossy(&note.stderr).into_owned();
@@ -187,13 +222,13 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     let id_a = success(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
             .args([
-                "--config",
-                cfg_path.to_str().unwrap(),
                 "group",
                 "create",
                 "Household",
                 "--display-name",
                 "Pablo",
+                "--config",
+                cfg_path.to_str().unwrap(),
             ])
             .output()
             .unwrap(),
@@ -201,13 +236,13 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     let id_b = success(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
             .args([
-                "--config",
-                cfg_path.to_str().unwrap(),
                 "group",
                 "create",
                 "Questions Together",
                 "--display-name",
                 "Pablo",
+                "--config",
+                cfg_path.to_str().unwrap(),
             ])
             .output()
             .unwrap(),
@@ -250,7 +285,7 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     // Start daemon via config.json.
     let _daemon = DaemonGuard(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
-            .args(["--config", cfg_path.to_str().unwrap(), "daemon"])
+            .args(["daemon", "--config", cfg_path.to_str().unwrap()])
             .spawn()
             .unwrap(),
     );
@@ -264,26 +299,26 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
 
     // Second daemon must fail to acquire singleton lock instead of stealing socket.
     let second = Command::new(env!("CARGO_BIN_EXE_spiti"))
-        .args(["--config", cfg_path.to_str().unwrap(), "daemon"])
+        .args(["daemon", "--config", cfg_path.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains("already running"));
 
-    // `spiti groups --json` lists both groups.
+    // `spiti group list --json` lists both groups.
     let groups_json: serde_json::Value =
-        serde_json::from_str(&success(run(&state, &sock, &["groups", "--json"]))).unwrap();
+        serde_json::from_str(&success(run(&state, &sock, &["group", "list", "--json"]))).unwrap();
     assert_eq!(groups_json["groups"].as_array().map(Vec::len), Some(2));
 
     // Omitting --group with 2 groups returns a clear error; passing --group succeeds.
-    let ambiguous = run(&state, &sock, &["list", "--json"]);
+    let ambiguous = run(&state, &sock, &["ls", "--json"]);
     assert!(!ambiguous.status.success());
     assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("multiple groups"));
 
     let listed: serde_json::Value = serde_json::from_str(&success(run(
         &state,
         &sock,
-        &["--group", "household", "list", "--json"],
+        &["ls", "--group", "household", "--json"],
     )))
     .unwrap();
     assert_eq!(listed["group_id"], id_a);
@@ -292,21 +327,35 @@ fn spiti_daemon_manages_multiple_groups_symlinks_config_and_lock() {
     let env_listed: serde_json::Value = serde_json::from_str(&success(
         command(&state, &sock)
             .env("SPITI_GROUP", "questions-together")
-            .args(["list", "--json"])
+            .args(["ls", "--json"])
             .output()
             .unwrap(),
     ))
     .unwrap();
     assert_eq!(env_listed["group_id"], id_b);
 
+    // `spiti device ls --json` returns linked devices for a group.
+    let devices_json: serde_json::Value = serde_json::from_str(&success(run(
+        &state,
+        &sock,
+        &["device", "ls", "--group", "household", "--json"],
+    )))
+    .unwrap();
+    assert_eq!(devices_json["ok"], true);
+    assert!(devices_json["devices"].is_array());
+
     // Leave one group via slug: daemon unloads it, directory and symlink disappear.
-    success(run(&state, &sock, &["leave", "questions-together"]));
+    success(run(
+        &state,
+        &sock,
+        &["group", "leave", "questions-together"],
+    ));
     assert!(!state.join("groups").join(&id_b).exists());
     assert!(!state.join("groups").join("questions-together").exists());
 
-    // With 1 group remaining, bare `spiti list --json` works without --group.
+    // With 1 group remaining, bare `spiti ls --json` works without --group.
     let single_listed: serde_json::Value =
-        serde_json::from_str(&success(run(&state, &sock, &["list", "--json"]))).unwrap();
+        serde_json::from_str(&success(run(&state, &sock, &["ls", "--json"]))).unwrap();
     assert_eq!(single_listed["group_id"], id_a);
 
     // Confirm workspace DB is valid and readable.
@@ -362,13 +411,13 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     let id = success(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
             .args([
-                "--config",
-                cfg_path.to_str().unwrap(),
                 "group",
                 "create",
                 "Household",
                 "--display-name",
                 "Pablo",
+                "--config",
+                cfg_path.to_str().unwrap(),
             ])
             .output()
             .unwrap(),
@@ -380,16 +429,16 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     peer.save_note("projects/spiti/README.md".into(), "# Spiti\n".into())
         .unwrap();
 
-    // `hooks test` accepts folder path `projects/spiti`, matches `paths: ["projects/*"]`,
-    // and emits `"path": "projects/spiti"` (never README.md).
+    // `hook test` accepts folder path `projects/spiti`, matches `paths: ["projects/*"]`,
+    // and emits `"path": "/projects/spiti"` (never README.md).
     let out = success(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
             .args([
-                "--config",
-                cfg_path.to_str().unwrap(),
-                "hooks",
+                "hook",
                 "test",
                 "projects-hook",
+                "--config",
+                cfg_path.to_str().unwrap(),
                 "--group",
                 "household",
                 "--path",
@@ -404,7 +453,7 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     assert_eq!(parsed["payload"]["path"], "/projects/spiti");
     assert_eq!(parsed["execution"]["path"], "/projects/spiti");
 
-    // Even if an older log entry recorded `projects/spiti/README.md`, `hooks log` hides README.md.
+    // Even if an older log entry recorded `projects/spiti/README.md`, `hook log` hides README.md.
     fs::write(
         &log_path,
         format!(
@@ -425,10 +474,10 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     let log_out = success(
         Command::new(env!("CARGO_BIN_EXE_spiti"))
             .args([
+                "hook",
+                "log",
                 "--config",
                 cfg_path.to_str().unwrap(),
-                "hooks",
-                "log",
                 "--json",
             ])
             .output()
@@ -438,30 +487,14 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
     assert_eq!(log_json["entries"][0]["path"], "/projects/spiti");
     assert!(!log_out.contains("README.md"), "got: {log_out}");
 
-    // `--force-help` works globally and on subcommands, and bare `--force` is rejected.
-    let force_help = success(
-        Command::new(env!("CARGO_BIN_EXE_spiti"))
-            .args(["--force-help"])
-            .output()
-            .unwrap(),
-    );
-    assert!(
-        force_help.contains("accept-md-extension"),
-        "got: {force_help}"
-    );
-    assert!(force_help.contains("skip-read-check"), "got: {force_help}");
-    assert!(
-        force_help.contains("ignore-hook-filter"),
-        "got: {force_help}"
-    );
-
+    // Bare `--force` is rejected with scoped possible values inline.
     let bare_force = Command::new(env!("CARGO_BIN_EXE_spiti"))
         .args([
-            "--config",
-            cfg_path.to_str().unwrap(),
-            "hooks",
+            "hook",
             "test",
             "projects-hook",
+            "--config",
+            cfg_path.to_str().unwrap(),
             "--group",
             "household",
             "--path",
@@ -470,7 +503,11 @@ fn spiti_hooks_test_and_log_resolve_folder_paths_and_hide_readme() {
         ])
         .output()
         .unwrap();
-    assert!(!bare_force.status.success());
+    assert_eq!(bare_force.status.code(), Some(2));
     let bare_err = String::from_utf8_lossy(&bare_force.stderr);
-    assert!(bare_err.contains("--force-help"), "got: {bare_err}");
+    assert!(bare_err.contains("ignore-hook-filter"), "got: {bare_err}");
+    assert!(
+        !bare_err.contains("skip-read-check"),
+        "hook test should not advertise edit force options: {bare_err}"
+    );
 }

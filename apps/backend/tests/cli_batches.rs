@@ -1,6 +1,7 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    io::Write,
+    path::PathBuf,
     process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use tempfile::{Builder, TempDir};
 
 struct Peer {
-    dir: TempDir,
+    _dir: TempDir,
     socket: PathBuf,
     id: String,
     process: Child,
@@ -19,7 +20,7 @@ struct Peer {
 
 impl Peer {
     fn start(name: &str) -> Result<Self> {
-        let dir = Builder::new().prefix("spiti-batch-").tempdir_in("/tmp")?;
+        let dir = Builder::new().prefix("spiti-prop-").tempdir_in("/tmp")?;
         let root = dir.path();
         let state = root.join("state");
         let markdown = root.join("notes");
@@ -39,7 +40,7 @@ impl Peer {
             .stderr(Stdio::null())
             .spawn()?;
         let peer = Self {
-            dir,
+            _dir: dir,
             socket,
             id,
             process,
@@ -57,33 +58,25 @@ impl Peer {
 
     fn cli(&self, args: &[&str]) -> Result<Output> {
         Ok(Command::new(env!("CARGO_BIN_EXE_spiti"))
-            .arg("--socket")
-            .arg(&self.socket)
+            .env("SPITI_PEER_SOCKET", &self.socket)
             .args(args)
             .output()?)
     }
 
-    fn manifest(&self, edits: Value) -> Result<PathBuf> {
-        let path = self.dir.path().join("edits.json");
-        fs::write(
-            &path,
-            serde_json::to_vec(&json!({"version":1,"edits":edits}))?,
-        )?;
-        Ok(path)
-    }
-
-    fn edit(&self, group: &str, path: &Path, dry_run: bool) -> Result<Output> {
-        let mut args = vec![
-            "--group",
-            group,
-            "edit",
-            "--manifest",
-            path.to_str().context("manifest path")?,
-        ];
-        if dry_run {
-            args.push("--dry-run");
-        }
-        self.cli(&args)
+    fn apply(&self, patches: Value) -> Result<Output> {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_spiti"))
+            .env("SPITI_PEER_SOCKET", &self.socket)
+            .args(["apply", "--group", &self.id])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(patches.to_string().as_bytes())?;
+        Ok(child.wait_with_output()?)
     }
 }
 
@@ -100,97 +93,25 @@ fn output(output: Output, status: i32) -> Result<Value> {
 }
 
 #[test]
-fn previews_partial_batches_retries_and_checks_the_group() -> Result<()> {
-    let a = Peer::start("Synthetic Audit")?;
-    let b = Peer::start("Other")?;
-    let result = output(a.cli(&["groups", "--json"])?, 0)?;
-    assert_eq!(result["groups"][0]["id"], a.id);
-    fs::write(a.dir.path().join("draft.md"), "# Draft\n")?;
-    let manifest = a.manifest(json!([{"path":"/audit/child","file":"draft.md"}]))?;
-    assert!(!b.edit(&a.id, &manifest, false)?.status.success());
-    assert_eq!(
-        output(b.cli(&["read", "/audit/child", "--json"])?, 0)?["exists"],
-        false
-    );
-    assert_eq!(
-        output(a.edit("Synthetic Audit", &manifest, true)?, 0)?["results"][0]["status"],
-        "would_create"
-    );
-    assert_eq!(
-        output(a.cli(&["read", "/audit/child", "--json"])?, 0)?["exists"],
-        false
-    );
-    assert_eq!(
-        output(a.edit(&a.id, &manifest, false)?, 0)?["results"][0]["status"],
-        "created"
-    );
-
-    fs::write(a.dir.path().join("changed.md"), "# Other draft\n")?;
-    let manifest = a.manifest(json!([
-        {"path":"/audit/child","file":"changed.md"},
-        {"path":"/audit/next","file":"draft.md"}
-    ]))?;
-    let partial = output(a.edit(&a.id, &manifest, false)?, 3)?;
-    assert_eq!(partial["results"][0]["status"], "conflict");
-    assert_eq!(partial["results"][1]["status"], "created");
-    let retry = output(a.edit(&a.id, &manifest, false)?, 3)?;
-    assert_eq!(retry["results"][1]["status"], "already_current");
-    assert_eq!(
-        retry["results"][1]["sha256"],
-        partial["results"][1]["sha256"]
-    );
-    let read_child = a.cli(&["read", "/audit/child"])?;
-    assert_eq!(read_child.status.code(), Some(0));
-    assert_eq!(String::from_utf8(read_child.stdout)?, "# Draft\n");
-
-    let aliases = a.manifest(json!([
-        {"path":"/audit/alias","file":"draft.md"},
-        {"path":"/audit/Alias","file":"draft.md"}
-    ]))?;
-    assert!(!a.edit(&a.id, &aliases, false)?.status.success());
-    assert_eq!(
-        output(a.cli(&["read", "/audit/alias", "--json"])?, 0)?["exists"],
-        false
-    );
-
-    fs::write(
-        a.dir
-            .path()
-            .join("state/groups")
-            .join(&a.id)
-            .join("markdown/blocked"),
-        "regular file",
-    )?;
-    let independent = a.manifest(json!([
-        {"path":"/audit/first","file":"draft.md"},
-        {"path":"/blocked/fails","file":"draft.md"},
-        {"path":"/audit/last","file":"draft.md"}
-    ]))?;
-    let result = output(a.edit(&a.id, &independent, false)?, 3)?;
-    assert_eq!(result["results"][0]["status"], "created");
-    assert_eq!(result["results"][1]["status"], "error");
-    assert_eq!(result["results"][2]["status"], "created");
-    Ok(())
-}
-
-#[test]
-fn property_crud_preserves_note_content_and_detects_conflicts() -> Result<()> {
+fn property_crud_upsert_preserves_note_content_and_detects_conflicts() -> Result<()> {
     let peer = Peer::start("Synthetic Properties")?;
     let draft = "---\n# Keep this comment\nOther: ok\n---\n\n# Keep the body\n";
-    fs::write(peer.dir.path().join("draft.md"), draft)?;
-    let manifest = peer.manifest(json!([{"path":"/note","file":"draft.md"}]))?;
-    let created = output(peer.edit(&peer.id, &manifest, false)?, 0)?;
-    let base = created["results"][0]["sha256"]
-        .as_str()
-        .context("note hash")?;
+    output(peer.apply(json!({ "/note": { "content": draft } }))?, 0)?;
+
     let property = |args: &[&str]| {
-        let mut request = vec!["--group", &peer.id, "properties"];
+        let mut request = vec!["prop"];
         request.extend_from_slice(args);
+        request.extend_from_slice(&["--group", &peer.id]);
         peer.cli(&request)
     };
+
+    let listed = output(property(&["list", "/note"])?, 0)?;
+    let base = listed["sha256"].as_str().context("note hash")?;
+
+    // `prop set` creates when key is missing.
     let created = output(
         property(&[
-            "create",
+            "set",
             "/note",
             "Status",
             "--value",
@@ -200,14 +121,18 @@ fn property_crud_preserves_note_content_and_detects_conflicts() -> Result<()> {
         ])?,
         0,
     )?;
+    assert_eq!(created["status"], "created");
     let hash = created["sha256"].as_str().context("updated note hash")?;
+
     assert_eq!(
         output(property(&["get", "/note", "status"])?, 0)?["properties"][0]["key"],
         "Status"
     );
+
+    // Stale base SHA-256 fails with conflict (exit 3).
     output(
         property(&[
-            "update",
+            "set",
             "/note",
             "Status",
             "--value",
@@ -217,9 +142,11 @@ fn property_crud_preserves_note_content_and_detects_conflicts() -> Result<()> {
         ])?,
         3,
     )?;
+
+    // `prop set` updates when key already exists.
     let updated = output(
         property(&[
-            "update",
+            "set",
             "/note",
             "Status",
             "--value",
@@ -229,9 +156,33 @@ fn property_crud_preserves_note_content_and_detects_conflicts() -> Result<()> {
         ])?,
         0,
     )?;
+    assert_eq!(updated["status"], "updated");
     let hash = updated["sha256"].as_str().context("updated note hash")?;
+
+    // `prop set --value-json` writes typed scalars.
+    let typed = output(
+        property(&[
+            "set",
+            "/note",
+            "Priority",
+            "--value-json",
+            "2",
+            "--base-sha256",
+            hash,
+        ])?,
+        0,
+    )?;
+    assert_eq!(typed["status"], "created");
+    let hash = typed["sha256"].as_str().context("typed note hash")?;
+
+    let removed_prio = output(
+        property(&["rm", "/note", "Priority", "--base-sha256", hash])?,
+        0,
+    )?;
+    let hash = removed_prio["sha256"].as_str().context("after prio rm")?;
+
     output(
-        property(&["delete", "/note", "Status", "--base-sha256", hash])?,
+        property(&["rm", "/note", "Status", "--base-sha256", hash])?,
         0,
     )?;
     let read_note = peer.cli(&["read", "/note"])?;
@@ -241,56 +192,24 @@ fn property_crud_preserves_note_content_and_detects_conflicts() -> Result<()> {
 }
 
 #[test]
-fn guarded_manifest_and_properties_hide_readme_and_accept_folder_or_legacy_paths() -> Result<()> {
+fn properties_hide_readme_and_auto_select_single_group() -> Result<()> {
     let peer = Peer::start("Synthetic Readme Guarded")?;
-    fs::write(peer.dir.path().join("root.md"), "# Workspace Home\n")?;
-    fs::write(peer.dir.path().join("proj.md"), "# Spiti Project\n")?;
-    fs::write(peer.dir.path().join("proj_v2.md"), "# Spiti Project v2\n")?;
+    output(
+        peer.apply(json!({
+            "/": { "content": "# Workspace Home\n" },
+            "/projects/spiti": { "content": "# Spiti Project v2\n" }
+        }))?,
+        0,
+    )?;
 
-    // Create root via `/` and logical page via `/projects/spiti`.
-    let create_manifest = peer.manifest(json!([
-        {"path": "/", "file": "root.md"},
-        {"path": "/projects/spiti", "file": "proj.md"}
-    ]))?;
-    let created = output(peer.edit(&peer.id, &create_manifest, false)?, 0)?;
-    assert_eq!(created["results"][0]["path"], "/");
-    assert_eq!(created["results"][0]["status"], "created");
-    assert_eq!(created["results"][1]["path"], "/projects/spiti");
-    assert_eq!(created["results"][1]["status"], "created");
-    let proj_sha = created["results"][1]["sha256"]
-        .as_str()
-        .context("proj sha")?
-        .to_owned();
+    // Single-group auto-selection works on `prop` without `--group`.
+    let listed = output(peer.cli(&["prop", "list", "/projects/spiti"])?, 0)?;
+    let updated_sha = listed["sha256"].as_str().context("updated sha")?.to_owned();
 
-    // Duplicate detection across normalized spellings (`projects/spiti` and `/projects/spiti/`).
-    let dup_manifest = peer.manifest(json!([
-        {"path": "projects/spiti", "file": "proj_v2.md", "base_sha256": proj_sha},
-        {"path": "/projects/spiti/", "file": "proj_v2.md", "base_sha256": proj_sha}
-    ]))?;
-    let dup_out = peer.edit(&peer.id, &dup_manifest, false)?;
-    assert!(!dup_out.status.success());
-    let dup_err = String::from_utf8_lossy(&dup_out.stderr);
-    assert!(dup_err.contains("duplicate destination"), "got: {dup_err}");
-
-    // Update via bare logical path `projects/spiti`.
-    let update_manifest = peer.manifest(json!([
-        {"path": "projects/spiti", "file": "proj_v2.md", "base_sha256": proj_sha}
-    ]))?;
-    let updated = output(peer.edit(&peer.id, &update_manifest, false)?, 0)?;
-    assert_eq!(updated["results"][0]["path"], "/projects/spiti");
-    assert_eq!(updated["results"][0]["status"], "replaced");
-    let updated_sha = updated["results"][0]["sha256"]
-        .as_str()
-        .context("updated sha")?
-        .to_owned();
-
-    // `properties` works via `/` and `/projects/spiti`; `.md` suffix returns not_found with hint.
-    let prop_create = output(
+    let prop_set = output(
         peer.cli(&[
-            "--group",
-            &peer.id,
-            "properties",
-            "create",
+            "prop",
+            "set",
             "/projects/spiti",
             "status",
             "--value",
@@ -300,18 +219,11 @@ fn guarded_manifest_and_properties_hide_readme_and_accept_folder_or_legacy_paths
         ])?,
         0,
     )?;
-    assert_eq!(prop_create["path"], "/projects/spiti");
-    assert_eq!(prop_create["status"], "created");
+    assert_eq!(prop_set["path"], "/projects/spiti");
+    assert_eq!(prop_set["status"], "created");
 
     let prop_get_md = output(
-        peer.cli(&[
-            "--group",
-            &peer.id,
-            "properties",
-            "get",
-            "/projects/spiti.md",
-            "status",
-        ])?,
+        peer.cli(&["prop", "get", "/projects/spiti.md", "status"])?,
         3,
     )?;
     assert_eq!(prop_get_md["status"], "not_found");
@@ -323,10 +235,7 @@ fn guarded_manifest_and_properties_hide_readme_and_accept_folder_or_legacy_paths
         "expected hint: {prop_get_md}"
     );
 
-    let root_props = output(
-        peer.cli(&["--group", &peer.id, "properties", "list", "/"])?,
-        0,
-    )?;
+    let root_props = output(peer.cli(&["prop", "list", "/"])?, 0)?;
     assert_eq!(root_props["path"], "/");
     assert_eq!(root_props["status"], "read");
     Ok(())

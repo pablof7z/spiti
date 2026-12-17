@@ -73,7 +73,7 @@ pub fn resolve_for_write_checked(
         };
         let leaf = logical.leaf().unwrap_or(logical.as_str());
         bail!(
-            "path \"{logical}\" ends in \".md\"; omit \".md\" to target \"{suggested}\", or pass --force accept-md-extension (or JSON \"force\": [\"accept-md-extension\"]) to create a note literally named \"{leaf}\" (stored as \"{}\"). Run \"spiti --force-help\" for all force options.",
+            "path \"{logical}\" ends in \".md\"; omit \".md\" to target \"{suggested}\", or pass --force accept-md-extension (or JSON \"force\": [\"accept-md-extension\"]) to create a note literally named \"{leaf}\" (stored as \"{}\").",
             resolved.storage_path().as_str()
         );
     }

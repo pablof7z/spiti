@@ -2,23 +2,21 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use anyhow::{Result, bail};
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 /// Explicit, scoped safety overrides for `--force <option>` and JSON `"force": [...]`.
 ///
 /// Bare `--force` is intentionally unsupported so callers must state exactly which safety guard
 /// they are overriding.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
-#[value(rename_all = "kebab-case")]
 pub enum ForceOption {
     /// Allow creating a note whose logical path ends in `.md` (stored as `<path>.md` on disk,
     /// e.g. `/projects/workout.md` -> `projects/workout.md.md`).
     AcceptMdExtension,
     /// Allow whole-note overwrite or delete without a prior `spiti read` in this session.
     SkipReadCheck,
-    /// Run `spiti hooks test` even when the hook's group, path, or search filter does not match.
+    /// Run `spiti hook test` even when the hook's group, path, or search filter does not match.
     IgnoreHookFilter,
 }
 
@@ -56,7 +54,7 @@ impl ForceOption {
                 "Allow whole-note overwrite or delete without a prior `spiti read` in this session."
             }
             Self::IgnoreHookFilter => {
-                "Run `spiti hooks test` even when the hook's filter does not match."
+                "Run `spiti hook test` even when the hook's filter does not match."
             }
         }
     }
@@ -68,7 +66,7 @@ impl ForceOption {
             "skip-read-check" => Ok(Self::SkipReadCheck),
             "ignore-hook-filter" => Ok(Self::IgnoreHookFilter),
             _ => bail!(
-                "unknown --force option \"{trimmed}\". Run \"spiti --force-help\" to list all valid options."
+                "unknown --force option \"{trimmed}\" (valid: accept-md-extension, skip-read-check, ignore-hook-filter)"
             ),
         }
     }
@@ -109,14 +107,4 @@ impl ForceFlags {
     pub fn to_vec(&self) -> Vec<ForceOption> {
         self.options.iter().copied().collect()
     }
-}
-
-pub fn format_force_help() -> String {
-    let mut out = String::from(
-        "Available --force options (pass as --force <option>, repeatable or comma-separated, or JSON \"force\": [\"<option>\"]):\n\n",
-    );
-    for opt in ForceOption::ALL {
-        out.push_str(&format!("  {:<22}{}\n", opt.as_str(), opt.description()));
-    }
-    out
 }

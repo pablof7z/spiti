@@ -1,363 +1,290 @@
 use std::process::{Command, Output};
 
-fn spiti(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_spiti"))
-        .args(args)
+const SPITI: &str = env!("CARGO_BIN_EXE_spiti");
+
+fn run_spiti(args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(SPITI);
+    cmd.env_remove("NO_COLOR")
+        .env_remove("CLICOLOR")
         .env_remove("CLICOLOR_FORCE")
-        .env_remove("NO_COLOR")
         .env_remove("SPITI_GROUP")
         .env_remove("SPITI_PEER_SOCKET")
         .env_remove("SPITI_STATE_DIR")
         .env_remove("SPITI_DAEMON_CONFIG")
-        .output()
-        .expect("run spiti binary")
-}
-
-fn stdout_str(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).expect("stdout utf-8")
-}
-
-fn stderr_str(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).expect("stderr utf-8")
+        .args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.output().expect("spawn spiti")
 }
 
 #[test]
-fn root_help_is_grouped_complete_and_progressive() {
-    let long_out = spiti(&["--help"]);
-    assert_eq!(long_out.status.code(), Some(0));
-    assert!(stderr_str(&long_out).is_empty());
-    let long_text = stdout_str(&long_out);
+fn root_help_is_grouped_and_hides_no_commands() {
+    let out = run_spiti(&["--help"], &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
 
     for heading in [
         "Notes:",
         "Groups & Devices:",
         "Daemon & Hooks:",
         "Shell:",
-        "Global Options:",
+        "Environment:",
         "Examples:",
     ] {
         assert!(
-            long_text.contains(heading),
-            "missing heading {heading:?} in --help:\n{long_text}"
+            stdout.contains(heading),
+            "missing heading {heading}:\n{stdout}"
         );
     }
-    assert!(
-        !long_text.contains("\nCommands:\n"),
-        "root --help should not duplicate grouped subcommands in a flat Commands section:\n{long_text}"
-    );
-
-    for subcommand in [
-        "list",
+    for sub in [
+        "ls",
         "read",
         "edit",
+        "apply",
         "mv",
-        "properties",
         "search",
-        "groups",
+        "prop",
         "group",
-        "join",
-        "pair",
-        "leave",
+        "device",
         "daemon",
-        "hooks",
+        "hook",
         "completions",
     ] {
-        assert!(
-            long_text.contains(subcommand),
-            "missing subcommand {subcommand:?} in --help:\n{long_text}"
-        );
+        assert!(stdout.contains(sub), "missing command {sub}:\n{stdout}");
     }
+    assert!(
+        stdout.contains("SPITI_GROUP"),
+        "missing SPITI_GROUP in root help:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("\x1b["),
+        "piped help must not emit ANSI escapes"
+    );
+}
 
-    for env_var in [
+#[test]
+fn clicolor_force_enables_ansi_and_no_color_disables_it() {
+    let colored = run_spiti(&["--help"], &[("CLICOLOR_FORCE", "1")]);
+    assert_eq!(colored.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&colored.stdout).contains("\x1b["),
+        "CLICOLOR_FORCE=1 should emit ANSI color codes"
+    );
+
+    let no_color = run_spiti(&["--help"], &[("NO_COLOR", "1")]);
+    assert_eq!(no_color.status.code(), Some(0));
+    assert!(
+        !String::from_utf8_lossy(&no_color.stdout).contains("\x1b["),
+        "NO_COLOR=1 must strip ANSI color codes"
+    );
+}
+
+#[test]
+fn empty_env_vars_do_not_break_commands() {
+    for env_key in [
         "SPITI_GROUP",
         "SPITI_PEER_SOCKET",
         "SPITI_STATE_DIR",
         "SPITI_DAEMON_CONFIG",
     ] {
-        assert!(
-            long_text.contains(env_var),
-            "missing env var {env_var:?} in --help:\n{long_text}"
-        );
-    }
-
-    let short_out = spiti(&["-h"]);
-    assert_eq!(short_out.status.code(), Some(0));
-    let short_text = stdout_str(&short_out);
-    assert!(short_text.contains("Notes:"));
-    assert!(
-        !short_text.contains("Examples:"),
-        "-h should stay concise and omit long Examples section:\n{short_text}"
-    );
-    assert!(short_text.len() < long_text.len());
-
-    let bare_out = spiti(&[]);
-    assert_eq!(bare_out.status.code(), Some(0));
-    assert!(stdout_str(&bare_out).contains("Notes:"));
-}
-
-#[test]
-fn every_subcommand_has_dedicated_help() {
-    let cases: &[(&[&str], &[&str])] = &[
-        (
-            &["edit", "--help"],
-            &[
-                "Batch Modes:",
-                "Tree Edit Actions:",
-                "--manifest",
-                "--content-file",
-                "--replace",
-                "accept-md-extension",
-                "skip-read-check",
-            ],
-        ),
-        (
-            &["hooks", "test", "--help"],
-            &[
-                "note.created",
-                "note.updated",
-                "note.saved",
-                "note.deleted",
-                "--dry-run",
-                "ignore-hook-filter",
-            ],
-        ),
-        (
-            &["properties", "--help"],
-            &["list", "get", "create", "update", "delete"],
-        ),
-        (
-            &["properties", "create", "--help"],
-            &["--value", "--value-json", "--base-sha256"],
-        ),
-        (
-            &["search", "--help"],
-            &["--view", "--text", "--as-member", "--time-zone", "viewAs"],
-        ),
-        (&["pair", "--help"], &["Add a Device", "--name"]),
-        (
-            &["mv", "--help"],
-            &["--add-to", "--remove-from", "--dry-run", "--force"],
-        ),
-        (
-            &["group", "create", "--help"],
-            &["--display-name", "<NAME>"],
-        ),
-        (&["group", "invite", "--help"], &["--name", "<GROUP>"]),
-        (&["help", "read"], &["--depth", "--json"]),
-    ];
-
-    for (args, expected) in cases {
-        let out = spiti(args);
+        let bare = run_spiti(&[], &[(env_key, "")]);
         assert_eq!(
-            out.status.code(),
+            bare.status.code(),
             Some(0),
-            "expected exit 0 for {args:?}, stderr: {}",
-            stderr_str(&out)
+            "empty {env_key} broke bare spiti: {}",
+            String::from_utf8_lossy(&bare.stderr)
         );
-        let text = stdout_str(&out);
-        for needle in *expected {
-            assert!(
-                text.contains(needle),
-                "expected {needle:?} in output of {args:?}:\n{text}"
-            );
-        }
+        let comp = run_spiti(&["completions", "zsh"], &[(env_key, "")]);
+        assert_eq!(
+            comp.status.code(),
+            Some(0),
+            "empty {env_key} broke completions: {}",
+            String::from_utf8_lossy(&comp.stderr)
+        );
     }
 }
 
 #[test]
-fn version_flag_succeeds() {
-    let out = spiti(&["--version"]);
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(stdout_str(&out).trim(), "spiti 0.1.0");
-}
-
-#[test]
-fn help_and_force_help_respect_color_and_pipe_detection() {
-    let piped = spiti(&["--help"]);
-    assert_eq!(piped.status.code(), Some(0));
-    assert!(
-        !stdout_str(&piped).contains('\x1b'),
-        "piped --help must not emit ANSI escapes"
-    );
-
-    let forced = Command::new(env!("CARGO_BIN_EXE_spiti"))
-        .args(["--help"])
-        .env("CLICOLOR_FORCE", "1")
-        .env_remove("NO_COLOR")
-        .output()
-        .expect("run spiti --help with CLICOLOR_FORCE");
-    assert_eq!(forced.status.code(), Some(0));
-    assert!(
-        stdout_str(&forced).contains('\x1b'),
-        "CLICOLOR_FORCE=1 --help should emit semantic ANSI styling"
-    );
-
-    let force_help_forced = Command::new(env!("CARGO_BIN_EXE_spiti"))
-        .args(["--force-help"])
-        .env("CLICOLOR_FORCE", "1")
-        .env_remove("NO_COLOR")
-        .output()
-        .expect("run spiti --force-help with CLICOLOR_FORCE");
-    assert_eq!(force_help_forced.status.code(), Some(0));
-    assert!(stdout_str(&force_help_forced).contains('\x1b'));
-
-    let no_color = Command::new(env!("CARGO_BIN_EXE_spiti"))
-        .args(["--help"])
-        .env("NO_COLOR", "1")
-        .env_remove("CLICOLOR_FORCE")
-        .output()
-        .expect("run spiti --help with NO_COLOR");
-    assert_eq!(no_color.status.code(), Some(0));
-    assert!(!stdout_str(&no_color).contains('\x1b'));
-}
-
-#[test]
-fn parse_errors_exit_2_with_suggestions_and_force_help_tips() {
-    let typo = spiti(&["lis"]);
-    assert_eq!(typo.status.code(), Some(2));
-    assert!(stdout_str(&typo).is_empty());
-    let typo_err = stderr_str(&typo);
-    assert!(
-        typo_err.contains("list"),
-        "expected fuzzy suggestion for 'lis':\n{typo_err}"
-    );
-
-    let bad_flag = spiti(&["read", "/note", "--nonexistent"]);
-    assert_eq!(bad_flag.status.code(), Some(2));
-    assert!(stdout_str(&bad_flag).is_empty());
-
-    let conflict = spiti(&["edit", "/note", "--check", "--uncheck"]);
-    assert_eq!(conflict.status.code(), Some(2));
-
-    let bad_prop = spiti(&["edit", "/note", "--prop", "missing-equals"]);
-    assert_eq!(bad_prop.status.code(), Some(2));
-    assert!(stderr_str(&bad_prop).contains("KEY=VALUE"));
-
-    let bare_edit = spiti(&["edit", "/note"]);
-    assert_eq!(bare_edit.status.code(), Some(2));
-
-    let bare_force = spiti(&["edit", "--json", "--force"]);
-    assert_eq!(bare_force.status.code(), Some(2));
-    assert!(
-        stderr_str(&bare_force).contains("--force-help"),
-        "bare --force should point to --force-help:\n{}",
-        stderr_str(&bare_force)
-    );
-
-    let invalid_force = spiti(&["edit", "--json", "--force", "not-a-real-option"]);
-    assert_eq!(invalid_force.status.code(), Some(2));
-    assert!(
-        stderr_str(&invalid_force).contains("--force-help"),
-        "invalid --force should point to --force-help:\n{}",
-        stderr_str(&invalid_force)
-    );
-}
-
-#[test]
-fn force_help_works_globally_and_on_subcommands() {
-    for args in [
-        &["--force-help"][..],
-        &["edit", "--force-help"][..],
-        &["hooks", "test", "--force-help"][..],
-        &["mv", "--force-help"][..],
+fn flags_are_strictly_scoped_and_never_leak() {
+    // `completions` rejects runtime flags.
+    for bad in [
+        &["completions", "zsh", "--group", "personal"][..],
+        &["completions", "zsh", "--socket", "/tmp/a.sock"][..],
+        &["completions", "zsh", "--config", "/tmp/c.json"][..],
+        &["completions", "zsh", "--state-dir", "/tmp/s"][..],
     ] {
-        let out = spiti(args);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "expected exit 0 for {args:?}, stderr: {}",
-            stderr_str(&out)
-        );
-        let text = stdout_str(&out);
-        assert!(text.contains("accept-md-extension"), "{args:?}:\n{text}");
-        assert!(text.contains("skip-read-check"), "{args:?}:\n{text}");
-        assert!(text.contains("ignore-hook-filter"), "{args:?}:\n{text}");
+        let out = run_spiti(bad, &[]);
+        assert_eq!(out.status.code(), Some(2), "expected exit 2 for {bad:?}");
     }
+
+    // Bare flags without subcommand fail with exit 2 (never exit 0).
+    let bare_flag = run_spiti(&["--group", "personal"], &[]);
+    assert_eq!(bare_flag.status.code(), Some(2));
+
+    // Socket-only note commands reject daemon-only flags (`--config`, `--state-dir`).
+    let bad_ls = run_spiti(&["ls", "--state-dir", "/tmp/s"], &[]);
+    assert_eq!(bad_ls.status.code(), Some(2));
+
+    // `group leave` and `group list` reject `--group`.
+    let bad_leave = run_spiti(&["group", "leave", "--group", "personal"], &[]);
+    assert_eq!(bad_leave.status.code(), Some(2));
+    let bad_list = run_spiti(&["group", "list", "--group", "personal"], &[]);
+    assert_eq!(bad_list.status.code(), Some(2));
+
+    // `daemon` rejects `--group`.
+    let bad_daemon = run_spiti(&["daemon", "--group", "personal"], &[]);
+    assert_eq!(bad_daemon.status.code(), Some(2));
 }
 
 #[test]
-fn empty_env_vars_do_not_break_parsing() {
-    let out = Command::new(env!("CARGO_BIN_EXE_spiti"))
-        .args(["groups", "--help"])
-        .env("SPITI_GROUP", "")
-        .env("SPITI_PEER_SOCKET", "")
-        .env("SPITI_STATE_DIR", "")
-        .env("SPITI_DAEMON_CONFIG", "")
-        .output()
-        .expect("run with empty SPITI_* env vars");
-    assert_eq!(out.status.code(), Some(0));
+fn force_options_are_scoped_per_command() {
+    let edit_help =
+        String::from_utf8_lossy(&run_spiti(&["edit", "--help"], &[]).stdout).into_owned();
+    assert!(edit_help.contains("accept-md-extension"), "{edit_help}");
+    assert!(edit_help.contains("skip-read-check"), "{edit_help}");
+    assert!(!edit_help.contains("ignore-hook-filter"), "{edit_help}");
+
+    let hook_help =
+        String::from_utf8_lossy(&run_spiti(&["hook", "test", "--help"], &[]).stdout).into_owned();
+    assert!(hook_help.contains("ignore-hook-filter"), "{hook_help}");
+    assert!(!hook_help.contains("skip-read-check"), "{hook_help}");
+
+    let bad_edit = run_spiti(
+        &["edit", "/n", "--add", "x", "--force", "ignore-hook-filter"],
+        &[],
+    );
+    assert_eq!(bad_edit.status.code(), Some(2));
+
+    let bad_mv = run_spiti(&["mv", "/a", "/b", "--force", "ignore-hook-filter"], &[]);
+    assert_eq!(bad_mv.status.code(), Some(2));
+
+    let bad_hook = run_spiti(
+        &[
+            "hook",
+            "test",
+            "h1",
+            "--path",
+            "/n",
+            "--force",
+            "skip-read-check",
+        ],
+        &[],
+    );
+    assert_eq!(bad_hook.status.code(), Some(2));
 }
 
 #[test]
-fn shell_completions_generate_for_zsh_bash_and_fish() {
-    for shell in ["zsh", "bash", "fish"] {
-        let out = spiti(&["completions", shell]);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "completions {shell} failed: {}",
-            stderr_str(&out)
-        );
-        assert!(stderr_str(&out).is_empty());
-        let script = stdout_str(&out);
-        assert!(script.contains("spiti"), "{shell} completions empty");
-        assert!(
-            script.contains("properties") && script.contains("skip-read-check"),
-            "{shell} completions missing commands or ValueEnum values"
-        );
+fn edit_read_search_and_prop_validation_rules() {
+    // `read --depth` requires `--json`.
+    assert_eq!(
+        run_spiti(&["read", "/note", "--depth", "2"], &[])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // `edit --delete` conflicts with additive flags.
+    assert_eq!(
+        run_spiti(&["edit", "/note", "--delete", "--add", "x"], &[])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // `edit --replace` cannot be repeated.
+    assert_eq!(
+        run_spiti(
+            &[
+                "edit",
+                "/note",
+                "--replace",
+                "a",
+                "b",
+                "--replace",
+                "c",
+                "d"
+            ],
+            &[]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+
+    // `edit --unset-prop ""` / `"   "` rejected at parse time.
+    assert_eq!(
+        run_spiti(&["edit", "/note", "--unset-prop", "   "], &[])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // `edit --prop-json` rejects non-scalars.
+    assert_eq!(
+        run_spiti(&["edit", "/note", "--prop-json", "k=[1,2]"], &[])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // `prop set --value-json` rejects non-scalars and `--help` does not claim arrays/objects.
+    assert_eq!(
+        run_spiti(
+            &[
+                "prop",
+                "set",
+                "/note",
+                "k",
+                "--value-json",
+                "{}",
+                "--base-sha256",
+                "0"
+            ],
+            &[]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    let prop_set_help =
+        String::from_utf8_lossy(&run_spiti(&["prop", "set", "--help"], &[]).stdout).into_owned();
+    assert!(!prop_set_help.contains("array"), "{prop_set_help}");
+
+    // `search --text "   "` rejected at parse time with exit 2.
+    assert_eq!(
+        run_spiti(&["search", "--text", "   "], &[]).status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn subcommands_have_dedicated_help_and_version_works() {
+    for args in [
+        &["ls", "--help"][..],
+        &["read", "--help"][..],
+        &["edit", "--help"][..],
+        &["apply", "--help"][..],
+        &["mv", "--help"][..],
+        &["search", "--help"][..],
+        &["prop", "--help"][..],
+        &["prop", "set", "--help"][..],
+        &["group", "--help"][..],
+        &["group", "create", "--help"][..],
+        &["device", "--help"][..],
+        &["device", "pair", "--help"][..],
+        &["device", "ls", "--help"][..],
+        &["device", "rm", "--help"][..],
+        &["hook", "--help"][..],
+        &["hook", "test", "--help"][..],
+        &["daemon", "--help"][..],
+        &["completions", "--help"][..],
+    ] {
+        let out = run_spiti(args, &[]);
+        assert_eq!(out.status.code(), Some(0), "failed for {args:?}");
     }
-}
 
-#[test]
-fn global_options_work_after_subcommands_end_to_end() {
-    let dir = tempfile::Builder::new()
-        .prefix("spiti-cli-global-")
-        .tempdir_in("/tmp")
-        .expect("tempdir");
-    let state_dir = dir.path().join("state");
-    let socket = dir.path().join("spiti.sock");
-
-    let created = Command::new(env!("CARGO_BIN_EXE_spiti"))
-        .args([
-            "group",
-            "create",
-            "CliTest",
-            "--display-name",
-            "Tester",
-            "--state-dir",
-            state_dir.to_str().unwrap(),
-            "--socket",
-            socket.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run group create with trailing global options");
-    assert_eq!(
-        created.status.code(),
-        Some(0),
-        "stderr: {}",
-        stderr_str(&created)
-    );
-    let group_id = stdout_str(&created).trim().to_owned();
-    assert!(!group_id.is_empty());
-
-    let listed = Command::new(env!("CARGO_BIN_EXE_spiti"))
-        .args([
-            "groups",
-            "--json",
-            "--state-dir",
-            state_dir.to_str().unwrap(),
-            "--socket",
-            socket.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run groups --json with trailing global options");
-    assert_eq!(
-        listed.status.code(),
-        Some(0),
-        "stderr: {}",
-        stderr_str(&listed)
-    );
-    let parsed: serde_json::Value = serde_json::from_str(&stdout_str(&listed)).expect("valid json");
-    assert_eq!(parsed["ok"], true);
-    assert_eq!(parsed["groups"][0]["id"], group_id);
+    let ver = run_spiti(&["--version"], &[]);
+    assert_eq!(ver.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&ver.stdout).starts_with("spiti "));
 }

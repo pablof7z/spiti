@@ -34,7 +34,7 @@ def resolve_workspace(path: str) -> str:
 
 def run_spiti(group: str, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["spiti", "--group", group, *args],
+        ["spiti", *args, "--group", group],
         capture_output=True, text=True, timeout=15, check=True, env=env,
     )
 
@@ -45,8 +45,8 @@ def dispatch(group: str, path: str) -> str:
     target = os.environ.get("SPITI_DISPATCH_TARGET", "agy")
     prompt = (
         "Pablo queued work in a Personal Spiti+ note tagged #mosaico. "
-        f"Read it with `spiti --group {shlex.quote(group)} read {shlex.quote(path)}`. "
-        "Carry out the request and record your result in that note using spiti edit. "
+        f"Read it with `spiti read {shlex.quote(path)} --group {shlex.quote(group)}`. "
+        "Carry out the request and record your result in that note using spiti edit or spiti apply. "
         "Use your Mosaico pubkey as SPITI_SESSION_ID when editing the note."
     )
     command = [

@@ -6,16 +6,20 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use notes_peer::{LocalNotes, group::label, is_valid_pairing_token, pair_with_device};
+use notes_peer::{
+    LocalNotes, group::label, is_valid_pairing_token, linked_devices_at_state_path,
+    pair_with_device, remove_device_at_state_path,
+};
 use spiti::{config::ResolvedConfig, control_socket::ControlRequest};
 use uuid::Uuid;
 
 use crate::{
-    lock_group_changes, read_stdin_string, refresh_disk_symlinks, rpc_call, scan_disk_groups,
-    spiti_cli::PairArgs,
+    lock_group_changes, read_stdin_string, refresh_disk_symlinks, resolve_disk_group_id, rpc_call,
+    scan_disk_groups,
+    spiti_cli::{DeviceListArgs, DevicePairArgs, DeviceRemoveArgs},
 };
 
-pub(super) async fn run(cfg: &ResolvedConfig, args: PairArgs) -> Result<()> {
+pub(super) async fn run_pair(cfg: &ResolvedConfig, args: DevicePairArgs) -> Result<()> {
     let name = match args.name {
         Some(raw) => label(&raw)?.to_owned(),
         None => hostname(),
@@ -123,6 +127,149 @@ pub(super) async fn run(cfg: &ResolvedConfig, args: PairArgs) -> Result<()> {
         );
     } else if enrolled.is_empty() {
         bail!("the other device offered no groups to pair");
+    }
+    Ok(())
+}
+
+pub(super) fn run_list(cfg: &ResolvedConfig, args: DeviceListArgs) -> Result<()> {
+    let target_groups: Vec<(Uuid, Option<String>)> = match args.group.resolved() {
+        Some(sel) => {
+            let id = resolve_disk_group_id(&cfg.groups_dir, &sel)?;
+            let name = scan_disk_groups(&cfg.groups_dir)?
+                .into_iter()
+                .find(|(gid, _)| *gid == id)
+                .and_then(|(_, n)| n);
+            vec![(id, name)]
+        }
+        None => scan_disk_groups(&cfg.groups_dir)?,
+    };
+
+    let mut rows = Vec::new();
+    for (group_id, group_name) in target_groups {
+        let db_path = cfg
+            .groups_dir
+            .join(group_id.to_string())
+            .join("workspace.sqlite");
+        let devices = linked_devices_at_state_path(db_path.to_string_lossy().into_owned())
+            .with_context(|| format!("read linked devices for group {group_id}"))?;
+        for dev in devices {
+            rows.push(serde_json::json!({
+                "group_id": group_id.to_string(),
+                "group_name": group_name,
+                "device_id": dev.device_id,
+                "device_name": dev.device_name,
+                "device_class": dev.device_class,
+                "endpoint": dev.endpoint,
+                "is_current_endpoint": dev.is_current_endpoint,
+            }));
+        }
+    }
+
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": true,
+                "devices": rows,
+            }))?
+        );
+        return Ok(());
+    }
+
+    if rows.is_empty() {
+        println!("No linked devices found.");
+        return Ok(());
+    }
+    for row in rows {
+        let group = row["group_name"]
+            .as_str()
+            .unwrap_or_else(|| row["group_id"].as_str().unwrap_or("-"));
+        let id = row["device_id"].as_str().unwrap_or("-");
+        let name = row["device_name"].as_str().unwrap_or("(unnamed)");
+        let class = row["device_class"].as_str().unwrap_or("-");
+        let ep = row["endpoint"].as_str().unwrap_or("-");
+        let marker = if row["is_current_endpoint"].as_bool() == Some(true) {
+            " (this)"
+        } else {
+            ""
+        };
+        println!("{group}\t{id}\t{name}{marker}\t{class}\t{ep}");
+    }
+    Ok(())
+}
+
+pub(super) async fn run_remove(cfg: &ResolvedConfig, args: DeviceRemoveArgs) -> Result<()> {
+    let target = args.device.trim();
+    ensure!(
+        !target.is_empty(),
+        "device UUID or endpoint ID must not be empty"
+    );
+    let (device_id, endpoint) = if Uuid::parse_str(target).is_ok() {
+        (Some(target.to_owned()), None)
+    } else {
+        (None, Some(target.to_owned()))
+    };
+
+    let target_groups: Vec<Uuid> = match args.group.resolved() {
+        Some(sel) => vec![resolve_disk_group_id(&cfg.groups_dir, &sel)?],
+        None => scan_disk_groups(&cfg.groups_dir)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
+    };
+    ensure!(
+        !target_groups.is_empty(),
+        "no groups are joined yet; run 'spiti group join <invite>' first"
+    );
+
+    let mut removed_groups = Vec::new();
+    for group_id in target_groups {
+        let db_path = cfg
+            .groups_dir
+            .join(group_id.to_string())
+            .join("workspace.sqlite");
+        let removed = remove_device_at_state_path(
+            db_path.to_string_lossy().into_owned(),
+            device_id.clone(),
+            endpoint.clone(),
+        )
+        .with_context(|| format!("remove device '{target}' from group {group_id}"))?;
+        if removed {
+            removed_groups.push(group_id.to_string());
+            if cfg.socket_path.exists() {
+                let _ = rpc_call(
+                    &cfg.socket_path,
+                    &ControlRequest::ReloadGroup {
+                        group_id: group_id.to_string(),
+                    },
+                )
+                .await;
+            }
+        }
+    }
+
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": !removed_groups.is_empty(),
+                "device": target,
+                "removed_groups": removed_groups,
+            }))?
+        );
+    }
+
+    ensure!(
+        !removed_groups.is_empty(),
+        "device '{target}' not found in the targeted group(s)"
+    );
+
+    if !args.json {
+        println!(
+            "Removed device '{target}' from {} group(s): {}",
+            removed_groups.len(),
+            removed_groups.join(", ")
+        );
     }
     Ok(())
 }

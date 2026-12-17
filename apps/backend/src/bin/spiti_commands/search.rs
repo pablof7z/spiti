@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{MAX_STDIN_BYTES, print_json, read_text, resolve_group, rpc};
 use crate::spiti_cli::SearchArgs;
 
-pub(crate) async fn search(socket: &Path, selector: &str, args: SearchArgs) -> Result<()> {
+pub(crate) async fn search(socket: &Path, selector: Option<&str>, args: SearchArgs) -> Result<()> {
     let mut view = None;
     let mut view_path = None;
     if let Some(raw) = args.view.as_deref() {
@@ -35,7 +35,7 @@ pub(crate) async fn search(socket: &Path, selector: &str, args: SearchArgs) -> R
         view.is_some()
             || view_path.is_some()
             || text.as_deref().is_some_and(|t| !t.trim().is_empty()),
-        "supply --view FILE or non-empty --text TEXT"
+        "supply --view FILE_OR_PATH or non-empty --text TEXT"
     );
 
     let engine = env::current_exe()?.with_file_name("spiti-search-engine");

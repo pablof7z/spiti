@@ -5,7 +5,7 @@ mod spiti_pair;
 use std::{
     env, fs,
     io::{Read, Write, stdin, stdout},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -35,10 +35,9 @@ use spiti::{
     write_tx::EditSession,
 };
 use spiti_cli::{
-    Cli, Command, EditArgs, GlobalArgs, GroupCommand, GroupsArgs, HooksCommand, HooksLogArgs,
-    HooksTestArgs, JoinArgs, LeaveArgs, ListArgs, MoveArgs, ParseOutcome, ReadArgs,
-    build_cli_command, cli_styles, generate_completions, parse_cli_from, print_force_help,
-    print_force_help_tip,
+    ApplyArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs, GroupLeaveArgs,
+    GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs, MoveArgs, ParseOutcome,
+    PropCommand, ReadArgs, build_cli_command, cli_styles, generate_completions, parse_cli_from,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -53,12 +52,6 @@ pub(crate) const MAX_STDIN_BYTES: u64 = 4 * 1024 * 1024;
 #[tokio::main]
 async fn main() {
     match parse_cli_from(env::args_os()) {
-        ParseOutcome::ForceHelp => {
-            if let Err(err) = print_force_help() {
-                print_runtime_error(&err.into());
-                std::process::exit(1);
-            }
-        }
         ParseOutcome::RootHelp => {
             if let Err(err) = build_cli_command().print_help() {
                 print_runtime_error(&err.into());
@@ -69,14 +62,8 @@ async fn main() {
         ParseOutcome::DisplayAndExitZero(err) => {
             let _ = err.print();
         }
-        ParseOutcome::UsageError {
-            err,
-            mention_force_help,
-        } => {
+        ParseOutcome::UsageError(err) => {
             let _ = err.print();
-            if mention_force_help {
-                print_force_help_tip();
-            }
             std::process::exit(err.exit_code());
         }
         ParseOutcome::Run(cli) => {
@@ -94,132 +81,73 @@ fn print_runtime_error(error: &anyhow::Error) {
     let _ = writeln!(stderr, "{err_style}spiti:{err_style:#} {error:#}");
 }
 
-fn resolve_socket_path(global: &GlobalArgs) -> Result<PathBuf> {
-    if let Some(p) = global.normalized_socket() {
-        spiti::config::expand_tilde(&p.to_string_lossy())
-    } else if let Some(env_sock) = env::var_os("SPITI_PEER_SOCKET").filter(|v| !v.is_empty()) {
-        spiti::config::expand_tilde(&env_sock.to_string_lossy())
-    } else {
-        Ok(ResolvedConfig::load(
-            global.normalized_config(),
-            global.normalized_state_dir(),
-            None,
-        )?
-        .socket_path)
-    }
-}
-
 async fn run(cli: Cli) -> Result<()> {
     let command = cli.command.expect("ParseOutcome::Run always has a command");
-    let group_override = cli.global.normalized_group();
 
     match command {
         Command::Completions(args) => {
             generate_completions(args.shell);
             Ok(())
         }
-        // Socket-only commands do not need state_dir or config.json when --socket / SPITI_PEER_SOCKET is given.
-        Command::List(args) => {
-            let socket_path = resolve_socket_path(&cli.global)?;
-            run_list(&socket_path, group_override, args).await
+        Command::Ls(args) => {
+            let socket_path = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            run_list(&socket_path, group, args).await
         }
         Command::Read(args) => {
-            let socket_path = resolve_socket_path(&cli.global)?;
-            run_read(&socket_path, group_override, args).await
-        }
-        Command::Search(args) => {
-            let socket_path = resolve_socket_path(&cli.global)?;
-            let group = group_override
-                .as_deref()
-                .context("specify --group NAME_OR_UUID (or set SPITI_GROUP)")?;
-            spiti_commands::search(&socket_path, group, args).await
-        }
-        Command::Properties { action } => {
-            let socket_path = resolve_socket_path(&cli.global)?;
-            let group = group_override
-                .as_deref()
-                .context("specify --group NAME_OR_UUID (or set SPITI_GROUP)")?;
-            spiti_commands::guarded_properties(&socket_path, group, action).await
+            let socket_path = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            run_read(&socket_path, group, args).await
         }
         Command::Edit(args) => {
-            let socket_path = resolve_socket_path(&cli.global)?;
-            if let Some(manifest_path) = args.manifest.as_deref() {
-                let group = group_override
-                    .as_deref()
-                    .context("specify --group NAME_OR_UUID (or set SPITI_GROUP)")?;
-                spiti_commands::guarded_manifest(
-                    &socket_path,
-                    group,
-                    manifest_path,
-                    args.dry_run,
-                    args.force,
-                )
-                .await
-            } else {
-                run_edit(&socket_path, group_override, args).await
-            }
+            let socket_path = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            run_edit(&socket_path, group, args).await
+        }
+        Command::Apply(args) => {
+            let socket_path = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            run_apply(&socket_path, group, args).await
         }
         Command::Mv(args) => {
-            let socket_path = resolve_socket_path(&cli.global)?;
-            run_move(&socket_path, group_override, args).await
+            let socket_path = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            run_move(&socket_path, group, args).await
         }
-        // Local/config-backed commands.
-        Command::Daemon => {
-            let cfg = ResolvedConfig::load(
-                cli.global.normalized_config(),
-                cli.global.normalized_state_dir(),
-                cli.global.normalized_socket(),
-            )?;
+        Command::Search(args) => {
+            let socket_path = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            spiti_commands::search(&socket_path, group.as_deref(), args).await
+        }
+        Command::Prop { action } => {
+            let (socket_path, group) = match &action {
+                PropCommand::List(a) => (a.socket.resolve_socket_path()?, a.group.resolved()),
+                PropCommand::Get(a) => (a.socket.resolve_socket_path()?, a.group.resolved()),
+                PropCommand::Set(a) => (a.socket.resolve_socket_path()?, a.group.resolved()),
+                PropCommand::Rm(a) => (a.socket.resolve_socket_path()?, a.group.resolved()),
+            };
+            spiti_commands::guarded_properties(&socket_path, group.as_deref(), action).await
+        }
+        Command::Group { action } => run_group(action).await,
+        Command::Device { action } => match action {
+            DeviceCommand::Pair(args) => {
+                let cfg = args.daemon.load_config()?;
+                spiti_pair::run_pair(&cfg, args).await
+            }
+            DeviceCommand::Ls(args) => {
+                let cfg = args.daemon.load_config()?;
+                spiti_pair::run_list(&cfg, args)
+            }
+            DeviceCommand::Rm(args) => {
+                let cfg = args.daemon.load_config()?;
+                spiti_pair::run_remove(&cfg, args).await
+            }
+        },
+        Command::Daemon(args) => {
+            let cfg = args.daemon.load_config()?;
             run_daemon(&cfg).await
         }
-        Command::Join(args) => {
-            let cfg = ResolvedConfig::load(
-                cli.global.normalized_config(),
-                cli.global.normalized_state_dir(),
-                cli.global.normalized_socket(),
-            )?;
-            run_join(&cfg, args).await
-        }
-        Command::Pair(args) => {
-            let cfg = ResolvedConfig::load(
-                cli.global.normalized_config(),
-                cli.global.normalized_state_dir(),
-                cli.global.normalized_socket(),
-            )?;
-            spiti_pair::run(&cfg, args).await
-        }
-        Command::Groups(args) => {
-            let cfg = ResolvedConfig::load(
-                cli.global.normalized_config(),
-                cli.global.normalized_state_dir(),
-                cli.global.normalized_socket(),
-            )?;
-            run_groups(&cfg, args).await
-        }
-        Command::Leave(args) => {
-            let cfg = ResolvedConfig::load(
-                cli.global.normalized_config(),
-                cli.global.normalized_state_dir(),
-                cli.global.normalized_socket(),
-            )?;
-            run_leave(&cfg, args).await
-        }
-        Command::Group { action } => {
-            let cfg = ResolvedConfig::load(
-                cli.global.normalized_config(),
-                cli.global.normalized_state_dir(),
-                cli.global.normalized_socket(),
-            )?;
-            run_group(&cfg, action).await
-        }
-        Command::Hooks { action } => {
-            let cfg = ResolvedConfig::load(
-                cli.global.normalized_config(),
-                cli.global.normalized_state_dir(),
-                cli.global.normalized_socket(),
-            )?;
-            run_hooks(&cfg, group_override, action).await
-        }
+        Command::Hook { action } => run_hooks(action).await,
     }
 }
 
@@ -276,7 +204,7 @@ async fn run_daemon(cfg: &ResolvedConfig) -> Result<()> {
     Ok(())
 }
 
-async fn run_join(cfg: &ResolvedConfig, args: JoinArgs) -> Result<()> {
+async fn run_join(cfg: &ResolvedConfig, args: GroupJoinArgs) -> Result<()> {
     let raw_invite = match args.invite.as_deref() {
         None | Some("-") => read_stdin_string()?,
         Some(arg) => arg.to_owned(),
@@ -385,7 +313,7 @@ async fn run_join(cfg: &ResolvedConfig, args: JoinArgs) -> Result<()> {
     Ok(())
 }
 
-async fn run_groups(cfg: &ResolvedConfig, args: GroupsArgs) -> Result<()> {
+async fn run_groups(cfg: &ResolvedConfig, args: GroupListArgs) -> Result<()> {
     let as_json = args.json;
 
     if cfg.socket_path.exists()
@@ -462,8 +390,8 @@ async fn run_groups(cfg: &ResolvedConfig, args: GroupsArgs) -> Result<()> {
     Ok(())
 }
 
-async fn run_leave(cfg: &ResolvedConfig, args: LeaveArgs) -> Result<()> {
-    let selector = args.target.as_str();
+async fn run_leave(cfg: &ResolvedConfig, args: GroupLeaveArgs) -> Result<()> {
+    let selector = args.group.as_str();
     let _lock = lock_group_changes(&cfg.groups_dir)?;
     let group_id = resolve_disk_group_id(&cfg.groups_dir, selector)?;
     if cfg.socket_path.exists() {
@@ -491,11 +419,24 @@ async fn run_leave(cfg: &ResolvedConfig, args: LeaveArgs) -> Result<()> {
     Ok(())
 }
 
-async fn run_group(cfg: &ResolvedConfig, action: GroupCommand) -> Result<()> {
+async fn run_group(action: GroupCommand) -> Result<()> {
     match action {
-        GroupCommand::Create { name, display_name } => {
-            let name = label(&name)?;
-            let display_name = label(&display_name)?;
+        GroupCommand::List(args) => {
+            let cfg = args.daemon.load_config()?;
+            run_groups(&cfg, args).await
+        }
+        GroupCommand::Join(args) => {
+            let cfg = args.daemon.load_config()?;
+            run_join(&cfg, args).await
+        }
+        GroupCommand::Leave(args) => {
+            let cfg = args.daemon.load_config()?;
+            run_leave(&cfg, args).await
+        }
+        GroupCommand::Create(args) => {
+            let cfg = args.daemon.load_config()?;
+            let name = label(&args.name)?;
+            let display_name = label(&args.display_name)?;
             let _lock = lock_group_changes(&cfg.groups_dir)?;
             let staging = cfg
                 .groups_dir
@@ -530,43 +471,38 @@ async fn run_group(cfg: &ResolvedConfig, action: GroupCommand) -> Result<()> {
             println!("{parsed_id}");
             Ok(())
         }
-        GroupCommand::Invite {
-            target,
-            name: Some(recipient),
-        } => {
-            let group_id = resolve_disk_group_id(&cfg.groups_dir, &target)?;
+        GroupCommand::Invite(args) => {
+            let cfg = args.daemon.load_config()?;
+            let group_id = resolve_disk_group_id(&cfg.groups_dir, &args.group)?;
             let db_path = cfg
                 .groups_dir
                 .join(group_id.to_string())
                 .join("workspace.sqlite");
             let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
-            let token = peer.issue_invite(label(&recipient)?.to_owned())?;
-            println!("{token}");
-            Ok(())
-        }
-        GroupCommand::Invite { target, name: None } => {
-            let group_id = resolve_disk_group_id(&cfg.groups_dir, &target)?;
-            let db_path = cfg
-                .groups_dir
-                .join(group_id.to_string())
-                .join("workspace.sqlite");
-            let peer = LocalNotes::open(db_path.to_string_lossy().into_owned())?;
-            let token = peer.issue_folder_invite()?;
+            let token = match args.name {
+                Some(recipient) => peer.issue_invite(label(&recipient)?.to_owned())?,
+                None => peer.issue_folder_invite()?,
+            };
             println!("{token}");
             Ok(())
         }
     }
 }
 
-async fn run_hooks(
-    cfg: &ResolvedConfig,
-    global_group: Option<String>,
-    action: HooksCommand,
-) -> Result<()> {
+async fn run_hooks(action: HookCommand) -> Result<()> {
     match action {
-        HooksCommand::List { json } => run_hooks_list(cfg, json),
-        HooksCommand::Test(args) => run_hooks_test(cfg, global_group, args).await,
-        HooksCommand::Log(args) => run_hooks_log(cfg, args),
+        HookCommand::List(args) => {
+            let cfg = args.daemon.load_config()?;
+            run_hooks_list(&cfg, args.json)
+        }
+        HookCommand::Test(args) => {
+            let cfg = args.daemon.load_config()?;
+            run_hooks_test(&cfg, args).await
+        }
+        HookCommand::Log(args) => {
+            let cfg = args.daemon.load_config()?;
+            run_hooks_log(&cfg, args)
+        }
     }
 }
 
@@ -648,17 +584,37 @@ fn run_hooks_list(cfg: &ResolvedConfig, as_json: bool) -> Result<()> {
     Ok(())
 }
 
-async fn run_hooks_test(
-    cfg: &ResolvedConfig,
-    global_group: Option<String>,
-    args: HooksTestArgs,
-) -> Result<()> {
+async fn run_hooks_test(cfg: &ResolvedConfig, args: HookTestArgs) -> Result<()> {
     let hook_id = args.hook_id;
-    let group_sel = global_group.context("hooks test requires --group GROUP (or SPITI_GROUP)")?;
+    let group_id = match args.group.resolved() {
+        Some(sel) => resolve_disk_group_id(&cfg.groups_dir, &sel)?,
+        None => {
+            let groups = scan_disk_groups(&cfg.groups_dir)?;
+            match groups.as_slice() {
+                [] => bail!("no groups are joined yet; run 'spiti group join <invite>' first"),
+                [(only, _)] => *only,
+                many => {
+                    let available: Vec<String> = many
+                        .iter()
+                        .map(|(id, name)| match name.as_deref().map(slugify_group_name) {
+                            Some(slug) if !slug.is_empty() => format!("{slug} ({id})"),
+                            _ => id.to_string(),
+                        })
+                        .collect();
+                    bail!(
+                        "multiple groups are active; pass --group <GROUP> or set SPITI_GROUP. Available: {}",
+                        available.join(", ")
+                    );
+                }
+            }
+        }
+    };
+    let group_sel = group_id.to_string();
     let raw_path = args.path;
     let event = args.event;
     let dry_run = args.dry_run;
-    let force_flags = ForceFlags::from_slice(&args.force);
+    let force_vec: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
+    let force_flags = ForceFlags::from_slice(&force_vec);
     let force = force_flags.has(ForceOption::IgnoreHookFilter);
     let as_json = args.json;
 
@@ -669,7 +625,6 @@ async fn run_hooks_test(
         .with_context(|| format!("unknown hook '{hook_id}'"))?
         .clone();
 
-    let group_id = resolve_disk_group_id(&cfg.groups_dir, &group_sel)?;
     let group_dir = cfg.groups_dir.join(group_id.to_string());
     let db_path = group_dir.join("workspace.sqlite");
     let markdown_dir = group_dir.join("markdown");
@@ -840,7 +795,7 @@ async fn run_hooks_test(
     Ok(())
 }
 
-fn run_hooks_log(cfg: &ResolvedConfig, args: HooksLogArgs) -> Result<()> {
+fn run_hooks_log(cfg: &ResolvedConfig, args: HookLogArgs) -> Result<()> {
     let limit = args.limit;
     let as_json = args.json;
     let mut entries = read_hook_log(&cfg.hooks_log_path, limit)?;
@@ -1040,6 +995,7 @@ async fn run_read(socket: &Path, group: Option<String>, args: ReadArgs) -> Resul
     )
     .await?;
     if as_json {
+        let exists = resp.get("exists").and_then(|v| v.as_bool()) != Some(false);
         if let Some(obj) = resp.as_object_mut()
             && obj.contains_key("content")
         {
@@ -1047,6 +1003,9 @@ async fn run_read(socket: &Path, group: Option<String>, args: ReadArgs) -> Resul
             obj.remove("exists");
         }
         println!("{}", serde_json::to_string_pretty(&resp)?);
+        if !exists {
+            std::process::exit(1);
+        }
     } else if resp.get("exists").and_then(|v| v.as_bool()) == Some(true) {
         let text = resp.get("text").and_then(|v| v.as_str()).unwrap_or("");
         stdout().write_all(text.as_bytes())?;
@@ -1086,17 +1045,18 @@ async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Resul
     let resolved = resolved_cli_session();
     let session = resolved.as_ref().and_then(|s| s.attribution.clone());
     let baseline_session_id = resolved.map(|s| s.baseline_session_id);
+    let force: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
 
     let resp = rpc_call(
         socket,
         &ControlRequest::Move {
             group,
-            from: args.from,
-            to: args.to,
+            from: args.src,
+            to: args.dst,
             add_to: args.add_to,
             remove_from: args.remove_from,
             dry_run: args.dry_run,
-            force: args.force,
+            force,
             session,
             baseline_session_id,
         },
@@ -1113,37 +1073,44 @@ async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Resul
     Ok(())
 }
 
+async fn run_apply(socket: &Path, group: Option<String>, args: ApplyArgs) -> Result<()> {
+    let resolved = resolved_cli_session();
+    let session = resolved.as_ref().and_then(|s| s.attribution.clone());
+    let baseline_session_id = resolved.map(|s| s.baseline_session_id);
+    let force: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
+
+    let raw = match args.file.as_deref() {
+        None | Some("-") => read_stdin_string()?,
+        Some(path) => fs::read_to_string(path).with_context(|| format!("read {path}"))?,
+    };
+    let patches: OrderedPatches =
+        serde_json::from_str(&raw).context("parse path-keyed JSON patch map")?;
+    let resp = rpc_call(
+        socket,
+        &ControlRequest::TreeEdit {
+            group,
+            patches,
+            dry_run: args.dry_run,
+            force,
+            session,
+            baseline_session_id,
+        },
+    )
+    .await?;
+    println!("{}", serde_json::to_string_pretty(&resp)?);
+    if has_blocked_tree_result(&resp) {
+        std::process::exit(3);
+    }
+    Ok(())
+}
+
 async fn run_edit(socket: &Path, group: Option<String>, args: EditArgs) -> Result<()> {
     let resolved = resolved_cli_session();
     let session = resolved.as_ref().and_then(|s| s.attribution.clone());
     let baseline_session_id = resolved.map(|s| s.baseline_session_id);
+    let force: Vec<ForceOption> = args.force.into_iter().map(ForceOption::from).collect();
 
-    if args.json {
-        let raw = read_stdin_string()?;
-        let patches: OrderedPatches =
-            serde_json::from_str(&raw).context("parse path-keyed JSON patch map from stdin")?;
-        let resp = rpc_call(
-            socket,
-            &ControlRequest::TreeEdit {
-                group,
-                patches,
-                dry_run: args.dry_run,
-                force: args.force,
-                session,
-                baseline_session_id,
-            },
-        )
-        .await?;
-        println!("{}", serde_json::to_string_pretty(&resp)?);
-        if has_blocked_tree_result(&resp) {
-            std::process::exit(3);
-        }
-        return Ok(());
-    }
-
-    let target_path = args
-        .tree_path
-        .context("edit requires TREE_PATH, --json, or --manifest FILE")?;
+    let target_path = args.tree_path;
     let mut patch = NodePatch::default();
     if args.check {
         patch.checked = Some(true);
@@ -1159,13 +1126,16 @@ async fn run_edit(socket: &Path, group: Option<String>, args: EditArgs) -> Resul
     if let Some(title) = args.title {
         patch.title = Some(title);
     }
-    for (k, v) in args.prop {
-        patch.properties.insert(k, serde_json::Value::String(v));
-    }
-    for key in args.unset_prop {
+    for kv in args.prop {
         patch
             .properties
-            .insert(key.trim().to_owned(), serde_json::Value::Null);
+            .insert(kv.key, serde_json::Value::String(kv.value));
+    }
+    for kv in args.prop_json {
+        patch.properties.insert(kv.key, kv.value);
+    }
+    for key in args.unset_prop {
+        patch.properties.insert(key, serde_json::Value::Null);
     }
     if let Some(mut parts) = args.replace {
         let new = parts.pop().context("--replace requires OLD and NEW")?;
@@ -1184,7 +1154,7 @@ async fn run_edit(socket: &Path, group: Option<String>, args: EditArgs) -> Resul
             group,
             patches,
             dry_run: args.dry_run,
-            force: args.force,
+            force,
             session,
             baseline_session_id,
         },

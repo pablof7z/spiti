@@ -401,7 +401,7 @@ impl GroupManager {
     pub async fn resolve(&self, selector: Option<&str>) -> Result<Arc<RunningGroup>> {
         let map = self.groups.read().await;
         if map.is_empty() {
-            bail!("no groups are joined yet; run `spiti join <invite>` first");
+            bail!("no groups are joined yet; run `spiti group join <invite>` first");
         }
         let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
             if map.len() == 1 {

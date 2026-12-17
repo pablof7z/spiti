@@ -8,21 +8,17 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use spiti::{
     control_socket::ControlRequest,
-    force::ForceOption,
-    guarded_edit::{BatchEntry, GuardedRequest, PropertyAction},
+    guarded_edit::{GuardedRequest, PropertyAction},
 };
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{
-    MAX_STDIN_BYTES, env_session, send_rpc,
-    spiti_cli::{PropertiesCommand, PropertyWriteArgs},
-};
+use super::{MAX_STDIN_BYTES, env_session, send_rpc, spiti_cli::PropCommand};
 
 #[derive(Deserialize)]
 struct Group {
@@ -37,48 +33,26 @@ struct Groups {
     groups: Vec<Group>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    version: u32,
-    edits: Vec<ManifestEntry>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ManifestEntry {
-    path: String,
-    file: String,
-    base_sha256: Option<String>,
-}
-
 async fn rpc(socket: &Path, request: &ControlRequest) -> Result<Value> {
     timeout(Duration::from_secs(45), send_rpc(socket, request))
         .await
         .context("peer response timed out; read the affected notes before retrying")?
 }
 
-pub(super) async fn guarded_manifest(
-    socket: &Path,
-    selector: &str,
-    manifest_path: &Path,
-    dry_run: bool,
-    force: Vec<ForceOption>,
-) -> Result<()> {
-    let request = build_batch_request(manifest_path, dry_run, force)?;
-    send_guarded(socket, selector, request).await
-}
-
 pub(super) async fn guarded_properties(
     socket: &Path,
-    selector: &str,
-    action: PropertiesCommand,
+    selector: Option<&str>,
+    action: PropCommand,
 ) -> Result<()> {
-    let request = build_properties_request(action)?;
+    let request = build_properties_request(action);
     send_guarded(socket, selector, request).await
 }
 
-async fn send_guarded(socket: &Path, selector: &str, request: GuardedRequest) -> Result<()> {
+async fn send_guarded(
+    socket: &Path,
+    selector: Option<&str>,
+    request: GuardedRequest,
+) -> Result<()> {
     let group_id = resolve_group(socket, selector).await?;
     let request = ControlRequest::Guarded { group_id, request };
     ensure!(
@@ -98,16 +72,7 @@ async fn send_guarded(socket: &Path, selector: &str, request: GuardedRequest) ->
     let blocked = |item: &Value| {
         !matches!(
             item["status"].as_str(),
-            Some(
-                "would_create"
-                    | "would_replace"
-                    | "created"
-                    | "replaced"
-                    | "already_current"
-                    | "read"
-                    | "updated"
-                    | "deleted"
-            )
+            Some("created" | "already_current" | "read" | "updated" | "deleted")
         )
     };
     let failed = response["results"]
@@ -119,28 +84,45 @@ async fn send_guarded(socket: &Path, selector: &str, request: GuardedRequest) ->
     Ok(())
 }
 
-async fn resolve_group(socket: &Path, selector: &str) -> Result<Uuid> {
-    let id = match Uuid::parse_str(selector) {
-        Ok(id) => id,
-        Err(_) => {
-            let groups: Groups =
-                serde_json::from_value(rpc(socket, &ControlRequest::ListGroups).await?)?;
-            let mut matching = groups
-                .groups
-                .iter()
-                .filter(|group| group.name == selector || group.slug.as_deref() == Some(selector));
-            let id = matching
-                .next()
-                .with_context(|| format!("no group {selector:?} on this socket; run spiti groups"))?
-                .id;
-            ensure!(
-                matching.next().is_none(),
-                "group {selector:?} is ambiguous; use the UUID"
-            );
-            id
+pub(super) async fn resolve_group(socket: &Path, selector: Option<&str>) -> Result<Uuid> {
+    if let Some(sel) = selector.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(id) = Uuid::parse_str(sel) {
+            return Ok(id);
         }
-    };
-    Ok(id)
+        let groups: Groups =
+            serde_json::from_value(rpc(socket, &ControlRequest::ListGroups).await?)?;
+        let mut matching = groups.groups.iter().filter(|group| {
+            group.name.eq_ignore_ascii_case(sel) || group.slug.as_deref() == Some(sel)
+        });
+        let id = matching
+            .next()
+            .with_context(|| format!("no group {sel:?} on this socket; run 'spiti group list'"))?
+            .id;
+        ensure!(
+            matching.next().is_none(),
+            "group {sel:?} is ambiguous; use the UUID"
+        );
+        return Ok(id);
+    }
+
+    let groups: Groups = serde_json::from_value(rpc(socket, &ControlRequest::ListGroups).await?)?;
+    match groups.groups.as_slice() {
+        [] => bail!("no groups are joined yet; run 'spiti group join <invite>' first"),
+        [only] => Ok(only.id),
+        many => {
+            let available: Vec<String> = many
+                .iter()
+                .map(|g| match g.slug.as_deref() {
+                    Some(slug) if !slug.is_empty() => format!("{slug} ({})", g.id),
+                    _ => format!("{} ({})", g.name, g.id),
+                })
+                .collect();
+            bail!(
+                "multiple groups are active; pass --group <GROUP> or set SPITI_GROUP. Available: {}",
+                available.join(", ")
+            );
+        }
+    }
 }
 
 fn print_json(response: &Value) -> Result<()> {
@@ -163,87 +145,36 @@ fn read_text(path: &Path, limit: u64) -> Result<String> {
     Ok(text)
 }
 
-fn build_batch_request(
-    path: &Path,
-    dry_run: bool,
-    force: Vec<ForceOption>,
-) -> Result<GuardedRequest> {
-    let manifest: Manifest = serde_json::from_str(&read_text(path, MAX_STDIN_BYTES)?)
-        .context("invalid edit manifest JSON")?;
-    ensure!(
-        manifest.version == 1,
-        "unsupported manifest version {}",
-        manifest.version
-    );
-    let parent = path.parent().context("manifest needs a file name")?;
-    let mut remaining = MAX_STDIN_BYTES;
-    let entries = manifest
-        .edits
-        .into_iter()
-        .map(|edit| {
-            let text = read_text(&parent.join(edit.file), remaining)?;
-            remaining -= text.len() as u64;
-            Ok(BatchEntry {
-                path: edit.path,
-                text,
-                base_sha256: edit.base_sha256,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(GuardedRequest::Batch {
-        version: manifest.version,
-        entries,
-        dry_run,
-        force,
-        session: env_session(),
-    })
-}
-
-fn parse_property_write_value(args: &PropertyWriteArgs) -> Result<Value> {
-    if let Some(raw) = &args.value {
-        Ok(Value::String(raw.clone()))
-    } else if let Some(raw_json) = &args.value_json {
-        serde_json::from_str(raw_json).context("invalid property JSON")
-    } else {
-        anyhow::bail!("specify --value or --value-json")
-    }
-}
-
-fn build_properties_request(action: PropertiesCommand) -> Result<GuardedRequest> {
+fn build_properties_request(action: PropCommand) -> GuardedRequest {
     let (path, operation) = match action {
-        PropertiesCommand::List { path } => (path, PropertyAction::List),
-        PropertiesCommand::Get { path, key } => (path, PropertyAction::Get { key }),
-        PropertiesCommand::Create(args) => {
-            let value = parse_property_write_value(&args)?;
+        PropCommand::List(args) => (args.path, PropertyAction::List),
+        PropCommand::Get(args) => (args.path, PropertyAction::Get { key: args.key }),
+        PropCommand::Set(args) => {
+            let value = match (args.value, args.value_json) {
+                (Some(text), None) => Value::String(text),
+                (None, Some(val)) => val,
+                _ => unreachable!("clap enforces mutually exclusive --value / --value-json"),
+            };
             (
                 args.path,
-                PropertyAction::Create {
+                PropertyAction::Set {
                     key: args.key,
                     value,
                     base_sha256: args.base_sha256,
                 },
             )
         }
-        PropertiesCommand::Update(args) => {
-            let value = parse_property_write_value(&args)?;
-            (
-                args.path,
-                PropertyAction::Update {
-                    key: args.key,
-                    value,
-                    base_sha256: args.base_sha256,
-                },
-            )
-        }
-        PropertiesCommand::Delete {
-            path,
-            key,
-            base_sha256,
-        } => (path, PropertyAction::Delete { key, base_sha256 }),
+        PropCommand::Rm(args) => (
+            args.path,
+            PropertyAction::Delete {
+                key: args.key,
+                base_sha256: args.base_sha256,
+            },
+        ),
     };
-    Ok(GuardedRequest::Properties {
+    GuardedRequest::Properties {
         path,
         operation,
         session: env_session(),
-    })
+    }
 }

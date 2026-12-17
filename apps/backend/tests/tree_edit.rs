@@ -62,13 +62,13 @@ impl TestDaemon {
         let bin = env!("CARGO_BIN_EXE_spiti");
         let out = Command::new(bin)
             .args([
-                "--state-dir",
-                state_dir.to_str().unwrap(),
                 "group",
                 "create",
                 "Household",
                 "--display-name",
                 "Tester",
+                "--state-dir",
+                state_dir.to_str().unwrap(),
             ])
             .output()
             .expect("group create");
@@ -95,11 +95,11 @@ impl TestDaemon {
         let bin = env!("CARGO_BIN_EXE_spiti");
         let child = Command::new(bin)
             .args([
+                "daemon",
                 "--state-dir",
                 self.state_dir.to_str().unwrap(),
                 "--socket",
                 self.socket.to_str().unwrap(),
-                "daemon",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -146,15 +146,15 @@ impl TestDaemon {
     ) -> (i32, String, String) {
         let bin = env!("CARGO_BIN_EXE_spiti");
         let mut cmd = Command::new(bin);
-        cmd.args([
-            "--socket",
-            self.socket.to_str().unwrap(),
-            "--group",
-            &self.group_id,
-        ])
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        cmd.args(args)
+            .args([
+                "--socket",
+                self.socket.to_str().unwrap(),
+                "--group",
+                &self.group_id,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         for var in ALL_SESSION_ENV_VARS {
             cmd.env_remove(var);
         }
@@ -255,7 +255,7 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
         }
     });
     let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
+        &["apply"],
         Some(&create_payload.to_string()),
         Some("sess-1"),
     );
@@ -317,7 +317,7 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
         }
     });
     let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
+        &["apply"],
         Some(&promote_payload.to_string()),
         Some("sess-1"),
     );
@@ -353,11 +353,8 @@ fn groceries_three_level_create_promote_check_delete_and_zero_hashes() {
             "replace": { "old": "~20L for the year", "new": "~25L for the year" }
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&patch_payload.to_string()),
-        Some("sess-1"),
-    );
+    let (code, stdout, stderr) =
+        d.run_spiti(&["apply"], Some(&patch_payload.to_string()), Some("sess-1"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
     let groceries_after = d.read_disk("groceries.md").unwrap();
@@ -400,7 +397,7 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
         }
     });
     assert_eq!(
-        d.run_spiti(&["edit", "--json"], Some(&init.to_string()), Some("s1"))
+        d.run_spiti(&["apply"], Some(&init.to_string()), Some("s1"))
             .0,
         0
     );
@@ -422,7 +419,7 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
     });
     assert_eq!(
         d.run_spiti(
-            &["edit", "--json", "--force", "skip-read-check"],
+            &["apply", "--force", "skip-read-check"],
             Some(&ios_reordered.to_string()),
             None
         )
@@ -435,11 +432,7 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
         "errands/today/buy-cheese": { "checked": true },
         "errands/today": { "add": ["Buy diapers"] }
     });
-    let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&agent_ops.to_string()),
-        Some("s1"),
-    );
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&agent_ops.to_string()), Some("s1"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     let md = d.read_disk("errands.md").unwrap();
     assert!(md.contains("- [x] Buy milk"), "got: {md}");
@@ -451,12 +444,12 @@ fn ios_autosort_concurrent_edits_merge_cleanly_and_ambiguous_duplicates_fail_lou
         "errands/today": { "add": ["Call back", "Call back"] }
     });
     assert_eq!(
-        d.run_spiti(&["edit", "--json"], Some(&dup.to_string()), Some("s1"))
+        d.run_spiti(&["apply"], Some(&dup.to_string()), Some("s1"))
             .0,
         0
     );
     let ambig = json!({ "errands/today/call-back": { "delete": true } });
-    let (code, stdout, _) = d.run_spiti(&["edit", "--json"], Some(&ambig.to_string()), Some("s1"));
+    let (code, stdout, _) = d.run_spiti(&["apply"], Some(&ambig.to_string()), Some("s1"));
     assert_eq!(code, 3, "expected exit 3 on ambiguous duplicate: {stdout}");
     assert!(stdout.contains("\"ambiguous\""), "got: {stdout}");
 }
@@ -473,12 +466,8 @@ fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
         }
     });
     assert_eq!(
-        d.run_spiti(
-            &["edit", "--json"],
-            Some(&existing_child.to_string()),
-            Some("s1")
-        )
-        .0,
+        d.run_spiti(&["apply"], Some(&existing_child.to_string()), Some("s1"))
+            .0,
         0
     );
 
@@ -488,7 +477,7 @@ fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
         "proj/ok": { "title": "OK", "content": "Should be rolled back." },
         "proj/secret": { "replace": { "old": "Text that does not exist.", "new": "Hacked." } }
     });
-    let (code, stdout, _) = d.run_spiti(&["edit", "--json"], Some(&mixed.to_string()), Some("s1"));
+    let (code, stdout, _) = d.run_spiti(&["apply"], Some(&mixed.to_string()), Some("s1"));
     assert_eq!(code, 3, "expected exit 3 on replace conflict: {stdout}");
     assert!(stdout.contains("\"conflict\""), "got: {stdout}");
     assert!(
@@ -499,12 +488,8 @@ fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
     // Test SQLite session baseline survival across daemon restart.
     let create_note = json!({ "doc": { "title": "Doc", "content": "Version 1." } });
     assert_eq!(
-        d.run_spiti(
-            &["edit", "--json"],
-            Some(&create_note.to_string()),
-            Some("s1")
-        )
-        .0,
+        d.run_spiti(&["apply"], Some(&create_note.to_string()), Some("s1"))
+            .0,
         0
     );
     assert_eq!(
@@ -517,18 +502,15 @@ fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
 
     // Whole-note overwrite by `s1` succeeds because baseline matches.
     let overwrite_ok = json!({ "doc": { "content": "Version 2." } });
-    let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&overwrite_ok.to_string()),
-        Some("s1"),
-    );
+    let (code, stdout, stderr) =
+        d.run_spiti(&["apply"], Some(&overwrite_ok.to_string()), Some("s1"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
     // Another session `s2` modifies `doc` with `--force`.
     let other_edit = json!({ "doc": { "content": "Human edit." } });
     assert_eq!(
         d.run_spiti(
-            &["edit", "--json", "--force", "skip-read-check"],
+            &["apply", "--force", "skip-read-check"],
             Some(&other_edit.to_string()),
             Some("s2")
         )
@@ -538,11 +520,7 @@ fn atomic_tree_rollback_and_session_baseline_survives_daemon_restart() {
 
     // `s1` tries to overwrite `doc` without re-reading -> conflict!
     let stale_overwrite = json!({ "doc": { "content": "Stale overwrite." } });
-    let (code, stdout, _) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&stale_overwrite.to_string()),
-        Some("s1"),
-    );
+    let (code, stdout, _) = d.run_spiti(&["apply"], Some(&stale_overwrite.to_string()), Some("s1"));
     assert_eq!(code, 3, "expected conflict on stale overwrite: {stdout}");
     assert!(stdout.contains("\"conflict\""), "got: {stdout}");
     assert!(d.read_disk("doc.md").unwrap().contains("Human edit."));
@@ -558,7 +536,7 @@ fn cli_shorthand_and_global_flag_isolation_and_unreconciled_disk_conflict() {
         }
     });
     assert_eq!(
-        d.run_spiti(&["edit", "--json"], Some(&init.to_string()), Some("s1"))
+        d.run_spiti(&["apply"], Some(&init.to_string()), Some("s1"))
             .0,
         0
     );
@@ -634,16 +612,12 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
             "content": "One logical path model."
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&seed.to_string()),
-        Some("s-readme"),
-    );
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&seed.to_string()), Some("s-readme"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     assert!(d.read_disk("projects/spiti/plans/unified.md").is_some());
 
     // 2. `spiti list` emits canonical /-prefixed logical paths with zero .md or hidden README.md.
-    let (code, list_plain, stderr) = d.run_spiti(&["list"], None, None);
+    let (code, list_plain, stderr) = d.run_spiti(&["ls"], None, None);
     assert_eq!(code, 0, "stderr: {stderr}");
     let lines: Vec<&str> = list_plain.lines().collect();
     assert_eq!(
@@ -684,11 +658,8 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
             "content": "Direct .md creation."
         }
     });
-    let (code, plans_out, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&plans_patch.to_string()),
-        Some("s-readme"),
-    );
+    let (code, plans_out, stderr) =
+        d.run_spiti(&["apply"], Some(&plans_patch.to_string()), Some("s-readme"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {plans_out}");
     assert!(d.read_disk("projects/spiti/plans.md").is_some());
     assert!(d.read_disk("projects/spiti/plans/README.md").is_none());
@@ -732,11 +703,8 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
             "force": ["accept-md-extension"]
         }
     });
-    let (code, jf_out, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&json_forced.to_string()),
-        Some("s-readme"),
-    );
+    let (code, jf_out, stderr) =
+        d.run_spiti(&["apply"], Some(&json_forced.to_string()), Some("s-readme"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {jf_out}");
     let notes_md_disk = d.read_disk("projects/notes.md.md").unwrap();
     assert!(
@@ -762,11 +730,14 @@ fn readme_pages_are_hidden_in_cli_outputs_and_addressable_via_folder_and_legacy_
     assert_eq!(dup_readme_json["path"], "/dup/README");
     assert_eq!(dup_readme_json["title"], "Dup Readme");
 
-    // 7. Bare `--force` is rejected.
-    let (code, _, bare_err) =
-        d.run_spiti(&["edit", "--json", "--force"], Some("{}"), Some("s-readme"));
-    assert_ne!(code, 0);
-    assert!(bare_err.contains("--force-help"), "got: {bare_err}");
+    // 7. Bare `--force` is rejected with scoped edit/apply force options.
+    let (code, _, bare_err) = d.run_spiti(&["apply", "--force"], Some("{}"), Some("s-readme"));
+    assert_eq!(code, 2);
+    assert!(bare_err.contains("skip-read-check"), "got: {bare_err}");
+    assert!(
+        !bare_err.contains("ignore-hook-filter"),
+        "apply should not advertise hook force options: {bare_err}"
+    );
 }
 
 #[test]
@@ -776,7 +747,7 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     // Seed a note using an explicit session.
     let seed = json!({ "plan": { "title": "Plan", "content": "Initial draft." } });
     assert_eq!(
-        d.run_spiti(&["edit", "--json"], Some(&seed.to_string()), Some("seed-1"))
+        d.run_spiti(&["apply"], Some(&seed.to_string()), Some("seed-1"))
             .0,
         0
     );
@@ -804,19 +775,19 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     );
     let edit_a1 = json!({ "plan": { "content": "Revised by agent A." } });
     let (code, stdout, stderr) =
-        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_a1.to_string()), agy_a);
+        d.run_spiti_with_env(&["apply"], Some(&edit_a1.to_string()), agy_a);
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
     // Follow-up overwrite by Agent A succeeds without re-reading because baseline advanced.
     let edit_a2 = json!({ "plan": { "content": "Second revision by agent A." } });
     let (code, stdout, stderr) =
-        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_a2.to_string()), agy_a);
+        d.run_spiti_with_env(&["apply"], Some(&edit_a2.to_string()), agy_a);
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
     // Sibling Agent B has NOT read `plan`: must NOT inherit Agent A's baseline via leaked PI_SESSION_ID!
     let edit_b_unseen = json!({ "plan": { "content": "Unseen overwrite by agent B." } });
     let (code, stdout, _) =
-        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_b_unseen.to_string()), agy_b);
+        d.run_spiti_with_env(&["apply"], Some(&edit_b_unseen.to_string()), agy_b);
     assert_eq!(code, 3, "expected conflict for unread sibling B: {stdout}");
     assert!(stdout.contains("\"conflict\""), "got: {stdout}");
 
@@ -824,13 +795,13 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     assert_eq!(d.run_spiti_with_env(&["read", "plan"], None, agy_b).0, 0);
     let edit_a3 = json!({ "plan": { "content": "Concurrent revision by agent A." } });
     assert_eq!(
-        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_a3.to_string()), agy_a)
+        d.run_spiti_with_env(&["apply"], Some(&edit_a3.to_string()), agy_a)
             .0,
         0
     );
     let edit_b_stale = json!({ "plan": { "content": "Stale revision by agent B." } });
     let (code, stdout, _) =
-        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_b_stale.to_string()), agy_b);
+        d.run_spiti_with_env(&["apply"], Some(&edit_b_stale.to_string()), agy_b);
     assert_eq!(code, 3, "expected stale conflict for agent B: {stdout}");
     assert!(
         stdout.contains("note changed since last read"),
@@ -842,7 +813,7 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     d.restart();
     let edit_b_ok = json!({ "plan": { "content": "Fresh revision by agent B." } });
     let (code, stdout, stderr) =
-        d.run_spiti_with_env(&["edit", "--json"], Some(&edit_b_ok.to_string()), agy_b);
+        d.run_spiti_with_env(&["apply"], Some(&edit_b_ok.to_string()), agy_b);
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
     // Verify exact Loro attribution: distinct `agy-conv-b` and `agy-conv-a`, never `leaked-parent-pi`.
@@ -878,11 +849,8 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
         0
     );
     let edit_claude = json!({ "plan": { "content": "Updated by Mosaico Claude." } });
-    let (code, stdout, stderr) = d.run_spiti_with_env(
-        &["edit", "--json"],
-        Some(&edit_claude.to_string()),
-        claude_mosaico,
-    );
+    let (code, stdout, stderr) =
+        d.run_spiti_with_env(&["apply"], Some(&edit_claude.to_string()), claude_mosaico);
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     let session_ids = d.note_change_session_ids("plan.md");
     assert_eq!(
@@ -897,7 +865,7 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     let term_1: &[(&str, &str)] = &[("TERM_SESSION_ID", "w0t0p0:tab-1")];
     let term_2: &[(&str, &str)] = &[("TERM_SESSION_ID", "w0t0p0:tab-2")];
     assert_eq!(
-        d.run_spiti_with_env(&["edit", "--json"], Some(&human_note.to_string()), term_1)
+        d.run_spiti_with_env(&["apply"], Some(&human_note.to_string()), term_1)
             .0,
         0
     );
@@ -905,12 +873,11 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     assert_eq!(d.run_spiti_with_env(&["read", "human"], None, term_1).0, 0);
     let human_v2 = json!({ "human": { "content": "V2 from tab 1." } });
     let (code, stdout, stderr) =
-        d.run_spiti_with_env(&["edit", "--json"], Some(&human_v2.to_string()), term_1);
+        d.run_spiti_with_env(&["apply"], Some(&human_v2.to_string()), term_1);
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     // Another terminal tab cannot overwrite without reading first.
     let human_tab2 = json!({ "human": { "content": "Unread tab 2." } });
-    let (code, stdout, _) =
-        d.run_spiti_with_env(&["edit", "--json"], Some(&human_tab2.to_string()), term_2);
+    let (code, stdout, _) = d.run_spiti_with_env(&["apply"], Some(&human_tab2.to_string()), term_2);
     assert_eq!(code, 3, "expected conflict for unread tab 2: {stdout}");
     // Human terminal commits MUST NOT be attributed as `agent-session:...`.
     let human_sessions = d.note_change_session_ids("human.md");
@@ -932,11 +899,8 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     ];
     assert_eq!(d.run_spiti_with_env(&["read", "human"], None, tmux_1).0, 0);
     let tmux2_overwrite = json!({ "human": { "content": "Pane 2 unread overwrite." } });
-    let (code, stdout, _) = d.run_spiti_with_env(
-        &["edit", "--json"],
-        Some(&tmux2_overwrite.to_string()),
-        tmux_2,
-    );
+    let (code, stdout, _) =
+        d.run_spiti_with_env(&["apply"], Some(&tmux2_overwrite.to_string()), tmux_2);
     assert_eq!(
         code, 3,
         "sibling tmux pane must not inherit pane 1 baseline: {stdout}"
@@ -948,7 +912,7 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     assert_eq!(d.run_spiti_with_env(&["read", "human"], None, bare).0, 0);
     let bare_overwrite = json!({ "human": { "content": "Bare overwrite." } });
     let (code, stdout, _) =
-        d.run_spiti_with_env(&["edit", "--json"], Some(&bare_overwrite.to_string()), bare);
+        d.run_spiti_with_env(&["apply"], Some(&bare_overwrite.to_string()), bare);
     assert_eq!(code, 3, "bare env must still require --force: {stdout}");
     assert!(
         stdout.contains("session identity"),
@@ -956,7 +920,7 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
     );
     // With `--force`, bare env succeeds with `agent_session_id == None`.
     let (code, stdout, stderr) = d.run_spiti_with_env(
-        &["edit", "--json", "--force", "skip-read-check"],
+        &["apply", "--force", "skip-read-check"],
         Some(&bare_overwrite.to_string()),
         bare,
     );
@@ -969,11 +933,8 @@ fn fallback_session_baseline_preserves_optimistic_concurrency_and_exact_attribut
             .0,
         0
     );
-    let (code, stdout, _) = d.run_spiti_with_env(
-        &["edit", "--json"],
-        Some(&bare_overwrite.to_string()),
-        conflicting,
-    );
+    let (code, stdout, _) =
+        d.run_spiti_with_env(&["apply"], Some(&bare_overwrite.to_string()), conflicting);
     assert_eq!(
         code, 3,
         "conflicting harness vars must fail closed: {stdout}"
@@ -1002,8 +963,7 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
             ]
         }
     });
-    let (code, stdout, stderr) =
-        d.run_spiti(&["edit", "--json"], Some(&seed.to_string()), Some("s1"));
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&seed.to_string()), Some("s1"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
 
     // 2. Inline item promotion with `replace` must fail cleanly (no body yet) and report the item path.
@@ -1053,7 +1013,7 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
         "tasks/todo/pack-bags": { "content": "Overwritten without reading." }
     });
     let (code, stdout, _) = d.run_spiti(
-        &["edit", "--json"],
+        &["apply"],
         Some(&overwrite_child.to_string()),
         Some("s-unread"),
     );
@@ -1085,11 +1045,8 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
             "add": ["First step"]
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&create_both.to_string()),
-        Some("s1"),
-    );
+    let (code, stdout, stderr) =
+        d.run_spiti(&["apply"], Some(&create_both.to_string()), Some("s1"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     let standalone = d.read_disk("standalone.md").unwrap();
     assert!(
@@ -1108,11 +1065,8 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
             "add": ["Second step"]
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&overwrite_both.to_string()),
-        Some("s1"),
-    );
+    let (code, stdout, stderr) =
+        d.run_spiti(&["apply"], Some(&overwrite_both.to_string()), Some("s1"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     let standalone = d.read_disk("standalone.md").unwrap();
     assert!(
@@ -1127,11 +1081,8 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
             "content": "- [ ] [links/ghost.md]"
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&broken_parent.to_string()),
-        Some("s1"),
-    );
+    let (code, stdout, stderr) =
+        d.run_spiti(&["apply"], Some(&broken_parent.to_string()), Some("s1"));
     assert_eq!(code, 0, "stderr: {stderr}, stdout: {stdout}");
     let populate_ghost = json!({
         "links/ghost": {
@@ -1139,11 +1090,8 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
             "add": ["Ghost step"]
         }
     });
-    let (code, stdout, stderr) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&populate_ghost.to_string()),
-        Some("s1"),
-    );
+    let (code, stdout, stderr) =
+        d.run_spiti(&["apply"], Some(&populate_ghost.to_string()), Some("s1"));
     assert_eq!(
         code, 0,
         "populating missing companion file must succeed: stderr={stderr}, stdout={stdout}"
@@ -1162,11 +1110,7 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
             "content": "Should not overwrite unreconciled disk file."
         }
     });
-    let (code, stdout, _) = d.run_spiti(
-        &["edit", "--json"],
-        Some(&create_conflict.to_string()),
-        Some("s1"),
-    );
+    let (code, stdout, _) = d.run_spiti(&["apply"], Some(&create_conflict.to_string()), Some("s1"));
     assert_eq!(
         code, 3,
         "create over unreconciled disk file must conflict: {stdout}"
@@ -1205,8 +1149,7 @@ fn cli_mv_preserves_content_rewrites_links_reparents_and_moves_children() {
             "content": "See [Templates](work/item-2.md), [[work/item-2|T]], and `/projects/spiti/work/item-2` inline vs [root](/projects/spiti/work/item-2)."
         }
     });
-    let (code, stdout, stderr) =
-        d.run_spiti(&["edit", "--json"], Some(&setup.to_string()), Some("s1"));
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), Some("s1"));
     assert_eq!(code, 0, "setup failed: stderr={stderr}, stdout={stdout}");
 
     // 1. Dry-run previews move + rewritten links + reparenting without mutating disk.
@@ -1401,8 +1344,7 @@ fn edit_json_move_to_combines_edits_and_move_atomically() {
             "content": "- [Cm](cm.md)\n"
         }
     });
-    let (code, stdout, stderr) =
-        d.run_spiti(&["edit", "--json"], Some(&setup.to_string()), Some("s1"));
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), Some("s1"));
     assert_eq!(code, 0, "setup failed: stderr={stderr}, stdout={stdout}");
 
     // Combine title + frontmatter property + move_to in a single atomic transaction.
@@ -1413,8 +1355,7 @@ fn edit_json_move_to_combines_edits_and_move_atomically() {
             "move_to": "/ideas/hidden-paths"
         }
     });
-    let (code, stdout, stderr) =
-        d.run_spiti(&["edit", "--json"], Some(&batch.to_string()), Some("s2"));
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&batch.to_string()), Some("s2"));
     assert_eq!(
         code, 0,
         "edit --json move_to failed: stderr={stderr}, stdout={stdout}"
@@ -1443,6 +1384,6 @@ fn edit_json_move_to_combines_edits_and_move_atomically() {
             "move_to": "/ideas/other"
         }
     });
-    let (code, stdout, _) = d.run_spiti(&["edit", "--json"], Some(&bad.to_string()), Some("s2"));
+    let (code, stdout, _) = d.run_spiti(&["apply"], Some(&bad.to_string()), Some("s2"));
     assert_eq!(code, 3, "move_to + delete must block: {stdout}");
 }

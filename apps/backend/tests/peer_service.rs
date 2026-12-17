@@ -38,11 +38,11 @@ async fn exercise_daemon() -> Result<()> {
 
     let mut daemon = Command::new(SPITI)
         .args([
+            "daemon",
             "--state-dir",
             state.to_str().unwrap(),
             "--socket",
             sock.to_str().unwrap(),
-            "daemon",
         ])
         .kill_on_drop(true)
         .spawn()?;
@@ -51,16 +51,17 @@ async fn exercise_daemon() -> Result<()> {
 
     let status = Command::new(SPITI)
         .args([
+            "group",
+            "join",
+            &invite,
             "--state-dir",
             state.to_str().unwrap(),
             "--socket",
             sock.to_str().unwrap(),
-            "join",
-            &invite,
         ])
         .status()
         .await?;
-    ensure!(status.success(), "spiti join failed");
+    ensure!(status.success(), "spiti group join failed");
 
     let markdown = state.join("groups").join("household").join("markdown");
     wait_for_file(
