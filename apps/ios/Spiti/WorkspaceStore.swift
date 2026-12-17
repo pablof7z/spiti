@@ -631,7 +631,7 @@ final class WorkspaceStore: ObservableObject {
 
         if !trimmed.hasPrefix("/") {
             if let existing = paths.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                return existing.caseInsensitiveCompare(WorkspacePath.rootReadme) == .orderedSame
+                return WorkspacePath.isRoot(existing)
                     ? .home
                     : .note(path: existing)
             }
