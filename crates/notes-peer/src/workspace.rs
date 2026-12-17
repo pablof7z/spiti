@@ -21,6 +21,7 @@ pub mod perf_counters {
     static CATALOG_LOADS: AtomicUsize = AtomicUsize::new(0);
     static ASSETS_CATALOG_LOADS: AtomicUsize = AtomicUsize::new(0);
     static SETTINGS_CATALOG_LOADS: AtomicUsize = AtomicUsize::new(0);
+    static HAS_DOCUMENT_QUERIES: AtomicUsize = AtomicUsize::new(0);
 
     pub(super) fn inc_catalog_loads() {
         CATALOG_LOADS.fetch_add(1, Ordering::Relaxed);
@@ -32,6 +33,18 @@ pub mod perf_counters {
 
     pub(super) fn inc_settings_catalog_loads() {
         SETTINGS_CATALOG_LOADS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn inc_has_document_queries() {
+        HAS_DOCUMENT_QUERIES.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn has_document_queries() -> usize {
+        HAS_DOCUMENT_QUERIES.load(Ordering::Relaxed)
+    }
+
+    pub fn reset_has_document_queries() {
+        HAS_DOCUMENT_QUERIES.store(0, Ordering::Relaxed);
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -125,6 +138,7 @@ impl Catalog {
         let LoroValue::Map(tombstones) = document.get_map(TOMBSTONES).get_deep_value() else {
             bail!("invalid workspace tombstones");
         };
+        let present = store.present_note_rooms()?;
         let mut received = 0u64;
         let mut total = 0u64;
         for (key, value) in paths.iter() {
@@ -140,7 +154,7 @@ impl Catalog {
                 continue;
             }
             total += 1;
-            if store.has_document(&format!("note/{key}"))? {
+            if present.contains(&format!("note/{key}")) {
                 received += 1;
             }
         }
@@ -229,15 +243,16 @@ impl Catalog {
     }
 
     pub(crate) fn note_rooms(&self, store: &CheckpointStore) -> Result<Vec<(bool, String)>> {
+        let present = store.present_note_rooms()?;
         let mut rooms = self
             .entries()
             .map(|entry| {
                 let room = format!("note/{}", entry.document);
-                let available = store.has_document(&room)?;
+                let available = present.contains(&room);
                 let is_home = entry.path.as_str().eq_ignore_ascii_case("README.md");
-                Ok((available, !is_home, room))
+                (available, !is_home, room)
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         // The on-disk checkpoints are the resume cursor. Fetch missing notes
         // first, but still exchange known notes to pick up concurrent edits.
         rooms.sort_by_key(|(available, not_home, _)| (*available, *not_home));

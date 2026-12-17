@@ -30,6 +30,7 @@
 		22433899835E7DB021D38D8C /* WorkspaceSidebarTreeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC9A3EE6041A70658A777829 /* WorkspaceSidebarTreeTests.swift */; };
 		23387480221673B4343E379C /* NotePropertiesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02DA3FF0D701EC584D6D19F0 /* NotePropertiesView.swift */; };
 		23904C5A2E36AADB42911D64 /* QuickOpenModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD36C62C49F197D00C935E24 /* QuickOpenModel.swift */; };
+		23ECA9AD54E0EEB7FD46A0A6 /* TypingPerfProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB976CE7F9A43A9CD1EA8E78 /* TypingPerfProbe.swift */; };
 		253CA1A53FA4B4D6F298CCED /* WorkspaceLayoutStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10769BDDAFDFA14402FFC261 /* WorkspaceLayoutStore.swift */; };
 		2670E1D147D7E09FC2B0A034 /* CalendarDayInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD772AB91962DF48C9CB5F2A /* CalendarDayInspectorView.swift */; };
 		2683D2DC8BC3F32E13479AC7 /* NoteMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EE4C2EA495605EA0157E9E2 /* NoteMarkdown.swift */; };
@@ -314,6 +315,7 @@
 		A5B1AB2F247C3B28BE6778B0 /* CalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarView.swift; sourceTree = "<group>"; };
 		A75407DF69B4443BB0C52EEE /* SegmentedEditorSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedEditorSession.swift; sourceTree = "<group>"; };
 		A9A8427A5D810D45FC1FF47D /* CalendarMonthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarMonthView.swift; sourceTree = "<group>"; };
+		AB976CE7F9A43A9CD1EA8E78 /* TypingPerfProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypingPerfProbe.swift; sourceTree = "<group>"; };
 		AC1A0D54C53BF1113087881D /* ScrollingKeyboardToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollingKeyboardToolbar.swift; sourceTree = "<group>"; };
 		AC9A3EE6041A70658A777829 /* WorkspaceSidebarTreeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSidebarTreeTests.swift; sourceTree = "<group>"; };
 		AD4626F39F41C853C8581CE2 /* SeenChangeStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeenChangeStoreTests.swift; sourceTree = "<group>"; };
@@ -486,6 +488,7 @@
 				ED91714E6D34989984CBC46D /* SpitiTheme.swift */,
 				7FCB61FFC5E93E2CBB5D9570 /* TodosModel.swift */,
 				022376FAE878675FF58D22F6 /* TodosView.swift */,
+				AB976CE7F9A43A9CD1EA8E78 /* TypingPerfProbe.swift */,
 				5BDEA819DD8B9043D3AC431A /* URLTitleFetcher.swift */,
 				0C301CAAA69359B6FC344414 /* UserProfile.swift */,
 				B9F453ECD391C84EC80881D8 /* WorkspaceIndex.swift */,
@@ -893,6 +896,7 @@
 				07FA5B5C599E9543458DA40F /* SpitiTheme.swift in Sources */,
 				CB9158AFA8A35F02CD7A81AB /* TodosModel.swift in Sources */,
 				51BEC22B4D5457771EBD6EC2 /* TodosView.swift in Sources */,
+				23ECA9AD54E0EEB7FD46A0A6 /* TypingPerfProbe.swift in Sources */,
 				2A91C55B4E1C739A3286665A /* URLTitleFetcher.swift in Sources */,
 				E2F1FC3C2A6CF0DCDC50F15B /* UserProfile.swift in Sources */,
 				5DCD8375DB3FF61DC11542D5 /* WorkspaceIndex.swift in Sources */,

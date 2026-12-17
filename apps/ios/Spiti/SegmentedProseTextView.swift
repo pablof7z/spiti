@@ -516,6 +516,31 @@ final class MarkdownInputTextView: UITextView {
         super.touchesCancelled(touches, with: event)
     }
 
+    #if DEBUG
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, TypingPerfProbe.shared.isEnabled {
+            attemptPerfProbeFocus(remainingAttempts: 24)
+        }
+    }
+
+    private func attemptPerfProbeFocus(remainingAttempts: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.window != nil, self.isEditable else { return }
+            if !self.isFirstResponder {
+                _ = self.becomeFirstResponder()
+            }
+            if self.isFirstResponder {
+                let mid = min(self.text.utf16.count, max(0, self.text.utf16.count / 2))
+                self.selectedRange = NSRange(location: mid, length: 0)
+                TypingPerfProbe.shared.markEditorReady()
+            } else if remainingAttempts > 1 {
+                self.attemptPerfProbeFocus(remainingAttempts: remainingAttempts - 1)
+            }
+        }
+    }
+    #endif
+
     private static var cachedPasteboardChangeCount: Int = -1
     private static var cachedPasteboardHasImages: Bool = false
 
@@ -527,6 +552,16 @@ final class MarkdownInputTextView: UITextView {
             cachedPasteboardHasImages = WorkspaceMedia.pasteboardHasImage(in: pasteboard)
         }
         return cachedPasteboardHasImages
+    }
+
+    override func target(forAction action: Selector, withSender sender: Any?) -> Any? {
+        // When Writing Tools is explicitly disabled on this editor, stop the responder
+        // chain walk here instead of letting UIKitCore traverse every ancestor
+        // UIHostingController/_UIHostingView (O(depth^2) on every Mac Catalyst keystroke).
+        if action == #selector(UIResponder.showWritingTools(_:)), writingToolsBehavior == .none {
+            return nil
+        }
+        return super.target(forAction: action, withSender: sender)
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -1791,6 +1826,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 syncCodeInputTraits(insideCodeBlock: nextIdx != nil)
             }
             reportActiveState()
+            #if DEBUG
+            TypingPerfProbe.shared.markEditorReady()
+            #endif
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
@@ -1838,6 +1876,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
             updateAutocomplete(for: textView)
             reportActiveState()
+            #if DEBUG
+            TypingPerfProbe.shared.markEditorReady()
+            #endif
         }
 
         func handleDeleteAtStart() -> Bool {
@@ -1858,6 +1899,12 @@ struct SegmentedProseTextView: UIViewRepresentable {
             guard self.textView?.isComposing != true else { return true }
             if (text == "\n" || text == "\t"), isAutocompleteVisible,
                autocompletePopover.acceptCurrentSelection() { return false }
+
+            #if DEBUG
+            if !text.isEmpty {
+                TypingPerfProbe.shared.keystrokeDidBegin()
+            }
+            #endif
 
             let mapped = projection.sourceRange(forDisplayRange: range)
             if let tv = self.textView {
@@ -1902,6 +1949,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
             } else {
                 applyVisibleEdit(in: range, replacement: text)
             }
+            #if DEBUG
+            if !text.isEmpty {
+                TypingPerfProbe.shared.keystrokeDidProcess()
+            }
+            #endif
             return false
         }
 
@@ -2809,10 +2861,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             if let tv = self.textView, commitPendingNativeFastEditIfNeeded(in: tv) {
+                #if DEBUG
+                TypingPerfProbe.shared.keystrokeDidProcess()
+                #endif
                 return
             }
             layoutGeneration &+= 1
             finishNativeEdit()
+            #if DEBUG
+            TypingPerfProbe.shared.keystrokeDidProcess()
+            #endif
         }
 
         private static func fastSingleEditDiff(

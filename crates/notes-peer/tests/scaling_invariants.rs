@@ -489,3 +489,40 @@ fn mark_note_saved_is_reconcile_clean_and_pending_paths_match_notes() -> Result<
     assert_eq!(from_fast, from_notes);
     Ok(())
 }
+
+/// Ensures sync progress / note download queries never fall back to O(N) per-note
+/// `has_document()` SQLite queries on a 100-note workspace.
+#[test]
+fn note_download_progress_avoids_per_note_has_document_queries() -> Result<()> {
+    let _guard = COUNTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempdir()?;
+    let db = dir.path().join("workspace.sqlite");
+    let folder = dir.path().join("notes");
+    fs::create_dir_all(&folder)?;
+
+    let local = LocalNotes::open_with_folder(
+        db.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )?;
+    for i in 0..100 {
+        local.save_note(
+            format!("notes/doc-{i:03}.md"),
+            format!("# Doc {i}\nBody {i}\n"),
+        )?;
+    }
+
+    perf_counters::reset_has_document_queries();
+
+    let download = local
+        .note_download()?
+        .expect("catalog note download counts");
+    assert_eq!(download.total, 100);
+    assert_eq!(download.received, 100);
+
+    let has_doc_queries = perf_counters::has_document_queries();
+    assert_eq!(
+        has_doc_queries, 0,
+        "note_download() should use batched SQL instead of per-note has_document() queries (got {has_doc_queries})"
+    );
+    Ok(())
+}

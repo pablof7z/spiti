@@ -939,6 +939,15 @@ private struct SegmentedEditorToolbarModifier: ViewModifier {
 }
 
 #if targetEnvironment(macCatalyst)
+private final class MacPlainTitleInputView: UITextView {
+    override func target(forAction action: Selector, withSender sender: Any?) -> Any? {
+        if action == #selector(UIResponder.showWritingTools(_:)), writingToolsBehavior == .none {
+            return nil
+        }
+        return super.target(forAction: action, withSender: sender)
+    }
+}
+
 /// Native multi-line title input on Mac Catalyst with all system text substitutions disabled.
 private struct MacPlainTitleTextView: UIViewRepresentable {
     @Binding var text: String
@@ -951,7 +960,7 @@ private struct MacPlainTitleTextView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView()
+        let tv = MacPlainTitleInputView()
         tv.delegate = context.coordinator
         tv.isScrollEnabled = false
         tv.backgroundColor = .clear

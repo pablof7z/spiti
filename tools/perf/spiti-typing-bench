@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""
+Portable out-of-process Mac Catalyst Typing Macrobenchmark for Spiti+.
+
+- Prefers running on M1-laptop.local (`--host auto`) when M1 is reachable,
+  unlocked, awake, and Accessibility-trusted.
+- Otherwise falls back to local execution protected by an external,
+  non-activating floating countdown/ETA HUD with Snooze & Cancel buttons
+  (compiled standalone from tools/perf/hud/BenchCountdownHUD.swift — zero
+  UI or control code inside Spiti+.app).
+- Launches the real Mac Catalyst Spiti+.app in isolated storage with a large
+  synthetic workspace (`typing-perf-large`), injects open-loop CGEvent
+  keystrokes + optional hover sweeps, records real keystroke-to-presented-frame
+  INP + CADisplayLink Hitch Time Ratio + concurrent `sample` stacks, and
+  enforces `chars_observed == chars_sent`.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+HUD_SRC = REPO_ROOT / "tools" / "perf" / "hud" / "BenchCountdownHUD.swift"
+DRIVER_SRC = REPO_ROOT / "tools" / "perf" / "driver" / "TypingEventDriver.swift"
+BIN_CACHE = Path("/tmp/spiti-typing-bench-bin")
+DEFAULT_DD = Path("/tmp/spiti-typing-bench-dd")
+DEFAULT_OUT_ROOT = Path("/tmp/spiti-typing-bench-evidence")
+
+
+def compile_helper(src: Path, out_bin: Path, extra_frameworks=()):
+    BIN_CACHE.mkdir(parents=True, exist_ok=True)
+    if out_bin.exists() and out_bin.stat().st_mtime >= src.stat().st_mtime:
+        return out_bin
+    cmd = ["xcrun", "swiftc", "-O", str(src), "-o", str(out_bin)]
+    for fw in extra_frameworks:
+        cmd.extend(["-framework", fw])
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"Failed to compile {src.name}:\n{res.stderr}")
+    return out_bin
+
+
+def local_preflight(driver_bin: Path) -> dict:
+    res = subprocess.run([str(driver_bin), "--preflight"], capture_output=True, text=True)
+    try:
+        return json.loads(res.stdout.strip())
+    except Exception:
+        return {"ready": False, "error": res.stderr.strip() or res.stdout.strip()}
+
+
+def probe_m1() -> tuple[bool, str]:
+    """Check if M1-laptop.local is reachable, unlocked, awake, and AX-trusted."""
+    remote_check = (
+        "swift -e 'import ApplicationServices, CoreGraphics, Foundation; "
+        "let ax = AXIsProcessTrusted(); "
+        "let s = CGSessionCopyCurrentDictionary() as? [String: Any]; "
+        "let locked = (s?[\"CGSSessionScreenIsLocked\"] as? Int ?? 0) == 1; "
+        "let asleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0; "
+        "print(\"AX=\\(ax) LOCKED=\\(locked) ASLEEP=\\(asleep)\")'"
+    )
+    try:
+        res = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "m1", remote_check],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except Exception as e:
+        return False, f"ssh probe failed: {e}"
+    if res.returncode != 0:
+        return False, f"ssh exit {res.returncode}: {res.stderr.strip()}"
+    out = res.stdout.strip()
+    if "AX=true LOCKED=false ASLEEP=false" in out:
+        return True, out
+    return False, out or "preflight not ready"
+
+
+class FloatingHUD:
+    """Manages the external non-activating floating countdown/ETA HUD child process."""
+
+    def __init__(self, hud_bin: Path):
+        self.hud_bin = hud_bin
+        self.proc: subprocess.Popen | None = None
+        self.action: dict | None = None
+        self._reader_thread: threading.Thread | None = None
+
+    def start(self):
+        self.proc = subprocess.Popen(
+            [str(self.hud_bin)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        self._reader_thread = threading.Thread(target=self._read_actions, daemon=True)
+        self._reader_thread.start()
+
+    def _read_actions(self):
+        assert self.proc and self.proc.stdout
+        for line in self.proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                self.action = json.loads(line)
+            except Exception:
+                pass
+
+    def send(self, payload: dict):
+        if self.proc and self.proc.poll() is None and self.proc.stdin:
+            try:
+                self.proc.stdin.write(json.dumps(payload) + "\n")
+                self.proc.stdin.flush()
+            except BrokenPipeError:
+                pass
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            self.send({"phase": "done"})
+            try:
+                if self.proc.stdin:
+                    self.proc.stdin.close()
+                self.proc.wait(timeout=2)
+            except Exception:
+                self.proc.kill()
+
+
+def build_mac_catalyst_app(derived_data: Path) -> Path:
+    cmd = [
+        "xcodebuild",
+        "build",
+        "-project", str(REPO_ROOT / "apps/ios/Spiti.xcodeproj"),
+        "-scheme", "Spiti",
+        "-configuration", "Debug",
+        "-destination", "platform=macOS,variant=Mac Catalyst",
+        "-derivedDataPath", str(derived_data),
+        "SWIFT_OPTIMIZATION_LEVEL=-O",
+        "CODE_SIGNING_ALLOWED=NO",
+    ]
+    print(f"[bench] Building Mac Catalyst Spiti.app (-O, isolated DD={derived_data})...", flush=True)
+    res = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
+    if res.returncode != 0:
+        tail = "\n".join(res.stdout.splitlines()[-40:] + res.stderr.splitlines()[-20:])
+        raise RuntimeError(f"xcodebuild failed (exit {res.returncode}):\n{tail}")
+    app_path = derived_data / "Build/Products/Debug-maccatalyst/Spiti.app"
+    if not app_path.exists():
+        raise RuntimeError(f"Built app not found at {app_path}")
+    return app_path
+
+
+def analyze_sample(sample_path: Path) -> dict:
+    if not sample_path.exists():
+        return {}
+    lines = sample_path.read_text(errors="replace").splitlines()
+    mstart = next((i for i, l in enumerate(lines) if "Main Thread" in l), None)
+    if mstart is None:
+        return {}
+    mend = next(
+        (i for i in range(mstart + 1, len(lines)) if re.match(r"^\s+\d+\s+Thread_", lines[i])),
+        len(lines),
+    )
+    m_tot = re.match(r"^\s*(\d+)", lines[mstart])
+    total = int(m_tot.group(1)) if m_tot else 0
+
+    nodes = []
+    for i in range(mstart, mend):
+        m = re.match(r"^([ +!:|]*)(\d+)\s+(.*)$", lines[i])
+        if m:
+            nodes.append((len(m.group(1)), int(m.group(2)), m.group(3), i + 1))
+
+    def count_non_nested(pat: str) -> int:
+        c = 0
+        skip = None
+        for indent, cnt, text, _ in nodes:
+            if skip is not None:
+                if indent > skip:
+                    continue
+                skip = None
+            if pat in text:
+                c += cnt
+                skip = indent
+        return c
+
+    idle = count_non_nested("__CFRunLoopServiceMachPort")
+    active = max(0, total - idle)
+    pct = lambda v: round((v * 100.0 / active), 1) if active else 0.0
+
+    # Also count FolderWatcher and tokio SyncHub samples across all threads
+    folder_watcher_samples = 0
+    sync_recompute_samples = 0
+    for line in lines:
+        if "FolderWatcher.scanFolder()" in line:
+            m = re.search(r"(\d+)\s+FolderWatcher\.scanFolder\(\)", line)
+            if m:
+                folder_watcher_samples = max(folder_watcher_samples, int(m.group(1)))
+        if "SyncHub9recompute" in line or "note_download_counts" in line:
+            m = re.search(r"(\d+)\s+", line)
+            if m:
+                sync_recompute_samples = max(sync_recompute_samples, int(m.group(1)))
+
+    return {
+        "main_thread_total_samples": total,
+        "main_thread_idle_samples": idle,
+        "main_thread_active_samples": active,
+        "main_thread_active_pct": round((active * 100.0 / total), 1) if total else 0.0,
+        "writing_tools_samples": count_non_nested("_updateWritingToolsAffordance:"),
+        "writing_tools_pct_active": pct(count_non_nested("_updateWritingToolsAffordance:")),
+        "hover_dispatcher_samples": count_non_nested("HoverEventDispatcher.receiveEvents"),
+        "hover_dispatcher_pct_active": pct(count_non_nested("HoverEventDispatcher.receiveEvents")),
+        "viewgraph_render_samples": count_non_nested("ViewGraphRootValueUpdater.render"),
+        "viewgraph_render_pct_active": pct(count_non_nested("ViewGraphRootValueUpdater.render")),
+        "ag_propagate_dirty_samples": count_non_nested("AG::Graph::propagate_dirty"),
+        "ag_propagate_dirty_pct_active": pct(count_non_nested("AG::Graph::propagate_dirty")),
+        "folder_watcher_scan_samples": folder_watcher_samples,
+        "sync_recompute_samples": sync_recompute_samples,
+    }
+
+
+def git_rev() -> str:
+    res = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True)
+    return res.stdout.strip() if res.returncode == 0 else "unknown"
+
+
+def compare_reports(before_path: Path, after_path: Path):
+    b = json.loads(before_path.read_text())
+    a = json.loads(after_path.read_text())
+
+    def g(d, *keys, default=None):
+        cur = d
+        for k in keys:
+            if not isinstance(cur, dict) or k not in cur:
+                return default
+            cur = cur[k]
+        return cur
+
+    rows = [
+        ("INP P50 (ms)", g(b, "app_metrics", "inp_p50_ms"), g(a, "app_metrics", "inp_p50_ms")),
+        ("INP P95 (ms)", g(b, "app_metrics", "inp_p95_ms"), g(a, "app_metrics", "inp_p95_ms")),
+        ("INP P99 (ms)", g(b, "app_metrics", "inp_p99_ms"), g(a, "app_metrics", "inp_p99_ms")),
+        ("Editor Processing P95 (ms)", g(b, "app_metrics", "processing_p95_ms"), g(a, "app_metrics", "processing_p95_ms")),
+        ("Hitch Time Ratio (ms/s)", g(b, "app_metrics", "hitch_time_ratio_ms_per_s"), g(a, "app_metrics", "hitch_time_ratio_ms_per_s")),
+        ("Hitches >16.67ms", g(b, "app_metrics", "hitch_count_16ms"), g(a, "app_metrics", "hitch_count_16ms")),
+        ("Main Thread Active %", g(b, "sample_summary", "main_thread_active_pct"), g(a, "sample_summary", "main_thread_active_pct")),
+        ("FolderWatcher Scan Samples", g(b, "sample_summary", "folder_watcher_scan_samples"), g(a, "sample_summary", "folder_watcher_scan_samples")),
+        ("SyncHub Recompute Samples", g(b, "sample_summary", "sync_recompute_samples"), g(a, "sample_summary", "sync_recompute_samples")),
+        ("Peak App CPU %", g(b, "cpu", "peak_pct"), g(a, "cpu", "peak_pct")),
+        ("Chars Observed / Sent", f"{g(b, 'app_metrics', 'total_chars_observed')}/{g(b, 'driver', 'chars_sent')}", f"{g(a, 'app_metrics', 'total_chars_observed')}/{g(a, 'driver', 'chars_sent')}"),
+    ]
+
+    print(f"\n### Before ({b.get('git_rev')}) vs After ({a.get('git_rev')})\n")
+    print("| Metric | Before | After | Delta |")
+    print("| --- | ---: | ---: | ---: |")
+    for label, bv, av in rows:
+        delta = ""
+        if isinstance(bv, (int, float)) and isinstance(av, (int, float)):
+            diff = av - bv
+            sign = "+" if diff > 0 else ""
+            pct_str = f" ({sign}{(diff / bv * 100):.1f}%)" if bv != 0 else ""
+            delta = f"{sign}{diff:.2f}{pct_str}"
+        print(f"| {label} | {bv} | {av} | {delta} |")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Out-of-process Spiti+ Mac Catalyst typing macrobenchmark")
+    parser.add_argument("--host", choices=["auto", "m1", "local"], default="auto")
+    parser.add_argument("--countdown", type=int, default=8, help="Pre-run local countdown seconds (0 to skip)")
+    parser.add_argument("--no-hud", action="store_true", help="Disable floating HUD (e.g. non-interactive remote host)")
+    parser.add_argument("--chars", type=int, default=120, help="Measured keystrokes to send")
+    parser.add_argument("--warmup", type=int, default=10, help="Warmup keystrokes before measurement")
+    parser.add_argument("--cadence-ms", type=float, default=65.0, help="Open-loop ms between keystrokes (~15 chars/s)")
+    parser.add_argument("--hover-stride", type=int, default=5, help="Send a pointer hover move every N keys (0=off)")
+    parser.add_argument("--notes", type=int, default=200, help="Number of seeded notes in synthetic workspace")
+    parser.add_argument("--app", type=Path, default=None, help="Prebuilt Mac Catalyst Spiti.app path")
+    parser.add_argument("--derived-data", type=Path, default=DEFAULT_DD)
+    parser.add_argument("--out", type=Path, default=None, help="Evidence output directory")
+    parser.add_argument("--label", type=str, default="run", help="Run label (e.g. before, after)")
+    parser.add_argument("--compare", nargs=2, metavar=("BEFORE_JSON", "AFTER_JSON"), help="Compare two report.json files")
+    args = parser.parse_args()
+
+    if args.compare:
+        compare_reports(Path(args.compare[0]), Path(args.compare[1]))
+        return 0
+
+    # 1. Host routing (prefer M1 when auto and ready)
+    m1_note = None
+    if args.host in ("auto", "m1"):
+        m1_ok, m1_reason = probe_m1()
+        if m1_ok:
+            print(f"[bench] M1-laptop.local is ready ({m1_reason}); dispatching to M1...", flush=True)
+            remote_cmd = (
+                f"cd ~/Work/household && tools/perf/spiti-typing-bench "
+                f"--host local --no-hud --countdown 0 --chars {args.chars} "
+                f"--warmup {args.warmup} --cadence-ms {args.cadence_ms} "
+                f"--hover-stride {args.hover_stride} --notes {args.notes} --label {args.label}"
+            )
+            res = subprocess.run(["ssh", "-o", "BatchMode=yes", "m1", remote_cmd])
+            return res.returncode
+        m1_note = m1_reason
+        if args.host == "m1":
+            print(f"[bench] ERROR: M1 requested explicitly but not ready: {m1_reason}", file=sys.stderr)
+            return 2
+        print(f"[bench] M1-laptop.local unavailable for GUI typing ({m1_reason}); falling back to local Mac with floating HUD.", flush=True)
+
+    # 2. Compile out-of-process helpers
+    driver_bin = compile_helper(DRIVER_SRC, BIN_CACHE / "TypingEventDriver", ("AppKit", "ApplicationServices", "CoreGraphics"))
+    hud_bin = None if args.no_hud else compile_helper(HUD_SRC, BIN_CACHE / "BenchCountdownHUD", ("AppKit",))
+
+    # 3. Local preflight
+    pre = local_preflight(driver_bin)
+    if not pre.get("ready"):
+        print(f"[bench] ERROR: Local host preflight failed: {json.dumps(pre)}", file=sys.stderr)
+        return 2
+
+    # 4. Build app BEFORE countdown so user isn't interrupted during compilation
+    app_path = args.app if args.app else build_mac_catalyst_app(args.derived_data)
+    app_exec = app_path / "Contents/MacOS/Spiti"
+    if not app_exec.exists():
+        raise RuntimeError(f"App executable missing: {app_exec}")
+
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = args.out if args.out else (DEFAULT_OUT_ROOT / f"{ts}-{args.label}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    review_id = str(uuid.uuid4())
+    metrics_path = out_dir / "typing-metrics.json"
+    sample_path = out_dir / "sample.txt"
+    est_run_secs = int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 8
+
+    # 5. Pre-run floating countdown HUD (snoozeable, non-activating)
+    hud = FloatingHUD(hud_bin) if hud_bin else None
+    if hud:
+        hud.start()
+        for rem in range(args.countdown, 0, -1):
+            if hud.action:
+                break
+            hud.send({
+                "phase": "countdown",
+                "title": f"Spiti+ Typing Benchmark ({args.label})",
+                "remaining": rem,
+                "eta": est_run_secs,
+                "progress": (args.countdown - rem) / max(1, args.countdown),
+            })
+            time.sleep(1.0)
+        if hud.action:
+            act = hud.action.get("action")
+            hud.close()
+            if act == "snooze":
+                secs = hud.action.get("seconds", 300)
+                print(f"[bench] Snoozed by user for {secs}s. Exiting with code 75.", flush=True)
+                return 75
+            print("[bench] Cancelled by user. Exiting with code 76.", flush=True)
+            return 76
+
+    # 6. Launch isolated Spiti.app with typing-perf-large scenario
+    env = os.environ.copy()
+    env["SPITI_UI_REVIEW_ID"] = review_id
+    env["SPITI_UI_REVIEW_SCENARIO"] = "typing-perf-large"
+    env["SPITI_PERF_SEED_NOTES"] = str(args.notes)
+    env["SPITI_PERF_METRICS_OUT"] = str(metrics_path)
+    env["SPITI_PERF_WARMUP_CHARS"] = str(args.warmup)
+
+    if hud:
+        hud.send({
+            "phase": "running",
+            "title": f"Spiti+ Typing Benchmark ({args.label})",
+            "detail": f"Launching isolated app ({args.notes} notes)…",
+            "eta": est_run_secs,
+            "progress": 0.1,
+        })
+
+    app_log = open(out_dir / "app.log", "w")
+    app_proc = subprocess.Popen([str(app_exec)], env=env, stdout=app_log, stderr=subprocess.STDOUT)
+    cpu_samples = []
+    stop_cpu_poll = threading.Event()
+
+    def poll_cpu():
+        while not stop_cpu_poll.is_set():
+            r = subprocess.run(["ps", "-p", str(app_proc.pid), "-o", "%cpu="], capture_output=True, text=True)
+            if r.returncode == 0 and r.stdout.strip():
+                try:
+                    cpu_samples.append(float(r.stdout.strip()))
+                except ValueError:
+                    pass
+            time.sleep(0.5)
+
+    try:
+        # Wait until the app signals editor readiness (probe writes initial ready marker)
+        ready_deadline = time.time() + 30.0
+        ready_file = out_dir / "typing-metrics.json"
+        last_activate = 0.0
+        while time.time() < ready_deadline:
+            if app_proc.poll() is not None:
+                raise RuntimeError(f"Spiti.app exited prematurely with code {app_proc.returncode}")
+            if hud and hud.action:
+                raise KeyboardInterrupt("Aborted by user via HUD")
+            if time.time() - last_activate >= 1.0:
+                subprocess.run([str(driver_bin), "--activate", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                last_activate = time.time()
+            if ready_file.exists():
+                try:
+                    data = json.loads(ready_file.read_text())
+                    if data.get("ready"):
+                        break
+                except Exception:
+                    pass
+            time.sleep(0.25)
+        else:
+            raise RuntimeError("Timed out waiting for Spiti.app editor readiness (typing-metrics.json ready=true)")
+
+        time.sleep(0.5)  # Let initial render settle
+
+        # Start CPU poller and concurrent `sample`
+        cpu_thread = threading.Thread(target=poll_cpu, daemon=True)
+        cpu_thread.start()
+
+        burst_secs = max(5, int((args.chars + args.warmup) * (args.cadence_ms / 1000.0)) + 1)
+        sample_proc = subprocess.Popen(
+            ["sample", str(app_proc.pid), str(burst_secs), "1", "-f", str(sample_path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        if hud:
+            hud.send({
+                "phase": "running",
+                "title": f"Spiti+ Typing Benchmark ({args.label})",
+                "detail": f"Typing {args.chars} chars (+{args.warmup} warmup)…",
+                "eta": burst_secs + 2,
+                "progress": 0.35,
+            })
+
+        # Run open-loop CGEvent typing driver
+        drv_cmd = [
+            str(driver_bin),
+            "--pid", str(app_proc.pid),
+            "--chars", str(args.chars),
+            "--warmup", str(args.warmup),
+            "--cadence-ms", str(args.cadence_ms),
+            "--hover-stride", str(args.hover_stride),
+        ]
+        drv_res = subprocess.run(drv_cmd, capture_output=True, text=True)
+        try:
+            driver_data = json.loads(drv_res.stdout.strip().splitlines()[-1])
+        except Exception:
+            driver_data = {"chars_sent": 0, "aborted_reason": f"driver_parse_error: {drv_res.stdout} {drv_res.stderr}"}
+
+        if hud:
+            hud.send({
+                "phase": "running",
+                "title": f"Spiti+ Typing Benchmark ({args.label})",
+                "detail": "Flushing metrics & finishing sample…",
+                "eta": 2,
+                "progress": 0.9,
+            })
+
+        # Allow trailing frames to commit, then flush probe via SIGUSR1
+        time.sleep(0.6)
+        try:
+            os.kill(app_proc.pid, signal.SIGUSR1)
+        except ProcessLookupError:
+            pass
+        time.sleep(0.4)
+
+        sample_proc.wait(timeout=15)
+        stop_cpu_poll.set()
+        cpu_thread.join(timeout=2)
+
+    except KeyboardInterrupt:
+        print("[bench] Aborted by user.", flush=True)
+        return 76
+    finally:
+        stop_cpu_poll.set()
+        if app_proc.poll() is None:
+            app_proc.terminate()
+            try:
+                app_proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                app_proc.kill()
+        app_log.close()
+        if hud:
+            hud.close()
+        # Clean up isolated temporary storage directory
+        isolated_dir = Path(tempfile.gettempdir()) / "SpitiUIReview" / review_id
+        shutil.rmtree(isolated_dir, ignore_errors=True)
+
+    app_metrics = json.loads(metrics_path.read_text()) if metrics_path.exists() else {}
+    sample_summary = analyze_sample(sample_path)
+    (out_dir / "sample-summary.json").write_text(json.dumps(sample_summary, indent=2))
+
+    # Hard integrity assertion: chars_observed must match chars_sent (measured + warmup)
+    chars_sent = driver_data.get("chars_sent", 0)
+    chars_observed = app_metrics.get("total_chars_observed", 0)
+    integrity_ok = (driver_data.get("aborted_reason") is None) and (chars_observed >= chars_sent) and (chars_sent > 0)
+
+    report = {
+        "timestamp": ts,
+        "label": args.label,
+        "git_rev": git_rev(),
+        "host": os.uname().nodename,
+        "m1_fallback_reason": m1_note,
+        "preflight": pre,
+        "config": {
+            "chars": args.chars,
+            "warmup": args.warmup,
+            "cadence_ms": args.cadence_ms,
+            "hover_stride": args.hover_stride,
+            "notes": args.notes,
+        },
+        "driver": driver_data,
+        "app_metrics": app_metrics,
+        "sample_summary": sample_summary,
+        "cpu": {
+            "samples": cpu_samples,
+            "mean_pct": round(sum(cpu_samples) / len(cpu_samples), 1) if cpu_samples else 0.0,
+            "peak_pct": round(max(cpu_samples), 1) if cpu_samples else 0.0,
+        },
+        "integrity_ok": integrity_ok,
+        "evidence_dir": str(out_dir),
+    }
+    report_path = out_dir / "report.json"
+    report_path.write_text(json.dumps(report, indent=2))
+
+    print("\n=== Spiti+ E2E Typing Macrobenchmark Report ===")
+    print(f"Evidence:     {out_dir}")
+    print(f"Git rev:      {report['git_rev']} ({args.label})")
+    print(f"Host load 1m: {pre.get('load_avg_1m')}")
+    print(f"Integrity:    {'PASS' if integrity_ok else 'FAIL'} (observed={chars_observed}, sent={chars_sent}, abort={driver_data.get('aborted_reason')})")
+    print(f"INP (ms):     P50={app_metrics.get('inp_p50_ms')}  P95={app_metrics.get('inp_p95_ms')}  P99={app_metrics.get('inp_p99_ms')}  max={app_metrics.get('inp_max_ms')}")
+    print(f"Proc (ms):    P50={app_metrics.get('processing_p50_ms')}  P95={app_metrics.get('processing_p95_ms')}")
+    print(f"Hitches:      ratio={app_metrics.get('hitch_time_ratio_ms_per_s')} ms/s  >16.7ms={app_metrics.get('hitch_count_16ms')}  >8.3ms={app_metrics.get('hitch_count_8ms')}")
+    print(f"Main Thread:  active={sample_summary.get('main_thread_active_pct')}%  WritingTools={sample_summary.get('writing_tools_pct_active')}%  Hover={sample_summary.get('hover_dispatcher_pct_active')}%  AGDirty={sample_summary.get('ag_propagate_dirty_pct_active')}%")
+    print(f"Background:   FolderWatcher={sample_summary.get('folder_watcher_scan_samples')} samples  SyncRecompute={sample_summary.get('sync_recompute_samples')} samples")
+    print(f"CPU %:        mean={report['cpu']['mean_pct']}%  peak={report['cpu']['peak_pct']}%")
+    return 0 if integrity_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

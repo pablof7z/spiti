@@ -535,12 +535,50 @@ impl CheckpointStore {
     }
 
     pub(crate) fn has_document(&self, room: &str) -> Result<bool> {
+        crate::workspace::perf_counters::inc_has_document_queries();
         Ok(self
             .db
             .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM room_checkpoint WHERE room = ? AND applied_version != ?)",
             )?
             .query_row(params![room, VersionVector::default().encode()], |row| row.get(0))?)
+    }
+
+    /// Returns all `note/*` rooms that have a non-empty applied version in a single SQL query.
+    pub(crate) fn present_note_rooms(&self) -> Result<std::collections::HashSet<String>> {
+        let empty = VersionVector::default().encode();
+        let mut stmt = self.db.prepare_cached(
+            "SELECT room FROM room_checkpoint WHERE room LIKE 'note/%' AND applied_version != ?",
+        )?;
+        let rows = stmt.query_map(params![empty], |row| row.get::<_, String>(0))?;
+        let mut out = std::collections::HashSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
+    }
+
+    /// Computes `(received, total)` note download counts via a single SQLite aggregate
+    /// when `search_catalog` is populated at the current schema version (0 Loro decodes).
+    pub(crate) fn note_download_counts_indexed(&self) -> Result<Option<(u64, u64)>> {
+        if self
+            .setting(search_index::SEARCH_INDEX_VERSION_KEY)?
+            .as_deref()
+            != Some(search_index::SEARCH_INDEX_VERSION)
+        {
+            return Ok(None);
+        }
+        let empty = VersionVector::default().encode();
+        let (total, received): (i64, i64) = self
+            .db
+            .prepare_cached(
+                "SELECT COUNT(sc.room),
+                        COALESCE(SUM(CASE WHEN rc.applied_version IS NOT NULL AND rc.applied_version != ?1 THEN 1 ELSE 0 END), 0)
+                 FROM search_catalog sc
+                 LEFT JOIN room_checkpoint rc ON rc.room = sc.room",
+            )?
+            .query_row(params![empty], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(Some((received.max(0) as u64, total.max(0) as u64)))
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<Vec<u8>>> {

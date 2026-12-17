@@ -202,6 +202,9 @@ struct PullDownQuickOpenModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        content
+        #else
         content
             .onScrollGeometryChange(for: CGFloat.self) { geo in
                 max(0, -(geo.contentOffset.y + geo.contentInsets.top))
@@ -250,6 +253,7 @@ struct PullDownQuickOpenModifier: ViewModifier {
                     .accessibilityHidden(true)
                 }
             }
+        #endif
     }
 }
 
@@ -2892,7 +2896,12 @@ struct WorkspaceDocumentScreen: View {
         self.draft = draft
         self.pendingSubNote = pendingSubNote
         self.isRoot = isRoot
-        self.autoFocus = autoFocus
+        #if DEBUG
+        let effectiveAutoFocus = autoFocus || (ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "typing-perf-large" && isRoot)
+        #else
+        let effectiveAutoFocus = autoFocus
+        #endif
+        self.autoFocus = effectiveAutoFocus
         self.showsBackButton = showsBackButton
         self.store = store
         self.sync = sync
@@ -2938,7 +2947,7 @@ struct WorkspaceDocumentScreen: View {
         }()
         _activePath = State(initialValue: resolvedInitialPath)
         _draftSource = State(initialValue: initialDraftSource)
-        _isEditing = State(initialValue: autoFocus || path == nil || isUnwrittenSubNote)
+        _isEditing = State(initialValue: effectiveAutoFocus || path == nil || isUnwrittenSubNote)
         self.initialAutoExpandProperties = initialAutoExpandProperties
     }
 

@@ -67,6 +67,13 @@ For Release-mode timing probes (recommended before reporting latency numbers):
 .agents/skills/verify-spiti/scripts/verify-spiti.sh drive prose-typing --platform ios --config Release
 ```
 
+For **end-to-end Mac Catalyst typing macrobenchmarks** (real `Spiti+.app` shell, 200+ seeded notes, open-loop `CGEvent` keystrokes, keystroke-to-presented-frame **INP**, `CADisplayLink` **Hitch Time Ratio**, and concurrent `sample` stack attribution):
+```sh
+tools/perf/spiti-typing-bench --host auto --label <run-label>
+```
+- **Host policy:** Always use `--host auto` so agents **prefer `M1-laptop.local`** when M1 is reachable, unlocked, awake, and Accessibility-trusted. When M1 is unavailable, it automatically falls back to local execution protected by an external, non-activating floating countdown/ETA HUD (`tools/perf/hud/BenchCountdownHUD.swift`, outside `Spiti+.app`) with **Snooze 5m** and **Cancel** buttons so the user is never surprised while using their laptop.
+- **Paired A/B comparison:** `tools/perf/spiti-typing-bench --compare <before/report.json> <after/report.json>` prints the before/after delta table.
+
 For interactive simulator UI review with screenshots and accessibility audits (see `apps/ios/DESIGN.md`):
 ```sh
 SIM_ID="<simulator-uuid>"

@@ -775,6 +775,13 @@ final class MarkdownNativeEditorTests: XCTestCase {
                 XCTAssertEqual(editor.smartQuotesType, .no, file: file, line: line)
                 XCTAssertEqual(editor.smartDashesType, .no, file: file, line: line)
                 XCTAssertEqual(editor.smartInsertDeleteType, .no, file: file, line: line)
+                XCTAssertEqual(editor.writingToolsBehavior, .none, file: file, line: line)
+                XCTAssertNil(
+                    editor.target(forAction: #selector(UIResponder.showWritingTools(_:)), withSender: nil),
+                    "showWritingTools(_:) must short-circuit at MarkdownInputTextView when writingToolsBehavior == .none",
+                    file: file,
+                    line: line
+                )
             }
 
             assertDisabled()

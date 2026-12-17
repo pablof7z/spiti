@@ -142,22 +142,22 @@ impl SyncHub {
                 peers.entry(*id).or_insert(PeerLinkState::Connecting);
             }
         }
-        self.recompute(store, false, false);
+        self.recompute(store, false, false, false);
     }
 
     fn set_peer_state(&self, id: EndpointId, next: PeerLinkState, store: &Mutex<CheckpointStore>) {
         if let Ok(mut peers) = self.peers.lock() {
             peers.insert(id, next);
         }
-        self.recompute(store, false, false);
+        self.recompute(store, false, false, false);
     }
 
-    fn note_remote_data(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, true, true);
+    fn note_remote_data(&self, store: &Mutex<CheckpointStore>, affects_download_progress: bool) {
+        self.recompute(store, true, true, affects_download_progress);
     }
 
     fn note_coverage_changed(&self, store: &Mutex<CheckpointStore>) {
-        self.recompute(store, false, true);
+        self.recompute(store, false, true, false);
     }
 
     fn peer_inbound_connected(&self, id: EndpointId) {
@@ -191,9 +191,17 @@ impl SyncHub {
         store: &Mutex<CheckpointStore>,
         bump_data_revision: bool,
         bump_coverage_revision: bool,
+        refresh_progress: bool,
     ) {
-        let (download, is_initial_sync_complete) =
-            read_sync_progress(store).unwrap_or((None, false));
+        let cached = {
+            let current = self.state.borrow();
+            (current.download.clone(), current.is_initial_sync_complete)
+        };
+        let (download, is_initial_sync_complete) = if refresh_progress || cached.0.is_none() {
+            read_sync_progress(store).unwrap_or((None, false))
+        } else {
+            cached
+        };
         let (total_peers, connected_peers, any_catching_up, any_approval_required) =
             match self.peers.lock() {
                 Ok(peers) => {
@@ -271,8 +279,12 @@ fn read_sync_progress(store: &Mutex<CheckpointStore>) -> Result<(Option<PeerNote
     maybe_block_in_place(|| {
         let storage = lock(store)?;
         let download = if storage.contains(CATALOG_ROOM)? {
-            let (received, total) =
-                Catalog::note_download_counts(&storage.load(CATALOG_ROOM)?.document, &storage)?;
+            let (received, total) = match storage.note_download_counts_indexed()? {
+                Some(counts) => counts,
+                None => {
+                    Catalog::note_download_counts(&storage.load(CATALOG_ROOM)?.document, &storage)?
+                }
+            };
             Some(PeerNoteDownload { received, total })
         } else {
             None
@@ -1651,7 +1663,10 @@ impl RoomStore for SharedRooms<'_> {
             }
             drop(store);
             if content_changed && let Some(sync) = &self.sync {
-                sync.note_remote_data(self.store);
+                let affects_download_progress = room == CATALOG_ROOM
+                    || room == PEOPLE_ROOM
+                    || (room.starts_with("note/") && version.is_empty());
+                sync.note_remote_data(self.store, affects_download_progress);
             } else if coverage_changed && let Some(sync) = &self.sync {
                 sync.note_coverage_changed(self.store);
             }

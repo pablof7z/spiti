@@ -65,6 +65,7 @@ private enum UIReviewScenario: String {
     case wysiwygMarkdown = "wysiwyg-markdown"
     case linkListShowcase = "link-list-showcase"
     case inlinedViewsShowcase = "inlined-views-showcase"
+    case typingPerfLarge = "typing-perf-large"
 }
 
 private final class ShowcaseAgentBackend: AgentBackend {
@@ -860,7 +861,8 @@ private struct WorkspaceWindowHost: View {
                 || scenario == .linkedNoteRendering
                 || scenario == .linkListShowcase
                 || scenario == .inlinedViewsShowcase
-                || scenario == .agentShowcase,
+                || scenario == .agentShowcase
+                || scenario == .typingPerfLarge,
                store.groupName == nil {
                 let notes = store.notes
                 try? store.setDisplayName("Alex")
@@ -903,6 +905,24 @@ private struct WorkspaceWindowHost: View {
                 [Pantelis](contacts/pantelis.md)
                 """)
                 store.edit("contacts/pantelis.md", text: "# Pantelis\n\nMoving day contact.\n")
+            }
+            if reviewScenario == .typingPerfLarge, store.paths.isEmpty {
+                let richDoc = (0..<65).map { idx in
+                    """
+                    ## Section \(idx)
+
+                    Household notes for **item \(idx)** with [Ref \(idx)](projects/ref-\(idx).md), [[daily/page-\(idx).md|Page \(idx)]], and #tag\(idx % 7) in normal prose.
+                    """
+                }.joined(separator: "\n\n")
+                store.edit("README.md", text: "# Household Perf Workspace\n\n" + richDoc + "\n")
+                let seedCount = Int(ProcessInfo.processInfo.environment["SPITI_PERF_SEED_NOTES"] ?? "200") ?? 200
+                let folders = ["projects", "daily", "trips", "contacts"]
+                for i in 0..<max(0, seedCount) {
+                    let folder = folders[i % folders.count]
+                    let path = "\(folder)/note-\(i).md"
+                    let body = "# Note \(i)\n\nSynthetic note \(i) in #\(folder) for realistic folder-watcher and catalog load.\n\n- [ ] Task \(i)\n"
+                    store.edit(path, text: body)
+                }
             }
             if reviewScenario == .gfmShowcase, store.paths.isEmpty {
                 store.edit("README.md", text: """
