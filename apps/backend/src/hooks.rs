@@ -623,19 +623,21 @@ pub fn load_view_notes_from_store(
         extra_notes.push(view_note.clone());
     }
 
-    let extends_path = Frontmatter::parse(&view_note.text)
-        .and_then(|fm| fm.properties_map())
-        .ok()
-        .and_then(|props| {
-            props.into_iter().find_map(|(k, v)| {
-                if normalized_key(&k) == "extends" {
-                    let s = scalar_value_string(&v);
-                    (!s.is_empty()).then_some(s)
-                } else {
-                    None
-                }
+    let extends_path = extract_spiti_view_extends(&view_note.text).or_else(|| {
+        Frontmatter::parse(&view_note.text)
+            .and_then(|fm| fm.properties_map())
+            .ok()
+            .and_then(|props| {
+                props.into_iter().find_map(|(k, v)| {
+                    if normalized_key(&k) == "extends" {
+                        let s = scalar_value_string(&v);
+                        (!s.is_empty()).then_some(s)
+                    } else {
+                        None
+                    }
+                })
             })
-        });
+    });
 
     if let Some(raw_extends) = extends_path {
         let base_note = load_note_from_catalog(store, &raw_extends, "base view note")?;
@@ -647,6 +649,30 @@ pub fn load_view_notes_from_store(
     }
 
     Ok(extra_notes)
+}
+
+fn extract_spiti_view_extends(markdown: &str) -> Option<String> {
+    let mut in_fence = false;
+    let mut json_buf = String::new();
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if !in_fence {
+            if trimmed == "```spiti-view" {
+                in_fence = true;
+            }
+        } else if trimmed == "```" {
+            break;
+        } else {
+            json_buf.push_str(line);
+            json_buf.push('\n');
+        }
+    }
+    let val: serde_json::Value = serde_json::from_str(&json_buf).ok()?;
+    val.get("extends")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn build_search_engine_payload(
@@ -2792,6 +2818,26 @@ mod tests {
         let self_notes = load_view_notes_from_store(&store, "views/child", "views/child.md")?;
         assert_eq!(self_notes.len(), 1);
         assert_eq!(self_notes[0].path, "views/base.md");
+
+        // Real file-backed view notes store `"extends"` inside the ```spiti-view JSON fence.
+        let fence_child = LoroDoc::new();
+        fence_child.get_text("content").insert(
+            0,
+            "---\ntype: view\n---\n\n# Child\n\n```spiti-view\n{\"extends\": \"/views/base\", \"viewAs\": \"notes\"}\n```\n",
+        )?;
+        fence_child.commit();
+        store.save(
+            &format!("note/{child_uuid}"),
+            &RoomCheckpoint {
+                document: fence_child,
+                confirmed_coverage: None,
+            },
+        )?;
+        let fence_notes =
+            load_view_notes_from_store(&store, "/views/child", "projects/spiti/a.md")?;
+        assert_eq!(fence_notes.len(), 2);
+        assert_eq!(fence_notes[0].path, "views/child.md");
+        assert_eq!(fence_notes[1].path, "views/base.md");
         Ok(())
     }
 
