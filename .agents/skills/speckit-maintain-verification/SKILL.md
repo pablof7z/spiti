@@ -12,9 +12,18 @@ metadata:
 
 You are running the mandatory `after_implement` / `after_converge` verification-maintenance hook (runs at `priority: 15`, right after `native-ui-audit.review` and before `ship-verify`).
 
-## Non-Negotiable Rule
+## Non-Negotiable Rules
 
-Never pause to ask "should I update `verify-spiti`?". Decide deterministically from the diff: skip in one line if unaffected, or run maintenance and commit the updates automatically before `ship-verify` lands the branch.
+1. Never pause to ask "should I update `verify-spiti`?". Decide deterministically from the diff: skip in one line if unaffected, or run maintenance and commit the updates automatically before `ship-verify` lands the branch.
+2. **Zero Backwards Compatibility (Immediate Legacy Cleanup):** Spiti+ **NEVER** keeps backwards-compatibility shims, legacy decoders, old-format fallbacks, or deprecated wrappers. Before handing off to `ship-verify`, **always** run the legacy check (even if no `verify-spiti` UI surface changed):
+   - If the branch diff introduces **any** `legacy` / `backward(s)-compat` / `compat-shim` line, or if any touched file still carries a `legacy` compatibility shim (e.g. `LegacyKeys`, `LegacyNode`, pre-canonical decoders, old persisted-state fallbacks), **do not pass to `ship-verify` and do not leave it as a follow-up** — migrate callers and delete it immediately, then re-verify.
+
+## Step 0: Mandatory Immediate Legacy Cleanup Gate (Always Runs)
+
+Run on EVERY branch before Step 1:
+- Inspect `git diff origin/master...HEAD` (and working tree) plus any touched source files under `apps/ios/Spiti`, `apps/android`, `crates`, and `apps/backend` for `legacy`, `backward(s)-compat`, or `compat-shim` (case-insensitive).
+- `verify-spiti.sh doctor` enforces this automatically and exits non-zero if any new `legacy`/compat line was added.
+- If ANY match exists in the diff or in touched files: **trigger immediate cleanup** — migrate callers/data to the canonical representation, delete the legacy shim completely, run tests, and re-run `verify-spiti.sh doctor` until clean.
 
 ## Step 1: Deterministic Relevance Gate
 

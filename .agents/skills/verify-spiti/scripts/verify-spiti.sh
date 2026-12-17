@@ -85,6 +85,139 @@ sys.exit(1)
 PY
 }
 
+check_legacy_compat() {
+  local log_file="${1:-}"
+  python3 - "$REPO_ROOT" "$log_file" <<'PY'
+import json, pathlib, re, subprocess, sys
+
+repo_root = pathlib.Path(sys.argv[1])
+log_file = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None
+
+SOURCE_ROOTS = ("apps/ios/Spiti", "apps/android", "crates", "apps/backend")
+SKIP_DIRS = {"build", ".build", "target", ".gradle", ".swiftpm", "node_modules", ".git"}
+SOURCE_EXTS = {".swift", ".kt", ".kts", ".rs", ".c", ".h", ".m", ".mm", ".java"}
+PATTERN = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
+
+def is_scanned_path(rel_str: str) -> bool:
+    parts = pathlib.PurePosixPath(rel_str).parts
+    if not any(rel_str == root or rel_str.startswith(root + "/") for root in SOURCE_ROOTS):
+        return False
+    if any(p in SKIP_DIRS for p in parts):
+        return False
+    return pathlib.PurePosixPath(rel_str).suffix.lower() in SOURCE_EXTS
+
+existing_hits = []
+by_file = {}
+for root in SOURCE_ROOTS:
+    root_path = repo_root / root
+    if not root_path.exists():
+        continue
+    for path in sorted(root_path.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        if not is_scanned_path(rel):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if PATTERN.search(line):
+                entry = f"{rel}:{lineno}: {line.strip()}"
+                existing_hits.append(entry)
+                by_file[rel] = by_file.get(rel, 0) + 1
+
+def scan_diff_output(diff_text: str) -> list[str]:
+    hits = []
+    current_file = None
+    for line in diff_text.splitlines():
+        if line.startswith("+++ b/"):
+            current_file = line[6:]
+            continue
+        if line.startswith("+++ "):
+            current_file = None
+            continue
+        if not current_file or not is_scanned_path(current_file):
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            content = line[1:]
+            if PATTERN.search(content):
+                hits.append(f"{current_file}: +{content.strip()}")
+    return hits
+
+new_diff_hits = []
+seen = set()
+
+def run_git(args):
+    p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else ""
+
+# 1) Commits on current branch ahead of origin/master
+if subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--verify", "origin/master"], capture_output=True).returncode == 0:
+    branch_diff = run_git(["diff", "-U0", "origin/master...HEAD", "--", *SOURCE_ROOTS])
+    for hit in scan_diff_output(branch_diff):
+        if hit not in seen:
+            seen.add(hit)
+            new_diff_hits.append(hit)
+
+# 2) Staged and unstaged working tree changes against HEAD
+wt_diff = run_git(["diff", "-U0", "HEAD", "--", *SOURCE_ROOTS])
+for hit in scan_diff_output(wt_diff):
+    if hit not in seen:
+        seen.add(hit)
+        new_diff_hits.append(hit)
+
+# 3) Untracked source files
+untracked = run_git(["ls-files", "--others", "--exclude-standard", "--", *SOURCE_ROOTS])
+for rel in untracked.splitlines():
+    rel = rel.strip()
+    if not rel or not is_scanned_path(rel):
+        continue
+    p = repo_root / rel
+    if not p.is_file():
+        continue
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        continue
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if PATTERN.search(line):
+            hit = f"{rel}:{lineno}: +{line.strip()}"
+            if hit not in seen:
+                seen.add(hit)
+                new_diff_hits.append(hit)
+
+lines = [
+    f"legacy_compat_existing_hits={len(existing_hits)}",
+    f"legacy_compat_new_diff_hits={len(new_diff_hits)}",
+]
+if new_diff_hits:
+    lines.append("")
+    lines.append("=== NEW LEGACY / BACKWARDS-COMPAT CODE IN DIFF (HARD FAIL) ===")
+    lines.extend(new_diff_hits)
+if existing_hits:
+    lines.append("")
+    lines.append("=== EXISTING LEGACY / BACKWARDS-COMPAT REFERENCES (IMMEDIATE CLEANUP REQUIRED) ===")
+    for rel, count in sorted(by_file.items(), key=lambda kv: (-kv[1], kv[0])):
+        lines.append(f"  {count:3d}  {rel}")
+    lines.append("")
+    lines.extend(existing_hits)
+
+report = "\n".join(lines) + "\n"
+if log_file is not None:
+    log_file.write_text(report, encoding="utf-8")
+
+print(json.dumps({
+    "existing_hits": len(existing_hits),
+    "existing_files": len(by_file),
+    "top_files": sorted(by_file.items(), key=lambda kv: (-kv[1], kv[0]))[:8],
+    "new_diff_hits": len(new_diff_hits),
+    "new_diff_samples": new_diff_hits[:10],
+}))
+PY
+}
+
 cmd_doctor() {
   local failures=0
   echo "=== verify-spiti doctor ==="
@@ -136,6 +269,31 @@ cmd_doctor() {
   else
     echo "[FAIL] iOS guardrails failed"
     failures=$((failures + 1))
+  fi
+
+  local legacy_json legacy_existing legacy_files legacy_new
+  legacy_json="$(check_legacy_compat)"
+  legacy_existing="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["existing_hits"])' "$legacy_json")"
+  legacy_files="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["existing_files"])' "$legacy_json")"
+  legacy_new="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["new_diff_hits"])' "$legacy_json")"
+  if [[ "$legacy_new" -gt 0 ]]; then
+    echo "[FAIL] Zero-backwards-compatibility violation: $legacy_new new legacy/compat line(s) added in current diff!"
+    python3 -c 'import json,sys
+for s in json.loads(sys.argv[1])["new_diff_samples"]:
+    print("       " + s)' "$legacy_json"
+    echo "       IMMEDIATE CLEANUP REQUIRED: Spiti+ never keeps backwards-compatibility shims; migrate callers and delete."
+    failures=$((failures + 1))
+  else
+    echo "[OK] Zero new legacy/backwards-compat lines in current diff"
+  fi
+  if [[ "$legacy_existing" -gt 0 ]]; then
+    echo "[WARN / IMMEDIATE CLEANUP] Found $legacy_existing existing legacy/compat reference(s) across $legacy_files source file(s)."
+    echo "       Any touched or adjacent legacy shim MUST be deleted immediately (never leave behind as a follow-up):"
+    python3 -c 'import json,sys
+for rel, cnt in json.loads(sys.argv[1])["top_files"]:
+    print(f"         {cnt:3d}  {rel}")' "$legacy_json"
+  else
+    echo "[OK] Zero legacy/backwards-compat references across source tree"
   fi
 
   if [[ "$failures" -gt 0 ]]; then
@@ -364,6 +522,12 @@ cmd_drive() {
     echo "No NSFontManager references found in apps/ios/Spiti." >"$evidence_dir/nsfontmanager-check.log"
   fi
 
+  # Zero-backwards-compatibility check: fail if diff adds any legacy/compat code; log all existing hits for immediate cleanup
+  local legacy_json legacy_existing_hits legacy_new_diff_hits
+  legacy_json="$(check_legacy_compat "$evidence_dir/legacy-compat-check.log")"
+  legacy_existing_hits="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["existing_hits"])' "$legacy_json")"
+  legacy_new_diff_hits="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["new_diff_hits"])' "$legacy_json")"
+
   local xcode_rc=0
   local -a cmd=(
     xcodebuild test
@@ -386,7 +550,7 @@ cmd_drive() {
   local git_rev
   git_rev="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
-  python3 - "$evidence_dir" "$feature" "$platform" "$config" "$destination" "$review_id" "$git_rev" "$guardrails_rc" "$xcode_rc" "$nsfont_hits" <<'PY'
+  python3 - "$evidence_dir" "$feature" "$platform" "$config" "$destination" "$review_id" "$git_rev" "$guardrails_rc" "$xcode_rc" "$nsfont_hits" "$legacy_existing_hits" "$legacy_new_diff_hits" <<'PY'
 import json, pathlib, re, sys
 
 (
@@ -400,6 +564,8 @@ import json, pathlib, re, sys
     guardrails_rc,
     xcode_rc,
     nsfont_hits,
+    legacy_existing_hits,
+    legacy_new_diff_hits,
 ) = sys.argv[1:]
 
 log_path = pathlib.Path(evidence_dir) / "xcodebuild.log"
@@ -419,6 +585,8 @@ summary = {
     "guardrails_exit_code": int(guardrails_rc),
     "xcodebuild_exit_code": int(xcode_rc),
     "nsfontmanager_hits": int(nsfont_hits),
+    "legacy_compat_existing_hits": int(legacy_existing_hits),
+    "legacy_compat_new_diff_hits": int(legacy_new_diff_hits),
     "tests_passed": len(passed),
     "tests_failed": len(failed),
     "passed_cases": [{"name": n, "seconds": float(s)} for n, s in passed],
@@ -437,6 +605,8 @@ print(json.dumps({
     "configuration": summary["configuration"],
     "guardrails_exit_code": summary["guardrails_exit_code"],
     "xcodebuild_exit_code": summary["xcodebuild_exit_code"],
+    "legacy_compat_existing_hits": summary["legacy_compat_existing_hits"],
+    "legacy_compat_new_diff_hits": summary["legacy_compat_new_diff_hits"],
     "tests_passed": summary["tests_passed"],
     "tests_failed": summary["tests_failed"],
     "perf_benchmarks": summary["perf_benchmarks"],
@@ -444,8 +614,8 @@ print(json.dumps({
 }, indent=2))
 PY
 
-  if [[ "$guardrails_rc" -ne 0 ]] || [[ "$xcode_rc" -ne 0 ]]; then
-    echo "Drive failed (guardrails=$guardrails_rc, xcodebuild=$xcode_rc). Full logs preserved in $evidence_dir" >&2
+  if [[ "$guardrails_rc" -ne 0 ]] || [[ "$xcode_rc" -ne 0 ]] || [[ "$legacy_new_diff_hits" -gt 0 ]]; then
+    echo "Drive failed (guardrails=$guardrails_rc, xcodebuild=$xcode_rc, legacy_new_diff_hits=$legacy_new_diff_hits). Full logs preserved in $evidence_dir" >&2
     return 1
   fi
   echo "Drive succeeded. Evidence preserved at: $evidence_dir"

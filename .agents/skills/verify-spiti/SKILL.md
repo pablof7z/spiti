@@ -44,7 +44,15 @@ Run the read-only health check before driving any feature or whenever a run beha
 - `xcodebuild` is installed and reports its version.
 - At least one iOS 26 Simulator is available via `xcrun simctl` (and prints the Mac Catalyst host OS/arch).
 - `DERIVED_DATA_PATH` and `EVIDENCE_ROOT` do not point inside `~/Library/Containers/app.pfer.spiti/`.
-- `python3 apps/ios/scripts/check-ios-guardrails.py` passes all 14 architectural, UX, and performance rules.
+- `python3 apps/ios/scripts/check-ios-guardrails.py` passes all 15 architectural, UX, and performance rules.
+- **Zero-backwards-compatibility check:** fails if the current branch or working tree introduces any new `legacy` / `backward-compat` / `compat-shim` code, and prints any existing `legacy` references across `apps/ios/Spiti`, `apps/android`, `crates`, and `apps/backend` as `[WARN / IMMEDIATE CLEANUP]`.
+
+## Zero Backwards Compatibility (Immediate Legacy Cleanup)
+
+Spiti+ is a brand-new codebase and **NEVER** keeps backwards-compatibility shims, legacy decode paths, old-format fallbacks, or deprecated compatibility wrappers.
+
+- **Hard failure on new legacy code:** `verify-spiti.sh doctor` and `verify-spiti.sh drive` fail (`exit 1`) if the branch or working tree adds any line matching `legacy`, `backward(s)-compat`, or `compat-shim` in source code.
+- **Immediate cleanup on sight:** Whenever verification, implementation, or review encounters existing `legacy` / backwards-compatibility code (e.g., `LegacyKeys`, `LegacyNode`, old JSON/persisted-state shims, fallback decoders, or compatibility wrappers) in touched or adjacent files, **do not defer it as a "low" follow-up** — migrate callers and delete it immediately in the same wave, then re-verify.
 
 ## Drive
 
@@ -97,9 +105,10 @@ Every `drive` run writes durable proof artifacts to a timestamped directory that
 
 ```text
 /tmp/verify-spiti-evidence/<YYYYMMDDTHHMMSSZ>-<feature>/
-├── summary.json             # git_rev, platform, config, exit codes, passed/failed cases, PERF_BENCHMARK_* lines
+├── summary.json             # git_rev, platform, config, exit codes, legacy_compat_* counts, passed/failed cases, PERF_BENCHMARK_* lines
 ├── xcodebuild.log           # complete xcodebuild stdout/stderr including XCTest timings and prints
 ├── guardrails.log           # output of python3 apps/ios/scripts/check-ios-guardrails.py
+├── legacy-compat-check.log  # zero-backwards-compat diff gate + existing legacy cleanup inventory
 └── nsfontmanager-check.log  # static scan confirming no NSFontManager calls in apps/ios/Spiti
 ```
 
