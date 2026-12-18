@@ -7,7 +7,7 @@ Household members can mark any non-root note or folder path as hidden under Path
 - `layered-hidden-resolution` — `SettingsNode.isHidden` (`"hidden": true/false`) in `LayeredSettingsResolver` with ancestor inheritance, root `"/"` protection, shared vs personal precedence, named-page `children[stem]` companion-subtree inheritance, and auto-pruning.
 - `default-listing-exclusions` — hidden paths omitted by default from Sidebar `Notes` tree, Quick Open (without offering false duplicate creation on exact hidden paths), Search, Views (unless a view explicitly filters the hidden path), autocomplete, link/card pickers, directory cards, contacts, tags, and unread dots; pinned Views in `Pinned` remain visible and operational.
 - `show-hidden-paths-toggle` — instant live toggling via `WorkspaceStore.showHiddenPaths` (`⇧⌘.`, macOS menu **View → Show/Hide Hidden Paths**, Command Palette, Search options menu, and Group Settings → Advanced → Hidden Paths), plus Quick Open's local `@State` eye button (`quick-open-toggle-hidden`, shown when `hasAnyHiddenPaths || showHiddenPaths`).
-- `path-advanced-and-group-settings-ui` — `PathAdvancedContentView` (`Hide Path` native switch + inheritance subtitle + `Change only for me`) inside both `PathAppearanceSheet` and `PageSettingsSheet`, plus `GroupHiddenPathsSettingsView` inside `GroupAdvancedView`.
+- `path-advanced-and-group-settings-ui` — `PathAdvancedContentView` (`Hide Path` native switch + inheritance subtitle + `Change only for me`) inside the unified `PathSettingsSheet` (across notes, views, folders, and plugin paths), plus `GroupHiddenPathsSettingsView` inside `GroupAdvancedView`.
 
 ## How to get to it (user POV)
 

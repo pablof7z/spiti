@@ -1314,14 +1314,18 @@ final class KanbanTests: XCTestCase {
         )
     }
 
-    func testPathAppearanceSheetMountsSplitViewOnRegularWidth() throws {
+    func testPathSettingsSheetMountsSplitViewOnRegularWidth() throws {
         let dir = try makeTempDir()
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        let sheet = PathAppearanceSheet(
+        let target = SettingsPathTarget(scopePath: "projects/spiti", isDirectory: true, displayTitle: "spiti")
+        let sheet = PathSettingsSheet(
             store: store,
             sync: sync,
-            target: SettingsPathTarget(scopePath: "projects/spiti", isDirectory: true, displayTitle: "spiti")
+            target: target,
+            contributedSections: [
+                PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
+            ]
         )
         .environment(\.horizontalSizeClass, .regular)
 
@@ -1330,11 +1334,11 @@ final class KanbanTests: XCTestCase {
 
         XCTAssertFalse(
             collectChildViewControllers(of: UISplitViewController.self, in: host).isEmpty,
-            "PathAppearanceSheet must mount a real UISplitViewController on regular width"
+            "PathSettingsSheet must mount a real UISplitViewController on regular width"
         )
         XCTAssertFalse(
             collectSubviews(of: UICollectionView.self, in: host.view).isEmpty,
-            "PathAppearanceSheet split view must mount real UICollectionView lists"
+            "PathSettingsSheet split view must mount real UICollectionView lists"
         )
     }
 

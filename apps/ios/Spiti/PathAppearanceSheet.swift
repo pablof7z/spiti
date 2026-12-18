@@ -1,54 +1,167 @@
 import SwiftUI
 import UIKit
 
-private enum PathSettingsSection: Hashable {
-    case sort
-    case appearance
-    case quickActions
-    case advanced
-}
-
-/// Path Settings sheet opened from `... > Settings` or sidebar context menu `Settings`.
+/// Unified Path Property Sheet (Settings modal) shared across all path types:
+/// notes, views (Kanban, Calendar, Todos, Notes), folders, and plugin mounts.
 /// Uses an Apple Settings-style `NavigationSplitView` on Mac/iPad and a `NavigationStack` on iPhone.
-struct PathAppearanceSheet<AdditionalRows: View>: View {
+/// Host-owned path sections (General/Changes, Appearance, Quick Actions, Advanced/Hide Path) are
+/// always composed with view- or plugin-contributed sections via `contributedSections`.
+struct PathSettingsSheet: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
-    let additionalRows: () -> AdditionalRows
+    let notePath: String?
+    let noteTitle: String
+    let capabilities: PathCapabilities
+    let contributedSections: [PathSettingsSectionItem]
+    let onRestoredVersion: (() -> Void)?
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var selection: PathSettingsSection? = .sort
+    @State private var selectedSectionID: String?
+    @State private var detailNavPath = NavigationPath()
+    @State private var compactNavPath = NavigationPath()
 
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
         target: SettingsPathTarget,
-        @ViewBuilder additionalRows: @escaping () -> AdditionalRows = { EmptyView() }
+        notePath: String? = nil,
+        noteTitle: String? = nil,
+        capabilities: PathCapabilities? = nil,
+        contributedSections: [PathSettingsSectionItem] = [],
+        onRestoredVersion: (() -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
         self.target = target
-        self.additionalRows = additionalRows
+        self.notePath = notePath
+        self.noteTitle = noteTitle ?? target.displayTitle
+        if let capabilities {
+            self.capabilities = capabilities
+        } else if let notePath {
+            let resolvedTarget = PathActionPolicy.target(for: notePath, in: store)
+            self.capabilities = PathActionPolicy.capabilities(for: resolvedTarget, in: store)
+        } else {
+            var caps: PathCapabilities = [.settings]
+            if LayeredSettingsResolver.normalizePath(target.scopePath) != "/" {
+                caps.insert(.hide)
+            }
+            self.capabilities = caps
+        }
+        self.contributedSections = contributedSections
+        self.onRestoredVersion = onRestoredVersion
     }
 
     private var usesSplitLayout: Bool {
         DevicePlatform.isMac || horizontalSizeClass == .regular
     }
 
-    private var showsAdvancedSection: Bool {
-        LayeredSettingsResolver.normalizePath(target.scopePath) != "/"
-    }
-
     private var quickActionsCount: Int {
         store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup).count
     }
 
+    private var showsGeneralSection: Bool {
+        guard let notePath else { return false }
+        return store.exists(notePath) && store.supportsChangeHistory
+    }
+
+    private var showsAdvancedSection: Bool {
+        capabilities.contains(.hide) && LayeredSettingsResolver.normalizePath(target.scopePath) != "/"
+    }
+
+    private var hostSections: [PathSettingsSectionItem] {
+        var sections: [PathSettingsSectionItem] = []
+        if showsGeneralSection, let notePath {
+            sections.append(
+                PathSettingsSectionItem(
+                    id: "general",
+                    title: "General",
+                    systemImage: "gearshape.fill",
+                    iconColor: .gray,
+                    accessibilityIdentifier: "path-settings-general-row"
+                ) {
+                    PathGeneralChangesContentView(
+                        store: store,
+                        path: notePath,
+                        title: noteTitle,
+                        onRestoredVersion: {
+                            onRestoredVersion?()
+                            dismiss()
+                        }
+                    )
+                }
+            )
+        }
+        sections.append(
+            PathSettingsSectionItem(
+                id: "appearance",
+                title: "Appearance",
+                systemImage: "textformat.size",
+                iconColor: .purple,
+                accessibilityIdentifier: "path-settings-appearance-row"
+            ) {
+                PathAppearanceContentView(store: store, sync: sync, target: target)
+            }
+        )
+        sections.append(
+            PathSettingsSectionItem(
+                id: "quick-actions",
+                title: "Quick Actions",
+                systemImage: "bolt.fill",
+                iconColor: .orange,
+                badgeText: quickActionsCount > 0 ? "\(quickActionsCount)" : nil,
+                accessibilityIdentifier: "path-settings-quick-actions-row"
+            ) {
+                PathQuickActionsManagerView(store: store, sync: sync, target: target)
+            }
+        )
+        if showsAdvancedSection {
+            sections.append(
+                PathSettingsSectionItem(
+                    id: "advanced",
+                    title: "Advanced",
+                    systemImage: "gearshape.2.fill",
+                    iconColor: .gray,
+                    badgeText: store.isHidden(scopePath: target.scopePath) ? "Hidden" : nil,
+                    accessibilityIdentifier: "path-settings-advanced-row"
+                ) {
+                    PathAdvancedContentView(store: store, sync: sync, target: target)
+                }
+            )
+        }
+        return sections
+    }
+
+    private var allSections: [PathSettingsSectionItem] {
+        contributedSections + hostSections
+    }
+
+    private var activeSection: PathSettingsSectionItem? {
+        if let selectedSectionID,
+           let match = allSections.first(where: { $0.id == selectedSectionID }) {
+            return match
+        }
+        return allSections.first
+    }
+
     var body: some View {
+        let validIDs = allSections.map(\.id)
         Group {
             if usesSplitLayout {
                 splitBody
             } else {
                 compactBody
+            }
+        }
+        .onAppear {
+            if selectedSectionID == nil || !validIDs.contains(selectedSectionID ?? "") {
+                selectedSectionID = validIDs.first
+            }
+        }
+        .onChange(of: validIDs) { _, updatedIDs in
+            if let current = selectedSectionID, !updatedIDs.contains(current) {
+                selectedSectionID = updatedIDs.first
             }
         }
     }
@@ -57,63 +170,24 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
 
     private var splitBody: some View {
         NavigationSplitView {
-            List(selection: $selection) {
+            List(selection: $selectedSectionID) {
+                if !contributedSections.isEmpty {
+                    Section {
+                        ForEach(contributedSections) { section in
+                            NavigationLink(value: section.id) {
+                                sidebarRowLabel(for: section, badgeSize: 24)
+                            }
+                            .accessibilityIdentifier(section.accessibilityIdentifier)
+                        }
+                    }
+                }
                 Section {
-                    NavigationLink(value: PathSettingsSection.sort) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "arrow.up.arrow.down", color: .indigo, size: 24)
-                            Text("Sort")
-                                .foregroundStyle(Color(.label))
-                            Spacer(minLength: 8)
-                            Text(store.folderSort(forScopePath: target.scopePath).shortSummary)
-                                .font(.subheadline)
-                                .foregroundStyle(Color(.secondaryLabel))
+                    ForEach(hostSections) { section in
+                        NavigationLink(value: section.id) {
+                            sidebarRowLabel(for: section, badgeSize: 24)
                         }
+                        .accessibilityIdentifier(section.accessibilityIdentifier)
                     }
-                    .accessibilityIdentifier("path-settings-sort-row")
-
-                    NavigationLink(value: PathSettingsSection.appearance) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
-                            Text("Appearance")
-                                .foregroundStyle(Color(.label))
-                        }
-                    }
-                    .accessibilityIdentifier("path-settings-appearance-row")
-
-                    NavigationLink(value: PathSettingsSection.quickActions) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "bolt.fill", color: .orange, size: 24)
-                            Text("Quick Actions")
-                                .foregroundStyle(Color(.label))
-                            Spacer(minLength: 8)
-                            if quickActionsCount > 0 {
-                                Text("\(quickActionsCount)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(Color(.secondaryLabel))
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("path-settings-quick-actions-row")
-
-                    if showsAdvancedSection {
-                        NavigationLink(value: PathSettingsSection.advanced) {
-                            HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 24)
-                                Text("Advanced")
-                                    .foregroundStyle(Color(.label))
-                                Spacer(minLength: 8)
-                                if store.isHidden(scopePath: target.scopePath) {
-                                    Text("Hidden")
-                                        .font(.subheadline)
-                                        .foregroundStyle(Color(.secondaryLabel))
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("path-settings-advanced-row")
-                    }
-
-                    additionalRows()
                 }
             }
             .listStyle(.sidebar)
@@ -123,128 +197,62 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
         } detail: {
-            NavigationStack {
-                splitDetailContent(for: selection ?? .sort)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button {
-                                dismiss()
-                            } label: {
-                                Label("Close", systemImage: "xmark")
-                            }
-                            .accessibilityLabel("Close")
-                            .accessibilityIdentifier("path-settings-close")
-                        }
+            NavigationStack(path: $detailNavPath) {
+                Group {
+                    if let activeSection {
+                        activeSection.content($detailNavPath)
+                            .id(activeSection.id)
+                    } else {
+                        ContentUnavailableView("No Settings", systemImage: "gearshape")
                     }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Label("Close", systemImage: "xmark")
+                        }
+                        .accessibilityLabel("Close")
+                        .accessibilityIdentifier("path-settings-close")
+                    }
+                }
             }
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 740, idealWidth: 820, minHeight: 540, idealHeight: 680)
         .presentationSizing(.fitted)
-    }
-
-    @ViewBuilder
-    private func splitDetailContent(for section: PathSettingsSection) -> some View {
-        switch section {
-        case .sort:
-            PathSortContentView(store: store, sync: sync, target: target)
-        case .appearance:
-            PathAppearanceContentView(store: store, sync: sync, target: target)
-        case .quickActions:
-            PathQuickActionsManagerView(store: store, sync: sync, target: target)
-        case .advanced:
-            if showsAdvancedSection {
-                PathAdvancedContentView(store: store, sync: sync, target: target)
-            } else {
-                PathSortContentView(store: store, sync: sync, target: target)
-            }
+        .onChange(of: selectedSectionID) { _, _ in
+            detailNavPath = NavigationPath()
         }
     }
 
     // MARK: - Compact iPhone Stack
 
     private var compactBody: some View {
-        NavigationStack {
+        NavigationStack(path: $compactNavPath) {
             List {
+                if !contributedSections.isEmpty {
+                    Section {
+                        ForEach(contributedSections) { section in
+                            NavigationLink {
+                                section.content($compactNavPath)
+                            } label: {
+                                compactRowLabel(for: section)
+                            }
+                            .accessibilityIdentifier(section.accessibilityIdentifier)
+                        }
+                    }
+                }
                 Section {
-                    NavigationLink {
-                        PathSortContentView(
-                            store: store,
-                            sync: sync,
-                            target: target
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "arrow.up.arrow.down", color: .indigo, size: 26)
-                            Text("Sort")
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 8)
-                            Text(store.folderSort(forScopePath: target.scopePath).shortSummary)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("path-settings-sort-row")
-
-                    NavigationLink {
-                        PathAppearanceContentView(
-                            store: store,
-                            sync: sync,
-                            target: target
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 26)
-                            Text("Appearance")
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                    .accessibilityIdentifier("path-settings-appearance-row")
-
-                    NavigationLink {
-                        PathQuickActionsManagerView(
-                            store: store,
-                            sync: sync,
-                            target: target
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "bolt.fill", color: .orange, size: 26)
-                            Text("Quick Actions")
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 8)
-                            if quickActionsCount > 0 {
-                                Text("\(quickActionsCount)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("path-settings-quick-actions-row")
-
-                    if showsAdvancedSection {
+                    ForEach(hostSections) { section in
                         NavigationLink {
-                            PathAdvancedContentView(
-                                store: store,
-                                sync: sync,
-                                target: target
-                            )
+                            section.content($compactNavPath)
                         } label: {
-                            HStack(spacing: 12) {
-                                SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 26)
-                                Text("Advanced")
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 8)
-                                if store.isHidden(scopePath: target.scopePath) {
-                                    Text("Hidden")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+                            compactRowLabel(for: section)
                         }
-                        .accessibilityIdentifier("path-settings-advanced-row")
+                        .accessibilityIdentifier(section.accessibilityIdentifier)
                     }
-                    additionalRows()
                 }
             }
             .listStyle(.insetGrouped)
@@ -261,6 +269,88 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                     .accessibilityIdentifier("path-settings-close")
                 }
             }
+        }
+    }
+
+    private func sidebarRowLabel(for section: PathSettingsSectionItem, badgeSize: CGFloat) -> some View {
+        HStack(spacing: 10) {
+            SettingsIconBadge(systemImage: section.systemImage, color: section.iconColor, size: badgeSize)
+            Text(section.title)
+                .foregroundStyle(Color(.label))
+            Spacer(minLength: 8)
+            if let badge = section.badgeText, !badge.isEmpty {
+                Text(badge)
+                    .font(.subheadline)
+                    .foregroundStyle(Color(.secondaryLabel))
+            }
+        }
+    }
+
+    private func compactRowLabel(for section: PathSettingsSectionItem) -> some View {
+        HStack(spacing: 12) {
+            SettingsIconBadge(systemImage: section.systemImage, color: section.iconColor, size: 26)
+            Text(section.title)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 8)
+            if let badge = section.badgeText, !badge.isEmpty {
+                Text(badge)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// Host General section showing version history for file-backed paths.
+private struct PathGeneralChangesContentView: View {
+    @ObservedObject var store: WorkspaceStore
+    let path: String
+    let title: String
+    let onRestoredVersion: () -> Void
+
+    var body: some View {
+        Form {
+            if store.exists(path) && store.supportsChangeHistory {
+                Section {
+                    NavigationLink {
+                        NoteChangesView(store: store, path: path, noteTitle: title) { restored in
+                            try store.restoreVersion(of: path, markdown: restored)
+                            onRestoredVersion()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "clock.arrow.circlepath", color: Color(.secondaryLabel), size: 24)
+                            Text("Changes")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .accessibilityIdentifier("note-changes")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("General")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension PathSettingsSectionItem {
+    /// Standard note/folder Sort section contributed by notes and folder targets.
+    @MainActor
+    static func noteSortSection(
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator,
+        target: SettingsPathTarget
+    ) -> PathSettingsSectionItem {
+        PathSettingsSectionItem(
+            id: "sort",
+            title: "Sort",
+            systemImage: "arrow.up.arrow.down",
+            iconColor: .indigo,
+            badgeText: store.folderSort(forScopePath: target.scopePath).shortSummary,
+            accessibilityIdentifier: "path-settings-sort-row"
+        ) {
+            PathSortContentView(store: store, sync: sync, target: target)
         }
     }
 }
@@ -398,14 +488,6 @@ struct PathAppearanceContentView: View {
     }
 }
 
-enum PageSettingsSection: Hashable {
-    case general
-    case sort
-    case appearance
-    case quickActions
-    case advanced
-}
-
 struct PathAdvancedContentView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
@@ -516,308 +598,7 @@ struct PathAdvancedContentView: View {
     }
 }
 
-/// System-Settings-style Page Settings modal matching App Settings (`SettingsView`),
-/// with General (Changes), Appearance, Quick Actions, and Advanced settings.
-struct PageSettingsSheet: View {
-    @ObservedObject var store: WorkspaceStore
-    @ObservedObject var sync: WorkspaceSyncCoordinator
-    let path: String
-    let title: String
-    let currentDirectory: String
-    let onRestoredVersion: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var selection: PageSettingsSection? = .general
-
-    private var useSplitLayout: Bool {
-        DevicePlatform.isMac || horizontalSizeClass == .regular
-    }
-
-    var body: some View {
-        Group {
-            if useSplitLayout {
-                splitBody
-            } else {
-                compactBody
-            }
-        }
-    }
-
-    private var splitBody: some View {
-        NavigationSplitView {
-            List(selection: $selection) {
-                Section {
-                    NavigationLink(value: PageSettingsSection.general) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "gearshape.fill", color: .gray, size: 24)
-                            Text("General")
-                                .foregroundStyle(Color(.label))
-                        }
-                    }
-                    .accessibilityIdentifier("page-settings-general-row")
-
-                    NavigationLink(value: PageSettingsSection.sort) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "arrow.up.arrow.down", color: .indigo, size: 24)
-                            Text("Sort")
-                                .foregroundStyle(Color(.label))
-                            Spacer(minLength: 8)
-                            Text(store.folderSort(forScopePath: pathTarget.scopePath).shortSummary)
-                                .font(.subheadline)
-                                .foregroundStyle(Color(.secondaryLabel))
-                        }
-                    }
-                    .accessibilityIdentifier("page-settings-sort-row")
-
-                    NavigationLink(value: PageSettingsSection.appearance) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
-                            Text("Appearance")
-                                .foregroundStyle(Color(.label))
-                        }
-                    }
-                    .accessibilityIdentifier("page-settings-appearance-row")
-
-                    NavigationLink(value: PageSettingsSection.quickActions) {
-                        HStack(spacing: 10) {
-                            SettingsIconBadge(systemImage: "bolt.fill", color: .orange, size: 24)
-                            Text("Quick Actions")
-                                .foregroundStyle(Color(.label))
-                            Spacer(minLength: 8)
-                            let count = quickActionsCount
-                            if count > 0 {
-                                Text("\(count)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(Color(.secondaryLabel))
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("page-settings-quick-actions-row")
-
-                    if LayeredSettingsResolver.normalizePath(pathTarget.scopePath) != "/" {
-                        NavigationLink(value: PageSettingsSection.advanced) {
-                            HStack(spacing: 10) {
-                                SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 24)
-                                Text("Advanced")
-                                    .foregroundStyle(Color(.label))
-                                Spacer(minLength: 8)
-                                if store.isHidden(scopePath: pathTarget.scopePath) {
-                                    Text("Hidden")
-                                        .font(.subheadline)
-                                        .foregroundStyle(Color(.secondaryLabel))
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("page-settings-advanced-row")
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .tint(Color(.secondarySystemFill))
-            .toolbar(removing: .sidebarToggle)
-            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
-            .navigationTitle("Page Settings")
-            .navigationBarTitleDisplayMode(.inline)
-        } detail: {
-            NavigationStack {
-                detailContent(for: selection ?? .general)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button {
-                                dismiss()
-                            } label: {
-                                Label("Close", systemImage: "xmark")
-                            }
-                            .accessibilityLabel("Close")
-                            .accessibilityIdentifier("path-settings-close")
-                        }
-                    }
-            }
-        }
-        .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 740, idealWidth: 820, minHeight: 540, idealHeight: 680)
-        .presentationSizing(.fitted)
-    }
-
-    private var compactBody: some View {
-        NavigationStack {
-            List {
-                Section {
-                    NavigationLink {
-                        generalDetail
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "gearshape.fill", color: .gray, size: 26)
-                            Text("General")
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                    .accessibilityIdentifier("page-settings-general-row")
-
-                    NavigationLink {
-                        sortDetail
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "arrow.up.arrow.down", color: .indigo, size: 26)
-                            Text("Sort")
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 8)
-                            Text(store.folderSort(forScopePath: pathTarget.scopePath).shortSummary)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("page-settings-sort-row")
-
-                    NavigationLink {
-                        appearanceDetail
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 26)
-                            Text("Appearance")
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                    .accessibilityIdentifier("page-settings-appearance-row")
-
-                    NavigationLink {
-                        quickActionsDetail
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "bolt.fill", color: .orange, size: 26)
-                            Text("Quick Actions")
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 8)
-                            let count = quickActionsCount
-                            if count > 0 {
-                                Text("\(count)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("page-settings-quick-actions-row")
-
-                    if LayeredSettingsResolver.normalizePath(pathTarget.scopePath) != "/" {
-                        NavigationLink {
-                            advancedDetail
-                        } label: {
-                            HStack(spacing: 12) {
-                                SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 26)
-                                Text("Advanced")
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 8)
-                                if store.isHidden(scopePath: pathTarget.scopePath) {
-                                    Text("Hidden")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("page-settings-advanced-row")
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Page Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Label("Close", systemImage: "xmark")
-                    }
-                    .accessibilityLabel("Close")
-                    .accessibilityIdentifier("path-settings-close")
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func detailContent(for section: PageSettingsSection) -> some View {
-        switch section {
-        case .general:
-            generalDetail
-        case .sort:
-            sortDetail
-        case .appearance:
-            appearanceDetail
-        case .quickActions:
-            quickActionsDetail
-        case .advanced:
-            advancedDetail
-        }
-    }
-
-    private var pathTarget: SettingsPathTarget {
-        LayeredSettingsResolver.target(forNotePath: path, title: title, in: store.pathCatalog)
-    }
-
-    private var quickActionsCount: Int {
-        store.definedQuickActions(forScopePath: pathTarget.scopePath, scope: .everyoneInGroup).count
-    }
-
-    private var generalDetail: some View {
-        Form {
-            if store.exists(path) && store.supportsChangeHistory {
-                Section {
-                    NavigationLink {
-                        NoteChangesView(store: store, path: path, noteTitle: title) { restored in
-                            try store.restoreVersion(of: path, markdown: restored)
-                            onRestoredVersion()
-                            dismiss()
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "clock.arrow.circlepath", color: Color(.secondaryLabel), size: 24)
-                            Text("Changes")
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                    .accessibilityIdentifier("note-changes")
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .navigationTitle("General")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var sortDetail: some View {
-        PathSortContentView(
-            store: store,
-            sync: sync,
-            target: pathTarget
-        )
-    }
-
-    private var appearanceDetail: some View {
-        PathAppearanceContentView(
-            store: store,
-            sync: sync,
-            target: pathTarget
-        )
-    }
-
-    private var quickActionsDetail: some View {
-        PathQuickActionsManagerView(
-            store: store,
-            sync: sync,
-            target: pathTarget
-        )
-    }
-
-    private var advancedDetail: some View {
-        PathAdvancedContentView(
-            store: store,
-            sync: sync,
-            target: pathTarget
-        )
-    }
-}
 
 /// Subtle icon-only dropdown button hinting at the current folder sort and archived visibility.
 struct FolderSortMenuButton: View {
@@ -913,7 +694,7 @@ struct FolderSortMenuButton: View {
     }
 }
 
-/// Per-folder sort and archived visibility settings view (shared by `PathAppearanceSheet` and `PageSettingsSheet`).
+/// Per-folder sort and archived visibility settings view contributed to `PathSettingsSheet`.
 struct PathSortContentView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator

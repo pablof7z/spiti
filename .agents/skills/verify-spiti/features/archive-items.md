@@ -13,7 +13,7 @@ Spec 046 lets household members mark any non-root note `archived: true` in YAML 
 ## How to get to it (user POV)
 
 - Right-click or long-press any workspace link row in a note's link list (`SegmentedLinkListSection`) and choose `Archive`.
-- Open any non-root note, tap `...` (`note-actions`), and choose `Archive`, `Unarchive`, or `Open Archived Parent` (or run `Archive Note` / `Unarchive Note` from Command Palette or Quick Open's context menu).
+- Open any non-root note or View (including Kanban, Calendar, Todos, Notes), tap `...` (`note-actions`), and choose `Archive`, `Unarchive`, or `Open Archived Parent` (or run `Archive Note` / `Unarchive Note` from Command Palette or Quick Open's context menu).
 - Open Properties (`⌥⌘I` inspector on Mac Catalyst, or `...` → `Properties` sheet on iPhone) to toggle `Archived`.
 - Open Search or any View → tap the `Filters` button → tap `Archived` → choose `Include` or `Only`.
 - Run `spiti --group <GROUP> search --view -` with `{"archived":"include"}` or `{"archived":"only"}`.

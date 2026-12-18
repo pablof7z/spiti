@@ -13,9 +13,15 @@ struct ViewDetailView: View {
     let onJumpToHome: () -> Void
     let onOpenTagSearch: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
+    let usesInspectorSidebar: Bool
+    let isPropertiesPresented: Bool
+    let onToggleProperties: (() -> Void)?
+    let onRequestDelete: ((String) -> Void)?
 
     @State private var draftView: WorkspaceView
     @State private var showsIconEditor = false
+    @State private var showsPathSettings = false
+    @State private var pendingPostSettingsAction: (() -> Void)? = nil
     @State private var lastSyncedView: WorkspaceView?
     @State private var evalCache = EvaluationCache()
     @State private var saveErrorMessage: String?
@@ -71,7 +77,11 @@ struct ViewDetailView: View {
         onOpenSubNote: ((PendingSubNote) -> Void)?,
         onJumpToHome: @escaping () -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
-        onOpenTreeSheet: (() -> Void)?
+        onOpenTreeSheet: (() -> Void)?,
+        usesInspectorSidebar: Bool = false,
+        isPropertiesPresented: Bool = false,
+        onToggleProperties: (() -> Void)? = nil,
+        onRequestDelete: ((String) -> Void)? = nil
     ) {
         self.store = store
         self.sync = sync
@@ -83,6 +93,10 @@ struct ViewDetailView: View {
         self.onJumpToHome = onJumpToHome
         self.onOpenTagSearch = onOpenTagSearch
         self.onOpenTreeSheet = onOpenTreeSheet
+        self.usesInspectorSidebar = usesInspectorSidebar
+        self.isPropertiesPresented = isPropertiesPresented
+        self.onToggleProperties = onToggleProperties
+        self.onRequestDelete = onRequestDelete
 
         let initial = store.resolveView(at: path)?.resolvedView
         _draftView = State(initialValue: initial ?? WorkspaceView(id: path, title: "", filter: FilterGroup(id: "where")))
@@ -184,6 +198,36 @@ struct ViewDetailView: View {
                         updated.icon = icon
                         try saveToCurrentLayer(updated)
                     }
+                }
+                .sheet(
+                    isPresented: $showsPathSettings,
+                    onDismiss: {
+                        let nextAction = pendingPostSettingsAction
+                        pendingPostSettingsAction = nil
+                        nextAction?()
+                    }
+                ) {
+                    let shellTarget = PathShellTarget.view(path: path, hasSavedDocument: store.exists(path))
+                    let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
+                    let settingsTarget = LayeredSettingsResolver.target(
+                        forNotePath: path,
+                        title: activeView.title,
+                        in: store.pathCatalog
+                    )
+                    PathSettingsSheet(
+                        store: store,
+                        sync: sync,
+                        target: settingsTarget,
+                        notePath: path,
+                        noteTitle: activeView.title,
+                        capabilities: capabilities,
+                        contributedSections: viewSettingsSections(
+                            original: original,
+                            activeView: activeView,
+                            basePath: basePath,
+                            evaluation: evaluation
+                        )
+                    )
                 }
                 .confirmationDialog(
                     "Where should these changes be saved?",
@@ -402,6 +446,28 @@ struct ViewDetailView: View {
         dirty: Bool
     ) -> some View {
         VStack(spacing: 0) {
+            if store.isArchived(path: path) {
+                let isDirect = store.isDirectlyArchived(path: path)
+                let ancestorPath = store.archivedAncestorPath(for: path)
+                let ancestorTitle = ancestorPath.map {
+                    store.index.entry(forPath: $0)?.title ?? WorkspacePath.displayName(for: $0)
+                }
+                ArchivedNoteStatusBar(
+                    isDirectlyArchived: isDirect,
+                    ancestorTitle: ancestorTitle,
+                    canUnarchive: true,
+                    onUnarchive: {
+                        do {
+                            try sync.setArchived(false, path: path)
+                        } catch {
+                            saveErrorMessage = error.localizedDescription
+                        }
+                    },
+                    onOpenAncestor: ancestorPath.map { target in
+                        { onOpenPage(target) }
+                    }
+                )
+            }
             if isShowingFilterPills && (!draftView.filter.isEmpty || draftView.archived != .exclude) && activeView.viewAs != .notes && activeView.viewAs != .kanban {
                 HStack(alignment: .top, spacing: 8) {
                     ActiveFilterPillsBar(
@@ -470,7 +536,7 @@ struct ViewDetailView: View {
                     )
                 }
 
-                displayToolbarControls(
+                pathOverflowMenu(
                     original: original,
                     activeView: activeView,
                     evaluation: evaluation
@@ -508,11 +574,13 @@ struct ViewDetailView: View {
     }
 
     @ViewBuilder
-    private func displayToolbarControls(
+    private func pathOverflowMenu(
         original: WorkspaceView,
         activeView: WorkspaceView,
         evaluation: ViewEvaluationResult
     ) -> some View {
+        let shellTarget = PathShellTarget.view(path: path, hasSavedDocument: store.exists(path))
+        let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
         let isMirrored = calendarMirror?.isEnabled(for: activeView.id) ?? false
         let mirrorStatus = calendarMirror?.statusSubtitle(for: activeView.id)
         let exportItem: ICalendarExportItem? = {
@@ -531,50 +599,296 @@ struct ViewDetailView: View {
                 }
             )
         }()
-        let editKanbanColumns: (() -> Void)? = activeView.viewAs == .kanban
-            ? {
-                kanbanEditorInitialSelection = nil
-                showingKanbanColumnsEditor = true
-            }
-            : nil
 
-        ViewDisplayToolbarControls(
-            sort: $draftView.sort,
-            viewAs: $draftView.viewAs,
-            notesLayout: $draftView.notesLayout,
-            todoLayout: $draftView.todoLayout,
-            calendarLayout: $draftView.calendarLayout,
-            showSidebarToggles: true,
-            showMatchingCount: $draftView.showMatchingCount,
-            showUnreadIndicator: $draftView.showUnreadIndicator,
-            showFilterPillsToggle: !draftView.filter.isEmpty,
-            isShowingFilterPills: $isShowingFilterPills,
-            isPinned: store.isPinned(path: path),
-            onTogglePinned: {
+        PathOverflowMenu(
+            store: store,
+            target: shellTarget,
+            capabilities: capabilities,
+            usesInspectorSidebar: usesInspectorSidebar,
+            isPropertiesPresented: isPropertiesPresented,
+            hasViewContributions: true,
+            onToggleProperties: onToggleProperties,
+            onTogglePinned: { capturedPath, nextPinned in
+                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
+                guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
                 do {
-                    try sync.setPinned(!store.isPinned(path: path), path: path)
+                    try sync.setPinned(nextPinned, path: capturedPath)
                 } catch {
                     saveErrorMessage = error.localizedDescription
                 }
             },
-            onRenameCalendar: activeView.viewAs == .calendar ? {
-                calendarRenameTitle = activeView.title
-                isRenamingCalendar = true
-            } : nil,
-            onEditCalendarIcon: activeView.viewAs == .calendar ? { showsIconEditor = true } : nil,
-            isAppleCalendarMirrored: isMirrored,
-            appleCalendarStatus: mirrorStatus,
-            onToggleAppleCalendarMirror: (activeView.viewAs == .calendar && calendarMirror != nil) ? {
-                if isMirrored {
-                    showingDisableAppleCalendarDialog = true
-                } else {
-                    let savedItems = store.evaluateView(original).calendarItems
-                    enableAppleCalendarMirror(view: original, items: savedItems)
+            onSetArchived: { capturedPath, archived in
+                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
+                guard PathActionPolicy.authorize(.archive, for: capturedTarget, in: store) else { return }
+                do {
+                    try sync.setArchived(archived, path: capturedPath)
+                } catch {
+                    saveErrorMessage = error.localizedDescription
                 }
-            } : nil,
-            icsExportItem: exportItem,
-            onEditKanbanColumns: editKanbanColumns
-        )
+            },
+            onOpenArchivedParent: { ancestor in
+                onOpenPage(ancestor)
+            },
+            onOpenSettings: {
+                showsPathSettings = true
+            },
+            onRequestDelete: onRequestDelete
+        ) {
+            if !draftView.filter.isEmpty || draftView.archived != .exclude {
+                Toggle(isOn: $isShowingFilterPills) {
+                    Label("Show Filter Bar", systemImage: "slider.horizontal.3")
+                }
+                .accessibilityIdentifier("view-show-filter-bar-toggle")
+            }
+
+            Menu {
+                ForEach(ViewSortField.allCases) { field in
+                    Button {
+                        if draftView.sort.field == field {
+                            draftView.sort.direction = (draftView.sort.direction == .descending) ? .ascending : .descending
+                        } else {
+                            draftView.sort.field = field
+                        }
+                    } label: {
+                        if draftView.sort.field == field {
+                            Label(
+                                field.label,
+                                systemImage: draftView.sort.direction == .descending ? "arrow.down" : "arrow.up"
+                            )
+                        } else {
+                            Text(field.label)
+                        }
+                    }
+                }
+            } label: {
+                Label(
+                    "Sort: \(draftView.sort.field.label)",
+                    systemImage: draftView.sort.direction == .descending ? "arrow.down" : "arrow.up"
+                )
+            }
+
+            Menu {
+                ForEach(ViewPresentation.allCases) { mode in
+                    Button {
+                        draftView.viewAs = mode
+                    } label: {
+                        if draftView.viewAs == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Label(mode.label, systemImage: mode.defaultIcon)
+                        }
+                    }
+                }
+            } label: {
+                Label("View as: \(draftView.viewAs.label)", systemImage: draftView.viewAs.defaultIcon)
+            }
+
+            switch draftView.viewAs {
+            case .notes:
+                Menu {
+                    ForEach(NotesViewLayout.allCases) { layout in
+                        Button {
+                            draftView.notesLayout = layout
+                        } label: {
+                            if draftView.notesLayout == layout {
+                                Label(layout.label, systemImage: "checkmark")
+                            } else {
+                                Label(layout.label, systemImage: layout.systemImage)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Layout: \(draftView.notesLayout.label)", systemImage: draftView.notesLayout.systemImage)
+                }
+            case .todos:
+                Menu {
+                    ForEach(TodoViewLayout.allCases) { layout in
+                        Button {
+                            draftView.todoLayout = layout
+                        } label: {
+                            if draftView.todoLayout == layout {
+                                Label(layout.label, systemImage: "checkmark")
+                            } else {
+                                Label(layout.label, systemImage: layout.systemImage)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Layout: \(draftView.todoLayout.label)", systemImage: draftView.todoLayout.systemImage)
+                }
+            case .calendar:
+                Menu {
+                    ForEach(CalendarViewLayout.allCases) { layout in
+                        Button {
+                            draftView.calendarLayout = layout
+                        } label: {
+                            if draftView.calendarLayout == layout {
+                                Label(layout.label, systemImage: "checkmark")
+                            } else {
+                                Text(layout.label)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Layout: \(draftView.calendarLayout.label)", systemImage: "calendar")
+                }
+
+                if calendarMirror != nil {
+                    Button {
+                        if isMirrored {
+                            showingDisableAppleCalendarDialog = true
+                        } else {
+                            let savedItems = store.evaluateView(original).calendarItems
+                            enableAppleCalendarMirror(view: original, items: savedItems)
+                        }
+                    } label: {
+                        Label(
+                            isMirrored ? "Shown in Apple Calendar" : "Show in Apple Calendar",
+                            systemImage: isMirrored ? "checkmark.circle.fill" : "calendar.badge.plus"
+                        )
+                    }
+                    .accessibilityIdentifier("apple-calendar-mirror-toggle")
+                    if let mirrorStatus, !mirrorStatus.isEmpty {
+                        Text(mirrorStatus)
+                    }
+                }
+                if let exportItem {
+                    ShareLink(
+                        item: exportItem,
+                        preview: SharePreview(exportItem.filename, image: Image(systemName: "calendar"))
+                    ) {
+                        Label("Export .ics…", systemImage: "square.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("apple-calendar-export-ics")
+                }
+            case .contacts, .kanban:
+                EmptyView()
+            }
+        }
+    }
+
+    private func persistSettingsChange(_ updated: WorkspaceView, basePath: String?) {
+        guard basePath == nil else { return }
+        do {
+            try saveToCurrentLayer(updated)
+            lastSyncedView = updated
+        } catch {
+            saveErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func viewSettingsSections(
+        original: WorkspaceView,
+        activeView: WorkspaceView,
+        basePath: String?,
+        evaluation: ViewEvaluationResult
+    ) -> [PathSettingsSectionItem] {
+        let isMirrored = calendarMirror?.isEnabled(for: activeView.id) ?? false
+        let mirrorStatus = calendarMirror?.statusSubtitle(for: activeView.id)
+        let exportItem: ICalendarExportItem? = {
+            guard activeView.viewAs == .calendar else { return nil }
+            let items = evaluation.calendarItems
+            let title = activeView.title
+            let gid = store.groupID
+            return ICalendarExportItem(
+                filename: ICalendarExporter.suggestedFilename(for: title),
+                makeData: {
+                    ICalendarExporter.export(
+                        items: items,
+                        viewTitle: title,
+                        groupID: gid
+                    ) ?? Data()
+                }
+            )
+        }()
+
+        var sections: [PathSettingsSectionItem] = [
+            PathSettingsSectionItem(
+                id: "view-display",
+                title: "View",
+                systemImage: activeView.viewAs.defaultIcon,
+                iconColor: .indigo,
+                badgeText: activeView.viewAs.label,
+                accessibilityIdentifier: "path-settings-view-display-row"
+            ) {
+                ViewDisplaySettingsContentView(
+                    draftView: $draftView,
+                    isAppleCalendarMirrored: isMirrored,
+                    appleCalendarStatus: mirrorStatus,
+                    onRenameCalendar: activeView.viewAs == .calendar ? {
+                        pendingPostSettingsAction = {
+                            calendarRenameTitle = activeView.title
+                            isRenamingCalendar = true
+                        }
+                        showsPathSettings = false
+                    } : nil,
+                    onEditCalendarIcon: activeView.viewAs == .calendar ? {
+                        pendingPostSettingsAction = {
+                            showsIconEditor = true
+                        }
+                        showsPathSettings = false
+                    } : nil,
+                    onToggleAppleCalendarMirror: (activeView.viewAs == .calendar && calendarMirror != nil) ? {
+                        if isMirrored {
+                            pendingPostSettingsAction = {
+                                showingDisableAppleCalendarDialog = true
+                            }
+                            showsPathSettings = false
+                        } else {
+                            let savedItems = store.evaluateView(original).calendarItems
+                            enableAppleCalendarMirror(view: original, items: savedItems)
+                        }
+                    } : nil,
+                    icsExportItem: exportItem,
+                    onCommitChange: {
+                        persistSettingsChange(liveDraftView(from: original), basePath: basePath)
+                    }
+                )
+            },
+            PathSettingsSectionItem(
+                id: "view-filters",
+                title: "Filters",
+                systemImage: "line.3.horizontal.decrease.circle",
+                iconColor: .blue,
+                badgeText: draftView.filter.isEmpty ? nil : "\(draftView.filter.visibleEditorNodes.count)",
+                accessibilityIdentifier: "path-settings-view-filters-row"
+            ) { navPath in
+                ViewFiltersSettingsContentView(
+                    store: store,
+                    filter: $draftView.filter,
+                    archived: $draftView.archived,
+                    navigationPath: navPath,
+                    onFilterChanged: {
+                        showFilterPillsIfNeeded()
+                        persistSettingsChange(liveDraftView(from: original), basePath: basePath)
+                    }
+                )
+            }
+        ]
+
+        if activeView.viewAs == .kanban {
+            sections.append(
+                PathSettingsSectionItem(
+                    id: "kanban-columns",
+                    title: "Columns",
+                    systemImage: "rectangle.split.3x1",
+                    iconColor: .teal,
+                    badgeText: "\(activeView.effectiveKanbanConfig.columns.count)",
+                    accessibilityIdentifier: "path-settings-kanban-columns-row"
+                ) { navPath in
+                    KanbanColumnsSettingsContentView(
+                        store: store,
+                        config: activeView.effectiveKanbanConfig,
+                        viewFilter: activeView.filter,
+                        navigationPath: navPath,
+                        onSave: { updatedConfig in
+                            applyAndPersistKanbanConfig(updatedConfig, original: original)
+                        }
+                    )
+                }
+            )
+        }
+        return sections
     }
 
     @ViewBuilder
@@ -1117,5 +1431,215 @@ private struct ViewKanbanPresentationModifier: ViewModifier {
             } message: {
                 Text(alertMessage ?? "")
             }
+    }
+}
+
+/// Embedded View display & sidebar settings pane contributed to the unified `PathSettingsSheet`.
+private struct ViewDisplaySettingsContentView: View {
+    @Binding var draftView: WorkspaceView
+    let isAppleCalendarMirrored: Bool
+    let appleCalendarStatus: String?
+    let onRenameCalendar: (() -> Void)?
+    let onEditCalendarIcon: (() -> Void)?
+    let onToggleAppleCalendarMirror: (() -> Void)?
+    let icsExportItem: ICalendarExportItem?
+    let onCommitChange: () -> Void
+
+    var body: some View {
+        Form {
+            Section("Presentation") {
+                Picker("View As", selection: $draftView.viewAs) {
+                    ForEach(ViewPresentation.allCases) { mode in
+                        Label(mode.label, systemImage: mode.defaultIcon).tag(mode)
+                    }
+                }
+                .accessibilityIdentifier("view-settings-view-as-picker")
+
+                switch draftView.viewAs {
+                case .notes:
+                    Picker("Layout", selection: $draftView.notesLayout) {
+                        ForEach(NotesViewLayout.allCases) { layout in
+                            Label(layout.label, systemImage: layout.systemImage).tag(layout)
+                        }
+                    }
+                case .todos:
+                    Picker("Layout", selection: $draftView.todoLayout) {
+                        ForEach(TodoViewLayout.allCases) { layout in
+                            Label(layout.label, systemImage: layout.systemImage).tag(layout)
+                        }
+                    }
+                case .calendar:
+                    Picker("Layout", selection: $draftView.calendarLayout) {
+                        ForEach(CalendarViewLayout.allCases) { layout in
+                            Text(layout.label).tag(layout)
+                        }
+                    }
+                case .contacts, .kanban:
+                    EmptyView()
+                }
+
+                Picker("Sort By", selection: $draftView.sort.field) {
+                    ForEach(ViewSortField.allCases) { field in
+                        Text(field.label).tag(field)
+                    }
+                }
+
+                Picker("Order", selection: $draftView.sort.direction) {
+                    Text("Descending").tag(ViewSortDirection.descending)
+                    Text("Ascending").tag(ViewSortDirection.ascending)
+                }
+            }
+
+            Section("Sidebar") {
+                Toggle("Show Count", isOn: $draftView.showMatchingCount)
+                    .accessibilityIdentifier("view-settings-show-count-toggle")
+                Toggle("Unread Dot", isOn: $draftView.showUnreadIndicator)
+                    .accessibilityIdentifier("view-settings-unread-dot-toggle")
+            }
+
+            if draftView.viewAs == .calendar {
+                Section("Calendar") {
+                    if let onRenameCalendar {
+                        Button(action: onRenameCalendar) {
+                            Label("Rename View", systemImage: "pencil")
+                        }
+                    }
+                    if let onEditCalendarIcon {
+                        Button(action: onEditCalendarIcon) {
+                            Label("Change View Icon", systemImage: "face.smiling")
+                        }
+                    }
+                    if let onToggleAppleCalendarMirror {
+                        Button(action: onToggleAppleCalendarMirror) {
+                            Label(
+                                isAppleCalendarMirrored ? "Shown in Apple Calendar" : "Show in Apple Calendar",
+                                systemImage: isAppleCalendarMirrored ? "checkmark.circle.fill" : "calendar.badge.plus"
+                            )
+                        }
+                        if let appleCalendarStatus, !appleCalendarStatus.isEmpty {
+                            Text(appleCalendarStatus)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let icsExportItem {
+                        ShareLink(
+                            item: icsExportItem,
+                            preview: SharePreview(icsExportItem.filename, image: Image(systemName: "calendar"))
+                        ) {
+                            Label("Export .ics…", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("View")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: draftView.viewAs) { _, _ in onCommitChange() }
+        .onChange(of: draftView.notesLayout) { _, _ in onCommitChange() }
+        .onChange(of: draftView.todoLayout) { _, _ in onCommitChange() }
+        .onChange(of: draftView.calendarLayout) { _, _ in onCommitChange() }
+        .onChange(of: draftView.sort) { _, _ in onCommitChange() }
+        .onChange(of: draftView.showMatchingCount) { _, _ in onCommitChange() }
+        .onChange(of: draftView.showUnreadIndicator) { _, _ in onCommitChange() }
+    }
+}
+
+extension PathSettingsSectionItem {
+    /// View settings sections (Display, Filters, and Kanban Columns) for standalone Settings entry points
+    /// such as Command Palette when not hosted inside a live `ViewDetailView`.
+    @MainActor
+    static func standaloneViewSections(
+        for path: String,
+        store: WorkspaceStore,
+        sync: WorkspaceSyncCoordinator
+    ) -> [PathSettingsSectionItem] {
+        guard case .resolved(let current, _) = store.resolveView(at: path) else { return [] }
+        let viewBinding = Binding<WorkspaceView>(
+            get: { store.resolveView(at: path)?.resolvedView ?? current },
+            set: { updated in try? sync.saveViewNote(updated, at: path) }
+        )
+        let filterBinding = Binding<FilterGroup>(
+            get: { (store.resolveView(at: path)?.resolvedView ?? current).filter },
+            set: { updated in
+                var copy = store.resolveView(at: path)?.resolvedView ?? current
+                copy.filter = updated
+                try? sync.saveViewNote(copy, at: path)
+            }
+        )
+        let archivedBinding = Binding<ArchiveFilterMode>(
+            get: { (store.resolveView(at: path)?.resolvedView ?? current).archived },
+            set: { updated in
+                var copy = store.resolveView(at: path)?.resolvedView ?? current
+                copy.archived = updated
+                try? sync.saveViewNote(copy, at: path)
+            }
+        )
+
+        var sections: [PathSettingsSectionItem] = [
+            PathSettingsSectionItem(
+                id: "view-display",
+                title: "View",
+                systemImage: current.viewAs.defaultIcon,
+                iconColor: .indigo,
+                badgeText: current.viewAs.label,
+                accessibilityIdentifier: "path-settings-view-display-row"
+            ) {
+                ViewDisplaySettingsContentView(
+                    draftView: viewBinding,
+                    isAppleCalendarMirrored: false,
+                    appleCalendarStatus: nil,
+                    onRenameCalendar: nil,
+                    onEditCalendarIcon: nil,
+                    onToggleAppleCalendarMirror: nil,
+                    icsExportItem: nil,
+                    onCommitChange: {}
+                )
+            },
+            PathSettingsSectionItem(
+                id: "view-filters",
+                title: "Filters",
+                systemImage: "line.3.horizontal.decrease.circle",
+                iconColor: .blue,
+                badgeText: current.filter.isEmpty ? nil : "\(current.filter.visibleEditorNodes.count)",
+                accessibilityIdentifier: "path-settings-view-filters-row"
+            ) { navPath in
+                ViewFiltersSettingsContentView(
+                    store: store,
+                    filter: filterBinding,
+                    archived: archivedBinding,
+                    navigationPath: navPath
+                )
+            }
+        ]
+        if current.viewAs == .kanban {
+            sections.append(
+                PathSettingsSectionItem(
+                    id: "kanban-columns",
+                    title: "Columns",
+                    systemImage: "rectangle.split.3x1",
+                    iconColor: .teal,
+                    badgeText: "\(current.effectiveKanbanConfig.columns.count)",
+                    accessibilityIdentifier: "path-settings-kanban-columns-row"
+                ) { navPath in
+                    KanbanColumnsSettingsContentView(
+                        store: store,
+                        config: current.effectiveKanbanConfig,
+                        viewFilter: current.filter,
+                        navigationPath: navPath,
+                        onSave: { updatedConfig in
+                            try? ViewDetailView.persistKanbanConfig(
+                                updatedConfig,
+                                for: path,
+                                store: store,
+                                sync: sync
+                            )
+                        }
+                    )
+                }
+            )
+        }
+        return sections
     }
 }

@@ -717,10 +717,13 @@ struct WorkspaceRootView: View {
             set: { if !$0 { drawerPathSettingsTarget = nil } }
         )) {
             if let target = drawerPathSettingsTarget {
-                PathAppearanceSheet(
+                PathSettingsSheet(
                     store: store,
                     sync: sync,
-                    target: target
+                    target: target,
+                    contributedSections: [
+                        PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
+                    ]
                 )
             }
         }
@@ -729,19 +732,67 @@ struct WorkspaceRootView: View {
             set: { if !$0 { commandPalettePageSettingsPath = nil } }
         )) {
             if let path = commandPalettePageSettingsPath {
-                let title = NoteSummary.explicitTitle(from: store.text(for: path))
-                    ?? WorkspacePath.displayName(for: path)
-                let directory = WorkspacePath.parentDirectory(of: path)
-                PageSettingsSheet(
-                    store: store,
-                    sync: sync,
-                    path: path,
-                    title: title,
-                    currentDirectory: directory,
-                    onRestoredVersion: {
-                        commandPalettePageSettingsPath = nil
-                    }
-                )
+                let shellTarget = PathActionPolicy.target(for: path, in: store)
+                let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
+                switch shellTarget {
+                case .virtualPlugin(let resolvedPath, let resourceKind, let available):
+                    let title = WorkspacePath.displayName(for: resolvedPath)
+                    let target = SettingsPathTarget(
+                        scopePath: LayeredSettingsResolver.normalizePath(resolvedPath),
+                        isDirectory: true,
+                        displayTitle: title
+                    )
+                    let pluginSections = available
+                        ? store.pluginHost.pathSettingsSections(for: resourceKind, logicalPath: resolvedPath)
+                            .map { PathSettingsSectionItem(pluginSection: $0) }
+                        : []
+                    PathSettingsSheet(
+                        store: store,
+                        sync: sync,
+                        target: target,
+                        notePath: nil,
+                        noteTitle: title,
+                        capabilities: capabilities,
+                        contributedSections: pluginSections
+                    )
+                case .view(let viewPath, _):
+                    let title = store.view(at: viewPath)?.title ?? WorkspacePath.displayName(for: viewPath)
+                    let target = LayeredSettingsResolver.target(forNotePath: viewPath, title: title, in: store.pathCatalog)
+                    PathSettingsSheet(
+                        store: store,
+                        sync: sync,
+                        target: target,
+                        notePath: viewPath,
+                        noteTitle: title,
+                        capabilities: capabilities,
+                        contributedSections: PathSettingsSectionItem.standaloneViewSections(
+                            for: viewPath,
+                            store: store,
+                            sync: sync
+                        ),
+                        onRestoredVersion: {
+                            commandPalettePageSettingsPath = nil
+                        }
+                    )
+                case .root, .note, .draft:
+                    let title = NoteSummary.explicitTitle(from: store.text(for: path))
+                        ?? WorkspacePath.displayName(for: path)
+                    let target = LayeredSettingsResolver.target(forNotePath: path, title: title, in: store.pathCatalog)
+                    PathSettingsSheet(
+                        store: store,
+                        sync: sync,
+                        target: target,
+                        notePath: path,
+                        noteTitle: title,
+                        capabilities: capabilities,
+                        contributedSections: [
+                            PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
+                        ],
+                        onRestoredVersion: {
+                            commandPalettePageSettingsPath = nil
+                        }
+                    )
+                }
             }
         }
         .confirmationDialog(
@@ -964,6 +1015,8 @@ struct WorkspaceRootView: View {
         case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
             WorkspacePluginContentView(
                 logicalPath: path,
+                store: store,
+                sync: sync,
                 pluginHost: store.pluginHost,
                 onOpenPluginSettings: openSettings
             )
@@ -2163,6 +2216,8 @@ struct WorkspaceDestinationRouter: View {
         case .file(let path, _, _) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
             WorkspacePluginContentView(
                 logicalPath: path,
+                store: store,
+                sync: sync,
                 pluginHost: store.pluginHost,
                 onOpenPluginSettings: onOpenPluginSettings
             )
@@ -2372,7 +2427,7 @@ struct WorkspaceDocumentScreen: View {
     @Environment(WorkspacePropertiesInspectorController.self) private var workspaceInspectorController: WorkspacePropertiesInspectorController?
     @State private var showsIconEditor = false
     @State private var showsPageSettings = false
-    @State private var confirmsDelete = false
+    @State private var pendingDeletePath: String?
     @State private var noteActionIssue: String?
     @State private var saveErrorTrigger = 0
     @State private var saveRecoveredTrigger = 0
@@ -2665,6 +2720,16 @@ struct WorkspaceDocumentScreen: View {
         pendingBeginViewingTask = nil
     }
 
+    private func togglePropertiesInspector() {
+        if usesInspectorSidebar {
+            setPropertiesPresented(!isPropertiesPresented)
+        } else {
+            withAnimation {
+                setPropertiesPresented(!isPropertiesPresented)
+            }
+        }
+    }
+
     var body: some View {
         #if DEBUG && targetEnvironment(simulator)
         let _ = IdleRenderReview.record(isRoot ? "home" : "note")
@@ -2672,6 +2737,45 @@ struct WorkspaceDocumentScreen: View {
         let _ = store.revisionTick
         let assetTick = store.assetRevisionTick
         let document = NoteDocument(currentSource)
+        let documentIsContact = document.isContact
+        let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
+        let canShowPropertiesInspector = activePath != nil || draft != nil
+        let compactPropertiesSheetBinding = Binding<Bool>(
+            get: { !usesNativeWindowInspector && canShowPropertiesInspector && isPropertiesPresented },
+            set: { newValue in
+                if !usesNativeWindowInspector {
+                    setPropertiesPresented(newValue)
+                }
+            }
+        )
+        let inspectorSyncKey = WorkspacePropertiesInspectorSyncKey(
+            isActivePane: isActivePane,
+            canShow: usesNativeWindowInspector && canShowPropertiesInspector,
+            path: effectivePath,
+            source: document.propertiesSource,
+            icon: document.icon,
+            isContact: documentIsContact
+        )
+        let publishInspectorTarget: () -> Void = {
+            guard let workspaceInspectorController else { return }
+            if inspectorSyncKey.isActivePane && inspectorSyncKey.canShow {
+                workspaceInspectorController.update(
+                    target: WorkspacePropertiesInspectorController.Target(
+                        token: inspectorRegistrationToken,
+                        path: effectivePath,
+                        source: document.propertiesSource,
+                        isContact: documentIsContact,
+                        allowsArchiving: !WorkspacePath.isRoot(effectivePath),
+                        pageIcon: document.icon,
+                        pageIconImage: pageIconImage,
+                        onSaveIcon: handleIconSave,
+                        onChange: handlePropertyChange
+                    )
+                )
+            } else {
+                workspaceInspectorController.clear(token: inspectorRegistrationToken)
+            }
+        }
         Group {
             if let activePath, document.isView {
                 ViewDetailView(
@@ -2696,12 +2800,85 @@ struct WorkspaceDocumentScreen: View {
                         onJumpToHierarchy(.note(path: WorkspacePath.rootStoragePath))
                     },
                     onOpenTagSearch: onOpenTagSearch,
-                    onOpenTreeSheet: onOpenTreeSheet
+                    onOpenTreeSheet: onOpenTreeSheet,
+                    usesInspectorSidebar: usesInspectorSidebar,
+                    isPropertiesPresented: isPropertiesPresented,
+                    onToggleProperties: togglePropertiesInspector,
+                    onRequestDelete: { targetPath in
+                        pendingDeletePath = targetPath
+                    }
                 )
                 .id(activePath)
             } else {
                 regularDocumentBody(document: document, assetTick: assetTick)
             }
+        }
+        .sheet(isPresented: compactPropertiesSheetBinding) {
+            NotePropertiesInspectorView(
+                source: document.propertiesSource,
+                roster: store.roster,
+                isContact: documentIsContact,
+                allowsArchiving: !WorkspacePath.isRoot(effectivePath),
+                pageIcon: document.icon,
+                pageIconImage: pageIconImage,
+                workspacePropertyKeys: store.index.allPropertyKeys,
+                readOnlyMetadataFields: store.readOnlyMetadataFields(for: effectivePath),
+                isSheetPresentation: true,
+                onSaveIcon: handleIconSave,
+                onChange: handlePropertyChange,
+                onDismiss: {
+                    setPropertiesPresented(false)
+                }
+            )
+        }
+        .onAppear {
+            publishInspectorTarget()
+        }
+        .onChange(of: inspectorSyncKey) { _, _ in
+            publishInspectorTarget()
+        }
+        .onDisappear {
+            workspaceInspectorController?.clear(token: inspectorRegistrationToken)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiToggleProperties)) { notification in
+            #if targetEnvironment(macCatalyst)
+            if let targetSceneID = notification.object as? String,
+               let windowSceneID,
+               targetSceneID != windowSceneID {
+                return
+            }
+            #endif
+            guard isActivePane, canShowPropertiesInspector else { return }
+            setPropertiesPresented(!isPropertiesPresented)
+        }
+        .confirmationDialog(
+            "Delete this note?",
+            isPresented: Binding(
+                get: { pendingDeletePath != nil },
+                set: { if !$0 { pendingDeletePath = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Note", role: .destructive) {
+                guard let targetPath = pendingDeletePath else { return }
+                pendingDeletePath = nil
+                let target = PathActionPolicy.target(for: targetPath, in: store)
+                guard PathActionPolicy.authorize(.delete, for: target, in: store) else { return }
+                performNoteAction { try store.softDelete(targetPath) }
+                if !isRoot && targetPath == activePath {
+                    onNavigateBack()
+                }
+            }
+        } message: {
+            Text("Linked notes will stay in the workspace.")
+        }
+        .alert("Couldn’t change note", isPresented: Binding(
+            get: { noteActionIssue != nil },
+            set: { if !$0 { noteActionIssue = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(noteActionIssue ?? "")
         }
         .onChange(of: documentRouteKey) { _, _ in
             handleDocumentRouteChange()
@@ -2753,7 +2930,7 @@ struct WorkspaceDocumentScreen: View {
         }
         showsIconEditor = false
         showsPageSettings = false
-        confirmsDelete = false
+        pendingDeletePath = nil
         reconciledUnlinkedPath = nil
 
         let isUnwrittenSubNote = pendingSubNote != nil
@@ -2845,44 +3022,6 @@ struct WorkspaceDocumentScreen: View {
 
         let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective
         let hasCustomLargeTitleTypography = resolvedAppearance.effectiveHeadingFont != .default || resolvedAppearance.fontSize != .default
-        let supportsProperties = activePath != nil || draft != nil
-        let canShowPropertiesInspector = supportsProperties
-        let compactPropertiesSheetBinding = Binding<Bool>(
-            get: { !usesNativeWindowInspector && canShowPropertiesInspector && isPropertiesPresented },
-            set: { newValue in
-                if !usesNativeWindowInspector {
-                    setPropertiesPresented(newValue)
-                }
-            }
-        )
-        let inspectorSyncKey = WorkspacePropertiesInspectorSyncKey(
-            isActivePane: isActivePane,
-            canShow: usesNativeWindowInspector && canShowPropertiesInspector,
-            path: effectivePath,
-            source: document.propertiesSource,
-            icon: document.icon,
-            isContact: documentIsContact
-        )
-        let publishInspectorTarget: () -> Void = {
-            guard let workspaceInspectorController else { return }
-            if inspectorSyncKey.isActivePane && inspectorSyncKey.canShow {
-                workspaceInspectorController.update(
-                    target: WorkspacePropertiesInspectorController.Target(
-                        token: inspectorRegistrationToken,
-                        path: effectivePath,
-                        source: document.propertiesSource,
-                        isContact: documentIsContact,
-                        allowsArchiving: !WorkspacePath.isRoot(effectivePath),
-                        pageIcon: document.icon,
-                        pageIconImage: pageIconImage,
-                        onSaveIcon: handleIconSave,
-                        onChange: handlePropertyChange
-                    )
-                )
-            } else {
-                workspaceInspectorController.clear(token: inspectorRegistrationToken)
-            }
-        }
 
         Group {
             if showsContactRenderer {
@@ -3057,11 +3196,44 @@ struct WorkspaceDocumentScreen: View {
                         .accessibilityIdentifier("note-edit-toggle")
                     }
                     if let path = activePath {
-                        Menu {
-                            #if DEBUG && targetEnvironment(simulator)
-                            let _ = IdleRenderReview.record("note-actions")
-                            #endif
-                            if documentIsContact && !isDraft && !isEditing {
+                        let shellTarget: PathShellTarget = WorkspacePath.isRoot(path)
+                            ? .root(path: path)
+                            : .note(path: path, hasSavedDocument: hasSavedDocument)
+                        let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
+                        let showsContactEdit = documentIsContact && !isDraft && !isEditing
+                        PathOverflowMenu(
+                            store: store,
+                            target: shellTarget,
+                            capabilities: capabilities,
+                            usesInspectorSidebar: usesInspectorSidebar,
+                            isPropertiesPresented: isPropertiesPresented,
+                            hasViewContributions: showsContactEdit,
+                            onToggleProperties: togglePropertiesInspector,
+                            onTogglePinned: { capturedPath, nextPinned in
+                                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
+                                guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
+                                performNoteAction {
+                                    try sync.setPinned(nextPinned, path: capturedPath)
+                                }
+                            },
+                            onSetArchived: { capturedPath, archived in
+                                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
+                                guard PathActionPolicy.authorize(.archive, for: capturedTarget, in: store) else { return }
+                                performNoteAction {
+                                    try sync.setArchived(archived, path: capturedPath)
+                                }
+                            },
+                            onOpenArchivedParent: { ancestor in
+                                onNavigate(.file(path: ancestor, autoFocus: false))
+                            },
+                            onOpenSettings: {
+                                showsPageSettings = true
+                            },
+                            onRequestDelete: { capturedPath in
+                                pendingDeletePath = capturedPath
+                            }
+                        ) {
+                            if showsContactEdit {
                                 Button {
                                     isEditing = true
                                     focusEditorTrigger += 1
@@ -3070,110 +3242,20 @@ struct WorkspaceDocumentScreen: View {
                                 }
                                 .accessibilityIdentifier("note-edit-toggle")
                             }
-                            Button {
-                                if usesInspectorSidebar {
-                                    setPropertiesPresented(!isPropertiesPresented)
-                                } else {
-                                    withAnimation {
-                                        setPropertiesPresented(!isPropertiesPresented)
-                                    }
-                                }
-                            } label: {
-                                Label(
-                                    usesInspectorSidebar
-                                        ? (isPropertiesPresented ? "Hide Properties" : "Show Properties")
-                                        : "Properties",
-                                    systemImage: usesInspectorSidebar ? "sidebar.right" : "info.circle"
-                                )
-                            }
-                            .accessibilityIdentifier("note-properties-toggle")
-                            let pinned = store.isPinned(path: path)
-                            Button {
-                                performNoteAction {
-                                    try sync.setPinned(!pinned, path: path)
-                                }
-                            } label: {
-                                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
-                            }
-                            archiveMenuItem(for: path, hasSavedDocument: hasSavedDocument)
-                            Button { showsPageSettings = true } label: {
-                                Label("Settings", systemImage: "gearshape")
-                            }
-                            .accessibilityIdentifier("note-settings-action")
-                            if hasSavedDocument {
-                                Divider()
-                                Button(role: .destructive) { confirmsDelete = true } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
-                        } label: {
-                            Label("Note Actions", systemImage: "ellipsis")
                         }
-                        .accessibilityIdentifier("note-actions")
                     } else if draft != nil {
-                        Menu {
-                            Button {
-                                if usesInspectorSidebar {
-                                    setPropertiesPresented(!isPropertiesPresented)
-                                } else {
-                                    withAnimation {
-                                        setPropertiesPresented(!isPropertiesPresented)
-                                    }
-                                }
-                            } label: {
-                                Label(
-                                    usesInspectorSidebar
-                                        ? (isPropertiesPresented ? "Hide Properties" : "Show Properties")
-                                        : "Properties",
-                                    systemImage: usesInspectorSidebar ? "sidebar.right" : "info.circle"
-                                )
-                            }
-                            .accessibilityIdentifier("note-properties-toggle")
-                        } label: {
-                            Label("Note Actions", systemImage: "ellipsis")
-                        }
-                        .accessibilityIdentifier("note-actions")
+                        let draftCapabilities = PathActionPolicy.capabilities(for: .draft, in: store)
+                        PathOverflowMenu(
+                            store: store,
+                            target: .draft,
+                            capabilities: draftCapabilities,
+                            usesInspectorSidebar: usesInspectorSidebar,
+                            isPropertiesPresented: isPropertiesPresented,
+                            onToggleProperties: togglePropertiesInspector
+                        )
                     }
                 }
             }
-        }
-        .sheet(isPresented: compactPropertiesSheetBinding) {
-            NotePropertiesInspectorView(
-                source: document.propertiesSource,
-                roster: store.roster,
-                isContact: documentIsContact,
-                allowsArchiving: !WorkspacePath.isRoot(effectivePath),
-                pageIcon: document.icon,
-                pageIconImage: pageIconImage,
-                workspacePropertyKeys: store.index.allPropertyKeys,
-                readOnlyMetadataFields: store.readOnlyMetadataFields(for: effectivePath),
-                isSheetPresentation: true,
-                onSaveIcon: handleIconSave,
-                onChange: handlePropertyChange,
-                onDismiss: {
-                    setPropertiesPresented(false)
-                }
-            )
-        }
-        .onAppear {
-            publishInspectorTarget()
-        }
-        .onChange(of: inspectorSyncKey) { _, _ in
-            publishInspectorTarget()
-        }
-        .onDisappear {
-            workspaceInspectorController?.clear(token: inspectorRegistrationToken)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .spitiToggleProperties)) { notification in
-            #if targetEnvironment(macCatalyst)
-            if let targetSceneID = notification.object as? String,
-               let windowSceneID,
-               targetSceneID != windowSceneID {
-                return
-            }
-            #endif
-            guard isActivePane, canShowPropertiesInspector else { return }
-            setPropertiesPresented(!isPropertiesPresented)
         }
         .sheet(isPresented: $showsIconEditor) {
             NoteIconEditor(icon: document.icon, onSave: handleIconSave)
@@ -3182,22 +3264,6 @@ struct WorkspaceDocumentScreen: View {
             if let activePath {
                 pageSettings(for: activePath, title: titleText)
             }
-        }
-        .confirmationDialog("Delete this note?", isPresented: $confirmsDelete, titleVisibility: .visible) {
-            Button("Delete Note", role: .destructive) {
-                guard let activePath else { return }
-                performNoteAction { try store.softDelete(activePath) }
-            }
-        } message: {
-            Text("Linked notes will stay in the workspace.")
-        }
-        .alert("Couldn’t change note", isPresented: Binding(
-            get: { noteActionIssue != nil },
-            set: { if !$0 { noteActionIssue = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(noteActionIssue ?? "")
         }
         .photosPicker(isPresented: $showingPhotosPicker, selection: $selectedPhotoItem, matching: .images)
         .onChange(of: selectedPhotoItem) { _, item in
@@ -3351,45 +3417,6 @@ struct WorkspaceDocumentScreen: View {
                let image = UIImage(data: data) {
                 attachImage(image)
             }
-        }
-    }
-
-    @ViewBuilder
-    private func archiveMenuItem(for path: String, hasSavedDocument: Bool) -> some View {
-        let action = NoteArchiveMenuAction.resolve(
-            path: path,
-            hasSavedDocument: hasSavedDocument,
-            isDirectlyArchived: store.isDirectlyArchived(path: path),
-            archivedAncestorPath: store.archivedAncestorPath(for: path)
-        )
-        switch action {
-        case .none:
-            EmptyView()
-        case .archive:
-            Button {
-                performNoteAction {
-                    try sync.setArchived(true, path: path)
-                }
-            } label: {
-                Label("Archive", systemImage: "archivebox")
-            }
-            .accessibilityIdentifier("note-archive-action")
-        case .unarchive:
-            Button {
-                performNoteAction {
-                    try sync.setArchived(false, path: path)
-                }
-            } label: {
-                Label("Unarchive", systemImage: "tray.and.arrow.up")
-            }
-            .accessibilityIdentifier("note-unarchive-action")
-        case .openArchivedParent(let ancestor):
-            Button {
-                onNavigate(.file(path: ancestor, autoFocus: false))
-            } label: {
-                Label("Open Archived Parent", systemImage: "arrow.up.forward.square")
-            }
-            .accessibilityIdentifier("note-open-archived-parent-action")
         }
     }
 
@@ -3598,12 +3625,19 @@ struct WorkspaceDocumentScreen: View {
     }
 
     private func pageSettings(for path: String, title: String) -> some View {
-        PageSettingsSheet(
+        let target = LayeredSettingsResolver.target(forNotePath: path, title: title, in: store.pathCatalog)
+        let shellTarget = PathActionPolicy.target(for: path, in: store)
+        let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
+        return PathSettingsSheet(
             store: store,
             sync: sync,
-            path: path,
-            title: title,
-            currentDirectory: currentDirectory,
+            target: target,
+            notePath: path,
+            noteTitle: title,
+            capabilities: capabilities,
+            contributedSections: [
+                PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
+            ],
             onRestoredVersion: {
                 showsPageSettings = false
             }

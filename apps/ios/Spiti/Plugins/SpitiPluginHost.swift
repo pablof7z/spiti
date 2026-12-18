@@ -180,6 +180,18 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         enabledUIPlugins.compactMap { $0.inspectorTab(for: logicalPath, context: self) }
     }
 
+    func pathOverflowActions(for resourceKind: String, logicalPath: String) -> [PluginPathOverflowAction] {
+        enabledUIPlugins.flatMap {
+            $0.pathOverflowActions(for: resourceKind, logicalPath: logicalPath, context: self)
+        }
+    }
+
+    func pathSettingsSections(for resourceKind: String, logicalPath: String) -> [PluginPathSettingsSection] {
+        enabledUIPlugins.flatMap {
+            $0.pathSettingsSections(for: resourceKind, logicalPath: logicalPath, context: self)
+        }
+    }
+
     func mentionEntities(query: String) -> [MentionEntity] {
         enabledUIPlugins.flatMap { $0.mentionEntities(query: query, context: self) }
     }

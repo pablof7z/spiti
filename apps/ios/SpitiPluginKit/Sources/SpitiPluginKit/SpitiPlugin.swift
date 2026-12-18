@@ -304,6 +304,52 @@ public struct PluginInspectorTab: Identifiable {
     }
 }
 
+/// Overflow menu action contributed by an enabled plugin into the host path `...` menu.
+public struct PluginPathOverflowAction: Identifiable {
+    public let id: String
+    public let title: String
+    public let systemImage: String
+    public let isSelected: Bool
+    public let perform: @MainActor () -> Void
+
+    public init(
+        id: String,
+        title: String,
+        systemImage: String,
+        isSelected: Bool = false,
+        perform: @escaping @MainActor () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.systemImage = systemImage
+        self.isSelected = isSelected
+        self.perform = perform
+    }
+}
+
+/// Settings section contributed by an enabled plugin into the unified Path Property Sheet.
+public struct PluginPathSettingsSection: Identifiable {
+    public let id: String
+    public let title: String
+    public let systemImage: String
+    public let badgeText: String?
+    public let content: AnyView
+
+    public init(
+        id: String,
+        title: String,
+        systemImage: String,
+        badgeText: String? = nil,
+        content: AnyView
+    ) {
+        self.id = id
+        self.title = title
+        self.systemImage = systemImage
+        self.badgeText = badgeText
+        self.content = content
+    }
+}
+
 /// Generic host capabilities exposed to compiled UI plugins (zero plugin-specific methods).
 @MainActor
 public protocol PluginHostContext: AnyObject {
@@ -369,6 +415,18 @@ public protocol SpitiUIPlugin: AnyObject {
     func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity]
 
     func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand]
+
+    func pathOverflowActions(
+        for resourceKind: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) -> [PluginPathOverflowAction]
+
+    func pathSettingsSections(
+        for resourceKind: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) -> [PluginPathSettingsSection]
 }
 
 public extension SpitiUIPlugin {
@@ -404,4 +462,16 @@ public extension SpitiUIPlugin {
     func mentionEntities(query: String, context: any PluginHostContext) -> [MentionEntity] { [] }
 
     func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] { [] }
+
+    func pathOverflowActions(
+        for resourceKind: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) -> [PluginPathOverflowAction] { [] }
+
+    func pathSettingsSections(
+        for resourceKind: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) -> [PluginPathSettingsSection] { [] }
 }

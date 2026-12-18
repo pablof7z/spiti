@@ -1338,6 +1338,27 @@ extension View {
     }
 }
 
+/// Embedded View Filters settings pane contributed to the unified `PathSettingsSheet`.
+struct ViewFiltersSettingsContentView: View {
+    @ObservedObject var store: WorkspaceStore
+    @Binding var filter: FilterGroup
+    var archived: Binding<ArchiveFilterMode>? = nil
+    @Binding var navigationPath: NavigationPath
+    var onFilterChanged: (() -> Void)? = nil
+
+    var body: some View {
+        FilterGroupBuilderList(
+            store: store,
+            filter: $filter,
+            archived: archived,
+            navigationPath: $navigationPath,
+            title: "Filters",
+            isRoot: true,
+            onFilterChanged: onFilterChanged
+        )
+    }
+}
+
 private struct FilterGroupBuilderList: View {
     @ObservedObject var store: WorkspaceStore
     @Binding var filter: FilterGroup

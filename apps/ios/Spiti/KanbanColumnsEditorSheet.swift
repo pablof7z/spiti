@@ -98,70 +98,17 @@ struct KanbanColumnsEditorSheet: View {
     }
 
     private func saveAndDismiss() {
-        var normalized = draft
-        for idx in normalized.columns.indices {
-            if normalized.columns[idx].isFallback {
-                normalized.columns[idx].rules = []
-            }
-            normalized.columns[idx].childPropertyKey = normalized.columns[idx].trimmedChildPropertyKey
-        }
-        onSave(normalized)
+        onSave(draft.normalizedForSave())
         dismiss()
     }
 
     @ViewBuilder
     private func columnRowContent(for column: KanbanColumn) -> some View {
-        let conflictIssue = columnIssues[column.id]
-        let isRowValid = column.isValid && conflictIssue == nil
-        let filterSummary = ViewRuleFormatter.englishSummary(
-            for: column.toFilterGroup(roster: store.roster),
+        KanbanColumnSummaryRow(
+            column: column,
+            conflictIssue: columnIssues[column.id],
             roster: store.roster
         )
-        HStack(spacing: 10) {
-            Circle()
-                .fill(column.color.swiftUIColor)
-                .frame(width: 10, height: 10)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(column.trimmedTitle.isEmpty ? "Untitled Column" : column.trimmedTitle)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(isRowValid ? Color.primary : Color.red)
-                        .lineLimit(1)
-                    if column.startsFolded {
-                        Text("Folded")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                    }
-                }
-
-                if let conflictIssue {
-                    Label(conflictIssue, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .lineLimit(2)
-                } else if column.isFallback {
-                    Text("Fallback (unmatched notes)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if column.rules.isEmpty {
-                    Text("Add at least one filter")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .lineLimit(1)
-                } else {
-                    Text(filterSummary.isEmpty ? column.rules.map(\.summaryLabel).joined(separator: " • ") : filterSummary)
-                        .font(.caption)
-                        .foregroundStyle(column.isValid ? Color.secondary : Color.red)
-                        .lineLimit(2)
-                }
-            }
-        }
     }
 
     var body: some View {
@@ -375,6 +322,210 @@ struct KanbanColumnsEditorSheet: View {
                draft.columns.contains(where: { $0.id == columnID }) {
                 compactNavigationPath.append(KanbanEditorSelection.column(columnID))
             }
+        }
+    }
+}
+
+/// Shared column summary row used by both `KanbanColumnsEditorSheet` and `KanbanColumnsSettingsContentView`.
+private struct KanbanColumnSummaryRow: View {
+    let column: KanbanColumn
+    let conflictIssue: String?
+    let roster: HouseholdRoster?
+
+    var body: some View {
+        let isRowValid = column.isValid && conflictIssue == nil
+        let filterSummary = ViewRuleFormatter.englishSummary(
+            for: column.toFilterGroup(roster: roster),
+            roster: roster
+        )
+        HStack(spacing: 10) {
+            Circle()
+                .fill(column.color.swiftUIColor)
+                .frame(width: 10, height: 10)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(column.trimmedTitle.isEmpty ? "Untitled Column" : column.trimmedTitle)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(isRowValid ? Color.primary : Color.red)
+                        .lineLimit(1)
+                    if column.startsFolded {
+                        Text("Folded")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                    }
+                }
+
+                if let conflictIssue {
+                    Label(conflictIssue, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                } else if column.isFallback {
+                    Text("Fallback (unmatched notes)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if column.rules.isEmpty {
+                    Text("Add at least one filter")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                } else {
+                    Text(filterSummary.isEmpty ? column.rules.map(\.summaryLabel).joined(separator: " • ") : filterSummary)
+                        .font(.caption)
+                        .foregroundStyle(column.isValid ? Color.secondary : Color.red)
+                        .lineLimit(2)
+                }
+            }
+        }
+    }
+}
+
+private extension KanbanBoardConfig {
+    func normalizedForSave() -> KanbanBoardConfig {
+        var normalized = self
+        for idx in normalized.columns.indices {
+            if normalized.columns[idx].isFallback {
+                normalized.columns[idx].rules = []
+            }
+            normalized.columns[idx].childPropertyKey = normalized.columns[idx].trimmedChildPropertyKey
+        }
+        return normalized
+    }
+}
+
+/// Embedded Kanban Columns & Nested Notes settings pane contributed to the unified `PathSettingsSheet`.
+struct KanbanColumnsSettingsContentView: View {
+    @ObservedObject var store: WorkspaceStore
+    @State private var draft: KanbanBoardConfig
+    let viewFilter: FilterGroup
+    var navigationPath: Binding<NavigationPath>? = nil
+    let onSave: (KanbanBoardConfig) -> Void
+
+    init(
+        store: WorkspaceStore,
+        config: KanbanBoardConfig,
+        viewFilter: FilterGroup = FilterGroup(),
+        navigationPath: Binding<NavigationPath>? = nil,
+        onSave: @escaping (KanbanBoardConfig) -> Void
+    ) {
+        self.store = store
+        self._draft = State(initialValue: config)
+        self.viewFilter = viewFilter
+        self.navigationPath = navigationPath
+        self.onSave = onSave
+    }
+
+    private var columnIssues: [String: String] {
+        KanbanColumnValidator.validate(columns: draft.columns, against: viewFilter)
+    }
+
+    private var allColumnsValid: Bool {
+        let issues = columnIssues
+        return draft.columns.allSatisfy { $0.isValid && issues[$0.id] == nil }
+    }
+
+    private func columnBinding(for columnID: String) -> Binding<KanbanColumn>? {
+        guard draft.columns.contains(where: { $0.id == columnID }) else { return nil }
+        return Binding(
+            get: {
+                draft.columns.first(where: { $0.id == columnID })
+                    ?? KanbanColumn(id: columnID, title: "")
+            },
+            set: { updated in
+                if let idx = draft.columns.firstIndex(where: { $0.id == columnID }) {
+                    draft.columns[idx] = updated
+                }
+            }
+        )
+    }
+
+    private func addColumn() {
+        let newColumn = KanbanColumn(
+            title: "In Progress",
+            color: .blue,
+            startsFolded: false,
+            rules: [
+                KanbanPropertyRule(key: "status", target: .value("in-progress"))
+            ]
+        )
+        draft.columns.append(newColumn)
+    }
+
+    private func persistIfValid(_ config: KanbanBoardConfig) {
+        let issues = KanbanColumnValidator.validate(columns: config.columns, against: viewFilter)
+        guard config.columns.allSatisfy({ $0.isValid && issues[$0.id] == nil }) else { return }
+        onSave(config.normalizedForSave())
+    }
+
+    var body: some View {
+        List {
+            Section {
+                KanbanChildNotesModePicker(selection: $draft.childNotes)
+                    .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
+            } header: {
+                Text("Nested Notes")
+            } footer: {
+                Text(draft.childNotes.accessibilityDescription)
+            }
+
+            Section {
+                ForEach(draft.columns) { column in
+                    if let binding = columnBinding(for: column.id) {
+                        NavigationLink {
+                            KanbanColumnRuleEditorView(
+                                store: store,
+                                column: binding,
+                                viewFilter: viewFilter,
+                                navigationPath: navigationPath,
+                                onToggleFallback: { enabled in
+                                    guard enabled else { return }
+                                    for idx in draft.columns.indices where draft.columns[idx].id != column.id {
+                                        draft.columns[idx].isFallback = false
+                                    }
+                                }
+                            )
+                        } label: {
+                            KanbanColumnSummaryRow(
+                                column: column,
+                                conflictIssue: columnIssues[column.id],
+                                roster: store.roster
+                            )
+                        }
+                        .accessibilityIdentifier("kanban-editor-column-row-\(column.id)")
+                    }
+                }
+                .onMove { offsets, destination in
+                    draft.columns.move(fromOffsets: offsets, toOffset: destination)
+                }
+                .onDelete { offsets in
+                    draft.columns.remove(atOffsets: offsets)
+                }
+
+                Button {
+                    addColumn()
+                } label: {
+                    Label("Add Column", systemImage: "plus.circle")
+                }
+                .accessibilityIdentifier("kanban-editor-add-column")
+            } header: {
+                Text("Columns")
+            } footer: {
+                Text(allColumnsValid
+                     ? "Drag to reorder. Evaluated top-to-bottom (left-to-right on the board); first match wins."
+                     : "Resolve highlighted column issues to save column changes.")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Columns")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: draft) { _, updated in
+            persistIfValid(updated)
         }
     }
 }

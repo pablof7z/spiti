@@ -180,10 +180,13 @@ struct WorkspaceSplitView: View {
             set: { if !$0 { appearanceTarget = nil } }
         )) {
             if let target = appearanceTarget {
-                PathAppearanceSheet(
+                PathSettingsSheet(
                     store: store,
                     sync: sync,
-                    target: target
+                    target: target,
+                    contributedSections: [
+                        PathSettingsSectionItem.noteSortSection(store: store, sync: sync, target: target)
+                    ]
                 )
             }
         }
@@ -883,6 +886,8 @@ struct WorkspaceSplitView: View {
         case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
             WorkspacePluginContentView(
                 logicalPath: path,
+                store: store,
+                sync: sync,
                 pluginHost: store.pluginHost,
                 onOpenPluginSettings: onShowSettings
             )
@@ -1778,6 +1783,8 @@ struct WorkspaceSplitView: View {
         case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
             WorkspacePluginContentView(
                 logicalPath: path,
+                store: store,
+                sync: sync,
                 pluginHost: store.pluginHost,
                 onOpenPluginSettings: onShowSettings
             )

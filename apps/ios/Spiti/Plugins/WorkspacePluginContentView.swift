@@ -2,13 +2,101 @@ import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 
-/// Single SwiftUI view boundary dispatching resolved virtual or unavailable plugin paths.
+/// Immutable snapshot captured when opening Path Settings on a virtual plugin path
+/// so pane switches can never redirect an open Settings sheet to a different path.
+private struct PluginSettingsSheetItem: Identifiable {
+    let id = UUID()
+    let resolvedPath: String
+    let resourceKind: String
+    let available: Bool
+    let displayTitle: String
+    let capabilities: PathCapabilities
+}
+
+/// Single SwiftUI view boundary dispatching resolved virtual or unavailable plugin paths,
+/// wrapped in the host Path Shell overflow menu (`...`) and unified `PathSettingsSheet`.
 struct WorkspacePluginContentView: View {
     let logicalPath: String
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
     @ObservedObject var pluginHost: SpitiPluginHost
     let onOpenPluginSettings: (() -> Void)?
 
+    @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
+    @State private var settingsSheetItem: PluginSettingsSheetItem?
+
+    private var resolvedState: (resolvedPath: String, resourceKind: String, available: Bool, displayTitle: String) {
+        switch pluginHost.resolvePath(logicalPath) {
+        case .plugin(_, _, _, let resolvedPath, let resourceKind):
+            return (resolvedPath, resourceKind, true, WorkspacePath.displayName(for: resolvedPath))
+        case .unavailablePlugin(_, _, let resolvedPath, _):
+            return (resolvedPath, "", false, WorkspacePath.displayName(for: resolvedPath))
+        default:
+            return (logicalPath, "", false, WorkspacePath.displayName(for: logicalPath))
+        }
+    }
+
     var body: some View {
+        let state = resolvedState
+        let shellTarget = PathShellTarget.virtualPlugin(
+            logicalPath: state.resolvedPath,
+            resourceKind: state.resourceKind,
+            available: state.available
+        )
+        let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
+        let pluginActions = state.available
+            ? pluginHost.pathOverflowActions(for: state.resourceKind, logicalPath: state.resolvedPath)
+            : []
+
+        contentBody
+            .toolbar {
+                if isActiveWorkspacePane {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        PathOverflowMenu(
+                            store: store,
+                            target: shellTarget,
+                            capabilities: capabilities,
+                            pluginActions: pluginActions,
+                            onOpenSettings: {
+                                settingsSheetItem = PluginSettingsSheetItem(
+                                    resolvedPath: state.resolvedPath,
+                                    resourceKind: state.resourceKind,
+                                    available: state.available,
+                                    displayTitle: state.displayTitle,
+                                    capabilities: capabilities
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+            .onChange(of: logicalPath) { _, _ in
+                settingsSheetItem = nil
+            }
+            .sheet(item: $settingsSheetItem) { item in
+                let settingsTarget = SettingsPathTarget(
+                    scopePath: LayeredSettingsResolver.normalizePath(item.resolvedPath),
+                    isDirectory: true,
+                    displayTitle: item.displayTitle
+                )
+                let pluginSections = item.available
+                    ? pluginHost.pathSettingsSections(for: item.resourceKind, logicalPath: item.resolvedPath)
+                        .map { PathSettingsSectionItem(pluginSection: $0) }
+                    : []
+                PathSettingsSheet(
+                    store: store,
+                    sync: sync,
+                    target: settingsTarget,
+                    notePath: nil,
+                    noteTitle: item.displayTitle,
+                    capabilities: item.capabilities,
+                    contributedSections: pluginSections
+                )
+            }
+    }
+
+    @ViewBuilder
+    private var contentBody: some View {
         switch pluginHost.resolvePath(logicalPath) {
         case .plugin(_, _, _, let resolvedPath, let resourceKind):
             if let view = pluginHost.makeResourceView(for: resourceKind, logicalPath: resolvedPath) {
