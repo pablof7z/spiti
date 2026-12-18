@@ -252,7 +252,12 @@ struct WorkspaceSearchView: View {
                 store: store,
                 config: kanbanConfig,
                 viewFilter: filterGroup,
-                initialSelection: kanbanEditorInitialSelection
+                archived: archivedFilter,
+                initialSelection: kanbanEditorInitialSelection,
+                onSaveFilter: { updatedFilter, updatedArchived in
+                    filterGroup = updatedFilter
+                    archivedFilter = updatedArchived
+                }
             ) { updatedConfig in
                 kanbanConfig = updatedConfig
             }
@@ -458,8 +463,8 @@ struct WorkspaceSearchView: View {
                     kanbanEditorInitialSelection = .column(columnID)
                     showingKanbanColumnsEditor = true
                 },
-                onReorderKanbanColumns: { sourceID, targetID in
-                    kanbanConfig.moveColumn(id: sourceID, toPositionOf: targetID)
+                onReorderKanbanColumns: { orderedIDs in
+                    kanbanConfig.reorderColumns(to: orderedIDs)
                 },
                 onEditKanbanColumns: {
                     kanbanEditorInitialSelection = nil

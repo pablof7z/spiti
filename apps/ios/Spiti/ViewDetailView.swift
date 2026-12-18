@@ -261,8 +261,13 @@ struct ViewDetailView: View {
                     initialSelection: kanbanEditorInitialSelection,
                     draftKanbanConfig: draftKanbanConfigBinding,
                     viewFilter: activeView.filter,
+                    archived: activeView.archived,
                     alertTitle: kanbanAlertTitle,
                     alertMessage: $kanbanAlertMessage,
+                    onSaveBoardFilters: { updatedFilter, updatedArchived in
+                        draftView.filter = updatedFilter
+                        draftView.archived = updatedArchived
+                    },
                     onSaveKanbanConfig: { updatedConfig in
                         applyAndPersistKanbanConfig(updatedConfig, original: original)
                     }
@@ -948,9 +953,9 @@ struct ViewDetailView: View {
                 kanbanEditorInitialSelection = .column(columnID)
                 showingKanbanColumnsEditor = true
             },
-            onReorderKanbanColumns: { sourceID, targetID in
+            onReorderKanbanColumns: { orderedIDs in
                 var updated = draftView.effectiveKanbanConfig
-                if updated.moveColumn(id: sourceID, toPositionOf: targetID) {
+                if updated.reorderColumns(to: orderedIDs) {
                     applyAndPersistKanbanConfig(updated, original: original)
                 }
             },
@@ -1113,7 +1118,7 @@ struct ViewResultsView<FilterBar: View>: View {
     var supportsKanbanSplitOpen: Bool = false
     var onToggleKanbanColumnFolded: ((String, Bool) -> Void)? = nil
     var onEditKanbanColumn: ((String) -> Void)? = nil
-    var onReorderKanbanColumns: ((String, String) -> Void)? = nil
+    var onReorderKanbanColumns: (([String]) -> Void)? = nil
     var onEditKanbanColumns: (() -> Void)? = nil
     var onEditKanbanFilters: (() -> Void)? = nil
     var showsFilterBar: Bool = false
@@ -1407,8 +1412,10 @@ private struct ViewKanbanPresentationModifier: ViewModifier {
     let initialSelection: KanbanEditorSelection?
     @Binding var draftKanbanConfig: KanbanBoardConfig
     let viewFilter: FilterGroup
+    let archived: ArchiveFilterMode
     let alertTitle: String
     @Binding var alertMessage: String?
+    let onSaveBoardFilters: (FilterGroup, ArchiveFilterMode) -> Void
     let onSaveKanbanConfig: (KanbanBoardConfig) -> Void
 
     func body(content: Content) -> some View {
@@ -1418,7 +1425,9 @@ private struct ViewKanbanPresentationModifier: ViewModifier {
                     store: store,
                     config: draftKanbanConfig,
                     viewFilter: viewFilter,
-                    initialSelection: initialSelection
+                    archived: archived,
+                    initialSelection: initialSelection,
+                    onSaveFilter: onSaveBoardFilters
                 ) { updatedConfig in
                     onSaveKanbanConfig(updatedConfig)
                 }

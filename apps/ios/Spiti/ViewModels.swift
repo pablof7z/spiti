@@ -502,6 +502,25 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
         return true
     }
 
+    @discardableResult
+    mutating func reorderColumns(to orderedIDs: [String]) -> Bool {
+        let byID = Dictionary(uniqueKeysWithValues: columns.map { ($0.id, $0) })
+        var seen: Set<String> = []
+        var reordered: [KanbanColumn] = []
+        reordered.reserveCapacity(columns.count)
+        for id in orderedIDs where seen.insert(id).inserted {
+            if let column = byID[id] {
+                reordered.append(column)
+            }
+        }
+        for column in columns where !seen.contains(column.id) {
+            reordered.append(column)
+        }
+        guard reordered.map(\.id) != columns.map(\.id) else { return false }
+        columns = reordered
+        return true
+    }
+
     static var fizzyDefaults: KanbanBoardConfig {
         KanbanBoardConfig(
             columns: [

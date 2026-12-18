@@ -1282,6 +1282,22 @@ final class KanbanTests: XCTestCase {
 
         XCTAssertFalse(config.moveColumn(id: KanbanBoardConfig.defaultDoneID, toPositionOf: KanbanBoardConfig.defaultDoneID))
         XCTAssertFalse(config.moveColumn(id: "missing-id", toPositionOf: KanbanBoardConfig.defaultDoneID))
+
+        XCTAssertTrue(config.reorderColumns(to: [
+            KanbanBoardConfig.maybeColumnID,
+            KanbanBoardConfig.defaultDoneID,
+            KanbanBoardConfig.defaultNotNowID
+        ]))
+        XCTAssertEqual(config.columns.map(\.id), [
+            KanbanBoardConfig.maybeColumnID,
+            KanbanBoardConfig.defaultDoneID,
+            KanbanBoardConfig.defaultNotNowID
+        ])
+        XCTAssertFalse(config.reorderColumns(to: [
+            KanbanBoardConfig.maybeColumnID,
+            KanbanBoardConfig.defaultDoneID,
+            KanbanBoardConfig.defaultNotNowID
+        ]))
     }
 
     func testKanbanColumnDragPayloadRoundTripsAndIgnoresNotePaths() {

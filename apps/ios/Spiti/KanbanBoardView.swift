@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct KanbanColumnIssueAlert: Equatable {
     let title: String
@@ -69,7 +70,7 @@ struct KanbanBoardView<FilterBar: View>: View {
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
     var onEditColumn: ((String) -> Void)? = nil
-    var onReorderColumns: ((String, String) -> Void)? = nil
+    var onReorderColumns: (([String]) -> Void)? = nil
     let onEditColumns: (() -> Void)?
     let onEditFilters: (() -> Void)?
     @ViewBuilder let filterBar: () -> FilterBar
@@ -340,11 +341,56 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
     var onEditColumn: ((String) -> Void)? = nil
-    var onReorderColumns: ((String, String) -> Void)? = nil
+    var onReorderColumns: (([String]) -> Void)? = nil
     @Binding var interaction: KanbanBoardInteractionState
     @ViewBuilder let filterBar: () -> FilterBar
 
-    @State private var targetedDropColumnID: String?
+    @State private var targetedCardDropColumnID: String?
+    @State private var draggingColumnID: String?
+    @State private var liveColumnOrder: [String]?
+
+    private var displayedBuckets: [KanbanColumnBucket] {
+        guard let liveColumnOrder else { return board.buckets }
+        let byID = Dictionary(uniqueKeysWithValues: board.buckets.map { ($0.id, $0) })
+        var seen: Set<String> = []
+        var ordered: [KanbanColumnBucket] = []
+        ordered.reserveCapacity(board.buckets.count)
+        for id in liveColumnOrder where seen.insert(id).inserted {
+            if let bucket = byID[id] {
+                ordered.append(bucket)
+            }
+        }
+        for bucket in board.buckets where !seen.contains(bucket.id) {
+            ordered.append(bucket)
+        }
+        return ordered
+    }
+
+    private func beginColumnDrag(columnID: String) -> NSItemProvider {
+        targetedCardDropColumnID = nil
+        draggingColumnID = columnID
+        if liveColumnOrder == nil {
+            liveColumnOrder = board.buckets.map(\.id)
+        }
+        return NSItemProvider(object: KanbanColumnDragPayload.encode(columnID: columnID) as NSString)
+    }
+
+    private func commitLiveColumnOrder() {
+        let finalOrder = liveColumnOrder
+        draggingColumnID = nil
+        liveColumnOrder = nil
+        if let finalOrder, finalOrder != board.buckets.map(\.id) {
+            onReorderColumns?(finalOrder)
+        }
+    }
+
+    private func cancelStaleColumnDragIfNeeded() {
+        guard draggingColumnID != nil else { return }
+        withAnimation(.snappy(duration: 0.2)) {
+            draggingColumnID = nil
+            liveColumnOrder = nil
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -362,7 +408,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
 
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 12) {
-                    ForEach(board.buckets) { bucket in
+                    ForEach(displayedBuckets) { bucket in
                         if interaction.isFolded(bucket) {
                             foldedColumnStrip(for: bucket)
                         } else {
@@ -370,62 +416,37 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                         }
                     }
                 }
+                .animation(.snappy(duration: 0.24), value: displayedBuckets.map(\.id))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
+            }
+            .onDrop(
+                of: [.utf8PlainText, .plainText, .text],
+                delegate: KanbanBoardBackgroundDropDelegate(
+                    draggingColumnID: $draggingColumnID,
+                    onCommitColumnOrder: commitLiveColumnOrder
+                )
+            )
+            .onContinuousHover { phase in
+                if case .active = phase {
+                    cancelStaleColumnDragIfNeeded()
+                }
             }
         }
     }
 
     @ViewBuilder
     private func foldedColumnStrip(for bucket: KanbanColumnBucket) -> some View {
-        let isTargeted = targetedDropColumnID == bucket.id
+        let isDraggingThis = draggingColumnID == bucket.id
+        let isCardTargeted = (draggingColumnID == nil) && (targetedCardDropColumnID == bucket.id)
         Button {
             withAnimation(.snappy(duration: 0.2)) {
                 interaction.foldedByBucketID[bucket.id] = false
             }
             onToggleColumnFolded?(bucket.id, false)
         } label: {
-            VStack(spacing: 12) {
-                Circle()
-                    .fill(bucket.color.swiftUIColor)
-                    .frame(width: 10, height: 10)
-                    .accessibilityHidden(true)
-
-                Text("\(bucket.cards.count)")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(bucket.color.swiftUIColor)
-                    .monospacedDigit()
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(bucket.color.swiftUIColor.opacity(0.15), in: Capsule())
-
-                Text(bucket.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(width: 140, alignment: .trailing)
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: 24, height: 140)
-                    .clipped()
-
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 14)
-            .frame(width: 48)
-            .frame(maxHeight: .infinity)
-            .background(
-                bucket.color.swiftUIColor.opacity(isTargeted ? 0.22 : 0.09),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        isTargeted ? bucket.color.swiftUIColor : bucket.color.swiftUIColor.opacity(0.28),
-                        lineWidth: isTargeted ? 2 : 1
-                    )
-            )
+            foldedColumnStripContent(for: bucket, isCardTargeted: isCardTargeted, isDraggingPlaceholder: isDraggingThis)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(bucket.title), \(bucket.cards.count) cards, folded")
@@ -440,22 +461,91 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                 }
             }
         }
-        .modifier(KanbanColumnDraggableModifier(
-            columnID: bucket.id,
-            enabled: onReorderColumns != nil
+        .modifier(KanbanColumnDragModifier(
+            enabled: onReorderColumns != nil,
+            onBeginDrag: { beginColumnDrag(columnID: bucket.id) },
+            preview: { foldedColumnDragPreview(for: bucket) }
         ))
-        .modifier(KanbanDropModifier(
-            bucketID: bucket.id,
-            column: bucket.column,
-            isTargeted: dropTargetBinding(for: bucket.id),
-            onDropPath: { path, target in onMoveCard(path, target) },
-            onDropColumn: onReorderColumns
-        ))
+        .onDrop(
+            of: [.utf8PlainText, .plainText, .text],
+            delegate: KanbanColumnDropDelegate(
+                bucketID: bucket.id,
+                column: bucket.column,
+                currentBucketIDs: board.buckets.map(\.id),
+                draggingColumnID: $draggingColumnID,
+                liveColumnOrder: $liveColumnOrder,
+                targetedCardDropColumnID: $targetedCardDropColumnID,
+                onMoveCard: onMoveCard,
+                onCommitColumnOrder: commitLiveColumnOrder
+            )
+        )
+    }
+
+    private func foldedColumnStripContent(
+        for bucket: KanbanColumnBucket,
+        isCardTargeted: Bool,
+        isDraggingPlaceholder: Bool
+    ) -> some View {
+        VStack(spacing: 12) {
+            Circle()
+                .fill(bucket.color.swiftUIColor)
+                .frame(width: 10, height: 10)
+                .accessibilityHidden(true)
+
+            Text("\(bucket.cards.count)")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(bucket.color.swiftUIColor)
+                .monospacedDigit()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(bucket.color.swiftUIColor.opacity(0.15), in: Capsule())
+
+            Text(bucket.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: 140, alignment: .trailing)
+                .rotationEffect(.degrees(-90))
+                .frame(width: 24, height: 140)
+                .clipped()
+
+            Spacer(minLength: 0)
+        }
+        .opacity(isDraggingPlaceholder ? 0.18 : 1)
+        .padding(.vertical, 14)
+        .frame(width: 48)
+        .frame(maxHeight: .infinity)
+        .background(
+            bucket.color.swiftUIColor.opacity(isDraggingPlaceholder ? 0.05 : (isCardTargeted ? 0.22 : 0.09)),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay {
+            if isDraggingPlaceholder {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        bucket.color.swiftUIColor.opacity(0.45),
+                        style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        isCardTargeted ? bucket.color.swiftUIColor : bucket.color.swiftUIColor.opacity(0.28),
+                        lineWidth: isCardTargeted ? 2 : 1
+                    )
+            }
+        }
+    }
+
+    private func foldedColumnDragPreview(for bucket: KanbanColumnBucket) -> some View {
+        foldedColumnStripContent(for: bucket, isCardTargeted: false, isDraggingPlaceholder: false)
+            .frame(height: 260)
     }
 
     @ViewBuilder
     private func expandedColumnView(for bucket: KanbanColumnBucket) -> some View {
-        let isTargeted = targetedDropColumnID == bucket.id
+        let isDraggingThis = draggingColumnID == bucket.id
+        let isCardTargeted = (draggingColumnID == nil) && (targetedCardDropColumnID == bucket.id)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Button {
@@ -524,9 +614,10 @@ struct KanbanWideBoardView<FilterBar: View>: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .contentShape(Rectangle())
-            .modifier(KanbanColumnDraggableModifier(
-                columnID: bucket.id,
-                enabled: onReorderColumns != nil
+            .modifier(KanbanColumnDragModifier(
+                enabled: onReorderColumns != nil,
+                onBeginDrag: { beginColumnDrag(columnID: bucket.id) },
+                preview: { expandedColumnDragPreview(for: bucket) }
             ))
 
             Divider()
@@ -551,39 +642,114 @@ struct KanbanWideBoardView<FilterBar: View>: View {
             .contentMargins(.vertical, 8, for: .scrollContent)
             .scrollContentBackground(.hidden)
         }
+        .opacity(isDraggingThis ? 0.18 : 1)
         .frame(width: 300)
         .frame(maxHeight: .infinity)
+        .background(
+            Color(.secondarySystemBackground).opacity(isDraggingThis ? 0.45 : 1),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay {
+            if isDraggingThis {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        bucket.color.swiftUIColor.opacity(0.45),
+                        style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        isCardTargeted ? bucket.color.swiftUIColor : Color(.separator).opacity(0.35),
+                        lineWidth: isCardTargeted ? 2 : 0.5
+                    )
+            }
+        }
+        .accessibilityIdentifier("kanban-expanded-column-\(bucket.id)")
+        .onDrop(
+            of: [.utf8PlainText, .plainText, .text],
+            delegate: KanbanColumnDropDelegate(
+                bucketID: bucket.id,
+                column: bucket.column,
+                currentBucketIDs: board.buckets.map(\.id),
+                draggingColumnID: $draggingColumnID,
+                liveColumnOrder: $liveColumnOrder,
+                targetedCardDropColumnID: $targetedCardDropColumnID,
+                onMoveCard: onMoveCard,
+                onCommitColumnOrder: commitLiveColumnOrder
+            )
+        )
+    }
+
+    private func expandedColumnDragPreview(for bucket: KanbanColumnBucket) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(bucket.color.swiftUIColor)
+                    .frame(width: 10, height: 10)
+                Text(bucket.title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text("\(bucket.cards.count)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(bucket.color.swiftUIColor)
+                    .monospacedDigit()
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(bucket.color.swiftUIColor.opacity(0.14), in: Capsule())
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                if bucket.cards.isEmpty {
+                    Text("No cards")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 8)
+                } else {
+                    ForEach(bucket.cards.prefix(4)) { card in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(card.entry.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            if let shortDesc = card.entry.shortDescription, !shortDesc.isEmpty {
+                                Text(shortDesc)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            Color(.secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                    }
+                    if bucket.cards.count > 4 {
+                        Text("+\(bucket.cards.count - 4) more")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 4)
+                    }
+                }
+            }
+            .padding(10)
+        }
+        .frame(width: 280)
         .background(
             Color(.secondarySystemBackground),
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    isTargeted ? bucket.color.swiftUIColor : Color(.separator).opacity(0.35),
-                    lineWidth: isTargeted ? 2 : 0.5
-                )
-        )
-        .accessibilityIdentifier("kanban-expanded-column-\(bucket.id)")
-        .modifier(KanbanDropModifier(
-            bucketID: bucket.id,
-            column: bucket.column,
-            isTargeted: dropTargetBinding(for: bucket.id),
-            onDropPath: { path, target in onMoveCard(path, target) },
-            onDropColumn: onReorderColumns
-        ))
-    }
-
-    private func dropTargetBinding(for bucketID: String) -> Binding<Bool> {
-        Binding(
-            get: { targetedDropColumnID == bucketID },
-            set: { active in
-                if active {
-                    targetedDropColumnID = bucketID
-                } else if targetedDropColumnID == bucketID {
-                    targetedDropColumnID = nil
-                }
-            }
+                .strokeBorder(bucket.color.swiftUIColor.opacity(0.45), lineWidth: 1)
         )
     }
 }
@@ -737,51 +903,118 @@ private struct KanbanColumnCardsContent: View {
     }
 }
 
-private struct KanbanColumnDraggableModifier: ViewModifier {
-    let columnID: String
+private struct KanbanColumnDragModifier<Preview: View>: ViewModifier {
     let enabled: Bool
+    let onBeginDrag: () -> NSItemProvider
+    @ViewBuilder let preview: () -> Preview
 
     func body(content: Content) -> some View {
         if enabled {
-            content.draggable(KanbanColumnDragPayload.encode(columnID: columnID))
+            content.onDrag(onBeginDrag, preview: preview)
         } else {
             content
         }
     }
 }
 
-private struct KanbanDropModifier: ViewModifier {
+private struct KanbanColumnDropDelegate: DropDelegate {
     let bucketID: String
     let column: KanbanColumn?
-    @Binding var isTargeted: Bool
-    let onDropPath: (String, KanbanColumn) -> Void
-    let onDropColumn: ((String, String) -> Void)?
+    let currentBucketIDs: [String]
+    @Binding var draggingColumnID: String?
+    @Binding var liveColumnOrder: [String]?
+    @Binding var targetedCardDropColumnID: String?
+    let onMoveCard: (String, KanbanColumn) -> Void
+    let onCommitColumnOrder: () -> Void
 
     private var acceptsCardDrop: Bool {
         guard let column else { return false }
         return !column.rules.isEmpty
     }
 
-    func body(content: Content) -> some View {
-        if acceptsCardDrop || onDropColumn != nil {
-            content.dropDestination(for: String.self) { items, _ in
-                guard let payload = items.first, !payload.isEmpty else { return false }
-                if let sourceColumnID = KanbanColumnDragPayload.decode(payload) {
-                    guard let onDropColumn, sourceColumnID != bucketID else { return false }
-                    withAnimation(.snappy(duration: 0.2)) {
-                        onDropColumn(sourceColumnID, bucketID)
-                    }
-                    return true
-                }
-                guard let column, !column.rules.isEmpty else { return false }
-                onDropPath(payload, column)
-                return true
-            } isTargeted: { targeted in
-                isTargeted = targeted
-            }
-        } else {
-            content
+    func validateDrop(info: DropInfo) -> Bool {
+        if draggingColumnID != nil {
+            return true
         }
+        return acceptsCardDrop && info.hasItemsConforming(to: [.utf8PlainText, .plainText, .text])
+    }
+
+    func dropEntered(info: DropInfo) {
+        if let sourceID = draggingColumnID {
+            targetedCardDropColumnID = nil
+            guard sourceID != bucketID else { return }
+            var order = liveColumnOrder ?? currentBucketIDs
+            guard let fromIndex = order.firstIndex(of: sourceID),
+                  let toIndex = order.firstIndex(of: bucketID),
+                  fromIndex != toIndex else {
+                return
+            }
+            withAnimation(.snappy(duration: 0.24)) {
+                let moved = order.remove(at: fromIndex)
+                order.insert(moved, at: toIndex)
+                liveColumnOrder = order
+            }
+            return
+        }
+
+        if acceptsCardDrop {
+            targetedCardDropColumnID = bucketID
+        }
+    }
+
+    func dropExited(info: DropInfo) {
+        if draggingColumnID == nil, targetedCardDropColumnID == bucketID {
+            targetedCardDropColumnID = nil
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        if draggingColumnID != nil {
+            return DropProposal(operation: .move)
+        }
+        return DropProposal(operation: acceptsCardDrop ? .move : .forbidden)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        if draggingColumnID != nil {
+            onCommitColumnOrder()
+            return true
+        }
+
+        targetedCardDropColumnID = nil
+        guard let column, !column.rules.isEmpty else { return false }
+        let providers = info.itemProviders(for: [.utf8PlainText, .plainText, .text])
+        guard let provider = providers.first else { return false }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let raw = object as? String,
+                  !raw.isEmpty,
+                  KanbanColumnDragPayload.decode(raw) == nil else {
+                return
+            }
+            DispatchQueue.main.async {
+                onMoveCard(raw, column)
+            }
+        }
+        return true
+    }
+}
+
+private struct KanbanBoardBackgroundDropDelegate: DropDelegate {
+    @Binding var draggingColumnID: String?
+    let onCommitColumnOrder: () -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingColumnID != nil
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: draggingColumnID != nil ? .move : .cancel)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard draggingColumnID != nil else { return false }
+        onCommitColumnOrder()
+        return true
     }
 }
 

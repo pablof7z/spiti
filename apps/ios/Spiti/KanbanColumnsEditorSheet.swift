@@ -1,12 +1,13 @@
 import SwiftUI
 
 enum KanbanEditorSelection: Hashable {
+    case filters
     case nestedNotes
     case column(String)
 }
 
-/// Native Apple Settings-style sheet editor for configuring Kanban columns, matching filters,
-/// colors, folded defaults, fallback catch-all behavior, nested notes mode, and column order.
+/// Native Apple Settings-style sheet editor for configuring Kanban board filters, nested notes,
+/// columns, matching filters, colors, folded defaults, fallback catch-all behavior, and column order.
 /// Uses a spacious `NavigationSplitView` (sidebar + detail) on Mac/iPad and a `NavigationStack`
 /// on compact iPhone screens.
 struct KanbanColumnsEditorSheet: View {
@@ -15,24 +16,29 @@ struct KanbanColumnsEditorSheet: View {
 
     @ObservedObject var store: WorkspaceStore
     @State private var draft: KanbanBoardConfig
+    @State private var draftFilter: FilterGroup
+    @State private var draftArchived: ArchiveFilterMode
     @State private var selection: KanbanEditorSelection?
     @State private var detailNavigationPath = NavigationPath()
     @State private var compactNavigationPath = NavigationPath()
     @State private var didApplyInitialCompactNavigation = false
     private let initialSelection: KanbanEditorSelection?
-    let viewFilter: FilterGroup
+    let onSaveFilter: ((FilterGroup, ArchiveFilterMode) -> Void)?
     let onSave: (KanbanBoardConfig) -> Void
 
     init(
         store: WorkspaceStore,
         config: KanbanBoardConfig,
         viewFilter: FilterGroup = FilterGroup(),
+        archived: ArchiveFilterMode = .exclude,
         initialSelection: KanbanEditorSelection? = nil,
+        onSaveFilter: ((FilterGroup, ArchiveFilterMode) -> Void)? = nil,
         onSave: @escaping (KanbanBoardConfig) -> Void
     ) {
         self.store = store
         self._draft = State(initialValue: config)
-        self.viewFilter = viewFilter
+        self._draftFilter = State(initialValue: viewFilter)
+        self._draftArchived = State(initialValue: archived)
         self.initialSelection = initialSelection
         let resolvedInitial: KanbanEditorSelection
         if let initialSelection {
@@ -40,9 +46,10 @@ struct KanbanColumnsEditorSheet: View {
         } else if let firstColumnID = config.columns.first?.id {
             resolvedInitial = .column(firstColumnID)
         } else {
-            resolvedInitial = .nestedNotes
+            resolvedInitial = .filters
         }
         self._selection = State(initialValue: resolvedInitial)
+        self.onSaveFilter = onSaveFilter
         self.onSave = onSave
     }
 
@@ -50,8 +57,12 @@ struct KanbanColumnsEditorSheet: View {
         DevicePlatform.isMac || horizontalSizeClass == .regular
     }
 
+    private var activeBoardFilterCount: Int {
+        draftFilter.visibleEditorNodes.count + (draftArchived != .exclude ? 1 : 0)
+    }
+
     private var columnIssues: [String: String] {
-        KanbanColumnValidator.validate(columns: draft.columns, against: viewFilter)
+        KanbanColumnValidator.validate(columns: draft.columns, against: draftFilter)
     }
 
     private var allColumnsValid: Bool {
@@ -98,6 +109,7 @@ struct KanbanColumnsEditorSheet: View {
     }
 
     private func saveAndDismiss() {
+        onSaveFilter?(draftFilter, draftArchived)
         onSave(draft.normalizedForSave())
         dismiss()
     }
@@ -127,6 +139,21 @@ struct KanbanColumnsEditorSheet: View {
         NavigationSplitView {
             List(selection: $selection) {
                 Section("Board") {
+                    NavigationLink(value: KanbanEditorSelection.filters) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "line.3.horizontal.decrease", color: .teal, size: 24)
+                            Text("Filters")
+                                .foregroundStyle(Color(.label))
+                            Spacer(minLength: 8)
+                            if activeBoardFilterCount > 0 {
+                                Text("\(activeBoardFilterCount)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color(.secondaryLabel))
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("kanban-editor-board-filters-row")
+
                     NavigationLink(value: KanbanEditorSelection.nestedNotes) {
                         HStack(spacing: 10) {
                             SettingsIconBadge(systemImage: "square.stack.3d.up.fill", color: .indigo, size: 24)
@@ -141,7 +168,7 @@ struct KanbanColumnsEditorSheet: View {
                     .accessibilityIdentifier("kanban-editor-nested-notes-row")
                 }
 
-                Section {
+                Section("Columns") {
                     ForEach(draft.columns) { column in
                         NavigationLink(value: KanbanEditorSelection.column(column.id)) {
                             columnRowContent(for: column)
@@ -161,10 +188,6 @@ struct KanbanColumnsEditorSheet: View {
                         Label("Add Column", systemImage: "plus.circle")
                     }
                     .accessibilityIdentifier("kanban-editor-add-column")
-                } header: {
-                    Text("Columns")
-                } footer: {
-                    Text("Drag to reorder. Evaluated top-to-bottom (left-to-right on the board); first match wins.")
                 }
             }
             .listStyle(.sidebar)
@@ -204,6 +227,8 @@ struct KanbanColumnsEditorSheet: View {
     @ViewBuilder
     private var splitDetailContent: some View {
         switch selection {
+        case .filters:
+            boardFiltersDetailView(navigationPath: $detailNavigationPath)
         case .nestedNotes:
             nestedNotesDetailView
         case .column(let columnID):
@@ -211,7 +236,7 @@ struct KanbanColumnsEditorSheet: View {
                 KanbanColumnRuleEditorView(
                     store: store,
                     column: binding,
-                    viewFilter: viewFilter,
+                    viewFilter: draftFilter,
                     navigationPath: $detailNavigationPath,
                     onToggleFallback: { enabled in
                         guard enabled else { return }
@@ -222,22 +247,52 @@ struct KanbanColumnsEditorSheet: View {
                 )
                 .id(columnID)
             } else {
-                nestedNotesDetailView
+                boardFiltersDetailView(navigationPath: $detailNavigationPath)
             }
         case nil:
-            nestedNotesDetailView
+            boardFiltersDetailView(navigationPath: $detailNavigationPath)
         }
+    }
+
+    private func boardFiltersDetailView(navigationPath: Binding<NavigationPath>) -> some View {
+        let hasActiveFilters = !draftFilter.visibleEditorNodes.isEmpty || draftArchived != .exclude
+        return List {
+            if hasActiveFilters {
+                Section("Active") {
+                    FilterBuilderActiveRows(
+                        store: store,
+                        filter: $draftFilter,
+                        archived: $draftArchived,
+                        isRoot: true,
+                        mode: .viewFilter
+                    )
+                }
+            }
+
+            Section(hasActiveFilters ? "Add Filter" : "Filter By") {
+                FilterBuilderCategoryRows(
+                    mode: .viewFilter,
+                    includeArchived: true
+                )
+            }
+        }
+        .listStyle(.insetGrouped)
+        .filterBuilderNavigationDestinations(
+            store: store,
+            filter: $draftFilter,
+            archived: $draftArchived,
+            mode: .viewFilter,
+            navigationPath: navigationPath
+        )
+        .navigationTitle("Board Filters")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var nestedNotesDetailView: some View {
         Form {
-            Section {
+            Section("Nested Notes") {
                 KanbanChildNotesModePicker(selection: $draft.childNotes)
                     .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-            } header: {
-                Text("Nested Notes")
-            } footer: {
-                Text(draft.childNotes.accessibilityDescription)
             }
         }
         .navigationTitle("Nested Notes")
@@ -249,12 +304,27 @@ struct KanbanColumnsEditorSheet: View {
     private var compactBody: some View {
         NavigationStack(path: $compactNavigationPath) {
             List {
-                Section("Nested Notes") {
+                Section("Board") {
+                    NavigationLink(value: KanbanEditorSelection.filters) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "line.3.horizontal.decrease", color: .teal, size: 24)
+                            Text("Filters")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            if activeBoardFilterCount > 0 {
+                                Text("\(activeBoardFilterCount)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("kanban-editor-board-filters-row")
+
                     KanbanChildNotesModePicker(selection: $draft.childNotes)
                         .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
                 }
 
-                Section {
+                Section("Columns") {
                     ForEach(draft.columns) { column in
                         NavigationLink(value: KanbanEditorSelection.column(column.id)) {
                             columnRowContent(for: column)
@@ -274,27 +344,30 @@ struct KanbanColumnsEditorSheet: View {
                         Label("Add Column", systemImage: "plus.circle")
                     }
                     .accessibilityIdentifier("kanban-editor-add-column")
-                } header: {
-                    Text("Columns")
-                } footer: {
-                    Text("Columns are evaluated top-to-bottom (left-to-right on the board). First match wins. Moving a card applies only the target column's filters.")
                 }
             }
             .listStyle(.insetGrouped)
             .navigationDestination(for: KanbanEditorSelection.self) { dest in
-                if case .column(let columnID) = dest, let binding = columnBinding(for: columnID) {
-                    KanbanColumnRuleEditorView(
-                        store: store,
-                        column: binding,
-                        viewFilter: viewFilter,
-                        navigationPath: $compactNavigationPath,
-                        onToggleFallback: { enabled in
-                            guard enabled else { return }
-                            for idx in draft.columns.indices where draft.columns[idx].id != columnID {
-                                draft.columns[idx].isFallback = false
+                switch dest {
+                case .filters:
+                    boardFiltersDetailView(navigationPath: $compactNavigationPath)
+                case .nestedNotes:
+                    nestedNotesDetailView
+                case .column(let columnID):
+                    if let binding = columnBinding(for: columnID) {
+                        KanbanColumnRuleEditorView(
+                            store: store,
+                            column: binding,
+                            viewFilter: draftFilter,
+                            navigationPath: $compactNavigationPath,
+                            onToggleFallback: { enabled in
+                                guard enabled else { return }
+                                for idx in draft.columns.indices where draft.columns[idx].id != columnID {
+                                    draft.columns[idx].isFallback = false
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
             .navigationTitle("Kanban Settings")
