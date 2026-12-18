@@ -136,13 +136,9 @@ struct LauncherView: View {
 
         VStack(spacing: 0) {
             searchHeader
-            if horizontalSizeClass != .compact && isRootTabsActive {
-                Divider()
-                regularTabBar
-            }
             Divider()
             resultsContainer(activeItemID: activeItem?.id)
-            if showsKeyboardHints || pendingConflict != nil {
+            if showsFooterBar {
                 Divider()
                 targetFooter(activeItem: activeItem)
             }
@@ -307,14 +303,52 @@ struct LauncherView: View {
         }
     }
 
-    // MARK: - Header & Tab Bar
+    // MARK: - Header
 
     private var searchHeader: some View {
         HStack(spacing: 8) {
-            Image(systemName: presentation.commandPrompt == nil ? "magnifyingglass" : "command")
-                .foregroundStyle(.secondary)
-                .font(.system(size: 16, weight: .medium))
-                .accessibilityHidden(true)
+            if presentation.commandPrompt == nil {
+                Menu {
+                    Picker("Launcher View", selection: Binding(
+                        get: { selectedTab },
+                        set: { newTab in
+                            selectTab(newTab)
+                            isSearchFocused = true
+                        }
+                    )) {
+                        ForEach(LauncherTab.allCases) { tab in
+                            Label("\(tab.title) (\(tab.shortcutHint))", systemImage: tab.systemImage)
+                                .tag(tab)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: selectedTab.selectedSystemImage)
+                            .font(.system(size: 14, weight: .medium))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemFill))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .help("Switch Launcher view (\(selectedTab.title), \(selectedTab.shortcutHint))")
+                .accessibilityLabel("Launcher view: \(selectedTab.title)")
+                .accessibilityIdentifier("launcher-view-switcher")
+            } else {
+                Image(systemName: "command")
+                    .foregroundStyle(.secondary)
+                    .font(.system(size: 16, weight: .medium))
+                    .accessibilityHidden(true)
+            }
 
             if let prompt = presentation.commandPrompt {
                 HStack(spacing: 4) {
@@ -391,36 +425,6 @@ struct LauncherView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var regularTabBar: some View {
-        HStack(spacing: 4) {
-            ForEach(LauncherTab.allCases) { tab in
-                let isSelected = selectedTab == tab
-                Button {
-                    selectTab(tab)
-                } label: {
-                    Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? Color(.label) : Color(.secondaryLabel))
-                        .frame(width: 32, height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(isSelected ? Color(uiColor: .secondarySystemFill) : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("\(tab.title) (\(tab.shortcutHint))")
-                .accessibilityLabel(tab.title)
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                .accessibilityIdentifier("launcher-tab-\(tab.title.lowercased())")
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.6))
     }
 
     private func scopeBreadcrumbPrefix(_ activeScope: LauncherScope) -> some View {
@@ -620,7 +624,13 @@ struct LauncherView: View {
         }
     }
 
-    // MARK: - Footer (Target Summary + Inline Conflict Confirmation)
+    // MARK: - Footer (Inline Conflict Confirmation & Action Hints)
+
+    private var showsFooterBar: Bool {
+        pendingConflict != nil
+            || recordingTarget != nil
+            || (showsKeyboardHints && horizontalSizeClass != .compact)
+    }
 
     @ViewBuilder
     private func targetFooter(activeItem: LauncherItem?) -> some View {
@@ -659,45 +669,18 @@ struct LauncherView: View {
             .accessibilityIdentifier("launcher-conflict-bar")
         } else {
             HStack(spacing: 12) {
-                if let prompt = presentation.commandPrompt {
-                    Text("Press ↵ to \(prompt.verb)")
-                        .font(.caption)
-                        .foregroundStyle(Color.accentColor)
-                        .fontWeight(.medium)
-                        .accessibilityIdentifier("launcher-footer-target")
-                } else if recordingTarget != nil {
+                if recordingTarget != nil {
                     Text(recordingHint ?? "Press a shortcut · ⌫ clear · Esc cancel")
                         .font(.caption)
-                        .foregroundStyle(recordingHint == nil ? Color.accentColor : Color.orange)
+                        .foregroundStyle(recordingHint == nil ? Color.primary : Color.orange)
                         .fontWeight(.medium)
                         .accessibilityIdentifier("launcher-footer-recording")
-                } else if let activeItem {
-                    let footerIcon = resolvedIcon(for: activeItem)
-                    HStack(spacing: 4) {
-                        Text("Press ↵ to \(activeItem.footerVerb)")
-                            .foregroundStyle(.secondary)
-                        if let footerIcon, !activeItem.isCreate {
-                            LauncherIconView(icon: footerIcon, size: 14)
-                        }
-                        Text(activeItem.footerTargetLabel)
-                            .foregroundStyle(Color.accentColor)
-                            .fontWeight(.medium)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .font(.caption)
-                    .accessibilityIdentifier("launcher-footer-target")
-                } else {
-                    Text("Search notes, commands, or actions")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
 
                 Spacer(minLength: 8)
 
                 if horizontalSizeClass != .compact && recordingTarget == nil {
                     HStack(spacing: 10) {
-                        keyHint("↑↓", label: "navigate")
                         if let activeItem, !activeItem.isCommand, !activeItem.isCreate {
                             keyHint("Tab", label: "scope")
                         }
