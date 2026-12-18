@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "high_water_mark": "8da98178ea7a7cd94879e857f8bb802536bf950a",
-  "high_water_mark_note": "Spec 049 iPhone reference commit (2026-12-16).",
+  "high_water_mark": "993774e06b4ef26726b1a9489dbead792058904e",
+  "high_water_mark_note": "Parity wave 2026-12-18: Kanban FilterGroup + Board Filters, View filter UI, per-folder sort & sibling collapse, delegated presence, Calendar trim",
   "capabilities": {
     "mac-split-panes-and-tabs": {
       "status": "intentional-divergence",
