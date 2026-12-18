@@ -284,23 +284,112 @@ fn extract_member_uuids(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
+fn is_hashtag_trailing_punct(c: char) -> bool {
+    matches!(c, '.' | ',' | ';' | ':' | '!' | '?')
+}
+
+fn excluded_hashtag_ranges(chars: &[char]) -> Vec<(usize, usize)> {
+    let len = chars.len();
+    let mut ranges = Vec::new();
+
+    // Inline code spans: `[^`\r\n]+`
+    let mut i = 0;
+    while i < len {
+        if chars[i] == '`' {
+            let mut j = i + 1;
+            while j < len && chars[j] != '`' && chars[j] != '\r' && chars[j] != '\n' {
+                j += 1;
+            }
+            if j < len && chars[j] == '`' && j > i + 1 {
+                ranges.push((i, j + 1));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    // Markdown link destinations: ]([^)\r\n]+)
+    let mut i = 0;
+    while i + 2 < len {
+        if chars[i] == ']' && chars[i + 1] == '(' {
+            let mut j = i + 2;
+            while j < len && chars[j] != ')' && chars[j] != '\r' && chars[j] != '\n' {
+                j += 1;
+            }
+            if j < len && chars[j] == ')' && j > i + 2 {
+                ranges.push((i, j + 1));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    // Bare URLs: https?://\S+ (ASCII case-insensitive)
+    let mut i = 0;
+    while i + 7 < len {
+        let prefix_len = if chars[i..].len() >= 8
+            && chars[i].eq_ignore_ascii_case(&'h')
+            && chars[i + 1].eq_ignore_ascii_case(&'t')
+            && chars[i + 2].eq_ignore_ascii_case(&'t')
+            && chars[i + 3].eq_ignore_ascii_case(&'p')
+            && chars[i + 4].eq_ignore_ascii_case(&'s')
+            && chars[i + 5] == ':'
+            && chars[i + 6] == '/'
+            && chars[i + 7] == '/'
+        {
+            Some(8)
+        } else if chars[i].eq_ignore_ascii_case(&'h')
+            && chars[i + 1].eq_ignore_ascii_case(&'t')
+            && chars[i + 2].eq_ignore_ascii_case(&'t')
+            && chars[i + 3].eq_ignore_ascii_case(&'p')
+            && chars[i + 4] == ':'
+            && chars[i + 5] == '/'
+            && chars[i + 6] == '/'
+        {
+            Some(7)
+        } else {
+            None
+        };
+        if let Some(plen) = prefix_len {
+            let mut j = i + plen;
+            while j < len && !chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j > i + plen {
+                ranges.push((i, j));
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    ranges
+}
+
+fn extract_hashtags_in_text(body: &str) -> Vec<String> {
     let chars: Vec<char> = body.chars().collect();
     let len = chars.len();
+    let excluded = excluded_hashtag_ranges(&chars);
+    let mut seen = HashSet::new();
+    let mut ordered = Vec::new();
     let mut i = 0;
     while i < len {
         if chars[i] == '#' {
             let valid_before = i == 0
-                || matches!(
-                    chars[i - 1],
-                    ' ' | '\t' | '\n' | '\r' | '(' | '[' | '{' | ',' | ':' | ';'
-                );
+                || chars[i - 1].is_whitespace()
+                || matches!(chars[i - 1], '(' | '[' | '{' | ',' | ':' | ';');
             if valid_before && i + 1 < len && chars[i + 1].is_alphanumeric() {
                 let mut end = i + 1;
                 while end < len && !chars[end].is_whitespace() {
                     end += 1;
                 }
-                let mut tag: String = chars[i + 1..end].iter().collect();
+                let mut tag_end = end;
+                while tag_end > i + 1 && is_hashtag_trailing_punct(chars[tag_end - 1]) {
+                    tag_end -= 1;
+                }
                 if i > 0 {
                     let close = match chars[i - 1] {
                         '(' => Some(')'),
@@ -309,19 +398,51 @@ fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
                         _ => None,
                     };
                     if let Some(c) = close
-                        && tag.ends_with(c)
+                        && tag_end > i + 1
+                        && chars[tag_end - 1] == c
                     {
-                        tag.pop();
+                        tag_end -= 1;
+                        while tag_end > i + 1 && is_hashtag_trailing_punct(chars[tag_end - 1]) {
+                            tag_end -= 1;
+                        }
                     }
                 }
-                if !tag.is_empty() {
-                    out.insert(tag.to_lowercase());
+                if tag_end > i + 1
+                    && chars[i + 1..tag_end].iter().any(|c| c.is_alphabetic())
+                    && !excluded.iter().any(|&(s, e)| s < tag_end && i < e)
+                {
+                    let tag: String = chars[i + 1..tag_end]
+                        .iter()
+                        .collect::<String>()
+                        .to_lowercase();
+                    if seen.insert(tag.clone()) {
+                        ordered.push(tag);
+                    }
                 }
                 i = end;
                 continue;
             }
         }
         i += 1;
+    }
+    ordered
+}
+
+fn extract_hashtags(body: &str, out: &mut BTreeSet<String>) {
+    let mut in_fence = false;
+    let mut prose = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            prose.push_str(line);
+        }
+    }
+    for tag in extract_hashtags_in_text(&prose) {
+        out.insert(tag);
     }
 }
 
@@ -1451,5 +1572,66 @@ status: in-progress
             restored_paths,
             vec!["projects/workout.md.md", "projects/workout.md/plan.md"]
         );
+    }
+
+    #[test]
+    fn hashtags_fixture_conformance() {
+        use super::{extract_hashtags, extract_hashtags_in_text};
+        use std::collections::BTreeSet;
+
+        let fixture_path = std::path::Path::new("tests/fixtures/markdown/hashtags.json");
+        let raw = std::fs::read_to_string(fixture_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", fixture_path.display()));
+        let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+
+        let span_cases = doc["spanCases"].as_array().expect("spanCases array");
+        assert!(!span_cases.is_empty());
+        for case in span_cases {
+            let name = case["name"].as_str().unwrap_or("");
+            let text = case["text"].as_str().unwrap();
+            let expected: Vec<String> = case["expectedExtracted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(
+                extract_hashtags_in_text(text),
+                expected,
+                "spanCase mismatch: {name}"
+            );
+        }
+
+        let fenced_cases = doc["fencedCodeComparisonCases"]
+            .as_array()
+            .expect("fencedCodeComparisonCases array");
+        assert!(!fenced_cases.is_empty());
+        for case in fenced_cases {
+            let name = case["name"].as_str().unwrap_or("");
+            let body = case["body"].as_str().unwrap();
+            let expected_all: Vec<String> = case["expectedWorkspaceHashtags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(
+                extract_hashtags_in_text(body),
+                expected_all,
+                "fenced inline mismatch: {name}"
+            );
+            let expected_no_code: BTreeSet<String> = case["expectedAllPageTagsExcludingCode"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect();
+            let mut actual_no_code = BTreeSet::new();
+            extract_hashtags(body, &mut actual_no_code);
+            assert_eq!(
+                actual_no_code, expected_no_code,
+                "fenced block-filtered mismatch: {name}"
+            );
+        }
     }
 }

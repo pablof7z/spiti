@@ -36,12 +36,25 @@
     {
       "name": "ignores_markdown_link_destinations_and_unicode_letters",
       "text": "See [spec](plans/foo.md#sec) and #café and #ελληνικά; also ,#delimited :#tag2",
-      "expectedExtracted": ["café", "ελληνικά;", "delimited", "tag2"],
+      "expectedExtracted": ["café", "ελληνικά", "delimited", "tag2"],
       "expectedSpans": [
         { "matchedText": "#café", "tag": "café" },
-        { "matchedText": "#ελληνικά;", "tag": "ελληνικά;" },
+        { "matchedText": "#ελληνικά", "tag": "ελληνικά" },
         { "matchedText": "#delimited", "tag": "delimited" },
         { "matchedText": "#tag2", "tag": "tag2" }
+      ]
+    },
+    {
+      "name": "rejects_numeric_only_and_strips_trailing_punctuation",
+      "text": "Decision #1 to Option #2, year #2026, #1. #3.14 (#42) #1/2 #1-2, but keep #v2 #2026-q1 #1st #urgent. (#done). (#shipped!)",
+      "expectedExtracted": ["v2", "2026-q1", "1st", "urgent", "done", "shipped"],
+      "expectedSpans": [
+        { "matchedText": "#v2", "tag": "v2" },
+        { "matchedText": "#2026-q1", "tag": "2026-q1" },
+        { "matchedText": "#1st", "tag": "1st" },
+        { "matchedText": "#urgent", "tag": "urgent" },
+        { "matchedText": "#done", "tag": "done" },
+        { "matchedText": "#shipped", "tag": "shipped" }
       ]
     }
   ],

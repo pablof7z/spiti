@@ -52,6 +52,7 @@ rust_binary(
 rust_test(
     name = "unit_test",
     crate = ":lib",
+    data = ["//tests/fixtures/markdown:hashtags.json"],
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     deps = ["//plugins/echo-test/rust:lib"] + all_crate_deps(normal_dev = True),

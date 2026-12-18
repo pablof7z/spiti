@@ -106,7 +106,27 @@ final class CrossPlatformFixturesTests: XCTestCase {
         for item in cases {
             guard let text = item["text"] as? String,
                   let expectedTags = item["expectedExtracted"] as? [String] else { continue }
-            XCTAssertEqual(WorkspaceHashtags.extract(from: text), expectedTags, "Mismatch for hashtag case: \(item["name"] ?? "")")
+            let name = item["name"] as? String ?? ""
+            XCTAssertEqual(WorkspaceHashtags.extract(from: text), expectedTags, "Mismatch for hashtag case: \(name)")
+            if let expectedSpans = item["expectedSpans"] as? [[String: Any]] {
+                let actualSpans = WorkspaceHashtags.spans(in: text)
+                let ns = text as NSString
+                XCTAssertEqual(actualSpans.count, expectedSpans.count, "Span count mismatch for: \(name)")
+                for (actual, expected) in zip(actualSpans, expectedSpans) {
+                    if let matchedText = expected["matchedText"] as? String {
+                        XCTAssertEqual(ns.substring(with: actual.range), matchedText, "Span text mismatch for: \(name)")
+                    }
+                    if let tag = expected["tag"] as? String {
+                        XCTAssertEqual(actual.tag, tag, "Span tag mismatch for: \(name)")
+                    }
+                    if let start = expected["start"] as? Int {
+                        XCTAssertEqual(actual.range.location, start, "Span start mismatch for: \(name)")
+                    }
+                    if let endExclusive = expected["endExclusive"] as? Int {
+                        XCTAssertEqual(NSMaxRange(actual.range), endExclusive, "Span end mismatch for: \(name)")
+                    }
+                }
+            }
         }
     }
 }

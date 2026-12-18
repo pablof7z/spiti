@@ -26,7 +26,9 @@ object WorkspaceHashtags {
     private val hashtagPattern: Pattern = Pattern.compile(
         "(^|[\\s\\p{Z}(\\[{,:;])(#([\\p{L}\\p{N}][^\\s\\p{Z}]*))",
     )
+    private val letterPattern: Pattern = Pattern.compile("\\p{L}")
     private val enclosingDelimiters = mapOf("(" to ")", "[" to "]", "{" to "}")
+    private val trailingPunctuation = setOf('.', ',', ';', ':', '!', '?')
     private val codeSpanPattern: Pattern = Pattern.compile("`[^`\\r\\n]+`")
     private val linkUrlPattern: Pattern = Pattern.compile("\\]\\([^)\\r\\n]+\\)")
     private val bareUrlPattern: Pattern = Pattern.compile("https?://\\S+", Pattern.CASE_INSENSITIVE)
@@ -49,19 +51,31 @@ object WorkspaceHashtags {
             val nameStart = matcher.start(3)
             var nameEnd = matcher.end(3)
 
-            val closing = enclosingDelimiters[opening]
-            if (closing != null && nameEnd > nameStart && text.substring(nameStart, nameEnd).endsWith(closing)) {
+            while (nameEnd > nameStart && text[nameEnd - 1] in trailingPunctuation) {
                 hashEnd -= 1
                 nameEnd -= 1
             }
 
+            val closing = enclosingDelimiters[opening]
+            if (closing != null && nameEnd > nameStart && text.substring(nameStart, nameEnd).endsWith(closing)) {
+                hashEnd -= 1
+                nameEnd -= 1
+                while (nameEnd > nameStart && text[nameEnd - 1] in trailingPunctuation) {
+                    hashEnd -= 1
+                    nameEnd -= 1
+                }
+            }
+
             if (hashEnd <= hashStart || nameEnd <= nameStart) continue
+            val candidate = text.substring(nameStart, nameEnd)
+            if (!letterPattern.matcher(candidate).find()) continue
+
             val hashRange = Utf16Range(hashStart, hashEnd)
             if (excluded.any { it.intersects(hashRange) }) {
                 continue
             }
 
-            val rawTag = text.substring(nameStart, nameEnd).lowercase(Locale.ROOT)
+            val rawTag = candidate.lowercase(Locale.ROOT)
             results.add(HashtagSpan(range = hashRange, tag = rawTag))
         }
         return results
