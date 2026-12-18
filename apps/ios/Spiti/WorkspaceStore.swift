@@ -1608,7 +1608,10 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func linkedNoteSummary(_ target: String?, from sourcePath: String) -> WorkspaceEntrySummary? {
-        linkMetadata.linkedNote(target, from: sourcePath)
+        if sourcePath.isEmpty, let target, let direct = linkMetadata.entry(forPath: target) {
+            return direct
+        }
+        return linkMetadata.linkedNote(target, from: sourcePath)
     }
 
     var linkMetadataContacts: [WorkspaceEntrySummary] {

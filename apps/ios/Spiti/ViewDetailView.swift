@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 /// Native View screen: clean edge-to-edge content with native inline-editable navigation title,
@@ -1253,41 +1254,73 @@ struct ViewResultsView<FilterBar: View>: View {
         }
     }
 
+    static func stableLinkListItemID(forPath path: String) -> UUID {
+        let digest = Array(SHA256.hash(data: Data(path.lowercased().utf8)))
+        return UUID(uuid: (
+            digest[0], digest[1], digest[2], digest[3],
+            digest[4], digest[5], digest[6], digest[7],
+            digest[8], digest[9], digest[10], digest[11],
+            digest[12], digest[13], digest[14], digest[15]
+        ))
+    }
+
     private var notesListBody: some View {
-        List {
-            if let editableTitle {
-                editableTitle
-                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
-                    .listRowSeparator(.hidden)
-            }
-            if showsFilterBar {
-                filterBar()
-                    .listRowInsets(
-                        editableTitle != nil
-                            ? EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20)
-                            : EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let editableTitle {
+                    editableTitle
+                        .padding(.horizontal, 20)
+                        .padding(.top, 4)
+                        .padding(.bottom, 8)
+                }
+                if showsFilterBar {
+                    filterBar()
+                        .padding(.horizontal, editableTitle != nil ? 20 : 16)
+                        .padding(.top, editableTitle != nil ? 2 : 6)
+                        .padding(.bottom, 6)
+                }
+                if resolved.entries.isEmpty {
+                    emptyNotesView
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
+                } else {
+                    SegmentedLinkListSection(
+                        items: resolved.entries.map { entry in
+                            SegmentedLinkListItem(
+                                id: Self.stableLinkListItemID(forPath: entry.path),
+                                target: entry.path,
+                                label: entry.title,
+                                alias: nil,
+                                usesWikilink: true
+                            )
+                        },
+                        store: store,
+                        parentPath: "",
+                        appearance: store.resolvedAppearance(forScopePath: "/").effective,
+                        allowsEditing: false,
+                        showArchived: true,
+                        showsFolderSortControls: false,
+                        dimmedTargets: resolved.nonMatchingEntryPaths,
+                        rowAccessibilityIDPrefix: noteRowAccessibilityIDPrefix,
+                        onOpenLink: onOpenPage,
+                        onAddItem: { _ in },
+                        onCreateNoteForTitle: { _ in nil },
+                        onUpdateItem: { _ in },
+                        onRemoveItem: { _ in },
+                        onArchiveLink: sync.map { sync in
+                            { targetPath in
+                                try? sync.setArchived(true, path: targetPath)
+                            }
+                        },
+                        canArchiveLink: { store.canArchive(path: $0) },
+                        onReorder: { _, _ in },
+                        onMoveItem: { _, _ in },
+                        blockID: Self.stableLinkListItemID(forPath: "view-notes:\(activeView.id)")
                     )
-                    .listRowSeparator(.hidden)
-            }
-            if resolved.entries.isEmpty {
-                emptyNotesView
-                    .listRowSeparator(.hidden)
-            } else {
-                ForEach(resolved.entries) { entry in
-                    let isNonMatching = resolved.nonMatchingEntryPaths.contains(entry.path.lowercased())
-                    Button {
-                        onOpenPage(entry.path)
-                    } label: {
-                        WorkspaceEntryRow(entry: entry)
-                            .opacity(isNonMatching ? ViewStickyRetention.nonMatchingOpacity : 1.0)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityValue(isNonMatching ? "No longer matches filter" : "")
-                    .accessibilityIdentifier("\(noteRowAccessibilityIDPrefix)\(entry.path)")
+                    .padding(.bottom, 16)
                 }
             }
         }
-        .listStyle(.plain)
     }
 
     @ViewBuilder

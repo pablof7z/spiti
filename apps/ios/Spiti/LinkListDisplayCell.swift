@@ -163,6 +163,7 @@ struct LinkListDisplayRow {
     let statusBadge: String?
     let isExternal: Bool
     var isArchived: Bool = false
+    var isDimmed: Bool = false
     let listHasAnyIcon: Bool
     let missingIconBehavior: MissingIconBehavior
     let accessibilityIdentifier: String
@@ -182,6 +183,7 @@ struct LinkListDisplayRow {
         title: String,
         iconImage: UIImage?,
         isExternal: Bool,
+        isDimmed: Bool = false,
         listHasAnyIcon: Bool,
         missingIconBehavior: MissingIconBehavior = .systemSymbol,
         accessibilityIdentifier: String
@@ -198,6 +200,7 @@ struct LinkListDisplayRow {
             statusBadge: statusBadge,
             isExternal: isExternal,
             isArchived: entry?.isArchived == true,
+            isDimmed: isDimmed,
             listHasAnyIcon: listHasAnyIcon,
             missingIconBehavior: missingIconBehavior,
             accessibilityIdentifier: accessibilityIdentifier
@@ -216,6 +219,7 @@ final class LinkListDisplayCell: UICollectionViewListCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         minimumRowHeight = 0
+        contentView.alpha = 1.0
     }
 
     override func preferredLayoutAttributesFitting(
@@ -290,9 +294,13 @@ final class LinkListDisplayCell: UICollectionViewListCell {
         self.contentConfiguration = content
         self.minimumRowHeight = Self.minimumRowHeight(isAccessibilitySize: isAccessibilitySize)
 
+        let rowAlpha: CGFloat = row.isDimmed ? ViewStickyRetention.nonMatchingOpacity : 1.0
+        self.contentView.alpha = rowAlpha
+
         var trailingAccessories: [UICellAccessory] = []
         if let statusBadge = row.statusBadge, !statusBadge.isEmpty {
             let pillView = LinkListStatusPillView(status: statusBadge)
+            pillView.alpha = rowAlpha
             trailingAccessories.append(.customView(configuration: .init(
                 customView: pillView,
                 placement: .trailing(displayed: .always),
@@ -304,6 +312,7 @@ final class LinkListDisplayCell: UICollectionViewListCell {
             let symbolConfig = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
             let imageView = UIImageView(image: UIImage(systemName: "arrow.up.right", withConfiguration: symbolConfig))
             imageView.tintColor = .tertiaryLabel
+            imageView.alpha = rowAlpha
             imageView.isAccessibilityElement = false
             trailingAccessories.append(.customView(configuration: .init(
                 customView: imageView,
@@ -324,7 +333,7 @@ final class LinkListDisplayCell: UICollectionViewListCell {
         }
 
         self.accessibilityIdentifier = row.accessibilityIdentifier
-        self.accessibilityValue = row.statusBadge
+        self.accessibilityValue = row.isDimmed ? "No longer matches filter" : row.statusBadge
         self.accessibilityHint = row.isExternal ? "Opens external link" : "Opens page"
         self.accessibilityTraits = .button
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import XCTest
 @testable import Spiti
 
@@ -1808,5 +1809,106 @@ final class ViewsTests: XCTestCase {
         let doc = NoteDocument(store.text(for: createdPath))
         XCTAssertTrue(doc.isContact)
         XCTAssertTrue(store.index.isContact(path: createdPath))
+    }
+
+    func testViewResultsNotesListUsesLinkListDisplayCellsAndDimsNonMatching() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/active-task.md", text: """
+        ---
+        status: needs-decision
+        short-description: Waiting on review
+        ---
+        # Active Task
+        """)
+        store.edit("projects/sticky-done.md", text: """
+        ---
+        status: done
+        short-description: Completed yesterday
+        ---
+        # Sticky Done Task
+        """)
+
+        let view = WorkspaceView(
+            id: "needs-pablo",
+            title: "Needs Pablo",
+            filter: FilterGroup(),
+            viewAs: .notes,
+            notesLayout: .list
+        )
+        let evaluation = store.evaluateView(view)
+        let matchingEntries = evaluation.entries.filter {
+            $0.path == "projects/active-task.md" || $0.path == "projects/sticky-done.md"
+        }
+        XCTAssertEqual(matchingEntries.count, 2)
+
+        let resolved = ViewStickyRetention.Resolved(
+            entries: matchingEntries,
+            nonMatchingEntryPaths: ["projects/sticky-done.md"],
+            allowedTodoItemIDs: [],
+            nonMatchingTodoItemIDs: [],
+            todoGroups: [],
+            nonMatchingTodoGroupPaths: [],
+            calendarItems: [],
+            nonMatchingCalendarItemIDs: []
+        )
+
+        var layout = CalendarViewLayout.agenda
+        let rootView = ViewResultsView(
+            store: store,
+            sync: nil,
+            activeView: view,
+            evaluation: evaluation,
+            resolved: resolved,
+            hasActiveFilters: false,
+            calendarLayout: Binding(get: { layout }, set: { layout = $0 }),
+            noteRowAccessibilityIDPrefix: "view-note-",
+            onOpenPage: { _ in }
+        ) {
+            EmptyView()
+        }
+
+        let host = UIHostingController(rootView: rootView)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 420, height: 800))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        host.view.layoutIfNeeded()
+
+        func allDescendants(of view: UIView) -> [UIView] {
+            var result: [UIView] = [view]
+            for sub in view.subviews {
+                result.append(contentsOf: allDescendants(of: sub))
+            }
+            return result
+        }
+
+        let descendants = allDescendants(of: host.view)
+        let collectionViews = descendants.compactMap { $0 as? SelfSizingLinkListCollectionView }
+        XCTAssertFalse(collectionViews.isEmpty, "View as Notes (list) should render via SelfSizingLinkListCollectionView")
+
+        collectionViews.forEach { $0.layoutIfNeeded() }
+        let cells = descendants.compactMap { $0 as? LinkListDisplayCell }
+        var byID: [String: LinkListDisplayCell] = [:]
+        for cell in cells {
+            if let id = cell.accessibilityIdentifier {
+                byID[id] = cell
+            }
+        }
+
+        let activeCell = try XCTUnwrap(byID["view-note-projects/active-task.md"])
+        XCTAssertEqual(activeCell.contentView.alpha, 1.0, accuracy: 0.001)
+        XCTAssertEqual(activeCell.accessibilityValue, "needs-decision")
+
+        let dimmedCell = try XCTUnwrap(byID["view-note-projects/sticky-done.md"])
+        XCTAssertEqual(dimmedCell.contentView.alpha, ViewStickyRetention.nonMatchingOpacity, accuracy: 0.001)
+        XCTAssertEqual(dimmedCell.accessibilityValue, "No longer matches filter")
+
+        XCTAssertEqual(
+            ViewResultsView<EmptyView>.stableLinkListItemID(forPath: "projects/Active-Task.md"),
+            ViewResultsView<EmptyView>.stableLinkListItemID(forPath: "projects/active-task.md")
+        )
     }
 }

@@ -17,6 +17,8 @@ struct SegmentedLinkListSection: View {
     var collapseWindow: FolderCollapseWindow = .default
     var showArchived: Bool = false
     var showsFolderSortControls: Bool = false
+    var dimmedTargets: Set<String> = []
+    var rowAccessibilityIDPrefix: String? = nil
     var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
     var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
@@ -209,7 +211,9 @@ struct SegmentedLinkListSection: View {
                 hasAnyIcon: currentHasAnyIcon,
                 showsBottomSeparatorOnLastRow: showListFooter || collapsedCount > 0,
                 linkMetadataTick: store.linkMetadataTick,
-                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+                dimmedTargets: dimmedTargets,
+                rowAccessibilityIDPrefix: rowAccessibilityIDPrefix
             )
 
             if collapsedCount > 0 {
@@ -936,6 +940,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     let showsBottomSeparatorOnLastRow: Bool
     let linkMetadataTick: Int
     let isAccessibilitySize: Bool
+    var dimmedTargets: Set<String> = []
+    var rowAccessibilityIDPrefix: String? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(controller: controller)
@@ -986,6 +992,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
             linkMetadataTick: linkMetadataTick,
             isAccessibilitySize: isAccessibilitySize,
+            dimmedTargets: dimmedTargets,
+            rowAccessibilityIDPrefix: rowAccessibilityIDPrefix,
             to: collectionView
         )
         SelfSizingLinkListCollectionView.recordMakeUIView()
@@ -1017,6 +1025,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             showsBottomSeparatorOnLastRow: showsBottomSeparatorOnLastRow,
             linkMetadataTick: linkMetadataTick,
             isAccessibilitySize: isAccessibilitySize,
+            dimmedTargets: dimmedTargets,
+            rowAccessibilityIDPrefix: rowAccessibilityIDPrefix,
             to: collectionView
         )
     }
@@ -1059,6 +1069,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         var hasAnyIcon: Bool = false
         var showsBottomSeparatorOnLastRow: Bool = false
         var isAccessibilitySize: Bool = false
+        var dimmedTargets: Set<String> = []
+        var rowAccessibilityIDPrefix: String? = nil
         private var lastParentPath: String = ""
         private var lastLinkMetadataTick: Int = -1
         private var lastEffectiveEditingID: UUID? = nil
@@ -1075,14 +1087,20 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 let store = self.controller.store
                 let resolved = store?.linkedNoteSummary(item.target, from: self.controller.parentPath)
                 let iconImage = resolved.flatMap { store?.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
+                let resolvedLower = resolved?.path.lowercased()
+                let isDimmed = (resolvedLower.map { self.dimmedTargets.contains($0) } ?? false)
+                    || self.dimmedTargets.contains(item.target.lowercased())
+                let accessibilityID = self.rowAccessibilityIDPrefix.map { "\($0)\(item.target)" }
+                    ?? "link-list-row-\(item.id.uuidString)"
                 let row = LinkListDisplayRow.forEntry(
                     resolved,
                     title: self.controller.displayTitle(for: item, resolved: resolved),
                     iconImage: iconImage,
                     isExternal: WorkspacePath.isExternalURL(item.target),
+                    isDimmed: isDimmed,
                     listHasAnyIcon: self.hasAnyIcon,
                     missingIconBehavior: .systemSymbol,
-                    accessibilityIdentifier: "link-list-row-\(item.id.uuidString)"
+                    accessibilityIdentifier: accessibilityID
                 )
                 cell.configure(
                     row: row,
@@ -1126,6 +1144,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             showsBottomSeparatorOnLastRow: Bool,
             linkMetadataTick: Int,
             isAccessibilitySize: Bool,
+            dimmedTargets: Set<String>,
+            rowAccessibilityIDPrefix: String?,
             to collectionView: SelfSizingLinkListCollectionView
         ) {
             let oldItems = self.visibleItems
@@ -1139,6 +1159,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 || (self.hasAnyIcon != hasAnyIcon)
                 || (self.lastLinkMetadataTick != linkMetadataTick)
                 || (self.isAccessibilitySize != isAccessibilitySize)
+                || (self.dimmedTargets != dimmedTargets)
+                || (self.rowAccessibilityIDPrefix != rowAccessibilityIDPrefix)
             let separatorChanged = (self.showsBottomSeparatorOnLastRow != showsBottomSeparatorOnLastRow)
 
             let previousEditingID = self.lastEffectiveEditingID
@@ -1151,6 +1173,8 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             self.showsBottomSeparatorOnLastRow = showsBottomSeparatorOnLastRow
             self.lastLinkMetadataTick = linkMetadataTick
             self.isAccessibilitySize = isAccessibilitySize
+            self.dimmedTargets = dimmedTargets
+            self.rowAccessibilityIDPrefix = rowAccessibilityIDPrefix
             self.lastEffectiveEditingID = effectiveEditingID
 
             guard let dataSource else { return }
@@ -1351,6 +1375,14 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                         }
                     ]
                     sections.append(UIMenu(options: .displayInline, children: trailingActions))
+                } else if let resolvedPath = resolved?.path,
+                          let onArchiveLink = self.controller.onArchiveLink,
+                          self.controller.canArchiveLink(resolvedPath) {
+                    sections.append(UIMenu(options: .displayInline, children: [
+                        UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in
+                            onArchiveLink(resolvedPath)
+                        }
+                    ]))
                 }
 
                 return UIMenu(children: sections)
