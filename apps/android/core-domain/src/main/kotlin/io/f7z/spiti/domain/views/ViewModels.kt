@@ -76,9 +76,6 @@ enum class CalendarViewLayout(val rawValue: String, val label: String) {
     @SerialName("month")
     MONTH("month", "Month"),
 
-    @SerialName("week")
-    WEEK("week", "Week"),
-
     @SerialName("agenda")
     AGENDA("agenda", "Agenda")
 }
@@ -143,6 +140,8 @@ sealed class FilterField {
     data object DateRange : FilterField()
     data object CreatedAt : FilterField()
     data object UpdatedAt : FilterField()
+    data object Presence : FilterField()
+    data object LastPresence : FilterField()
     data object Text : FilterField()
     data class Property(val key: String) : FilterField()
 
@@ -159,13 +158,15 @@ sealed class FilterField {
             DateRange -> "Date Range"
             CreatedAt -> "Created"
             UpdatedAt -> "Updated"
+            Presence -> "Active Presence"
+            LastPresence -> "Last Presence"
             Text -> "Text"
             is Property -> key
         }
 
     val isDateField: Boolean
         get() = when (this) {
-            Due, Date, DateRange, CreatedAt, UpdatedAt -> true
+            Due, Date, DateRange, CreatedAt, UpdatedAt, LastPresence -> true
             else -> false
         }
 
@@ -175,6 +176,8 @@ sealed class FilterField {
             Assigned, Mentions, Tags, Path -> FilterOperator.IN_LIST
             Text -> FilterOperator.CONTAINS
             Due, Date, DateRange, CreatedAt, UpdatedAt -> FilterOperator.LESS_THAN_OR_EQUAL
+            Presence -> FilterOperator.EXISTS
+            LastPresence -> FilterOperator.GREATER_THAN_OR_EQUAL
             is Property -> FilterOperator.EQUALS
         }
 
@@ -202,7 +205,8 @@ sealed class FilterField {
                 FilterOperator.NOT_EQUALS
             )
             Text -> listOf(FilterOperator.CONTAINS, FilterOperator.NOT_EQUALS)
-            Due, Date, DateRange, CreatedAt, UpdatedAt -> listOf(
+            Presence -> listOf(FilterOperator.EXISTS, FilterOperator.IS_EMPTY)
+            Due, Date, DateRange, CreatedAt, UpdatedAt, LastPresence -> listOf(
                 FilterOperator.LESS_THAN_OR_EQUAL,
                 FilterOperator.LESS_THAN,
                 FilterOperator.GREATER_THAN_OR_EQUAL,
@@ -223,7 +227,7 @@ sealed class FilterField {
     companion object {
         val standardFields: List<FilterField>
             get() = listOf(
-            Type, Status, Assigned, Mentions, Path, Tags, Due, Date, CreatedAt, UpdatedAt, Text
+            Type, Status, Assigned, Mentions, Path, Tags, Due, Date, CreatedAt, UpdatedAt, Presence, LastPresence, Text
         )
 
         fun fromRawString(raw: String): FilterField = when (raw.lowercase(Locale.ROOT)) {
@@ -238,6 +242,8 @@ sealed class FilterField {
             "date_range", "daterange", "date-range" -> DateRange
             "created_at", "createdat" -> CreatedAt
             "updated_at", "updatedat" -> UpdatedAt
+            "presence" -> Presence
+            "last_presence", "lastpresence" -> LastPresence
             "text" -> Text
             else -> if (raw.lowercase(Locale.ROOT).startsWith("property:")) {
                 Property(raw.drop("property:".length))
@@ -261,6 +267,8 @@ internal val FilterField.wireName: String
         FilterField.DateRange -> "date_range"
         FilterField.CreatedAt -> "created_at"
         FilterField.UpdatedAt -> "updated_at"
+        FilterField.Presence -> "presence"
+        FilterField.LastPresence -> "last_presence"
         FilterField.Text -> "text"
         is FilterField.Property -> "property:$key"
     }
@@ -630,12 +638,18 @@ object ViewRuleFormatter {
                 }
             }
 
-            FilterField.Due, FilterField.Date, FilterField.DateRange, FilterField.CreatedAt, FilterField.UpdatedAt -> {
+            FilterField.Presence -> when (rule.op) {
+                FilterOperator.IS_EMPTY -> "No active presence"
+                else -> "Has active presence"
+            }
+
+            FilterField.Due, FilterField.Date, FilterField.DateRange, FilterField.CreatedAt, FilterField.UpdatedAt, FilterField.LastPresence -> {
                 val fieldName = when (rule.field) {
                     FilterField.Due -> "Due"
                     FilterField.Date, FilterField.DateRange -> "Date"
                     FilterField.CreatedAt -> "Created"
                     FilterField.UpdatedAt -> "Updated"
+                    FilterField.LastPresence -> "Last presence"
                     else -> rule.field.label
                 }
                 when (rule.op) {

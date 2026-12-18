@@ -225,13 +225,21 @@ object ViewDocument {
         val columns = rawColumns.map { rawColumn ->
             val raw = rawColumn as? JsonObject ?: throw SerializationException("Expected a Kanban column")
             val fallback = raw.flexibleBoolean("isFallback")
-            val fields = raw + mapOf(
-                "startsFolded" to JsonPrimitive(raw.flexibleBoolean("startsFolded")),
-                "isFallback" to JsonPrimitive(fallback),
-                "rules" to if (fallback) JsonArray(emptyList()) else (raw["rules"] ?: JsonArray(emptyList())),
+            val id = raw.string("id") ?: throw SerializationException("Expected Kanban column id")
+            val title = raw.string("title") ?: ""
+            val color = raw.decode<KanbanColumnColor>("color") ?: KanbanColumnColor.BLUE
+            val startsFolded = raw.flexibleBoolean("startsFolded")
+            val filter = if (fallback) FilterGroup() else ViewQueryWire.decodeFilter(raw["filter"])
+            val childPropertyKey = raw.string("childPropertyKey")?.trim()?.takeIf(String::isNotEmpty)
+            KanbanColumn(
+                id = id,
+                title = title,
+                color = color,
+                startsFolded = startsFolded,
+                isFallback = fallback,
+                filter = filter,
+                childPropertyKey = childPropertyKey,
             )
-            val column = wireJson.decodeFromJsonElement<KanbanColumn>(JsonObject(fields))
-            column.copy(childPropertyKey = column.childPropertyKey?.trim()?.takeIf(String::isNotEmpty))
         }.toMutableList()
         if (data.flexibleBoolean("showMaybeColumn") && columns.none { it.isFallback }) {
             val first = columns.firstOrNull()
@@ -246,12 +254,21 @@ object ViewDocument {
 
     private fun encodeKanban(config: KanbanBoardConfig): JsonObject {
         val columns = config.columns.map { column ->
-            val normalized = column.copy(
-                rules = if (column.isFallback) emptyList() else column.rules,
-                childPropertyKey = column.childPropertyKey?.trim()?.takeIf(String::isNotEmpty),
-            )
-            val fields = wireJson.encodeToJsonElement(normalized) as JsonObject
-            if (column.isFallback) fields else JsonObject(fields - "isFallback")
+            val childPropertyKey = column.childPropertyKey?.trim()?.takeIf(String::isNotEmpty)
+            JsonObject(buildMap {
+                put("id", JsonPrimitive(column.id))
+                put("title", JsonPrimitive(column.title))
+                put("color", wireJson.encodeToJsonElement(column.color))
+                put("startsFolded", JsonPrimitive(column.startsFolded))
+                if (column.isFallback) {
+                    put("isFallback", JsonPrimitive(true))
+                } else if (column.filter.children.isNotEmpty()) {
+                    put("filter", ViewQueryWire.encodeFilter(column.filter))
+                }
+                if (childPropertyKey != null) {
+                    put("childPropertyKey", JsonPrimitive(childPropertyKey))
+                }
+            })
         }
         return JsonObject(buildMap {
             put("columns", JsonArray(columns))

@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.notes_peer.LocalNotes
+import uniffi.notes_peer.PeerNotePresence
 import uniffi.notes_peer.PeerPresence
 import uniffi.notes_peer.PeerSyncSnapshot
 
@@ -42,6 +43,9 @@ class WorkspaceSyncCoordinator(
 
     private val _collaborators = MutableStateFlow<List<PeerPresence>>(emptyList())
     val collaborators: StateFlow<List<PeerPresence>> = _collaborators.asStateFlow()
+
+    private val _groupPresence = MutableStateFlow<List<PeerNotePresence>>(emptyList())
+    val groupPresence: StateFlow<List<PeerNotePresence>> = _groupPresence.asStateFlow()
 
     private var syncLoopJob: Job? = null
     private var presenceLoopJob: Job? = null
@@ -115,6 +119,7 @@ class WorkspaceSyncCoordinator(
         val initial = notes.syncSnapshot()
         _syncSnapshot.value = initial
         _collaborators.value = notes.collaborators()
+        _groupPresence.value = runCatching { notes.groupPresence() }.getOrDefault(emptyList())
 
         syncLoopJob = scope.launch {
             var afterRevision = initial.revision
@@ -148,6 +153,7 @@ class WorkspaceSyncCoordinator(
                 try {
                     afterPresence = notes.waitForPresenceChange(afterPresence)
                     _collaborators.value = notes.collaborators()
+                    _groupPresence.value = runCatching { notes.groupPresence() }.getOrDefault(emptyList())
                 } catch (e: CancellationException) {
                     runCatching { notes.interruptPresenceWait() }
                     throw e

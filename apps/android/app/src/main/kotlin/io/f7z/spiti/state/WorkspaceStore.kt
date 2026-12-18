@@ -22,6 +22,7 @@ import io.f7z.spiti.domain.views.LocalSettingsStore
 import io.f7z.spiti.domain.views.QuickOpenHistoryEntry
 import io.f7z.spiti.domain.views.QuickOpenHistoryStore
 import io.f7z.spiti.domain.views.QuickOpenItem
+import io.f7z.spiti.domain.views.NotePresenceSummary
 import io.f7z.spiti.domain.views.QuickOpenRanker
 import io.f7z.spiti.domain.views.RecentSearchEntry
 import io.f7z.spiti.domain.views.RecentSearchesStore
@@ -173,6 +174,7 @@ data class WorkspaceUiState(
     val syncStatus: SyncStatus = SyncStatus.WAITING,
     val syncSnapshot: PeerSyncSnapshot? = null,
     val collaborators: List<PresenceInput> = emptyList(),
+    val groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
     val notesMap: Map<String, String> = emptyMap(),
     val createdAtByPath: Map<String, Long> = emptyMap(),
     val updatedAtByPath: Map<String, Long> = emptyMap(),
@@ -648,8 +650,23 @@ class WorkspaceStore(
             }
         }
         collaboratorCollectJob = scope.launch {
-            coord.collaborators.collect { raw ->
-                applyCollaborators(raw)
+            launch {
+                coord.collaborators.collect { raw ->
+                    applyCollaborators(raw)
+                }
+            }
+            launch {
+                coord.groupPresence.collect { entries ->
+                    val mapped = entries.associate { entry ->
+                        val key = (WorkspacePath.normalize(entry.path) ?: entry.path).trim('/').lowercase(Locale.ROOT)
+                        key to NotePresenceSummary(
+                            activeCount = entry.active.size,
+                            lastSeenMs = entry.lastSeenMs.toLong().takeIf { it > 0L },
+                            activeNames = entry.active.mapNotNull { it.displayName.trim().takeIf(String::isNotEmpty) }.distinct(),
+                        )
+                    }
+                    _uiState.update { it.copy(groupPresenceByPath = mapped) }
+                }
             }
         }
 
@@ -977,6 +994,7 @@ class WorkspaceStore(
             currentMemberId = snapshotData.roster?.currentMember?.id,
             unseenPaths = nextUnseen,
             roster = snapshotData.roster,
+            groupPresenceByPath = _uiState.value.groupPresenceByPath,
         )
         val viewSummaries = withContext(Dispatchers.Default) {
             pinnedViews.map { ViewEvaluator.sidebarSummary(it, evalCtx) }

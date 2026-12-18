@@ -34,6 +34,12 @@ data class ViewEvaluationResult(
     }
 }
 
+data class NotePresenceSummary(
+    val activeCount: Int = 0,
+    val lastSeenMs: Long? = null,
+    val activeNames: List<String> = emptyList(),
+)
+
 object ViewEvaluator {
     class Context(
         val index: WorkspaceIndex,
@@ -44,8 +50,12 @@ object ViewEvaluator {
         val zoneId: ZoneId = ZoneId.systemDefault(),
         val currentMemberNames: Set<String> = emptySet(),
         val roster: HouseholdRoster? = null,
+        groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
     ) {
         val unseenPaths: Set<String> = unseenPaths.map { it.lowercase(Locale.ROOT) }.toSet()
+        val groupPresenceByPath: Map<String, NotePresenceSummary> = groupPresenceByPath.mapKeys { (k, _) ->
+            (WorkspacePath.normalize(k) ?: k).trim('/').lowercase(Locale.ROOT)
+        }
         val today: LocalDate get() = now.atZone(zoneId).toLocalDate()
     }
 
@@ -88,6 +98,7 @@ object ViewEvaluator {
                     view.effectiveKanbanConfig,
                     KanbanIdentity(context.currentMemberId, context.currentMemberNames),
                     context.roster,
+                    context = context,
                 )
                 val cards = board.buckets.flatMap { it.cards }
                 val visible = cards.map { it.entry }
@@ -440,6 +451,56 @@ object ViewEvaluator {
         val fallbackPageText: String?
     )
 
+    internal fun matchesEntry(
+        group: FilterGroup,
+        entry: WorkspaceEntrySummary,
+        context: Context,
+        todoGroupsByPath: Map<String, WorkspaceTodoPageGroup> = emptyMap(),
+        calendarPathsLower: Set<String> = emptySet(),
+        typoCache: MutableMap<String, TypoQuery?> = HashMap(),
+    ): Boolean {
+        val lowerPath = entry.path.lowercase(Locale.ROOT)
+        val todoGroup = todoGroupsByPath[lowerPath]
+        val hasTodo = todoGroup != null
+        val hasOpenTodo = todoGroup?.allItems?.any { !it.isChecked } == true
+        val derivedStatus = if (hasTodo) (if (hasOpenTodo) "open" else "done") else null
+        val hasCalendar = lowerPath in calendarPathsLower
+        val kind = when {
+            entry.isView -> "view"
+            entry.isContact -> "contact"
+            else -> "note"
+        }
+        val logicalPath = context.index.notePaths.logicalPath(entry.path)
+        val searchable = listOfNotNull(entry.title, logicalPath, entry.preview, entry.phone, entry.email, entry.role)
+            .joinToString("\n")
+        val createdAtDay = entry.createdAt?.atZone(context.zoneId)?.toLocalDate()
+        val updatedAtDay = Instant.ofEpochMilli(entry.updatedAtMs).atZone(context.zoneId).toLocalDate()
+        val rangeStartDay = entry.dateRangeStartMs?.let {
+            Instant.ofEpochMilli(it).atZone(context.zoneId).toLocalDate()
+        }
+        val target = EvalTarget(
+            itemKind = kind,
+            isContact = entry.isContact,
+            hasTodo = hasTodo,
+            hasCalendarDate = hasCalendar,
+            status = derivedStatus,
+            path = entry.path,
+            title = entry.title,
+            searchableText = searchable,
+            tags = entry.tags.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) },
+            assignedMemberIds = entry.assignedMemberIds,
+            mentionedMemberIds = entry.mentionedMemberIds,
+            dueDate = entry.dueDate,
+            calendarDate = entry.calendarDate,
+            dateRangeStartDay = rangeStartDay,
+            createdAtDay = createdAtDay,
+            updatedAtDay = updatedAtDay,
+            properties = entry.frontmatterProperties,
+            fallbackPageText = null
+        )
+        return evaluateGroup(group, target, context, typoCache)
+    }
+
     private fun evaluateGroup(
         group: FilterGroup,
         target: EvalTarget,
@@ -486,6 +547,21 @@ object ViewEvaluator {
         FilterField.DateRange -> evaluateDateRule(rule.op, rule.value, target.dateRangeStartDay, context)
         FilterField.CreatedAt -> evaluateDateRule(rule.op, rule.value, target.createdAtDay, context)
         FilterField.UpdatedAt -> evaluateDateRule(rule.op, rule.value, target.updatedAtDay, context)
+        FilterField.Presence -> {
+            val key = (WorkspacePath.normalize(target.path) ?: target.path).trim('/').lowercase(Locale.ROOT)
+            val active = (context.groupPresenceByPath[key]?.activeCount ?: 0) > 0
+            when (rule.op) {
+                FilterOperator.IS_EMPTY -> !active
+                else -> active
+            }
+        }
+        FilterField.LastPresence -> {
+            val key = (WorkspacePath.normalize(target.path) ?: target.path).trim('/').lowercase(Locale.ROOT)
+            val lastDay = context.groupPresenceByPath[key]?.lastSeenMs?.takeIf { it > 0L }?.let {
+                Instant.ofEpochMilli(it).atZone(context.zoneId).toLocalDate()
+            }
+            evaluateDateRule(rule.op, rule.value, lastDay, context)
+        }
         FilterField.Text -> evaluateTextRule(rule.op, rule.value, target, context, typoCache)
         is FilterField.Property -> evaluatePropertyRule(rule.field.key, rule.op, rule.value, target.properties, context)
     }

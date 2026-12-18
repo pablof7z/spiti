@@ -542,6 +542,7 @@ class WorkspaceSearchIndex internal constructor(
         FilterField.DateRange -> planDate(rule.op, rule.value, tables.dateRange, context)
         FilterField.CreatedAt -> planDate(rule.op, rule.value, tables.createdAt, context)
         FilterField.UpdatedAt -> planDate(rule.op, rule.value, tables.updatedAt, context)
+        FilterField.Presence, FilterField.LastPresence -> CandidatePlan.Unindexed
         FilterField.Text -> planText(rule.op, rule.value, tables)
     }
 

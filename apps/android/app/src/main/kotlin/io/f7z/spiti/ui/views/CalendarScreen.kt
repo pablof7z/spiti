@@ -80,37 +80,24 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import io.f7z.spiti.domain.views.CalendarAgendaSection
 import io.f7z.spiti.domain.views.CalendarDateGrid
-import io.f7z.spiti.domain.views.CalendarEventCreationKind
-import io.f7z.spiti.domain.views.CalendarEventDragMath
-import io.f7z.spiti.domain.views.CalendarEventDraft
 import io.f7z.spiti.domain.views.CalendarViewLayout
-import io.f7z.spiti.domain.views.DayCellRect
-import io.f7z.spiti.domain.views.DragPoint
 import io.f7z.spiti.domain.views.IcsExporter
 import io.f7z.spiti.domain.views.ViewStickyRetention
 import io.f7z.spiti.domain.views.WorkspaceCalendarItem
 import io.f7z.spiti.domain.views.WorkspaceCalendarItemKind
 import io.f7z.spiti.domain.views.WorkspaceCalendarSnapshot
-import io.f7z.spiti.domain.workspace.WorkspacePath
-import io.f7z.spiti.domain.workspace.WorkspaceSidebarNode
 import io.f7z.spiti.ui.theme.SpitiColors
 import java.io.File
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private val WEEK_HOUR_HEIGHT = 56.dp
-private val TIME_GUTTER_WIDTH = 52.dp
 
 suspend fun exportCalendarIcs(
     context: Context,
@@ -157,17 +144,11 @@ fun CalendarScreen(
     hasFilters: Boolean = false,
     layout: CalendarViewLayout,
     onLayoutChange: (CalendarViewLayout) -> Unit,
-    sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
-    existingPaths: Set<String> = emptySet(),
     viewTitle: String = "Calendar",
     groupId: String? = null,
-    isReadOnly: Boolean = false,
     statusMessage: String? = null,
     embeddedInView: Boolean = false,
-    newEventTrigger: Int = 0,
-    defaultDestinationDirectory: String? = null,
     onOpenPage: (String) -> Unit,
-    onCreateEventNote: suspend (path: String, markdown: String) -> String?,
     onShowMessage: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -179,36 +160,6 @@ fun CalendarScreen(
 
     var selectedDate by remember { mutableStateOf(today) }
     var showingDayInspector by remember { mutableStateOf(false) }
-    var creationDraft by remember { mutableStateOf<CalendarEventDraft?>(null) }
-    var handledTrigger by remember { mutableIntStateOf(newEventTrigger) }
-
-    val defaultDestination = defaultDestinationDirectory ?: remember(sidebarNodes) {
-        val hasCalendarDir = sidebarNodes.any {
-            it.childDirectory.trim('/').equals("calendar", ignoreCase = true)
-        }
-        if (hasCalendarDir) "calendar" else ""
-    }
-
-    val openCreationSheet: (CalendarEventDraft) -> Unit = { draft ->
-        if (!isReadOnly) {
-            creationDraft = draft
-        } else {
-            onShowMessage?.invoke("Workspace is read-only right now.")
-        }
-    }
-
-    LaunchedEffect(newEventTrigger) {
-        if (newEventTrigger != handledTrigger) {
-            handledTrigger = newEventTrigger
-            openCreationSheet(
-                CalendarEventDraft.defaultNewEvent(
-                    day = selectedDate,
-                    mode = layout,
-                    destinationDirectory = defaultDestination,
-                )
-            )
-        }
-    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isExpandedLayout = maxWidth >= 600.dp
@@ -227,7 +178,6 @@ fun CalendarScreen(
                 hasFilters = hasFilters,
                 firstDayOfWeek = firstDayOfWeek,
                 zoneId = zoneId,
-                isReadOnly = isReadOnly,
                 isCompact = isCompact,
                 onLayoutChange = onLayoutChange,
                 onStepPeriod = { delta ->
@@ -238,15 +188,6 @@ fun CalendarScreen(
                 },
                 onJumpToDate = { target ->
                     selectedDate = target
-                },
-                onNewEvent = {
-                    openCreationSheet(
-                        CalendarEventDraft.defaultNewEvent(
-                            day = selectedDate,
-                            mode = layout,
-                            destinationDirectory = defaultDestination,
-                        )
-                    )
                 },
                 onExportIcs = {
                     scope.launch {
@@ -271,8 +212,6 @@ fun CalendarScreen(
                                 items = items,
                                 nonMatchingItemIds = nonMatchingItemIds,
                                 isExpandedLayout = isExpandedLayout,
-                                isReadOnly = isReadOnly,
-                                defaultDestination = defaultDestination,
                                 zoneId = zoneId,
                                 onSelectDay = { day ->
                                     selectedDate = day
@@ -281,68 +220,6 @@ fun CalendarScreen(
                                     }
                                 },
                                 onOpenPage = onOpenPage,
-                                onDragCreateRange = { startDay, endDay ->
-                                    openCreationSheet(
-                                        CalendarEventDraft(
-                                            kind = CalendarEventCreationKind.EVENT,
-                                            start = startDay.atStartOfDay(),
-                                            end = endDay.atStartOfDay(),
-                                            isAllDay = true,
-                                            destinationDirectory = defaultDestination,
-                                        )
-                                    )
-                                },
-                                onQuickCreateDay = { day ->
-                                    openCreationSheet(
-                                        CalendarEventDraft.defaultNewEvent(
-                                            day = day,
-                                            mode = CalendarViewLayout.MONTH,
-                                            destinationDirectory = defaultDestination,
-                                        )
-                                    )
-                                },
-                            )
-                        }
-
-                        CalendarViewLayout.WEEK -> {
-                            WeekCalendarPane(
-                                selectedDate = selectedDate,
-                                today = today,
-                                firstDayOfWeek = firstDayOfWeek,
-                                items = items,
-                                nonMatchingItemIds = nonMatchingItemIds,
-                                isExpandedLayout = isExpandedLayout,
-                                isReadOnly = isReadOnly,
-                                zoneId = zoneId,
-                                onSelectDay = { day ->
-                                    selectedDate = day
-                                    if (isExpandedLayout) {
-                                        showingDayInspector = true
-                                    }
-                                },
-                                onOpenPage = onOpenPage,
-                                onDragCreateTimed = { startDt, endDt ->
-                                    openCreationSheet(
-                                        CalendarEventDraft(
-                                            kind = CalendarEventCreationKind.EVENT,
-                                            start = startDt,
-                                            end = endDt,
-                                            isAllDay = false,
-                                            destinationDirectory = defaultDestination,
-                                        )
-                                    )
-                                },
-                                onQuickCreateAllDay = { day ->
-                                    openCreationSheet(
-                                        CalendarEventDraft(
-                                            kind = CalendarEventCreationKind.EVENT,
-                                            start = day.atStartOfDay(),
-                                            end = day.atStartOfDay(),
-                                            isAllDay = true,
-                                            destinationDirectory = defaultDestination,
-                                        )
-                                    )
-                                },
                             )
                         }
 
@@ -353,17 +230,7 @@ fun CalendarScreen(
                                 hasFilters = hasFilters,
                                 today = today,
                                 zoneId = zoneId,
-                                isReadOnly = isReadOnly,
                                 onOpenPage = onOpenPage,
-                                onCreateEvent = {
-                                    openCreationSheet(
-                                        CalendarEventDraft.defaultNewEvent(
-                                            day = selectedDate,
-                                            mode = CalendarViewLayout.AGENDA,
-                                            destinationDirectory = defaultDestination,
-                                        )
-                                    )
-                                },
                             )
                         }
                     }
@@ -377,18 +244,8 @@ fun CalendarScreen(
                         items = items.filter { it.spansDay(selectedDate, zoneId) },
                         nonMatchingItemIds = nonMatchingItemIds,
                         zoneId = zoneId,
-                        isReadOnly = isReadOnly,
                         onClose = { showingDayInspector = false },
                         onOpenPage = onOpenPage,
-                        onNewEvent = {
-                            openCreationSheet(
-                                CalendarEventDraft.defaultNewEvent(
-                                    day = selectedDate,
-                                    mode = layout,
-                                    destinationDirectory = defaultDestination,
-                                )
-                            )
-                        },
                         modifier = Modifier
                             .width(300.dp)
                             .fillMaxHeight()
@@ -396,25 +253,6 @@ fun CalendarScreen(
                     )
                 }
             }
-        }
-
-        val activeDraft = creationDraft
-        if (activeDraft != null) {
-            CalendarEventCreationSheet(
-                initialDraft = activeDraft,
-                sidebarNodes = sidebarNodes,
-                isExpandedLayout = isExpandedLayout,
-                onDismiss = { creationDraft = null },
-                onSave = { submitted ->
-                    val uniquePath = uniqueNotePathForDraft(submitted, existingPaths)
-                    val markdown = submitted.buildMarkdown()
-                    val error = onCreateEventNote(uniquePath, markdown)
-                    if (error == null) {
-                        selectedDate = submitted.start.toLocalDate()
-                    }
-                    error
-                },
-            )
         }
     }
 }
@@ -452,25 +290,17 @@ private fun CalendarControlsHeader(
     hasFilters: Boolean,
     firstDayOfWeek: DayOfWeek,
     zoneId: ZoneId,
-    isReadOnly: Boolean,
     isCompact: Boolean,
     onLayoutChange: (CalendarViewLayout) -> Unit,
     onStepPeriod: (Int) -> Unit,
     onJumpToday: () -> Unit,
     onJumpToDate: (LocalDate) -> Unit,
-    onNewEvent: () -> Unit,
     onExportIcs: () -> Unit,
 ) {
     val visibleRange = remember(selectedDate, layout, firstDayOfWeek, zoneId) {
         when (layout) {
             CalendarViewLayout.MONTH -> {
                 val days = CalendarDateGrid.monthGridDays(selectedDate, firstDayOfWeek)
-                val s = days.first().atStartOfDay(zoneId).toInstant().toEpochMilli()
-                val e = days.last().plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
-                s to e
-            }
-            CalendarViewLayout.WEEK -> {
-                val days = CalendarDateGrid.weekDays(selectedDate, firstDayOfWeek)
                 val s = days.first().atStartOfDay(zoneId).toInstant().toEpochMilli()
                 val e = days.last().plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
                 s to e
@@ -561,17 +391,6 @@ private fun CalendarControlsHeader(
                     contentDescription = "Export .ics",
                 )
             }
-
-            IconButton(
-                onClick = onNewEvent,
-                enabled = !isReadOnly,
-                modifier = Modifier.testTag("calendar-new-event-button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "New Event",
-                )
-            }
         }
 
         SingleChoiceSegmentedButtonRow(
@@ -602,7 +421,7 @@ private fun CalendarControlsHeader(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "No items in this ${if (layout == CalendarViewLayout.WEEK) "week" else "month"}",
+                    text = "No items in this month",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -632,13 +451,9 @@ private fun MonthCalendarPane(
     items: List<WorkspaceCalendarItem>,
     nonMatchingItemIds: Set<String>,
     isExpandedLayout: Boolean,
-    isReadOnly: Boolean,
-    defaultDestination: String,
     zoneId: ZoneId,
     onSelectDay: (LocalDate) -> Unit,
     onOpenPage: (String) -> Unit,
-    onDragCreateRange: (LocalDate, LocalDate) -> Unit,
-    onQuickCreateDay: (LocalDate) -> Unit,
 ) {
     val days = remember(selectedDate, firstDayOfWeek) {
         CalendarDateGrid.monthGridDays(selectedDate, firstDayOfWeek)
@@ -650,69 +465,7 @@ private fun MonthCalendarPane(
         CalendarDateGrid.weekdaySymbols(firstDayOfWeek)
     }
     val weeks = remember(days) { days.chunked(7) }
-
-    var gridCoordinates by remember(days, isExpandedLayout) { mutableStateOf<LayoutCoordinates?>(null) }
-    val dayCellCoordinates = remember(days, isExpandedLayout) { mutableStateMapOf<LocalDate, LayoutCoordinates>() }
-    var dragRange by remember(days) { mutableStateOf<Pair<LocalDate, LocalDate>?>(null) }
-
-    fun currentDayCellRects(): Map<LocalDate, DayCellRect> {
-        val grid = gridCoordinates?.takeIf { it.isAttached } ?: return emptyMap()
-        val resolved = HashMap<LocalDate, DayCellRect>(dayCellCoordinates.size)
-        for ((day, cellCoords) in dayCellCoordinates) {
-            if (cellCoords.isAttached) {
-                val box = grid.localBoundingBoxOf(cellCoords, clipBounds = false)
-                resolved[day] = DayCellRect(
-                    left = box.left.toDouble(),
-                    top = box.top.toDouble(),
-                    width = box.width.toDouble(),
-                    height = box.height.toDouble(),
-                )
-            }
-        }
-        return resolved
-    }
-
-    val monthGridModifier = Modifier
-        .fillMaxWidth()
-        .onGloballyPositioned { coords ->
-            gridCoordinates = coords
-        }
-        .pointerInput(days, isExpandedLayout, isReadOnly) {
-            if (isReadOnly) return@pointerInput
-            var anchorDay: LocalDate? = null
-            detectDragGesturesAfterLongPress(
-                onDragStart = { offset ->
-                    val hit = CalendarEventDragMath.dayContaining(
-                        DragPoint(offset.x.toDouble(), offset.y.toDouble()),
-                        currentDayCellRects(),
-                    )
-                    if (hit != null) {
-                        anchorDay = hit
-                        dragRange = CalendarEventDragMath.normalizedDayRange(hit, hit)
-                    }
-                },
-                onDrag = { change, _ ->
-                    val anchor = anchorDay ?: return@detectDragGesturesAfterLongPress
-                    val current = CalendarEventDragMath.dayContaining(
-                        DragPoint(change.position.x.toDouble(), change.position.y.toDouble()),
-                        currentDayCellRects(),
-                    ) ?: return@detectDragGesturesAfterLongPress
-                    dragRange = CalendarEventDragMath.normalizedDayRange(anchor, current)
-                },
-                onDragEnd = {
-                    val range = dragRange
-                    dragRange = null
-                    anchorDay = null
-                    if (range != null) {
-                        onDragCreateRange(range.first, range.second)
-                    }
-                },
-                onDragCancel = {
-                    dragRange = null
-                    anchorDay = null
-                },
-            )
-        }
+    val monthGridModifier = Modifier.fillMaxWidth()
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -749,7 +502,6 @@ private fun MonthCalendarPane(
                             val isSelected = day == selectedDate
                             val isToday = day == today
                             val inCurrentMonth = day.month == selectedDate.month && day.year == selectedDate.year
-                            val inDrag = dragRange?.let { !day.isBefore(it.first) && !day.isAfter(it.second) } == true
                             val dayItems = buckets[day].orEmpty()
 
                             ExpandedMonthDayCell(
@@ -757,14 +509,12 @@ private fun MonthCalendarPane(
                                 isSelected = isSelected,
                                 isToday = isToday,
                                 inCurrentMonth = inCurrentMonth,
-                                inDragHighlight = inDrag,
+                                inDragHighlight = false,
                                 items = dayItems,
                                 nonMatchingItemIds = nonMatchingItemIds,
                                 today = today,
                                 zoneId = zoneId,
-                                onPositioned = { coords ->
-                                    dayCellCoordinates[day] = coords
-                                },
+                                onPositioned = {},
                                 onClick = { onSelectDay(day) },
                                 onOpenPage = onOpenPage,
                                 modifier = Modifier
@@ -795,7 +545,6 @@ private fun MonthCalendarPane(
                                 val isSelected = day == selectedDate
                                 val isToday = day == today
                                 val inCurrentMonth = day.month == selectedDate.month && day.year == selectedDate.year
-                                val inDrag = dragRange?.let { !day.isBefore(it.first) && !day.isAfter(it.second) } == true
                                 val dayItems = buckets[day].orEmpty()
 
                                 CompactMonthDayCell(
@@ -803,13 +552,11 @@ private fun MonthCalendarPane(
                                     isSelected = isSelected,
                                     isToday = isToday,
                                     inCurrentMonth = inCurrentMonth,
-                                    inDragHighlight = inDrag,
+                                    inDragHighlight = false,
                                     items = dayItems,
                                     today = today,
                                     zoneId = zoneId,
-                                    onPositioned = { coords ->
-                                        dayCellCoordinates[day] = coords
-                                    },
+                                    onPositioned = {},
                                     onClick = { onSelectDay(day) },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -836,11 +583,6 @@ private fun MonthCalendarPane(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    if (!isReadOnly) {
-                        TextButton(onClick = { onQuickCreateDay(selectedDate) }) {
-                            Text("+ Event")
-                        }
-                    }
                 }
 
                 if (selectedItems.isEmpty()) {
@@ -1065,356 +807,13 @@ private fun ExpandedMonthDayCell(
 }
 
 @Composable
-private fun WeekCalendarPane(
-    selectedDate: LocalDate,
-    today: LocalDate,
-    firstDayOfWeek: DayOfWeek,
-    items: List<WorkspaceCalendarItem>,
-    nonMatchingItemIds: Set<String>,
-    isExpandedLayout: Boolean,
-    isReadOnly: Boolean,
-    zoneId: ZoneId,
-    onSelectDay: (LocalDate) -> Unit,
-    onOpenPage: (String) -> Unit,
-    onDragCreateTimed: (LocalDateTime, LocalDateTime) -> Unit,
-    onQuickCreateAllDay: (LocalDate) -> Unit,
-) {
-    val weekDays = remember(selectedDate, firstDayOfWeek) {
-        CalendarDateGrid.weekDays(selectedDate, firstDayOfWeek)
-    }
-    val visibleDays = remember(weekDays, selectedDate, isExpandedLayout) {
-        if (isExpandedLayout) {
-            weekDays
-        } else {
-            val idx = weekDays.indexOf(selectedDate).let { if (it < 0) 0 else it }
-            val start = idx.coerceIn(0, maxOf(0, weekDays.size - 2))
-            weekDays.subList(start, minOf(weekDays.size, start + 2))
-        }
-    }
-    val buckets = remember(visibleDays, items, zoneId) {
-        WorkspaceCalendarSnapshot.dayBuckets(visibleDays, items, zoneId)
-    }
-    val density = LocalDensity.current
-    val hourHeightPx = remember(density) { with(density) { WEEK_HOUR_HEIGHT.toPx() }.toDouble() }
-    val scrollState = rememberScrollState(initial = with(density) { (WEEK_HOUR_HEIGHT * 7).roundToPx() })
-
-    var activeTimedDrag by remember { mutableStateOf<Pair<LocalDate, Pair<Int, Int>>?>(null) }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (!isExpandedLayout) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                weekDays.forEach { day ->
-                    val isSelected = day == selectedDate
-                    val isToday = day == today
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                when {
-                                    isSelected -> MaterialTheme.colorScheme.primaryContainer
-                                    else -> MaterialTheme.colorScheme.surface
-                                }
-                            )
-                            .clickable { onSelectDay(day) }
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = day.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = day.dayOfMonth.toString(),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        }
-
-        // Day column headers + All-day strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface),
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(TIME_GUTTER_WIDTH)
-                    .padding(top = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "All day",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            visibleDays.forEach { day ->
-                val isToday = day == today
-                val isSelected = day == selectedDate
-                val allDayItems = buckets[day].orEmpty().filter { it.isAllDay }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-                        .clickable { onSelectDay(day) }
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "${day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())} ${day.dayOfMonth}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                    )
-                    allDayItems.take(2).forEach { item ->
-                        Surface(
-                            color = if (item.kind == WorkspaceCalendarItemKind.DUE && item.isOverdue(today, zoneId)) {
-                                MaterialTheme.colorScheme.errorContainer
-                            } else {
-                                MaterialTheme.colorScheme.primaryContainer
-                            },
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenPage(item.pagePath) },
-                        ) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    if (allDayItems.size > 2) {
-                        Text(
-                            text = "+${allDayItems.size - 2}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else if (allDayItems.isEmpty() && !isReadOnly) {
-                        Text(
-                            text = "+",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable { onQuickCreateAllDay(day) }
-                                .padding(horizontal = 8.dp),
-                        )
-                    }
-                }
-            }
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        // 24-hour scrollable timeline
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scrollState),
-        ) {
-            Column(modifier = Modifier.width(TIME_GUTTER_WIDTH)) {
-                (0 until 24).forEach { hour ->
-                    Box(
-                        modifier = Modifier
-                            .height(WEEK_HOUR_HEIGHT)
-                            .fillMaxWidth()
-                            .padding(end = 6.dp),
-                        contentAlignment = Alignment.TopEnd,
-                    ) {
-                        if (hour > 0) {
-                            val label = LocalTime.of(hour, 0)
-                                .format(DateTimeFormatter.ofPattern("h a", Locale.US))
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-
-            visibleDays.forEach { day ->
-                val dayTimed = buckets[day].orEmpty().filter { !it.isAllDay }
-                val layouts = remember(dayTimed, day, zoneId) {
-                    WorkspaceCalendarSnapshot.overlapLayout(dayTimed, on = day, zoneId = zoneId)
-                }
-
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(WEEK_HOUR_HEIGHT * 24)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-                        .pointerInput(day, isReadOnly, hourHeightPx) {
-                            if (isReadOnly) return@pointerInput
-                            var anchorMinute = 0
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { offset ->
-                                    anchorMinute = CalendarEventDragMath.snappedMinute(
-                                        y = offset.y.toDouble(),
-                                        hourHeight = hourHeightPx,
-                                    )
-                                    val range = CalendarEventDragMath.normalizedTimedRange(day, anchorMinute, anchorMinute)
-                                    activeTimedDrag = day to (range.startMinute to range.endMinute)
-                                },
-                                onDrag = { change, _ ->
-                                    val currentMinute = CalendarEventDragMath.snappedMinute(
-                                        y = change.position.y.toDouble(),
-                                        hourHeight = hourHeightPx,
-                                    )
-                                    val range = CalendarEventDragMath.normalizedTimedRange(day, anchorMinute, currentMinute)
-                                    activeTimedDrag = day to (range.startMinute to range.endMinute)
-                                },
-                                onDragEnd = {
-                                    val current = activeTimedDrag
-                                    activeTimedDrag = null
-                                    if (current != null && current.first == day) {
-                                        val finalRange = CalendarEventDragMath.normalizedTimedRange(
-                                            day = day,
-                                            anchorMinute = current.second.first,
-                                            currentMinute = current.second.second,
-                                        )
-                                        onDragCreateTimed(finalRange.start, finalRange.end)
-                                    }
-                                },
-                                onDragCancel = {
-                                    activeTimedDrag = null
-                                },
-                            )
-                        }
-                        .testTag("week-day-column-$day"),
-                ) {
-                    val colWidth = maxWidth
-                    // Hour lines
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        (0 until 24).forEach {
-                            Box(
-                                modifier = Modifier
-                                    .height(WEEK_HOUR_HEIGHT)
-                                    .fillMaxWidth(),
-                            ) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                )
-                            }
-                        }
-                    }
-
-                    // Now line
-                    if (day == today) {
-                        val nowTime = LocalTime.now(zoneId)
-                        val nowMinutes = nowTime.hour * 60 + nowTime.minute
-                        val topOffset = minuteOffsetDp(nowMinutes)
-                        Box(
-                            modifier = Modifier
-                                .offset(y = topOffset)
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(MaterialTheme.colorScheme.error),
-                        )
-                    }
-
-                    // Overlap-laid out timed events
-                    layouts.forEach { block ->
-                        val colFraction = 1f / block.columnCount
-                        val widthDp = colWidth * colFraction
-                        val xOffset = widthDp * block.column
-                        val yOffset = minuteOffsetDp(block.startMinute)
-                        val heightDp = maxOf(22.dp, minuteOffsetDp(block.endMinute - block.startMinute))
-                        val isNonMatching = block.item.id in nonMatchingItemIds
-
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier
-                                .offset(x = xOffset + 1.dp, y = yOffset)
-                                .width(maxOf(16.dp, widthDp - 2.dp))
-                                .height(heightDp)
-                                .alpha(if (isNonMatching) ViewStickyRetention.NON_MATCHING_OPACITY.toFloat() else 1f)
-                                .clickable { onOpenPage(block.item.pagePath) },
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
-                                Text(
-                                    text = block.item.title,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                block.item.shortTimeLabel(day, zoneId)?.let { timeText ->
-                                    Text(
-                                        text = timeText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Live drag creation preview
-                    val drag = activeTimedDrag
-                    if (drag != null && drag.first == day) {
-                        val (startMin, endMin) = drag.second
-                        val topDp = minuteOffsetDp(startMin)
-                        val blockHeight = maxOf(20.dp, minuteOffsetDp(endMin - startMin))
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier
-                                .offset(y = topDp)
-                                .fillMaxWidth()
-                                .height(blockHeight),
-                        ) {
-                            Text(
-                                text = CalendarEventDragMath.formattedMinuteRange(day, startMin, endMin),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun AgendaCalendarPane(
     items: List<WorkspaceCalendarItem>,
     nonMatchingItemIds: Set<String>,
     hasFilters: Boolean,
     today: LocalDate,
     zoneId: ZoneId,
-    isReadOnly: Boolean,
     onOpenPage: (String) -> Unit,
-    onCreateEvent: () -> Unit,
 ) {
     val sections: List<CalendarAgendaSection> = remember(items, zoneId) {
         WorkspaceCalendarSnapshot.agendaSections(items, zoneId)
@@ -1442,11 +841,6 @@ private fun AgendaCalendarPane(
                     style = MaterialTheme.typography.titleMedium,
                     textAlign = TextAlign.Center,
                 )
-                if (!isReadOnly && !hasFilters) {
-                    FilledTonalButton(onClick = onCreateEvent) {
-                        Text("Create Event")
-                    }
-                }
             }
         }
         return
@@ -1512,10 +906,8 @@ private fun DayInspectorPanel(
     items: List<WorkspaceCalendarItem>,
     nonMatchingItemIds: Set<String>,
     zoneId: ZoneId,
-    isReadOnly: Boolean,
     onClose: () -> Unit,
     onOpenPage: (String) -> Unit,
-    onNewEvent: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val fmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()) }
@@ -1537,17 +929,6 @@ private fun DayInspectorPanel(
             )
             IconButton(onClick = onClose) {
                 Icon(Icons.Default.Close, contentDescription = "Close inspector")
-            }
-        }
-
-        if (!isReadOnly) {
-            OutlinedButton(
-                onClick = onNewEvent,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("New Event")
             }
         }
 
@@ -1636,25 +1017,3 @@ private fun CalendarItemCard(
     }
 }
 
-private fun minuteOffsetDp(minutes: Int): Dp = (WEEK_HOUR_HEIGHT * (minutes / 60f))
-
-private fun uniqueNotePathForDraft(
-    draft: CalendarEventDraft,
-    existingPaths: Set<String>,
-): String {
-    val lowerExisting = existingPaths.map { it.lowercase(Locale.ROOT) }.toSet()
-    val slug = draft.safeFileSlug()
-    val dir = draft.destinationDirectory.trim('/', ' ')
-    fun build(candidateSlug: String): String {
-        val raw = if (dir.isEmpty()) "$candidateSlug.md" else "$dir/$candidateSlug.md"
-        return WorkspacePath.normalize(raw) ?: raw
-    }
-
-    var candidate = build(slug)
-    var suffix = 2
-    while (candidate.lowercase(Locale.ROOT) in lowerExisting) {
-        candidate = build("$slug-$suffix")
-        suffix++
-    }
-    return candidate
-}

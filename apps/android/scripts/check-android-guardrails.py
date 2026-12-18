@@ -111,6 +111,29 @@ def check_no_unicode_character_class_flag(errors: list[str]) -> None:
             )
 
 
+def check_no_deleted_subsystems(errors: list[str]) -> None:
+    rules = [
+        (
+            "no-deleted-calendar-subsystems",
+            re.compile(r"\b(?:CalendarEventCreation\w*|CalendarEventDraft|CalendarEventDragMath|WeekCalendarPane|CalendarViewLayout\.WEEK)\b"),
+            "Calendar was trimmed to Month + Agenda without in-calendar event creation (ef356f23); do not re-introduce Week view or CalendarEventCreation",
+        ),
+        (
+            "no-deleted-editor-modes",
+            re.compile(r"\b(?:EditorInteractionMode|EditorMode)\b"),
+            "Spiti+ uses an always-live editor (7f539ed3); do not re-introduce EditorMode or EditorInteractionMode",
+        ),
+    ]
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        if "test" in kt.parts or "androidTest" in kt.parts:
+            continue
+        for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
+            code = line.split("//", 1)[0]
+            for rule, pattern, guidance in rules:
+                if pattern.search(code):
+                    errors.append(f"[{rule}] {kt.relative_to(REPO_ROOT)}:{idx}: {guidance}")
+
+
 def check_no_note_lock_mode(errors: list[str]) -> None:
     lock_re = re.compile(
         r"\b(?:isLocked|lockedBy|settingLocked|canBeUnlocked)\b|EditorInteractionMode\.Locked|\"(?:locked_by|locked by|note-locked-badge|changes-locked-notice|page-settings-lock-toggle|Lock Page|Lock Note)\""
@@ -270,6 +293,7 @@ def main() -> int:
     check_no_secret_logging(errors)
     check_no_unicode_character_class_flag(errors)
     check_no_note_lock_mode(errors)
+    check_no_deleted_subsystems(errors)
     check_no_new_legacy_compat(errors)
     check_no_deleted_attached_views(errors)
     check_no_frontmatter_filesystem_metadata(errors)

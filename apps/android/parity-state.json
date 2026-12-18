@@ -16,6 +16,29 @@
       "status": "adapted",
       "spec": "specs/012-ios-contact-import",
       "rationale": "Uses Android ContactsContract system picker instead of CNContactPickerViewController."
+    },
+    "mosaico-plugin": {
+      "status": "intentional-divergence",
+      "spec": "specs/055-mosaico-plugin",
+      "rationale": "Spec 055 explicitly scopes Mosaico plugin runtime to macOS Catalyst + daemon (no iOS or Android runtime)."
+    },
+    "mac-detached-windows-and-ipc-open": {
+      "status": "intentional-divergence",
+      "rationale": "macOS Catalyst detached windows, Unix-socket spiti open IPC, and graceful restart banner are desktop-only."
+    },
+    "unified-launcher-and-command-registry": {
+      "status": "deferred-wave-2",
+      "spec": "specs/056-command-registry-open-keymap",
+      "rationale": "Android currently keeps Search/Quick Open and Command Palette separate; unify on CommandRegistry + open keymap in next parity wave."
+    },
+    "compiled-plugin-host": {
+      "status": "deferred-wave-2",
+      "spec": "specs/054-plugin-architecture",
+      "rationale": "Add Android UnavailablePlugin(NotCompiled) graceful fallback for synced plugin mounts in next parity wave."
+    },
+    "inlined-spiti-view-blocks": {
+      "status": "deferred-wave-2",
+      "rationale": "Render live spiti-view fenced blocks inline inside SegmentedNoteEditorScreen in next parity wave."
     }
   }
 }

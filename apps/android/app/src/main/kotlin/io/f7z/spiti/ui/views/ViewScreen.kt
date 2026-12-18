@@ -110,10 +110,12 @@ import io.f7z.spiti.SpitiApplication
 import io.f7z.spiti.calendar.CalendarMirrorKey
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceHashtags
-import io.f7z.spiti.domain.views.CalendarDestinationPickerModel
+import io.f7z.spiti.domain.views.ArchiveFilterMode
 import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.DateFilterPreset
 import io.f7z.spiti.domain.views.DateWindowDirection
+import io.f7z.spiti.domain.views.RelativeDateDirection
+import io.f7z.spiti.domain.views.RelativeDateUnit
 import io.f7z.spiti.domain.views.KanbanBoard
 import io.f7z.spiti.domain.views.KanbanBoardConfig
 import io.f7z.spiti.domain.views.KanbanBoardResult
@@ -128,6 +130,7 @@ import io.f7z.spiti.domain.views.FilterNode
 import io.f7z.spiti.domain.views.FilterOperator
 import io.f7z.spiti.domain.views.FilterRule
 import io.f7z.spiti.domain.views.FilterValue
+import io.f7z.spiti.domain.views.NotePresenceSummary
 import io.f7z.spiti.domain.views.NotesViewLayout
 import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.views.ViewAssigneeToken
@@ -336,6 +339,7 @@ internal fun ViewScreen(
     notesMap: Map<String, String>,
     roster: HouseholdRoster? = null,
     unseenPaths: Set<String> = emptySet(),
+    groupPresenceByPath: Map<String, NotePresenceSummary> = emptyMap(),
     sidebarNodes: List<WorkspaceSidebarNode> = emptyList(),
     activeScope: WorkspaceScope = WorkspaceScope.home,
     groupId: String? = null,
@@ -368,6 +372,7 @@ internal fun ViewScreen(
     var draftSort by remember(groupId, view.id) { mutableStateOf(view.sort) }
     var draftViewAs by remember(groupId, view.id) { mutableStateOf(view.viewAs) }
     var draftKanbanConfig by remember(groupId, view.id) { mutableStateOf(view.kanbanConfig) }
+    var draftArchived by remember(groupId, view.id) { mutableStateOf(view.archived) }
     var draftExtendsPath by remember(groupId, view.id) { mutableStateOf(view.extendsPath) }
     var draftPinned by remember(groupId, view.id) { mutableStateOf(view.isPinned) }
     var baseline by remember(groupId, view.id) { mutableStateOf(view) }
@@ -389,7 +394,6 @@ internal fun ViewScreen(
     var showIconPicker by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember(groupId, view.id) { mutableStateOf(view.title) }
-    var calendarNewEventTrigger by remember { mutableIntStateOf(0) }
     var showFilterPills by remember(groupId, view.id) { mutableStateOf(false) }
 
     val stickyRetention = remember(groupId, view.id) { ViewStickyRetention() }
@@ -401,6 +405,7 @@ internal fun ViewScreen(
         draftTitle,
         draftIcon,
         draftFilter,
+        draftArchived,
         draftSort,
         draftViewAs,
         draftKanbanConfig,
@@ -416,6 +421,7 @@ internal fun ViewScreen(
             isPinned = draftPinned,
             icon = draftIcon,
             filter = draftFilter,
+            archived = draftArchived,
             sort = draftSort,
             viewAs = draftViewAs,
             kanbanConfig = draftKanbanConfig,
@@ -437,6 +443,7 @@ internal fun ViewScreen(
         draftTitle = view.title
         draftIcon = view.icon
         draftFilter = view.filter
+        draftArchived = view.archived
         draftSort = view.sort
         draftViewAs = view.viewAs
         draftKanbanConfig = view.kanbanConfig
@@ -515,7 +522,7 @@ internal fun ViewScreen(
         }
     }
 
-    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths, roster) {
+    val evalContext = remember(index, notesMap, kanbanIdentity, unseenPaths, roster, groupPresenceByPath) {
         ViewEvaluator.Context(
             index = index,
             textForPath = { notesMap[it].orEmpty() },
@@ -523,6 +530,7 @@ internal fun ViewScreen(
             unseenPaths = unseenPaths,
             currentMemberNames = kanbanIdentity.names,
             roster = roster,
+            groupPresenceByPath = groupPresenceByPath,
         )
     }
 
@@ -810,16 +818,10 @@ internal fun ViewScreen(
                         hasFilters = !draftFilter.isEmpty || inlineSearchQuery.isNotBlank(),
                         layout = draftCalendarLayout,
                         onLayoutChange = { draftCalendarLayout = it },
-                        sidebarNodes = sidebarNodes,
-                        existingPaths = notesMap.keys,
                         viewTitle = liveDraftView.title,
                         groupId = groupId,
-                        isReadOnly = isReadOnly,
                         embeddedInView = true,
-                        newEventTrigger = calendarNewEventTrigger,
-                        defaultDestinationDirectory = CalendarDestinationPickerModel.defaultDirectory(effectiveView.filter),
                         onOpenPage = onOpenPage,
-                        onCreateEventNote = onCreateCalendarNote,
                     )
                 }
 
@@ -900,6 +902,11 @@ internal fun ViewScreen(
     if (showKanbanColumns && canWrite) {
         KanbanColumnsDialog(
             initial = boardConfig,
+            boardFilterCount = draftFilter.children.size,
+            onEditBoardFilters = {
+                showKanbanColumns = false
+                showFilterSheet = true
+            },
             onSave = { config ->
                 updateBoardConfig(config)
                 showKanbanColumns = false
@@ -918,6 +925,8 @@ internal fun ViewScreen(
     if (showFilterSheet) {
         ViewFilterEditorSheet(
             filter = draftFilter,
+            archived = draftArchived,
+            onArchivedChange = { draftArchived = it },
             index = index,
             roster = roster,
             sidebarNodes = sidebarNodes,
@@ -1539,6 +1548,8 @@ private enum class FilterEditorCategory(
     DATE_RANGE("Date range", FilterField.DateRange),
     CREATED("Created date", FilterField.CreatedAt),
     UPDATED("Updated date", FilterField.UpdatedAt),
+    PRESENCE("Active presence", FilterField.Presence),
+    LAST_PRESENCE("Last presence", FilterField.LastPresence),
     TEXT("Contains text", FilterField.Text),
 }
 
@@ -1546,6 +1557,8 @@ private enum class FilterEditorCategory(
 @Composable
 fun ViewFilterEditorSheet(
     filter: FilterGroup,
+    archived: ArchiveFilterMode = ArchiveFilterMode.EXCLUDE,
+    onArchivedChange: ((ArchiveFilterMode) -> Unit)? = null,
     index: WorkspaceIndex,
     roster: HouseholdRoster?,
     sidebarNodes: List<WorkspaceSidebarNode>,
@@ -1607,6 +1620,33 @@ fun ViewFilterEditorSheet(
                             modifier = Modifier.testTag("filter-clear-all-button"),
                         ) {
                             Text("Clear All")
+                        }
+                    }
+                }
+
+                if (onArchivedChange != null) {
+                    Text("Archived", style = MaterialTheme.typography.labelLarge)
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("filter-archived-mode-picker"),
+                    ) {
+                        ArchiveFilterMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = archived == mode,
+                                onClick = { onArchivedChange(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, ArchiveFilterMode.entries.size),
+                                modifier = Modifier.testTag("filter-archived-${mode.name.lowercase(Locale.ROOT)}"),
+                            ) {
+                                Text(
+                                    when (mode) {
+                                        ArchiveFilterMode.EXCLUDE -> "Hide"
+                                        ArchiveFilterMode.INCLUDE -> "Include"
+                                        ArchiveFilterMode.ONLY -> "Only"
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -2072,7 +2112,15 @@ private fun FilterRuleCriterionEditor(
                     }
                 }
 
-                FilterField.Due, FilterField.Date, FilterField.DateRange, FilterField.CreatedAt, FilterField.UpdatedAt -> {
+                FilterField.Presence -> {
+                    Text(
+                        text = if (draft.op == FilterOperator.IS_EMPTY) "Matches notes with no active viewers or agents." else "Matches notes with an active viewer or agent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                FilterField.Due, FilterField.Date, FilterField.DateRange, FilterField.CreatedAt, FilterField.UpdatedAt, FilterField.LastPresence -> {
                     val currentDateVal = (draft.value as? FilterValue.DateVal)?.value
                     Text("Date Presets", style = MaterialTheme.typography.labelLarge)
                     FlowRow(
@@ -2136,32 +2184,73 @@ private fun FilterRuleCriterionEditor(
                         }
                     }
 
-                    Text("Relative Days", style = MaterialTheme.typography.labelLarge)
-                    val currentRelDays = (currentDateVal as? FilterDateValue.RelativeDays)?.days ?: 0
+                    Text("Relative Date", style = MaterialTheme.typography.labelLarge)
+                    val currentRelAmount = when (currentDateVal) {
+                        is FilterDateValue.Relative -> currentDateVal.amount
+                        is FilterDateValue.RelativeDays -> abs(currentDateVal.days)
+                        else -> 7
+                    }
+                    val currentRelUnit = when (currentDateVal) {
+                        is FilterDateValue.Relative -> currentDateVal.unit
+                        else -> RelativeDateUnit.DAYS
+                    }
+                    val currentRelDir = when (currentDateVal) {
+                        is FilterDateValue.Relative -> currentDateVal.direction
+                        is FilterDateValue.RelativeDays -> if (currentDateVal.days < 0) RelativeDateDirection.AGO else RelativeDateDirection.IN_THE_FUTURE
+                        else -> RelativeDateDirection.AGO
+                    }
+                    fun buildRelative(amount: Int, unit: RelativeDateUnit, dir: RelativeDateDirection): FilterDateValue {
+                        val clamped = amount.coerceAtLeast(0)
+                        return if (unit == RelativeDateUnit.DAYS) {
+                            FilterDateValue.RelativeDays(if (dir == RelativeDateDirection.AGO) -clamped else clamped)
+                        } else {
+                            FilterDateValue.Relative(clamped, unit, dir)
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(
+                            enabled = currentRelAmount > 0,
                             onClick = {
-                                val nextDays = currentRelDays - 1
-                                applyChange(draft.copy(value = FilterValue.DateVal(FilterDateValue.RelativeDays(nextDays))))
+                                applyChange(draft.copy(value = FilterValue.DateVal(buildRelative(currentRelAmount - 1, currentRelUnit, currentRelDir))))
                             },
-                        ) {
-                            Text("-1d")
-                        }
+                        ) { Text("−1") }
                         Text(
-                            text = FilterDateValue.RelativeDays(currentRelDays).displayLabel,
+                            text = buildRelative(currentRelAmount, currentRelUnit, currentRelDir).displayLabel,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedButton(
                             onClick = {
-                                val nextDays = currentRelDays + 1
-                                applyChange(draft.copy(value = FilterValue.DateVal(FilterDateValue.RelativeDays(nextDays))))
+                                applyChange(draft.copy(value = FilterValue.DateVal(buildRelative(currentRelAmount + 1, currentRelUnit, currentRelDir))))
                             },
-                        ) {
-                            Text("+1d")
+                        ) { Text("+1") }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        RelativeDateUnit.entries.forEach { unit ->
+                            FilterChip(
+                                selected = currentRelUnit == unit && (currentDateVal is FilterDateValue.Relative || currentDateVal is FilterDateValue.RelativeDays),
+                                onClick = {
+                                    applyChange(draft.copy(value = FilterValue.DateVal(buildRelative(currentRelAmount.coerceAtLeast(1), unit, currentRelDir))))
+                                },
+                                label = { Text(unit.rawValue.replaceFirstChar { it.uppercase() }) },
+                                modifier = Modifier.testTag("filter-date-unit-${unit.rawValue}"),
+                            )
+                        }
+                        RelativeDateDirection.entries.forEach { dir ->
+                            FilterChip(
+                                selected = currentRelDir == dir && (currentDateVal is FilterDateValue.Relative || currentDateVal is FilterDateValue.RelativeDays),
+                                onClick = {
+                                    applyChange(draft.copy(value = FilterValue.DateVal(buildRelative(currentRelAmount.coerceAtLeast(1), currentRelUnit, dir))))
+                                },
+                                label = { Text(dir.wireValue.replaceFirstChar { it.uppercase() }) },
+                                modifier = Modifier.testTag("filter-date-dir-${dir.name.lowercase(Locale.ROOT)}"),
+                            )
                         }
                     }
 
@@ -2190,18 +2279,113 @@ private fun FilterRuleCriterionEditor(
                 }
 
                 is FilterField.Property -> {
-                    OutlinedTextField(
-                        value = textInput,
-                        onValueChange = {
-                            textInput = it
-                            applyChange(draft.copy(value = FilterValue.Str(it)))
-                        },
-                        label = { Text("Value for ${field.key}") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("filter-property-value-input"),
-                    )
+                    val isDateMode = draft.value is FilterValue.DateVal ||
+                        draft.op in setOf(
+                            FilterOperator.LESS_THAN,
+                            FilterOperator.LESS_THAN_OR_EQUAL,
+                            FilterOperator.GREATER_THAN,
+                            FilterOperator.GREATER_THAN_OR_EQUAL,
+                        )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        FilterChip(
+                            selected = !isDateMode,
+                            onClick = {
+                                applyChange(draft.copy(op = FilterOperator.EQUALS, value = FilterValue.Str(textInput)))
+                            },
+                            label = { Text("Values") },
+                            modifier = Modifier.testTag("filter-property-mode-values"),
+                        )
+                        FilterChip(
+                            selected = isDateMode,
+                            onClick = {
+                                applyChange(
+                                    draft.copy(
+                                        op = FilterOperator.GREATER_THAN_OR_EQUAL,
+                                        value = FilterValue.DateVal(FilterDateValue.RelativeDays(-7)),
+                                    )
+                                )
+                            },
+                            label = { Text("Date") },
+                            modifier = Modifier.testTag("filter-property-mode-date"),
+                        )
+                    }
+                    if (!isDateMode) {
+                        OutlinedTextField(
+                            value = textInput,
+                            onValueChange = {
+                                textInput = it
+                                applyChange(draft.copy(value = FilterValue.Str(it)))
+                            },
+                            label = { Text("Value for ${field.key}") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("filter-property-value-input"),
+                        )
+                    } else {
+                        val currentPropDate = (draft.value as? FilterValue.DateVal)?.value
+                        val amt = when (currentPropDate) {
+                            is FilterDateValue.Relative -> currentPropDate.amount
+                            is FilterDateValue.RelativeDays -> abs(currentPropDate.days)
+                            else -> 7
+                        }
+                        val unit = (currentPropDate as? FilterDateValue.Relative)?.unit ?: RelativeDateUnit.DAYS
+                        val dir = when (currentPropDate) {
+                            is FilterDateValue.Relative -> currentPropDate.direction
+                            is FilterDateValue.RelativeDays -> if (currentPropDate.days < 0) RelativeDateDirection.AGO else RelativeDateDirection.IN_THE_FUTURE
+                            else -> RelativeDateDirection.AGO
+                        }
+                        fun buildPropRel(a: Int, u: RelativeDateUnit, d: RelativeDateDirection): FilterDateValue {
+                            val clamped = a.coerceAtLeast(0)
+                            return if (u == RelativeDateUnit.DAYS) {
+                                FilterDateValue.RelativeDays(if (d == RelativeDateDirection.AGO) -clamped else clamped)
+                            } else {
+                                FilterDateValue.Relative(clamped, u, d)
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                enabled = amt > 0,
+                                onClick = { applyChange(draft.copy(value = FilterValue.DateVal(buildPropRel(amt - 1, unit, dir)))) },
+                            ) { Text("−1") }
+                            Text(
+                                text = buildPropRel(amt, unit, dir).displayLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                onClick = { applyChange(draft.copy(value = FilterValue.DateVal(buildPropRel(amt + 1, unit, dir)))) },
+                            ) { Text("+1") }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            RelativeDateUnit.entries.forEach { u ->
+                                FilterChip(
+                                    selected = unit == u,
+                                    onClick = { applyChange(draft.copy(value = FilterValue.DateVal(buildPropRel(amt.coerceAtLeast(1), u, dir)))) },
+                                    label = { Text(u.rawValue.replaceFirstChar { it.uppercase() }) },
+                                )
+                            }
+                            RelativeDateDirection.entries.forEach { d ->
+                                FilterChip(
+                                    selected = dir == d,
+                                    onClick = { applyChange(draft.copy(value = FilterValue.DateVal(buildPropRel(amt.coerceAtLeast(1), unit, d)))) },
+                                    label = { Text(d.wireValue.replaceFirstChar { it.uppercase() }) },
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { customDatePickerOpen = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text((currentPropDate as? FilterDateValue.Absolute)?.iso ?: "Pick Specific Date…")
+                        }
+                    }
                 }
             }
         }
@@ -2459,7 +2643,8 @@ private fun newDefaultRuleForField(field: FilterField): FilterRule = when (field
     FilterField.Type -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
     FilterField.Path -> FilterRule(field = field, op = FilterOperator.IN_LIST, value = FilterValue.StringList(emptyList()))
     FilterField.Text -> FilterRule(field = field, op = FilterOperator.CONTAINS, value = FilterValue.Str(""))
-    FilterField.Due, FilterField.Date, FilterField.DateRange, FilterField.CreatedAt, FilterField.UpdatedAt ->
+    FilterField.Presence -> FilterRule(field = field, op = FilterOperator.EXISTS, value = FilterValue.None)
+    FilterField.Due, FilterField.Date, FilterField.DateRange, FilterField.CreatedAt, FilterField.UpdatedAt, FilterField.LastPresence ->
         FilterRule(field = field, op = FilterOperator.EXISTS, value = FilterValue.None)
     is FilterField.Property -> FilterRule(field = field, op = FilterOperator.EQUALS, value = FilterValue.Str(""))
 }

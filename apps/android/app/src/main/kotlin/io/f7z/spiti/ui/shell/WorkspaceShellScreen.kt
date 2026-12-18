@@ -919,6 +919,7 @@ private fun WorkspaceViewContent(
         notesMap = state.notesMap,
         roster = state.roster,
         unseenPaths = state.unseenPaths,
+        groupPresenceByPath = state.groupPresenceByPath,
         sidebarNodes = state.sidebarTree,
         groupId = state.activeGroupId,
         canMutateHouseholdViews = state.canMutateGroupSettings,
