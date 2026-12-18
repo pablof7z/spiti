@@ -151,7 +151,7 @@ public struct MosaicoAgentIdentitiesSheet: View {
                     ContentUnavailableView(
                         "No Agents Available",
                         systemImage: "person.badge.plus",
-                        description: Text(errorMessage ?? "Start the Mosaico daemon to load available agents.")
+                        description: Text(errorMessage ?? "Configure your Mosaico relay in Settings → Mosaico to load available agents.")
                     )
                 }
             }

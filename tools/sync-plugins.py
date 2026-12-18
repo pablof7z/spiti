@@ -77,9 +77,12 @@ def rust_cfg_for(platforms: list[str], test_only: bool) -> str | None:
     if test_only:
         return "#[cfg(test)]"
     has_ios = "ios" in platforms
+    has_android = "android" in platforms
     has_macos = "macos" in platforms or "daemon" in platforms
-    if has_macos and not has_ios:
+    if has_macos and not has_ios and not has_android:
         return '#[cfg(any(target_os = "macos", target_abi = "macabi"))]'
+    if has_macos and has_ios and not has_android:
+        return '#[cfg(not(target_os = "android"))]'
     return None
 
 

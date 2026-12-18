@@ -16,10 +16,8 @@ rust_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [
         "//crates/spiti-plugin-api:lib",
-    ] + select({
-        "@platforms//os:macos": ["//plugins/mosaico/rust:lib"],
-        "//conditions:default": [],
-    }) + all_crate_deps(normal = True),
+        "//plugins/mosaico/rust:lib",
+    ] + all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )
 
@@ -36,10 +34,8 @@ rust_static_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     deps = [
         "//crates/spiti-plugin-api:lib",
-    ] + select({
-        "@platforms//os:macos": ["//plugins/mosaico/rust:lib"],
-        "//conditions:default": [],
-    }) + all_crate_deps(normal = True),
+        "//plugins/mosaico/rust:lib",
+    ] + all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )
 

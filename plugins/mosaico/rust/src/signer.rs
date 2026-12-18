@@ -1,16 +1,42 @@
-//! Local-only operator signing key resolver for Mosaico write-back actions.
+//! Device-local Mosaico configuration & operator signing key resolver.
 //!
-//! Keys are resolved strictly inside `plugins/mosaico/rust`, never synced in
-//! `.settings.json`, never returned over UniFFI, and never logged.
+//! Credentials (`nsec`) are resolved strictly locally inside `plugins/mosaico/rust`
+//! (injected in-memory from Settings > Mosaico Keychain on iOS/Mac, or read from
+//! local environment/config files on Mac/daemon). Never synced in `.settings.json`,
+//! never returned over UniFFI, and never logged.
 //!
 //! IMPORTANT: Never falls back to `mosaicoPrivateKey` in `~/.mosaico/config.json`,
-//! because Mosaico filters out messages authored by `backend_pubkey` from
-//! `channel_search` and `channel_read`.
+//! because Mosaico filters out messages authored by `backend_pubkey`.
 
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 
+use fava_signer_local::LocalSigner;
+use serde::{Deserialize, Serialize};
 use spiti_plugin_api::PluginError;
+
+/// Device-local runtime configuration pushed from Settings > Mosaico (or tests).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MosaicoLocalConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsec: Option<String>,
+}
+
+impl MosaicoLocalConfig {
+    pub fn normalized(mut self) -> Self {
+        self.relay = self
+            .relay
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.nsec = self
+            .nsec
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+}
 
 /// Resolves the real user home directory, bypassing macOS App Sandbox container
 /// `HOME` redirection via `getpwuid(getuid())->pw_dir` when available.
@@ -34,35 +60,76 @@ pub fn real_user_home() -> Option<PathBuf> {
 }
 
 /// Resolves the local Mosaico home directory matching Mosaico's own resolution rules.
-pub fn resolve_mosaico_home() -> Result<PathBuf, PluginError> {
+pub fn resolve_mosaico_home() -> Option<PathBuf> {
     if let Ok(instance) = std::env::var("MOSAICO") {
         let trimmed = instance.trim();
         if !trimmed.is_empty() {
-            let home = real_user_home().ok_or_else(|| {
-                PluginError::ProviderFailure("Cannot determine user home directory".to_string())
-            })?;
-            return if trimmed == "default" {
-                Ok(home.join(".mosaico"))
+            let home = real_user_home()?;
+            return Some(if trimmed == "default" {
+                home.join(".mosaico")
             } else {
-                Ok(home.join(".mosaico-instances").join(trimmed))
-            };
+                home.join(".mosaico-instances").join(trimmed)
+            });
         }
     }
     if let Ok(custom) = std::env::var("MOSAICO_HOME") {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
+            return Some(PathBuf::from(trimmed));
         }
     }
-    let home = real_user_home().ok_or_else(|| {
-        PluginError::ProviderFailure("Cannot determine user home directory".to_string())
-    })?;
-    Ok(home.join(".mosaico"))
+    Some(real_user_home()?.join(".mosaico"))
 }
 
-/// Resolves an operator signing key (`nsec` or hex secret) without ever touching
-/// `mosaicoPrivateKey`.
-pub fn resolve_operator_nsec() -> Result<String, PluginError> {
+/// Resolves the Mosaico NIP-29 relay URL.
+///
+/// Order: explicit override (mount option) -> device-local Settings > Mosaico ->
+/// `MOSAICO_RELAY` env -> `~/.mosaico/config.json` `relay` (Mac/daemon convenience).
+pub fn resolve_relay_url(
+    mount_relay: Option<&str>,
+    local_cfg: &MosaicoLocalConfig,
+) -> Result<String, PluginError> {
+    if let Some(url) = mount_relay.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(url.to_string());
+    }
+    if let Some(url) = local_cfg
+        .relay
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(url.to_string());
+    }
+    if let Ok(env_relay) = std::env::var("MOSAICO_RELAY") {
+        let trimmed = env_relay.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    if let Some(mosaico_home) = resolve_mosaico_home() {
+        let config_path = std::env::var_os("MOSAICO_CONFIG")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| mosaico_home.join("config.json"));
+        if let Some(url) = read_relay_from_config(&config_path) {
+            return Ok(url);
+        }
+    }
+    Err(PluginError::InvalidConfig(
+        "Mosaico relay URL not configured. Set it in Settings → Mosaico.".to_string(),
+    ))
+}
+
+/// Resolves an operator signing key (`nsec` or 64-char hex secret) without ever
+/// touching `mosaicoPrivateKey`.
+pub fn resolve_operator_nsec(local_cfg: &MosaicoLocalConfig) -> Result<String, PluginError> {
+    if let Some(key) = local_cfg
+        .nsec
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(key.to_string());
+    }
     if let Ok(env_key) = std::env::var("MOSAICO_NSEC") {
         let trimmed = env_key.trim();
         if !trimmed.is_empty() {
@@ -77,7 +144,7 @@ pub fn resolve_operator_nsec() -> Result<String, PluginError> {
         }
     }
 
-    if let Ok(mosaico_home) = resolve_mosaico_home() {
+    if let Some(mosaico_home) = resolve_mosaico_home() {
         let config_path = std::env::var_os("MOSAICO_CONFIG")
             .map(PathBuf::from)
             .unwrap_or_else(|| mosaico_home.join("config.json"));
@@ -87,8 +154,44 @@ pub fn resolve_operator_nsec() -> Result<String, PluginError> {
     }
 
     Err(PluginError::CapabilityDenied(
-        "No operator Mosaico signing key configured (set MOSAICO_NSEC or ~/.spiti/daemon/mosaico-dispatch.nsec)".to_string(),
+        "No operator Mosaico signing key configured. Add your nsec in Settings → Mosaico."
+            .to_string(),
     ))
+}
+
+/// Parses either a Bech32 `nsec1...` or 64-char hex secret key into a Fava2 `LocalSigner`.
+pub fn parse_local_signer(raw: &str) -> Result<LocalSigner, PluginError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(PluginError::InvalidConfig(
+            "Mosaico signing key is empty".to_string(),
+        ));
+    }
+    if trimmed.starts_with("nsec1") || trimmed.starts_with("NSEC1") {
+        let entity = fava_nip19::decode(trimmed)
+            .map_err(|e| PluginError::InvalidConfig(format!("Invalid nsec: {e}")))?;
+        return LocalSigner::try_from(entity)
+            .map_err(|e| PluginError::InvalidConfig(format!("Invalid nsec key: {e}")));
+    }
+    let bytes = decode_hex_32(trimmed).ok_or_else(|| {
+        PluginError::InvalidConfig(
+            "Invalid Mosaico signing key (expected nsec1... or 64-char hex)".to_string(),
+        )
+    })?;
+    LocalSigner::try_from(bytes)
+        .map_err(|e| PluginError::InvalidConfig(format!("Invalid secret key: {e}")))
+}
+
+fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let pair = &hex[i * 2..i * 2 + 2];
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
 }
 
 fn read_trimmed_key_file(path: &Path) -> Option<String> {
@@ -105,9 +208,18 @@ fn read_user_nsec_from_config(config_path: &Path) -> Option<String> {
     (!key.is_empty()).then(|| key.to_string())
 }
 
+fn read_relay_from_config(config_path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(config_path).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let relay = parsed.get("relay")?.as_str()?.trim();
+    (!relay.is_empty()).then(|| relay.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava_nip19::Nip19;
+    use fava_signer::Signer;
     use tempfile::TempDir;
 
     #[test]
@@ -119,12 +231,34 @@ mod tests {
 
         std::fs::write(
             &cfg,
-            r#"{"mosaicoPrivateKey": "nsec1backendonly", "userNsec": "nsec1operator"}"#,
+            r#"{"mosaicoPrivateKey": "nsec1backendonly", "userNsec": "nsec1operator", "relay": "wss://nip29.example.com"}"#,
         )
         .unwrap();
         assert_eq!(
             read_user_nsec_from_config(&cfg).as_deref(),
             Some("nsec1operator")
         );
+        assert_eq!(
+            read_relay_from_config(&cfg).as_deref(),
+            Some("wss://nip29.example.com")
+        );
+    }
+
+    #[test]
+    fn parse_local_signer_accepts_nsec_and_hex() {
+        let signer = LocalSigner::generate();
+        let bytes = signer.private_key_bytes();
+        let nsec = fava_nip19::encode(&Nip19::Nsec(bytes)).unwrap();
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+
+        assert_eq!(
+            parse_local_signer(&nsec).unwrap().public_key(),
+            signer.public_key()
+        );
+        assert_eq!(
+            parse_local_signer(&hex).unwrap().public_key(),
+            signer.public_key()
+        );
+        assert!(parse_local_signer("not-a-key").is_err());
     }
 }

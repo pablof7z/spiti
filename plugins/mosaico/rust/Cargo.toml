@@ -6,10 +6,26 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+fava = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-event-builder = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-event-store = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-event-store-memory = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-nip19 = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-primitives = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-publications = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-publications-store-memory = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-relay = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-relay-pools = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-signer = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-signer-local = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-simple-groups = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
+fava-transport-websocket = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 spiti-plugin-api = { path = "../../../crates/spiti-plugin-api" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+fava-transport-mock = { git = "https://github.com/pablof7z/fava2.git", branch = "master" }
 tempfile = "3"

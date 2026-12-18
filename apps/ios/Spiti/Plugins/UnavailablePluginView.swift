@@ -21,7 +21,7 @@ struct UnavailablePluginView: View {
                     .tint(Color.spitiAccent)
             }
         }
-        .navigationTitle(pluginID)
+        .navigationTitle(pluginID.capitalized)
     }
 
     private var titleText: String {
@@ -38,7 +38,7 @@ struct UnavailablePluginView: View {
         case .notCompiled:
             return "`\(logicalPath)` requires the `\(pluginID)` plugin, which is not compiled into this device’s build."
         case .disabledInGroup:
-            return "`\(logicalPath)` requires the `\(pluginID)` plugin. Enable it in Group Settings → Plugins to open this path."
+            return "`\(logicalPath)` requires `\(pluginID)`. Enable it in Settings → \(pluginID.capitalized) to open this path."
         }
     }
 }

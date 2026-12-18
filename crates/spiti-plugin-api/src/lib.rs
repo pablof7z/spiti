@@ -193,6 +193,12 @@ pub trait SpitiRustPlugin: Send + Sync {
     fn hook_subscriber(&self) -> Option<Arc<dyn PluginHookSubscriber>> {
         None
     }
+
+    /// Applies device-local, non-synced configuration JSON (for example relay
+    /// URLs or local credentials loaded from Keychain). Never written to Loro.
+    fn update_local_config(&self, _config_json: &str) -> Result<(), PluginError> {
+        Ok(())
+    }
 }
 
 /// Validates that a plugin-returned `rel_path` stays strictly inside its mount.

@@ -26,7 +26,7 @@ final class PluginHostTests: XCTestCase {
         return out
     }
 
-    func testGroupPluginsSettingsMountsNativeFormAndSwitches() throws {
+    func testPluginAppSettingsEntriesMountNativeForm() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("spiti-plugin-host-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -35,11 +35,13 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store, openPathHandler: { _ in })
 
-        let (window, controller) = hostInWindow(GroupPluginsSettingsView(pluginHost: store.pluginHost))
+        let entries = store.pluginHost.appSettingsEntries()
+        XCTAssertFalse(entries.isEmpty, "Compiled plugins must contribute top-level App Settings entries")
+        let (window, controller) = hostInWindow(entries[0].content)
         defer { window.isHidden = true }
         let allViews = collectSubviews(in: controller.view)
         let hasList = allViews.contains { $0 is UICollectionView || $0 is UITableView }
-        XCTAssertTrue(hasList, "GroupPluginsSettingsView must mount a native UICollectionView/UITableView")
+        XCTAssertTrue(hasList, "Plugin App Settings view must mount a native UICollectionView/UITableView")
     }
 
     func testUnavailablePluginViewMountsNativeContentUnavailableView() {

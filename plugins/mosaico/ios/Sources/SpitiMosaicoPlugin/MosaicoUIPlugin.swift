@@ -16,6 +16,20 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
 
     public init() {}
 
+    public func onHostAttached(context: any PluginHostContext) {
+        try? MosaicoLocalSettingsStore.shared.syncToRust(context: context)
+    }
+
+    public func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
+        PluginAppSettingsEntry(
+            id: pluginID,
+            title: displayName,
+            systemImage: "bubble.left.and.text.bubble.right.fill",
+            badgeTint: .orange,
+            content: AnyView(MosaicoSettingsView(context: context))
+        )
+    }
+
     /// Resolves the nearest configured Mosaico mount for a note path (or first mount if global).
     public static func nearestMount(
         for logicalPath: String,

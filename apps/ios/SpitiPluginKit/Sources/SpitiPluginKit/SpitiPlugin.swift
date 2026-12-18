@@ -373,11 +373,37 @@ public struct PluginGroupMember: Identifiable, Hashable, Sendable {
     }
 }
 
+/// Top-level App Settings entry contributed by a compiled plugin (e.g. Settings → Mosaico).
+public struct PluginAppSettingsEntry: Identifiable {
+    public let id: String
+    public let title: String
+    public let systemImage: String
+    public let badgeTint: Color
+    public let content: AnyView
+
+    public init(
+        id: String,
+        title: String,
+        systemImage: String,
+        badgeTint: Color = .secondary,
+        content: AnyView
+    ) {
+        self.id = id
+        self.title = title
+        self.systemImage = systemImage
+        self.badgeTint = badgeTint
+        self.content = content
+    }
+}
+
 /// Generic host capabilities exposed to compiled UI plugins (zero plugin-specific methods).
 @MainActor
 public protocol PluginHostContext: AnyObject {
     var selectedLogicalPath: String? { get }
     var groupMembers: [PluginGroupMember] { get }
+    func isPluginEnabled(_ pluginID: String) -> Bool
+    func setPluginEnabled(_ pluginID: String, enabled: Bool) throws
+    func setPluginLocalConfig(pluginID: String, configJSON: String) throws
     func pathExists(_ logicalPath: String) -> Bool
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
     func mountBindings(for pluginID: String) -> [PluginMountBinding]
@@ -398,6 +424,9 @@ public protocol PluginHostContext: AnyObject {
 public extension PluginHostContext {
     var selectedLogicalPath: String? { nil }
     var groupMembers: [PluginGroupMember] { [] }
+    func isPluginEnabled(_ pluginID: String) -> Bool { false }
+    func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {}
+    func setPluginLocalConfig(pluginID: String, configJSON: String) throws {}
     func pathExists(_ logicalPath: String) -> Bool { false }
     func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
     func upsertMount(_ binding: PluginMountBinding) throws {}
@@ -416,6 +445,10 @@ public protocol SpitiUIPlugin: AnyObject {
     var pluginID: String { get }
     var displayName: String { get }
     var registeredFenceLanguages: Set<String> { get }
+
+    func onHostAttached(context: any PluginHostContext)
+
+    func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry?
 
     func makeResourceView(
         for resourceKind: String,
@@ -463,6 +496,10 @@ public protocol SpitiUIPlugin: AnyObject {
 public extension SpitiUIPlugin {
     var displayName: String { pluginID.capitalized }
     var registeredFenceLanguages: Set<String> { [] }
+
+    func onHostAttached(context: any PluginHostContext) {}
+
+    func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? { nil }
 
     func makeResourceView(
         for resourceKind: String,

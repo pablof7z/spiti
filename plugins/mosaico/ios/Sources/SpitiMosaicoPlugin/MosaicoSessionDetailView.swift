@@ -56,7 +56,7 @@ public struct MosaicoSessionDetailView: View {
             ContentUnavailableView(
                 "Mosaico Session Unavailable",
                 systemImage: "terminal",
-                description: Text(errorMessage ?? "Could not reach the local Mosaico daemon.")
+                description: Text(errorMessage ?? "Could not reach the configured Mosaico relay. Check Settings → Mosaico.")
             )
         }
     }
