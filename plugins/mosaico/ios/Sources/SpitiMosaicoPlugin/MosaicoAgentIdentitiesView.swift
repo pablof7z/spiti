@@ -86,11 +86,10 @@ struct MosaicoPermanentAgentIdentityRow: View {
     }
 }
 
-/// Native sheet for adding stable Spiti+ member identities for non-session Mosaico agents.
-public struct MosaicoAgentIdentitiesSheet: View {
+/// Native pushed Settings view for adding stable Spiti+ member identities for non-session Mosaico agents.
+public struct MosaicoAgentIdentitiesView: View {
     public let mountLogicalPath: String
     public let context: any PluginHostContext
-    public let onDismiss: @MainActor () -> Void
 
     @State private var agents: [MosaicoPermanentAgent]
     @State private var members: [PluginGroupMember]
@@ -100,12 +99,10 @@ public struct MosaicoAgentIdentitiesSheet: View {
     public init(
         mountLogicalPath: String,
         context: any PluginHostContext,
-        initialAgents: [MosaicoPermanentAgent]? = nil,
-        onDismiss: @escaping @MainActor () -> Void
+        initialAgents: [MosaicoPermanentAgent]? = nil
     ) {
         self.mountLogicalPath = mountLogicalPath
         self.context = context
-        self.onDismiss = onDismiss
         _agents = State(initialValue: initialAgents ?? [])
         _members = State(initialValue: context.groupMembers)
         _isLoading = State(initialValue: initialAgents == nil)
@@ -116,63 +113,56 @@ public struct MosaicoAgentIdentitiesSheet: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            Group {
-                if !agents.isEmpty {
-                    List {
-                        if let errorMessage {
-                            Section {
-                                Text(errorMessage)
-                                    .foregroundStyle(.red)
-                            }
-                        }
+        Group {
+            if !agents.isEmpty {
+                List {
+                    if let errorMessage {
                         Section {
-                            ForEach(agents) { agent in
-                                MosaicoPermanentAgentIdentityRow(
-                                    agent: agent,
-                                    existingMember: MosaicoAgentIdentityActions.matchingMember(
-                                        for: agent,
-                                        in: members
-                                    ),
-                                    onAdd: { add(agent) },
-                                    onRemove: { remove($0) }
-                                )
-                            }
-                        } header: {
-                            Text("Agents (\(agents.count))")
-                        } footer: {
-                            Text("Added agents become stable identities in this group so you can assign notes to them, filter Views and Kanban boards by them, and mention them across devices.")
+                            Text(errorMessage)
+                                .foregroundStyle(.red)
                         }
                     }
-                    .listStyle(.insetGrouped)
-                } else if isLoading {
-                    ProgressView("Loading Mosaico agents…")
-                } else {
-                    ContentUnavailableView(
-                        "No Agents Available",
-                        systemImage: "person.badge.plus",
-                        description: Text(errorMessage ?? "Configure your Mosaico relay in Settings → Mosaico to load available agents.")
-                    )
-                }
-            }
-            .navigationTitle("Agent Identities")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done", action: onDismiss)
-                }
-                if missingCount > 0 {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Add All (\(missingCount))") {
-                            addAll()
+                    Section {
+                        ForEach(agents) { agent in
+                            MosaicoPermanentAgentIdentityRow(
+                                agent: agent,
+                                existingMember: MosaicoAgentIdentityActions.matchingMember(
+                                    for: agent,
+                                    in: members
+                                ),
+                                onAdd: { add(agent) },
+                                onRemove: { remove($0) }
+                            )
                         }
+                    } header: {
+                        Text("Agents (\(agents.count))")
+                    }
+                }
+                .listStyle(.insetGrouped)
+            } else if isLoading {
+                ProgressView("Loading Mosaico agents…")
+            } else {
+                ContentUnavailableView(
+                    "No Agents Available",
+                    systemImage: "person.badge.plus",
+                    description: Text(errorMessage ?? "Configure your Mosaico relay in Settings → Mosaico to load available agents.")
+                )
+            }
+        }
+        .navigationTitle("Agent Identities")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if missingCount > 0 {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Add All (\(missingCount))") {
+                        addAll()
                     }
                 }
             }
-            .task {
-                guard agents.isEmpty else { return }
-                await reload()
-            }
+        }
+        .task {
+            guard agents.isEmpty else { return }
+            await reload()
         }
     }
 
@@ -218,6 +208,41 @@ public struct MosaicoAgentIdentitiesSheet: View {
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// Thin modal wrapper around `MosaicoAgentIdentitiesView` for callers presenting it as a sheet.
+public struct MosaicoAgentIdentitiesSheet: View {
+    public let mountLogicalPath: String
+    public let context: any PluginHostContext
+    public let onDismiss: @MainActor () -> Void
+    private let initialAgents: [MosaicoPermanentAgent]?
+
+    public init(
+        mountLogicalPath: String,
+        context: any PluginHostContext,
+        initialAgents: [MosaicoPermanentAgent]? = nil,
+        onDismiss: @escaping @MainActor () -> Void
+    ) {
+        self.mountLogicalPath = mountLogicalPath
+        self.context = context
+        self.initialAgents = initialAgents
+        self.onDismiss = onDismiss
+    }
+
+    public var body: some View {
+        NavigationStack {
+            MosaicoAgentIdentitiesView(
+                mountLogicalPath: mountLogicalPath,
+                context: context,
+                initialAgents: initialAgents
+            )
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done", action: onDismiss)
+                }
+            }
         }
     }
 }

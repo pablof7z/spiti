@@ -339,20 +339,16 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertEqual(batch.map(\.name), ["agy"])
         XCTAssertEqual(ctx.groupMembers.count, 2)
 
-        // Launcher command presents Agent Identities sheet.
+        // Agent Identities lives inside Settings → Mosaico (not as a separate launcher command).
         let plugin = MosaicoUIPlugin()
-        let cmd = plugin.launcherCommands(context: ctx).first { $0.id == "mosaico.manage-agent-identities" }
-        XCTAssertNotNil(cmd)
-        XCTAssertEqual(cmd?.perform(nil), .handled)
-        XCTAssertEqual(ctx.presentedSheetCount, 1)
+        XCTAssertNil(plugin.launcherCommands(context: ctx).first { $0.id == "mosaico.manage-agent-identities" })
 
-        // Sheet mounts native List.
+        // Pushed Settings view mounts native List.
         let (window, controller) = hostInWindow(
-            MosaicoAgentIdentitiesSheet(
+            MosaicoAgentIdentitiesView(
                 mountLogicalPath: "/projects/spiti/mosaico",
                 context: ctx,
-                initialAgents: [devPi, agy],
-                onDismiss: {}
+                initialAgents: [devPi, agy]
             )
         )
         defer { window.isHidden = true }

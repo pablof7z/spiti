@@ -118,6 +118,19 @@ public struct MosaicoSettingsView: View {
             }
 
             if enabledInGroup {
+                if let primaryMount = context.mountPoints(for: "mosaico").first(where: \.available) {
+                    Section {
+                        NavigationLink {
+                            MosaicoAgentIdentitiesView(
+                                mountLogicalPath: primaryMount.logicalPath,
+                                context: context
+                            )
+                        } label: {
+                            Label("Agent Identities", systemImage: "person.badge.plus")
+                        }
+                    }
+                }
+
                 Section("Mounted Paths") {
                     if mounts.isEmpty {
                         Text("No Mosaico paths mounted in this group.")
