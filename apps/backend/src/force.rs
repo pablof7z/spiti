@@ -16,6 +16,8 @@ pub enum ForceOption {
     AcceptMdExtension,
     /// Allow whole-note overwrite or delete without a prior `spiti read` in this session.
     SkipReadCheck,
+    /// Allow writing internal links whose targets do not currently exist in the workspace.
+    AllowBrokenLinks,
     /// Run `spiti hook test` even when the hook's group, path, or search filter does not match.
     IgnoreHookFilter,
 }
@@ -34,6 +36,7 @@ impl ForceOption {
     pub const ALL: &'static [Self] = &[
         Self::AcceptMdExtension,
         Self::SkipReadCheck,
+        Self::AllowBrokenLinks,
         Self::IgnoreHookFilter,
     ];
 
@@ -41,6 +44,7 @@ impl ForceOption {
         match self {
             Self::AcceptMdExtension => "accept-md-extension",
             Self::SkipReadCheck => "skip-read-check",
+            Self::AllowBrokenLinks => "allow-broken-links",
             Self::IgnoreHookFilter => "ignore-hook-filter",
         }
     }
@@ -53,6 +57,9 @@ impl ForceOption {
             Self::SkipReadCheck => {
                 "Allow whole-note overwrite or delete without a prior `spiti read` in this session."
             }
+            Self::AllowBrokenLinks => {
+                "Allow writing internal links whose targets do not exist in the workspace."
+            }
             Self::IgnoreHookFilter => {
                 "Run `spiti hook test` even when the hook's filter does not match."
             }
@@ -64,9 +71,10 @@ impl ForceOption {
         match trimmed.to_ascii_lowercase().as_str() {
             "accept-md-extension" => Ok(Self::AcceptMdExtension),
             "skip-read-check" => Ok(Self::SkipReadCheck),
+            "allow-broken-links" => Ok(Self::AllowBrokenLinks),
             "ignore-hook-filter" => Ok(Self::IgnoreHookFilter),
             _ => bail!(
-                "unknown --force option \"{trimmed}\" (valid: accept-md-extension, skip-read-check, ignore-hook-filter)"
+                "unknown --force option \"{trimmed}\" (valid: accept-md-extension, skip-read-check, allow-broken-links, ignore-hook-filter)"
             ),
         }
     }

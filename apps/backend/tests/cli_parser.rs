@@ -143,6 +143,7 @@ fn force_options_are_scoped_per_command() {
         String::from_utf8_lossy(&run_spiti(&["edit", "--help"], &[]).stdout).into_owned();
     assert!(edit_help.contains("accept-md-extension"), "{edit_help}");
     assert!(edit_help.contains("skip-read-check"), "{edit_help}");
+    assert!(edit_help.contains("allow-broken-links"), "{edit_help}");
     assert!(!edit_help.contains("ignore-hook-filter"), "{edit_help}");
 
     let hook_help =
@@ -187,6 +188,12 @@ fn edit_read_search_and_prop_validation_rules() {
     // `edit --delete` conflicts with additive flags.
     assert_eq!(
         run_spiti(&["edit", "/note", "--delete", "--add", "x"], &[])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_spiti(&["edit", "/note", "--delete", "--add-to", "/parent"], &[])
             .status
             .code(),
         Some(2)

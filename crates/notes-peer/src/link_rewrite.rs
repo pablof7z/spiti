@@ -148,7 +148,7 @@ fn split_destination_and_title(raw: &str) -> (&str, &str) {
     let bytes = raw.as_bytes();
     for i in 0..bytes.len() {
         if bytes[i].is_ascii_whitespace() {
-            let rest = raw[i..].trim_start();
+            let rest = raw[i..].trim();
             if (rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2)
                 || (rest.starts_with('\'') && rest.ends_with('\'') && rest.len() >= 2)
                 || (rest.starts_with('(') && rest.ends_with(')') && rest.len() >= 2)
@@ -489,7 +489,13 @@ fn find_matching_bracket(line: &str, open_idx: usize) -> Option<usize> {
     let mut i = open_idx;
     while i < bytes.len() {
         match bytes[i] {
-            b'\\' if i + 1 < bytes.len() => i += 2,
+            b'\\' if i + 1 < bytes.len() => {
+                if let Some(ch) = line[i + 1..].chars().next() {
+                    i += 1 + ch.len_utf8();
+                } else {
+                    i += 1;
+                }
+            }
             b'`' => {
                 let mut ticks = 0;
                 while i < bytes.len() && bytes[i] == b'`' {
@@ -542,7 +548,11 @@ fn find_matching_paren(line: &str, open_paren: usize) -> Option<usize> {
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\\' && i + 1 < bytes.len() {
-            i += 2;
+            if let Some(ch) = line[i + 1..].chars().next() {
+                i += 1 + ch.len_utf8();
+            } else {
+                i += 1;
+            }
             continue;
         }
         if let Some(q) = in_quote {
@@ -630,6 +640,17 @@ fn rewrite_inline_line(
                 out.push_str(&line[start..i]);
             }
             continue;
+        }
+
+        // Skip wikilink image/file embeds `![[target]]` completely.
+        if i + 2 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[' && bytes[i + 2] == b'[' {
+            if let Some(rel_close) = line[i + 3..].find("]]") {
+                let inner = &line[i + 3..i + 3 + rel_close];
+                if !inner.contains('\n') && !inner.contains('\r') && !inner.contains('[') {
+                    i += 3 + rel_close + 2;
+                    continue;
+                }
+            }
         }
 
         // Wikilink: [[target]] or [[target|alias]]
@@ -795,6 +816,172 @@ pub fn rewrite_links_for_move(
         offset = line_end;
     }
 
+    out
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExtractedLinkKind {
+    Wikilink,
+    Markdown,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtractedLink {
+    pub kind: ExtractedLinkKind,
+    /// Exact raw link syntax as written (e.g. `[[foo/bar|Bar]]` or `[Bar](foo/bar.md)`).
+    pub raw_syntax: String,
+    /// Normalized path portion of the target (angle brackets, optional title, `#fragment`,
+    /// `?query`, and wikilink `|alias` stripped).
+    pub target_path: String,
+    /// Optional display label / alias if provided.
+    pub label: Option<String>,
+}
+
+fn extract_internal_links_in_line(line: &str, out: &mut Vec<ExtractedLink>) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        // Respect backslash escapes so `\[foo](bar)`, `\``, or `\—` advances on a UTF-8 char boundary.
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if let Some(ch) = line[i + 1..].chars().next() {
+                i += 1 + ch.len_utf8();
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Skip inline code spans (`...`, ``...``, etc.).
+        if bytes[i] == b'`' {
+            let mut ticks = 0;
+            while i < bytes.len() && bytes[i] == b'`' {
+                ticks += 1;
+                i += 1;
+            }
+            let mut found_close = None;
+            let mut j = i;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let mut close_ticks = 0;
+                    while j < bytes.len() && bytes[j] == b'`' {
+                        close_ticks += 1;
+                        j += 1;
+                    }
+                    if close_ticks == ticks {
+                        found_close = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(end) = found_close {
+                i = end;
+            }
+            continue;
+        }
+
+        // Skip wikilink image/file embeds `![[target]]` completely.
+        if i + 2 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[' && bytes[i + 2] == b'[' {
+            if let Some(rel_close) = line[i + 3..].find("]]") {
+                let inner = &line[i + 3..i + 3 + rel_close];
+                if !inner.contains('\n') && !inner.contains('\r') && !inner.contains('[') {
+                    i += 3 + rel_close + 2;
+                    continue;
+                }
+            }
+        }
+
+        // Wikilink: [[target]] or [[target|alias]]
+        if i + 1 < bytes.len() && bytes[i] == b'[' && bytes[i + 1] == b'[' {
+            if let Some(rel_close) = line[i + 2..].find("]]") {
+                let inner = &line[i + 2..i + 2 + rel_close];
+                if !inner.contains('\n') && !inner.contains('\r') && !inner.contains('[') {
+                    let (target_part, alias_part) = match inner.split_once('|') {
+                        Some((t, a)) => (t, Some(a)),
+                        None => (inner, None),
+                    };
+                    let trimmed = target_part.trim();
+                    if !is_external_or_special_target(trimmed) {
+                        let (path_part, _) = split_target_suffix(trimmed);
+                        let path_part = path_part.trim();
+                        if !path_part.is_empty() {
+                            out.push(ExtractedLink {
+                                kind: ExtractedLinkKind::Wikilink,
+                                raw_syntax: line[i..i + 2 + rel_close + 2].to_owned(),
+                                target_path: path_part.to_owned(),
+                                label: alias_part
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned),
+                            });
+                        }
+                    }
+                    i += 2 + rel_close + 2;
+                    continue;
+                }
+            }
+        }
+
+        // Skip image embeds `![alt](target)` completely.
+        let is_image = i + 1 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[';
+        if is_image || bytes[i] == b'[' {
+            let bracket_start = if is_image { i + 1 } else { i };
+            if let Some(close_bracket) = find_matching_bracket(line, bracket_start)
+                && close_bracket + 1 < bytes.len()
+                && bytes[close_bracket + 1] == b'('
+                && let Some(close_paren) = find_matching_paren(line, close_bracket + 1)
+            {
+                if !is_image {
+                    let label = &line[bracket_start + 1..close_bracket];
+                    let raw_target = &line[close_bracket + 2..close_paren];
+                    let (dest_part, _) = split_destination_and_title(raw_target);
+                    let trimmed = dest_part.trim();
+                    let inner = trimmed
+                        .strip_prefix('<')
+                        .and_then(|s| s.strip_suffix('>'))
+                        .unwrap_or(trimmed);
+                    if !is_external_or_special_target(inner) {
+                        let (path_part, _) = split_target_suffix(inner);
+                        let path_part = path_part.trim();
+                        if !path_part.is_empty() {
+                            out.push(ExtractedLink {
+                                kind: ExtractedLinkKind::Markdown,
+                                raw_syntax: line[i..=close_paren].to_owned(),
+                                target_path: path_part.to_owned(),
+                                label: Some(label.trim())
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned),
+                            });
+                        }
+                    }
+                }
+                i = close_paren + 1;
+                continue;
+            }
+        }
+
+        let ch = line[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+}
+
+/// Extracts all internal wikilinks (`[[target]]`, `[[target|alias]]`) and Markdown links
+/// (`[label](target)`) from the body of `markdown`, skipping YAML frontmatter, fenced code
+/// blocks, inline code spans, image embeds (`![...]`), external URI schemes, and `#fragment`-only
+/// links.
+pub fn extract_internal_links(markdown: &str) -> Vec<ExtractedLink> {
+    let (_, body) = split_verbatim_frontmatter(markdown);
+    let mut out = Vec::new();
+    let mut open_fence: Option<(u8, usize)> = None;
+    for raw_line in body.lines() {
+        let trimmed_eol = raw_line.trim_end_matches('\r');
+        if inside_fenced_code(trimmed_eol, &mut open_fence) {
+            continue;
+        }
+        extract_internal_links_in_line(trimmed_eol, &mut out);
+    }
     out
 }
 

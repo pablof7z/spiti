@@ -1203,6 +1203,9 @@ fn cli_mv_preserves_content_rewrites_links_reparents_and_moves_children() {
         "projects/spiti/ideas": {
             "content": "# Ideas\n\n- [Existing](ideas/existing.md)\n"
         },
+        "projects/spiti/ideas/existing": {
+            "content": "# Existing\n"
+        },
         "projects/spiti/overview": {
             "content": "# Overview\n\nSee [Templates](work/item-2.md), [[work/item-2|T]], and `/projects/spiti/work/item-2` inline vs [root](/projects/spiti/work/item-2)."
         }
@@ -1720,5 +1723,257 @@ fn cli_interrogate_hardening_regression_suite() {
     assert!(
         stderr.contains("only supports --add or --delete"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn edit_add_to_and_apply_add_to_auto_link_parent_and_section_idempotently() {
+    let d = TestDaemon::start();
+
+    // Create a parent note with a root bullet list and a named `## Docs` section.
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "/projects/spiti/work/feat", "--content-file", "-"],
+        Some("# Feature\n\n- Overview\n\n## Docs\n\n- Intro\n"),
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "create parent failed: stdout={stdout} stderr={stderr}"
+    );
+
+    // 1. `spiti edit --add-to` targeting the parent note creates the child AND links it canonically.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/projects/spiti/work/feat/spec",
+            "--content-file",
+            "-",
+            "--add-to",
+            "/projects/spiti/work/feat",
+        ],
+        Some("# Feature Spec\n\nDetails here.\n"),
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "edit --add-to parent failed: stdout={stdout} stderr={stderr}"
+    );
+    let parent_md = d.read_disk("projects/spiti/work/feat.md").unwrap();
+    assert_eq!(
+        parent_md.matches("- [Feature Spec](feat/spec.md)").count(),
+        1,
+        "parent should contain canonical relative link:\n{parent_md}"
+    );
+
+    // 2. Repeating `--add-to` on the same parent is idempotent (no duplicate link).
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/projects/spiti/work/feat/spec",
+            "--add-to",
+            "/projects/spiti/work/feat",
+        ],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "repeat --add-to failed: stdout={stdout} stderr={stderr}"
+    );
+    let parent_md = d.read_disk("projects/spiti/work/feat.md").unwrap();
+    assert_eq!(
+        parent_md.matches("- [Feature Spec](feat/spec.md)").count(),
+        1,
+        "repeat --add-to must be idempotent:\n{parent_md}"
+    );
+
+    // 3. `spiti edit --add-to` targeting a specific section inserts into that section idempotently.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/projects/spiti/work/feat/arch",
+            "--content-file",
+            "-",
+            "--add-to",
+            "/projects/spiti/work/feat/docs",
+        ],
+        Some("# Architecture\n\nSystem design.\n"),
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "edit --add-to section failed: stdout={stdout} stderr={stderr}"
+    );
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/projects/spiti/work/feat/arch",
+            "--add-to",
+            "/projects/spiti/work/feat/docs",
+        ],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "repeat --add-to section failed: stdout={stdout} stderr={stderr}"
+    );
+    let parent_md = d.read_disk("projects/spiti/work/feat.md").unwrap();
+    assert_eq!(
+        parent_md.matches("- [Architecture](feat/arch.md)").count(),
+        1,
+        "section link must appear once:\n{parent_md}"
+    );
+    let docs_pos = parent_md.find("## Docs").unwrap();
+    let arch_pos = parent_md.find("- [Architecture](feat/arch.md)").unwrap();
+    assert!(
+        arch_pos > docs_pos,
+        "Architecture link must be inserted under ## Docs:\n{parent_md}"
+    );
+
+    // 4. `spiti apply` with `add_to` creating child BEFORE parent in the same JSON batch works atomically.
+    let batch = json!({
+        "/projects/spiti/work/batch/child": {
+            "content": "# Batch Child\n",
+            "add_to": ["/projects/spiti/work/batch"]
+        },
+        "/projects/spiti/work/batch": {
+            "content": "# Batch Parent\n"
+        }
+    });
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&batch.to_string()), Some("s1"));
+    assert_eq!(
+        code, 0,
+        "apply add_to batch failed: stdout={stdout} stderr={stderr}"
+    );
+    let batch_parent = d.read_disk("projects/spiti/work/batch.md").unwrap();
+    assert!(
+        batch_parent.contains("- [Batch Child](batch/child.md)"),
+        "batch parent should link child:\n{batch_parent}"
+    );
+}
+
+#[test]
+fn broken_link_guard_blocks_bad_links_suggests_fix_and_allows_valid_or_forced() {
+    let d = TestDaemon::start();
+
+    // Seed parent and child notes.
+    let setup = json!({
+        "/projects/spiti/work/foo": {
+            "content": "# Foo\n"
+        },
+        "/projects/spiti/work/foo/bar": {
+            "content": "# Bar\n"
+        }
+    });
+    let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), Some("s1"));
+    assert_eq!(code, 0, "setup failed: stdout={stdout} stderr={stderr}");
+
+    // Read foo first so session baseline passes when overwriting.
+    let (code, _, stderr) = d.run_spiti(&["read", "/projects/spiti/work/foo"], None, Some("s1"));
+    assert_eq!(code, 0, "read failed: {stderr}");
+
+    // 1. Broken wikilink missing leading `/` is blocked with exit 3, `status: "broken_link"`,
+    //    and suggests the exact valid relative Markdown link.
+    let (code, stdout, _stderr) = d.run_spiti(
+        &["edit", "/projects/spiti/work/foo", "--content-file", "-"],
+        Some("# Foo\n\nSee [[projects/spiti/work/foo/bar|Bar]].\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 3, "broken wikilink must block with exit 3: {stdout}");
+    let resp: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(resp["results"][0]["status"], "broken_link");
+    let msg = resp["results"][0]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("projects/spiti/work/foo/bar"),
+        "message must name broken target: {msg}"
+    );
+    assert!(
+        msg.contains("did you mean '[Bar](foo/bar.md)'?"),
+        "message must suggest valid relative link: {msg}"
+    );
+    assert!(
+        msg.contains("--add-to") && msg.contains("--force allow-broken-links"),
+        "message must guide caller to --add-to or --force allow-broken-links: {msg}"
+    );
+
+    // 2. Broken Markdown link to a nonexistent note is also blocked.
+    let (code, stdout, _stderr) = d.run_spiti(
+        &["edit", "/projects/spiti/work/foo", "--content-file", "-"],
+        Some("# Foo\n\nSee [Missing](foo/does-not-exist.md).\n"),
+        Some("s1"),
+    );
+    assert_eq!(code, 3, "broken md link must block with exit 3: {stdout}");
+    let resp: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(resp["results"][0]["status"], "broken_link");
+
+    // 3. Valid relative link, root-relative wikilink, external URLs, fragment links,
+    //    image embeds, fenced code blocks, and inline code spans all succeed.
+    let valid_body = "\
+# Foo
+
+- [Bar](foo/bar.md)
+- [[/projects/spiti/work/foo/bar|Bar Root]]
+- [Web](https://example.com/docs)
+- [Mail](mailto:test@example.com)
+- [App](spiti://open/projects/spiti)
+- [Local Section](#details)
+- ![Diagram](foo/not-uploaded-yet.png)
+- Inline code `[Fake](missing.md)` and `[[missing/wiki]]`
+
+```md
+[[projects/spiti/work/foo/bar|In Fence]]
+[Broken In Fence](nope.md)
+```
+
+~~~text
+[Also In Tilde Fence](still-nope.md)
+~~~
+";
+    let (code, stdout, stderr) = d.run_spiti(
+        &["edit", "/projects/spiti/work/foo", "--content-file", "-"],
+        Some(valid_body),
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "valid links, externals, and code blocks must succeed: stdout={stdout} stderr={stderr}"
+    );
+
+    // 4. `--force allow-broken-links` permits writing a broken link explicitly.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/projects/spiti/work/foo",
+            "--content-file",
+            "-",
+            "--force",
+            "allow-broken-links",
+            "--force",
+            "skip-read-check",
+        ],
+        Some("# Foo\n\nIntentional [Placeholder](foo/planned.md).\n"),
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "--force allow-broken-links must succeed: stdout={stdout} stderr={stderr}"
+    );
+
+    // 5. Updating frontmatter on a note with a pre-existing broken link still succeeds
+    //    without requiring `--force allow-broken-links`.
+    let (code, stdout, stderr) = d.run_spiti(
+        &[
+            "edit",
+            "/projects/spiti/work/foo",
+            "--prop",
+            "status=in-progress",
+        ],
+        None,
+        Some("s1"),
+    );
+    assert_eq!(
+        code, 0,
+        "frontmatter edit on note with pre-existing broken link should succeed: stdout={stdout} stderr={stderr}"
     );
 }

@@ -139,6 +139,8 @@ pub(crate) enum EditForce {
     AcceptMdExtension,
     /// Allow whole-note overwrite or delete without a prior `spiti read` in this session
     SkipReadCheck,
+    /// Allow writing internal links whose targets do not exist in the workspace
+    AllowBrokenLinks,
 }
 
 impl From<EditForce> for ForceOption {
@@ -146,6 +148,7 @@ impl From<EditForce> for ForceOption {
         match value {
             EditForce::AcceptMdExtension => Self::AcceptMdExtension,
             EditForce::SkipReadCheck => Self::SkipReadCheck,
+            EditForce::AllowBrokenLinks => Self::AllowBrokenLinks,
         }
     }
 }
@@ -210,10 +213,11 @@ pub(crate) enum Command {
     /// Edit a note or outline node via flags
     #[command(
         display_order = 103,
-        long_about = "Edit a single note or outline node via flags (--add, --check, --prop, --prop-json, --replace, --content-file, ...).\n\nFor multi-note or structured JSON patch maps, use `spiti apply`. Exits with code 3 when a safety guard blocks the edit.",
+        long_about = "Edit a single note or outline node via flags (--add, --add-to, --check, --prop, --prop-json, --replace, --content-file, ...).\n\nFor multi-note or structured JSON patch maps, use `spiti apply`. Exits with code 3 when a safety guard blocks the edit.",
         after_long_help = styled_examples(&[
             "spiti edit /inbox/todo --add \"Buy milk\" -g personal",
             "spiti edit /projects/plan --prop status=done --prop-json priority=1 -g personal",
+            "spiti edit /projects/spiti/work/feature/spec --content-file spec.md --add-to /projects/spiti/work/feature -g personal",
             "spiti edit /notes/draft --content-file draft.md -g personal",
         ])
     )]
@@ -226,6 +230,8 @@ pub(crate) enum Command {
         after_long_help = styled_examples(&[
             "spiti apply -g personal < patches.json",
             "spiti apply patches.json --dry-run -g personal",
+            "spiti apply -g personal <<< '{\"/projects/spiti/work/feature\": {\"content\": [\"# Feature\", {\"bullets\": \"Docs\", \"items\": [{\"title\": \"Spec\", \"content\": \"# Spec\"}]}]}}'",
+            "spiti apply -g personal <<< '{\"/projects/spiti/work/feature/plan\": {\"content\": \"# Plan\", \"add_to\": [\"/projects/spiti/work/feature\"]}}'",
         ])
     )]
     Apply(ApplyArgs),
@@ -549,6 +555,7 @@ fn parse_key_value_scalar_json(raw: &str) -> Result<KeyJsonValue, String> {
             "uncheck",
             "delete",
             "add",
+            "add_to",
             "prop",
             "prop_json",
             "unset_prop",
@@ -576,6 +583,7 @@ pub(crate) struct EditArgs {
             "check",
             "uncheck",
             "add",
+            "add_to",
             "prop",
             "prop_json",
             "unset_prop",
@@ -593,6 +601,10 @@ pub(crate) struct EditArgs {
         allow_hyphen_values = true
     )]
     pub(crate) add: Vec<String>,
+
+    /// Add a canonical link to this note in TARGET note or section (repeatable)
+    #[arg(long = "add-to", value_name = "TARGET", action = ArgAction::Append)]
+    pub(crate) add_to: Vec<String>,
 
     /// Set a string frontmatter property as KEY=VALUE (repeatable)
     #[arg(

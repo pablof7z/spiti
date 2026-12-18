@@ -96,6 +96,8 @@ pub struct NodePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_to: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub force: Vec<ForceOption>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, Value>,

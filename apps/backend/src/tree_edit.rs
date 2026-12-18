@@ -5,7 +5,9 @@ use notes_peer::{
     LocalNotes,
     checkpoint::CheckpointStore,
     history::format_agent_session_message,
-    logical_path::{LogicalPath, PathResolver, ResolvedWrite},
+    logical_path::{
+        LogicalPath, PathResolver, ResolvedWrite, WorkspaceLinkTarget, format_markdown_destination,
+    },
     workspace::{CATALOG_ROOM, Catalog},
     workspace_path::{AssetPath, WorkspacePath, slugify_label},
 };
@@ -15,7 +17,7 @@ use crate::{
     cli_path::{missing_note_error, resolve_existing_with_hint, resolve_for_write_checked},
     force::{ForceFlags, ForceOption},
     frontmatter::{Frontmatter, normalized_key},
-    link_rewrite::{image_insertion_offset, rewrite_links_for_move},
+    link_rewrite::{extract_internal_links, image_insertion_offset, rewrite_links_for_move},
     outline::{
         ContentInput, DocumentOutline, ItemInput, ListKind, NodePatch, OrderedPatches, ParsedItem,
         canonical_tree_path, canonical_tree_path_with_resolver, ensure_no_leading_frontmatter,
@@ -224,6 +226,21 @@ impl WorkspaceOverlay {
             .map(|n| n.path.clone())
             .collect();
         PathResolver::new(&active)
+    }
+
+    fn post_edit_live_assets(&self) -> HashMap<String, AssetPath> {
+        let moved: HashMap<String, AssetPath> = self
+            .moved_assets
+            .iter()
+            .map(|(old, new)| (old.comparison_key(), new.clone()))
+            .collect();
+        self.live_assets
+            .iter()
+            .map(|(p, _)| {
+                let current = moved.get(&p.comparison_key()).unwrap_or(p);
+                (current.comparison_key(), current.clone())
+            })
+            .collect()
     }
 
     fn display_path(&self, path: &WorkspacePath) -> String {
@@ -971,10 +988,24 @@ async fn apply_tree_changes(
         let initial_resolver = overlay.path_resolver();
         let mut blocked: Vec<TreeEditResult> = Vec::new();
         let mut touched_for_baseline_check: Vec<(WorkspacePath, &'static str, bool)> = Vec::new();
+        let mut pending_add_to: Vec<(WorkspacePath, Vec<String>)> = Vec::new();
+        let mut allowed_broken_link_notes: HashSet<String> = HashSet::new();
 
         for (raw_path, patch) in &patches.0 {
             let patch_force = force.union(&patch.force);
             let skip_read_check = patch_force.has(ForceOption::SkipReadCheck);
+            let allow_broken_links = patch_force.has(ForceOption::AllowBrokenLinks);
+            let snapshot_before: Option<HashMap<String, Option<String>>> = if allow_broken_links {
+                Some(
+                    overlay
+                        .notes
+                        .iter()
+                        .map(|(k, n)| (k.clone(), n.current.clone()))
+                        .collect(),
+                )
+            } else {
+                None
+            };
             match overlay.resolve_target(raw_path, patch, &patch_force, &initial_resolver) {
                 ResolvedTarget::Blocked {
                     path,
@@ -994,6 +1025,9 @@ async fn apply_tree_changes(
                     if photo.is_some() {
                         bail!("attach a photo to an existing note or checklist item");
                     }
+                    if allow_broken_links {
+                        allowed_broken_link_notes.insert(note_path.comparison_key());
+                    }
                     let mut existing_keys = overlay.existing_keys();
                     let mut generated = Vec::new();
                     render_note_tree(
@@ -1004,6 +1038,9 @@ async fn apply_tree_changes(
                         &mut generated,
                     )?;
                     for (p, text) in generated {
+                        if allow_broken_links {
+                            allowed_broken_link_notes.insert(p.comparison_key());
+                        }
                         overlay.set_text(p, text);
                     }
                     if let Some(items_to_add) = &patch.add {
@@ -1013,7 +1050,10 @@ async fn apply_tree_changes(
                             .unwrap_or_default();
                         let updated =
                             append_items_to_note(&mut overlay, &note_path, &rendered, items_to_add)?;
-                        overlay.set_text(note_path, updated);
+                        overlay.set_text(note_path.clone(), updated);
+                    }
+                    if !patch.add_to.is_empty() {
+                        pending_add_to.push((note_path, patch.add_to.clone()));
                     }
                 }
                 ResolvedTarget::ExistingNote(note_path) => {
@@ -1051,6 +1091,18 @@ async fn apply_tree_changes(
                             });
                             continue;
                         }
+                        if !patch.add_to.is_empty() {
+                            blocked.push(TreeEditResult {
+                                path: overlay.display_path(&note_path),
+                                status: "conflict".into(),
+                                change_id: None,
+                                message: Some(
+                                    "add_to cannot be combined with delete: true".into(),
+                                ),
+                                candidates: None,
+                            });
+                            continue;
+                        }
                         touched_for_baseline_check.push((
                             note_path.clone(),
                             "delete",
@@ -1059,12 +1111,15 @@ async fn apply_tree_changes(
                         overlay.mark_deleted(&note_path);
                         continue;
                     }
+                    if allow_broken_links {
+                        allowed_broken_link_notes.insert(note_path.comparison_key());
+                    }
                     let has_note_edits = patch.content.is_some()
                         || patch.add.is_some()
                         || patch.replace.is_some()
                         || !patch.properties.is_empty();
                     let blocked_before = blocked.len();
-                    if has_note_edits || patch.move_to.is_none() {
+                    if has_note_edits || (patch.move_to.is_none() && patch.add_to.is_empty()) {
                         apply_note_patch(
                             &mut overlay,
                             &note_path,
@@ -1075,18 +1130,34 @@ async fn apply_tree_changes(
                             &mut blocked,
                         )?;
                     }
-                    if blocked.len() == blocked_before
-                        && let Some(dst_raw) = &patch.move_to
-                    {
-                        if let Err(err_result) = stage_move(
-                            &mut overlay,
-                            &note_path,
-                            dst_raw,
-                            &patch_force,
-                            &[],
-                            &[],
-                        )? {
-                            blocked.push(err_result);
+                    if blocked.len() == blocked_before {
+                        if let Some(dst_raw) = &patch.move_to {
+                            match stage_move(
+                                &mut overlay,
+                                &note_path,
+                                dst_raw,
+                                &patch_force,
+                                &[],
+                                &[],
+                            )? {
+                                Ok(outcome) => {
+                                    if allow_broken_links {
+                                        for (_, new_p) in &outcome.moved_pairs {
+                                            allowed_broken_link_notes
+                                                .insert(new_p.comparison_key());
+                                        }
+                                    }
+                                    if !patch.add_to.is_empty()
+                                        && let Some((_, dst_storage)) = outcome.moved_pairs.first()
+                                    {
+                                        pending_add_to
+                                            .push((dst_storage.clone(), patch.add_to.clone()));
+                                    }
+                                }
+                                Err(err_result) => blocked.push(err_result),
+                            }
+                        } else if !patch.add_to.is_empty() {
+                            pending_add_to.push((note_path, patch.add_to.clone()));
                         }
                     }
                 }
@@ -1109,6 +1180,18 @@ async fn apply_tree_changes(
                         });
                         continue;
                     }
+                    if !patch.add_to.is_empty() {
+                        blocked.push(TreeEditResult {
+                            path: raw_path.to_owned(),
+                            status: "conflict".into(),
+                            change_id: None,
+                            message: Some(
+                                "add_to must target a note path, not a section".into(),
+                            ),
+                            candidates: None,
+                        });
+                        continue;
+                    }
                     if !patch.properties.is_empty()
                         || patch.content.is_some()
                         || patch.replace.is_some()
@@ -1118,6 +1201,9 @@ async fn apply_tree_changes(
                             "section target {raw_path:?} only supports --add or --delete; \
                              pass note properties/content against the note path instead"
                         );
+                    }
+                    if allow_broken_links {
+                        allowed_broken_link_notes.insert(note_path.comparison_key());
                     }
                     let current_text = overlay
                         .get_text(&note_path)
@@ -1149,6 +1235,9 @@ async fn apply_tree_changes(
                             lines.insert(sec.end_line + offset, l);
                         }
                         for (p, text) in generated_children {
+                            if allow_broken_links {
+                                allowed_broken_link_notes.insert(p.comparison_key());
+                            }
                             overlay.set_text(p, text);
                         }
                         overlay.set_text(note_path, join_lines_with_trailing_nl(&lines));
@@ -1170,6 +1259,21 @@ async fn apply_tree_changes(
                             candidates: None,
                         });
                         continue;
+                    }
+                    if !patch.add_to.is_empty() {
+                        blocked.push(TreeEditResult {
+                            path: raw_path.to_owned(),
+                            status: "conflict".into(),
+                            change_id: None,
+                            message: Some(
+                                "add_to must target a note path, not a list item".into(),
+                            ),
+                            candidates: None,
+                        });
+                        continue;
+                    }
+                    if allow_broken_links {
+                        allowed_broken_link_notes.insert(parent_path.comparison_key());
                     }
                     let parent_text = overlay
                         .get_text(&parent_path)
@@ -1206,6 +1310,9 @@ async fn apply_tree_changes(
                         .as_ref()
                         .map(|p| overlay.resolve_linked_child(p));
                     if let Some(child_path) = &resolved_child {
+                        if allow_broken_links {
+                            allowed_broken_link_notes.insert(child_path.comparison_key());
+                        }
                         if let Some(photo) = photo {
                             photo.append_to(&mut overlay, child_path)?;
                             continue;
@@ -1275,6 +1382,9 @@ async fn apply_tree_changes(
                             &mut generated,
                         )?;
                         for (p, text) in generated {
+                            if allow_broken_links {
+                                allowed_broken_link_notes.insert(p.comparison_key());
+                            }
                             overlay.set_text(p, text);
                         }
                         if let Some(items_to_add) = &patch.add {
@@ -1306,6 +1416,32 @@ async fn apply_tree_changes(
                             format_list_item_line(kind, new_checked, &item.title, None)
                         );
                         overlay.set_text(parent_path, join_lines_with_trailing_nl(&lines));
+                    }
+                }
+            }
+            if let Some(before) = snapshot_before {
+                for (key, note) in &overlay.notes {
+                    if before.get(key) != Some(&note.current) {
+                        allowed_broken_link_notes.insert(key.clone());
+                    }
+                }
+            }
+        }
+
+        // Apply deferred --add-to links after all notes in the batch exist in the overlay.
+        if blocked.is_empty() && !pending_add_to.is_empty() {
+            let post_edit_resolver = overlay.path_resolver();
+            for (note_path, targets) in pending_add_to {
+                let title = note_display_title(&overlay, &note_path, &post_edit_resolver);
+                for raw_parent in targets {
+                    if let Err(err_result) = add_link_to_target(
+                        &mut overlay,
+                        &raw_parent,
+                        &note_path,
+                        &title,
+                        &post_edit_resolver,
+                    )? {
+                        blocked.push(err_result);
                     }
                 }
             }
@@ -1360,6 +1496,17 @@ async fn apply_tree_changes(
                     });
                 }
             }
+        }
+
+        // Verify all newly written internal links resolve to existing notes or assets
+        // (unless --force allow-broken-links).
+        if blocked.is_empty() && !force.has(ForceOption::AllowBrokenLinks) {
+            check_broken_links_in_overlay(
+                &overlay,
+                &final_resolver,
+                &allowed_broken_link_notes,
+                &mut blocked,
+            );
         }
 
         if !blocked.is_empty() {
@@ -1796,6 +1943,165 @@ fn collect_matching_item_ranges(
     }
 }
 
+fn note_display_title(
+    overlay: &WorkspaceOverlay,
+    storage: &WorkspacePath,
+    resolver: &PathResolver,
+) -> String {
+    let text = overlay.get_text(storage).unwrap_or("");
+    DocumentOutline::parse(storage, text)
+        .ok()
+        .and_then(|o| o.title)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| {
+            let logical = resolver.logical_for_storage(storage);
+            logical
+                .as_str()
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(logical.as_str())
+                .to_owned()
+        })
+}
+
+fn suggest_existing_target(
+    overlay: &WorkspaceOverlay,
+    from_storage: &WorkspacePath,
+    raw_target: &str,
+    resolver: &PathResolver,
+    live_assets_by_key: &HashMap<String, AssetPath>,
+) -> Option<WorkspacePath> {
+    // 1. Check whether the caller omitted a leading `/` for a workspace-root path
+    //    (e.g. `[[projects/spiti/work/foo/bar]]` from `projects/spiti/work/foo.md`).
+    let trimmed = raw_target.trim();
+    if !trimmed.starts_with('/') {
+        let rooted = format!("/{trimmed}");
+        if let Some(WorkspaceLinkTarget::Note(candidate)) =
+            resolver.resolve_workspace_link(&rooted, from_storage, live_assets_by_key)
+            && overlay.get_text(&candidate).is_some()
+        {
+            return Some(candidate);
+        }
+    }
+
+    // 2. Check LogicalPath lookup and missing-note hints (e.g. trailing `.md` or `/README`).
+    if let Ok(logical) = LogicalPath::parse(trimmed) {
+        if let Some(existing) = resolver.resolve_existing(&logical)
+            && overlay.get_text(&existing).is_some()
+        {
+            return Some(existing);
+        }
+        if let Some(hint) = resolver.suggest_hint_for_missing(&logical)
+            && let Some(existing) = resolver.resolve_existing(&hint)
+            && overlay.get_text(&existing).is_some()
+        {
+            return Some(existing);
+        }
+    }
+
+    None
+}
+
+fn check_broken_links_in_overlay(
+    overlay: &WorkspaceOverlay,
+    final_resolver: &PathResolver,
+    allowed_notes: &HashSet<String>,
+    blocked: &mut Vec<TreeEditResult>,
+) {
+    let live_assets_by_key = overlay.post_edit_live_assets();
+    let mut dirty_notes: Vec<&StagedNote> = overlay
+        .notes
+        .values()
+        .filter(|n| {
+            n.dirty
+                && n.current.is_some()
+                && n.original != n.current
+                && !allowed_notes.contains(&n.path.comparison_key())
+        })
+        .collect();
+    dirty_notes.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+
+    for note in dirty_notes {
+        let Some(current_text) = note.current.as_deref() else {
+            continue;
+        };
+        let prior_text = note.original.as_deref().or_else(|| {
+            overlay
+                .moved_from_original
+                .get(&note.path.comparison_key())
+                .map(|(_, orig)| orig.as_str())
+        });
+        let mut prior_counts: HashMap<String, usize> = HashMap::new();
+        if let Some(orig) = prior_text {
+            for link in extract_internal_links(orig) {
+                *prior_counts.entry(link.target_path).or_insert(0) += 1;
+            }
+        }
+
+        let note_display = canonical_tree_path_with_resolver(&note.path, final_resolver);
+        for link in extract_internal_links(current_text) {
+            if let Some(remaining) = prior_counts.get_mut(&link.target_path)
+                && *remaining > 0
+            {
+                *remaining -= 1;
+                continue;
+            }
+            let resolved = final_resolver.resolve_workspace_link(
+                &link.target_path,
+                &note.path,
+                &live_assets_by_key,
+            );
+            let is_valid = match &resolved {
+                Some(WorkspaceLinkTarget::External(_)) => true,
+                Some(WorkspaceLinkTarget::Attachment { .. }) => true,
+                Some(WorkspaceLinkTarget::Note(target_storage)) => {
+                    overlay.get_text(target_storage).is_some()
+                }
+                None => false,
+            };
+            if is_valid {
+                continue;
+            }
+
+            let resolved_detail = match &resolved {
+                Some(WorkspaceLinkTarget::Note(missing)) => {
+                    format!("(resolves to non-existent \"{}\")", missing.as_str())
+                }
+                _ => "(invalid internal target)".to_owned(),
+            };
+            let suggestion = suggest_existing_target(
+                overlay,
+                &note.path,
+                &link.target_path,
+                final_resolver,
+                &live_assets_by_key,
+            )
+            .map(|suggested| {
+                let rel = relative_link_path(&note.path, &suggested);
+                let dest = format_markdown_destination(&rel);
+                let label = link
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| note_display_title(overlay, &suggested, final_resolver));
+                format!("; did you mean '[{label}]({dest})'?")
+            })
+            .unwrap_or_default();
+
+            blocked.push(TreeEditResult {
+                path: note_display.clone(),
+                status: "broken_link".into(),
+                change_id: None,
+                message: Some(format!(
+                    "broken internal link \"{}\" {resolved_detail}{suggestion}. Use --add-to to insert canonical links automatically, or pass --force allow-broken-links to write anyway.",
+                    link.raw_syntax
+                )),
+                candidates: None,
+            });
+        }
+    }
+}
+
 fn add_link_to_target(
     overlay: &mut WorkspaceOverlay,
     raw_parent: &str,
@@ -1872,11 +2178,8 @@ fn add_link_to_target(
     }
 
     let rel = relative_link_path(&parent_path, dst_storage);
-    let link_text = if rel.contains(' ') {
-        format!("[{dst_title}](<{rel}>)")
-    } else {
-        format!("[{dst_title}]({rel})")
-    };
+    let dest = format_markdown_destination(&rel);
+    let link_text = format!("[{dst_title}]({dest})");
     let mut lines = outline.lines.clone();
     let (kind, insert_at) = match section_filter {
         Some(idx) => (outline.sections[idx].kind, outline.sections[idx].end_line),
@@ -2208,19 +2511,7 @@ fn stage_move(
     rewritten_notes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
 
     // 4. Run --add-to AFTER move so relative links and H1 title resolve cleanly against DST.
-    let dst_text = overlay.get_text(&dst_storage).unwrap_or("");
-    let dst_title = DocumentOutline::parse(&dst_storage, dst_text)
-        .ok()
-        .and_then(|o| o.title)
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| {
-            dst_logical
-                .as_str()
-                .rsplit('/')
-                .next()
-                .unwrap_or(dst_logical.as_str())
-                .to_owned()
-        });
+    let dst_title = note_display_title(overlay, &dst_storage, &post_move_resolver);
     let mut added_to_applied = Vec::new();
     for raw_parent in add_to {
         match add_link_to_target(
