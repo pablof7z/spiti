@@ -15,6 +15,7 @@
 		064032042D623779668D346C /* WorkspaceMentionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B15C423DDBA1F08BE97545B /* WorkspaceMentionsTests.swift */; };
 		07FA5B5C599E9543458DA40F /* SpitiTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED91714E6D34989984CBC46D /* SpitiTheme.swift */; };
 		08AC7260C106F5C3A365C57A /* WorkspacePluginContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A69AB57AFEDA53155C280DFA /* WorkspacePluginContentView.swift */; };
+		0A61D3CA681E93C144910D26 /* SpitiReviewFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42AEDD1FC8E37BDA23E16662 /* SpitiReviewFixtures.swift */; };
 		0A6DE97AB66397D639C8C3A4 /* TodosTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E35AF766B0B81AFBFD57D03 /* TodosTests.swift */; };
 		0BFA4FFDCD9F580BE5CC3979 /* CalendarWeekView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57B7413007826D3E76FE973C /* CalendarWeekView.swift */; };
 		0CFCCB2AF65A652D9B547E99 /* NotesPeer in Frameworks */ = {isa = PBXBuildFile; productRef = 150F9A4FD15FC9EF85C4AA4E /* NotesPeer */; };
@@ -270,6 +271,7 @@
 		393CB90BB7D5F0AB6999B04D /* SpitiApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiApp.swift; sourceTree = "<group>"; };
 		40E5595DE6FDFBD886D0E397 /* DevicesSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicesSettingsView.swift; sourceTree = "<group>"; };
 		416F2DA13D554F3BB96A34AF /* PathQuickActionsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PathQuickActionsSettingsView.swift; sourceTree = "<group>"; };
+		42AEDD1FC8E37BDA23E16662 /* SpitiReviewFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiReviewFixtures.swift; sourceTree = "<group>"; };
 		44AEE8B846F8C83CA7AC89E5 /* PathMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PathMetadata.swift; sourceTree = "<group>"; };
 		44D78E76538B92FAE2466198 /* NoteSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteSummaryTests.swift; sourceTree = "<group>"; };
 		45AABE7F32899AAFFDD41DE1 /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdentity.swift; sourceTree = "<group>"; };
@@ -518,6 +520,7 @@
 				140A8C899A6D1C1D29568299 /* SidebarGroupSwitcherView.swift */,
 				393CB90BB7D5F0AB6999B04D /* SpitiApp.swift */,
 				341515A2F1CC8E7BF4F77931 /* SpitiCommands.swift */,
+				42AEDD1FC8E37BDA23E16662 /* SpitiReviewFixtures.swift */,
 				ED91714E6D34989984CBC46D /* SpitiTheme.swift */,
 				7FCB61FFC5E93E2CBB5D9570 /* TodosModel.swift */,
 				022376FAE878675FF58D22F6 /* TodosView.swift */,
@@ -970,6 +973,7 @@
 				74E01A55BC024604FFF8A046 /* SpitiApp.swift in Sources */,
 				29FB98EFD82F72F9250ECE26 /* SpitiCommands.swift in Sources */,
 				44A6E250F5F35B2582E49986 /* SpitiPluginHost.swift in Sources */,
+				0A61D3CA681E93C144910D26 /* SpitiReviewFixtures.swift in Sources */,
 				07FA5B5C599E9543458DA40F /* SpitiTheme.swift in Sources */,
 				CB9158AFA8A35F02CD7A81AB /* TodosModel.swift in Sources */,
 				51BEC22B4D5457771EBD6EC2 /* TodosView.swift in Sources */,

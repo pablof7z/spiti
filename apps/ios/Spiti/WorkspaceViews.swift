@@ -969,6 +969,7 @@ struct WorkspaceRootView: View {
                         onOpenTagSearch: { tag in openSearch(tag: tag, focusField: false) },
                         onOpenTreeSheet: { showingTreeSheet = true },
                         onOpenSearch: nil,
+                        onOpenPluginSettings: openSettings,
                         onViewCreated: { created in
                             compactNavPath = []
                             navigateSidebar(to: .note(path: created.id))
@@ -1016,6 +1017,14 @@ struct WorkspaceRootView: View {
                 }
             )
             .id("compact-search")
+
+        case .note(let path) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
+            WorkspacePluginContentView(
+                logicalPath: path,
+                pluginHost: store.pluginHost,
+                onOpenPluginSettings: openSettings
+            )
+            .id("compact-plugin-\(path)")
 
         case .note(let path):
             WorkspaceDocumentScreen(
@@ -2184,10 +2193,18 @@ struct WorkspaceDestinationRouter: View {
     let onOpenTagSearch: (String) -> Void
     var onOpenTreeSheet: (() -> Void)? = nil
     var onOpenSearch: (() -> Void)? = nil
+    var onOpenPluginSettings: (() -> Void)? = nil
     var onViewCreated: ((WorkspaceView) -> Void)? = nil
 
     var body: some View {
         switch destination {
+        case .file(let path, _, _) where store.pluginHost.isKnownVirtualOrUnavailablePath(path):
+            WorkspacePluginContentView(
+                logicalPath: path,
+                pluginHost: store.pluginHost,
+                onOpenPluginSettings: onOpenPluginSettings
+            )
+            .id(destination)
         case .file(let path, let autoFocus, let pendingSubNote):
             WorkspaceDocumentScreen(
                 path: path,

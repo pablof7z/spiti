@@ -1079,7 +1079,8 @@ struct WorkspaceSplitView: View {
                 if !detailNavPath.isEmpty { detailNavPath.removeLast() }
             },
             onJumpToHierarchy: handleJumpToHierarchy,
-            onOpenTagSearch: { tag in onShowSearch(tag, false) }
+            onOpenTagSearch: { tag in onShowSearch(tag, false) },
+            onOpenPluginSettings: onShowSettings
         )
         #if targetEnvironment(macCatalyst)
         .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: destination))
@@ -1615,7 +1616,8 @@ struct WorkspaceSplitView: View {
                 },
                 onOpenTagSearch: { tag in
                     onShowSearch(tag, false)
-                }
+                },
+                onOpenPluginSettings: onShowSettings
             )
             .modifier(MacRestartToolbarModifier(onOpenPendingChanges: openPendingChangesPane))
         }
@@ -1859,7 +1861,8 @@ struct WorkspaceSplitView: View {
                             onOpenTagSearch: { tag in
                                 controller.focusPane(id: pane.id)
                                 onShowSearch(tag, false)
-                            }
+                            },
+                            onOpenPluginSettings: onShowSettings
                         )
                     }
             }
