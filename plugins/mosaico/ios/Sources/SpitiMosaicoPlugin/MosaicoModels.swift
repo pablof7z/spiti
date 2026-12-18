@@ -146,3 +146,143 @@ public struct MosaicoRosterPayload: Hashable, Codable, Sendable {
         self.permanentAgents = permanentAgents
     }
 }
+
+public enum MosaicoViewMode: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
+    case all
+    case channels
+    case sessions
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "All (Channels & Sessions)"
+        case .channels: return "Channels"
+        case .sessions: return "Sessions"
+        }
+    }
+}
+
+public struct MosaicoMountOptions: Hashable, Codable, Sendable {
+    public var view: MosaicoViewMode
+    public var workspace: String?
+    public var includeWorkspaces: [String]
+    public var excludeWorkspaces: [String]
+    public var includeChannels: [String]
+    public var excludeChannels: [String]
+    public var includeStoppedSessions: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case view
+        case workspace
+        case includeWorkspaces = "include_workspaces"
+        case excludeWorkspaces = "exclude_workspaces"
+        case includeChannels = "include_channels"
+        case excludeChannels = "exclude_channels"
+        case includeStoppedSessions = "include_stopped_sessions"
+    }
+
+    public init(
+        view: MosaicoViewMode = .all,
+        workspace: String? = nil,
+        includeWorkspaces: [String] = [],
+        excludeWorkspaces: [String] = [],
+        includeChannels: [String] = [],
+        excludeChannels: [String] = [],
+        includeStoppedSessions: Bool = false
+    ) {
+        self.view = view
+        self.workspace = workspace
+        self.includeWorkspaces = includeWorkspaces
+        self.excludeWorkspaces = excludeWorkspaces
+        self.includeChannels = includeChannels
+        self.excludeChannels = excludeChannels
+        self.includeStoppedSessions = includeStoppedSessions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.view = try c.decodeIfPresent(MosaicoViewMode.self, forKey: .view) ?? .all
+        self.workspace = try c.decodeIfPresent(String.self, forKey: .workspace)
+        self.includeWorkspaces = try c.decodeIfPresent([String].self, forKey: .includeWorkspaces) ?? []
+        self.excludeWorkspaces = try c.decodeIfPresent([String].self, forKey: .excludeWorkspaces) ?? []
+        self.includeChannels = try c.decodeIfPresent([String].self, forKey: .includeChannels) ?? []
+        self.excludeChannels = try c.decodeIfPresent([String].self, forKey: .excludeChannels) ?? []
+        self.includeStoppedSessions = try c.decodeIfPresent(Bool.self, forKey: .includeStoppedSessions) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if view != .all {
+            try c.encode(view, forKey: .view)
+        }
+        if let workspace, !workspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try c.encode(workspace, forKey: .workspace)
+        }
+        if !includeWorkspaces.isEmpty {
+            try c.encode(includeWorkspaces, forKey: .includeWorkspaces)
+        }
+        if !excludeWorkspaces.isEmpty {
+            try c.encode(excludeWorkspaces, forKey: .excludeWorkspaces)
+        }
+        if !includeChannels.isEmpty {
+            try c.encode(includeChannels, forKey: .includeChannels)
+        }
+        if !excludeChannels.isEmpty {
+            try c.encode(excludeChannels, forKey: .excludeChannels)
+        }
+        if includeStoppedSessions {
+            try c.encode(true, forKey: .includeStoppedSessions)
+        }
+    }
+
+    public var effectiveIncludeWorkspaces: [String] {
+        var out: [String] = []
+        if let ws = workspace?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
+            out.append(ws)
+        }
+        for ws in includeWorkspaces {
+            let trimmed = ws.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !out.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                out.append(trimmed)
+            }
+        }
+        return out
+    }
+
+    public static func decode(fromJSON raw: String) -> MosaicoMountOptions {
+        guard let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(MosaicoMountOptions.self, from: data) else {
+            return MosaicoMountOptions()
+        }
+        return decoded
+    }
+
+    public func encodeToJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(self),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return str
+    }
+
+    public var summaryDescription: String {
+        var parts: [String] = [view.title]
+        let includes = effectiveIncludeWorkspaces
+        if !includes.isEmpty {
+            parts.append("Workspaces: \(includes.joined(separator: ", "))")
+        }
+        if !excludeWorkspaces.isEmpty {
+            parts.append("Exclude WS: \(excludeWorkspaces.joined(separator: ", "))")
+        }
+        if !includeChannels.isEmpty {
+            parts.append("Channels: \(includeChannels.joined(separator: ", "))")
+        }
+        if !excludeChannels.isEmpty {
+            parts.append("Exclude Ch: \(excludeChannels.joined(separator: ", "))")
+        }
+        return parts.joined(separator: " · ")
+    }
+}

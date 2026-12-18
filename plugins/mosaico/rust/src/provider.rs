@@ -14,12 +14,139 @@ use spiti_plugin_api::{
 use crate::client::{MosaicoSocketClient, ensure_hash_prefix, strip_hash_prefix};
 use crate::signer::resolve_operator_nsec;
 
-#[derive(Debug, Default, Deserialize)]
-struct MosaicoMountOptions {
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MosaicoViewMode {
+    #[default]
+    All,
+    Channels,
+    Sessions,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MosaicoMountOptions {
     #[serde(default)]
-    workspace: Option<String>,
+    pub view: MosaicoViewMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_workspaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_workspaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_channels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_channels: Vec<String>,
     #[serde(default)]
-    include_stopped_sessions: bool,
+    pub include_stopped_sessions: bool,
+}
+
+impl MosaicoMountOptions {
+    fn normalize_token(raw: &str) -> Option<String> {
+        let norm = strip_hash_prefix(raw.trim()).to_ascii_lowercase();
+        (!norm.is_empty()).then_some(norm)
+    }
+
+    fn effective_include_workspaces(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(ws) = self.workspace.as_deref().and_then(Self::normalize_token) {
+            out.push(ws);
+        }
+        for ws in &self.include_workspaces {
+            if let Some(norm) = Self::normalize_token(ws) {
+                if !out.contains(&norm) {
+                    out.push(norm);
+                }
+            }
+        }
+        out
+    }
+
+    fn effective_exclude_workspaces(&self) -> Vec<String> {
+        self.exclude_workspaces
+            .iter()
+            .filter_map(|ws| Self::normalize_token(ws))
+            .collect()
+    }
+
+    fn matches_workspace_names(&self, ws_names: &[&str]) -> bool {
+        let normalized: Vec<String> = ws_names
+            .iter()
+            .filter_map(|w| Self::normalize_token(w))
+            .collect();
+        let includes = self.effective_include_workspaces();
+        if !includes.is_empty() && !normalized.iter().any(|w| includes.contains(w)) {
+            return false;
+        }
+        let excludes = self.effective_exclude_workspaces();
+        if !excludes.is_empty() && normalized.iter().any(|w| excludes.contains(w)) {
+            return false;
+        }
+        true
+    }
+
+    fn channel_matches_pattern(channel_norm: &str, pattern_norm: &str) -> bool {
+        channel_norm == pattern_norm
+            || channel_norm
+                .strip_prefix(pattern_norm)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    fn matches_channel(&self, channel_ref: &str) -> bool {
+        let Some(ch_norm) = Self::normalize_token(channel_ref) else {
+            return false;
+        };
+        let root_ws = ch_norm.split('/').next().unwrap_or("");
+        if !self.matches_workspace_names(&[root_ws]) {
+            return false;
+        }
+        let include_channels: Vec<String> = self
+            .include_channels
+            .iter()
+            .filter_map(|c| Self::normalize_token(c))
+            .collect();
+        if !include_channels.is_empty()
+            && !include_channels
+                .iter()
+                .any(|pat| Self::channel_matches_pattern(&ch_norm, pat))
+        {
+            return false;
+        }
+        let exclude_channels: Vec<String> = self
+            .exclude_channels
+            .iter()
+            .filter_map(|c| Self::normalize_token(c))
+            .collect();
+        if !exclude_channels.is_empty()
+            && exclude_channels
+                .iter()
+                .any(|pat| Self::channel_matches_pattern(&ch_norm, pat))
+        {
+            return false;
+        }
+        true
+    }
+
+    fn matches_session(&self, ws_names: &[&str], channels: &[String]) -> bool {
+        if !self.matches_workspace_names(ws_names) {
+            return false;
+        }
+        let has_include_ch = self
+            .include_channels
+            .iter()
+            .any(|c| Self::normalize_token(c).is_some());
+        let has_exclude_ch = self
+            .exclude_channels
+            .iter()
+            .any(|c| Self::normalize_token(c).is_some());
+        if has_include_ch {
+            return channels.iter().any(|ch| self.matches_channel(ch));
+        }
+        if has_exclude_ch && !channels.is_empty() {
+            return channels.iter().any(|ch| self.matches_channel(ch));
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,21 +245,23 @@ impl MosaicoPathProvider {
                 continue;
             }
             let channels = extract_session_channels(&s);
-            if let Some(ws) = opts.workspace.as_deref() {
-                let ws_norm = strip_hash_prefix(ws);
-                let in_ws = s
-                    .get("workspaces")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter().any(|w| {
-                            w.get("id").and_then(Value::as_str) == Some(ws_norm)
-                                || w.get("name").and_then(Value::as_str) == Some(ws_norm)
+            let ws_names: Vec<&str> = s
+                .get("workspaces")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .flat_map(|w| {
+                            [
+                                w.get("id").and_then(Value::as_str),
+                                w.get("name").and_then(Value::as_str),
+                            ]
                         })
-                    })
-                    .unwrap_or(false);
-                if !in_ws {
-                    continue;
-                }
+                        .flatten()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !opts.matches_session(&ws_names, &channels) {
+                continue;
             }
             out.push(MosaicoSessionSummaryDto {
                 handle: handle.to_string(),
@@ -202,9 +331,11 @@ impl MosaicoPathProvider {
         &self,
         opts: &MosaicoMountOptions,
     ) -> Result<Vec<(String, String, Option<u64>, bool)>, PluginError> {
-        let params = match opts.workspace.as_deref() {
-            Some(ws) => json!({ "workspace": ensure_hash_prefix(ws) }),
-            None => json!({ "recursive": true }),
+        let includes = opts.effective_include_workspaces();
+        let params = if includes.len() == 1 {
+            json!({ "workspace": ensure_hash_prefix(&includes[0]) })
+        } else {
+            json!({ "recursive": true })
         };
         let ok = self.client.call("channel_list", params)?;
         let mut flat = Vec::new();
@@ -215,7 +346,43 @@ impl MosaicoPathProvider {
                 }
             }
         }
+        flat.retain(|(path, _, _, _)| opts.matches_channel(path));
         Ok(flat)
+    }
+
+    fn channel_nodes(&self, opts: &MosaicoMountOptions) -> Result<Vec<VirtualNode>, PluginError> {
+        let entries = self.fetch_channel_entries(opts)?;
+        Ok(entries
+            .into_iter()
+            .map(|(path, _about, agents, has_children)| {
+                let slug = strip_hash_prefix(&path).to_string();
+                VirtualNode {
+                    rel_path: format!("channels/{slug}"),
+                    title: path,
+                    resource_kind: "mosaico.channel".to_string(),
+                    is_container: has_children,
+                    icon: Some("number".to_string()),
+                    badge_text: agents.filter(|&n| n > 0).map(|n| n.to_string()),
+                    status_tone: agents.filter(|&n| n > 0).map(|_| StatusTone::Active),
+                }
+            })
+            .collect())
+    }
+
+    fn session_nodes(&self, opts: &MosaicoMountOptions) -> Result<Vec<VirtualNode>, PluginError> {
+        let sessions = self.fetch_sessions(opts)?;
+        Ok(sessions
+            .into_iter()
+            .map(|s| VirtualNode {
+                rel_path: format!("sessions/{}", s.handle),
+                title: format!("@{}", s.handle),
+                resource_kind: "mosaico.session".to_string(),
+                is_container: false,
+                icon: Some("terminal".to_string()),
+                badge_text: Some(s.state.clone()),
+                status_tone: Some(tone_for_state(&s.state)),
+            })
+            .collect())
     }
 
     fn fetch_exact_channel_messages(
@@ -293,59 +460,32 @@ impl PathProvider for MosaicoPathProvider {
         let rel = validate_rel_path(rel_path)?;
         let opts = Self::parse_options(ctx);
         let all: Vec<VirtualNode> = match rel {
-            "" => vec![
-                VirtualNode {
-                    rel_path: "channels".to_string(),
-                    title: "Channels".to_string(),
-                    resource_kind: "mosaico.channels_index".to_string(),
-                    is_container: true,
-                    icon: Some("number".to_string()),
-                    badge_text: None,
-                    status_tone: None,
-                },
-                VirtualNode {
-                    rel_path: "sessions".to_string(),
-                    title: "Sessions".to_string(),
-                    resource_kind: "mosaico.sessions_index".to_string(),
-                    is_container: true,
-                    icon: Some("person.2".to_string()),
-                    badge_text: None,
-                    status_tone: None,
-                },
-            ],
-            "channels" => {
-                let entries = self.fetch_channel_entries(&opts)?;
-                entries
-                    .into_iter()
-                    .map(|(path, _about, agents, has_children)| {
-                        let slug = strip_hash_prefix(&path).to_string();
-                        VirtualNode {
-                            rel_path: format!("channels/{slug}"),
-                            title: path,
-                            resource_kind: "mosaico.channel".to_string(),
-                            is_container: has_children,
-                            icon: Some("number".to_string()),
-                            badge_text: agents.filter(|&n| n > 0).map(|n| n.to_string()),
-                            status_tone: agents.filter(|&n| n > 0).map(|_| StatusTone::Active),
-                        }
-                    })
-                    .collect()
-            }
-            "sessions" => {
-                let sessions = self.fetch_sessions(&opts)?;
-                sessions
-                    .into_iter()
-                    .map(|s| VirtualNode {
-                        rel_path: format!("sessions/{}", s.handle),
-                        title: format!("@{}", s.handle),
-                        resource_kind: "mosaico.session".to_string(),
-                        is_container: false,
-                        icon: Some("terminal".to_string()),
-                        badge_text: Some(s.state.clone()),
-                        status_tone: Some(tone_for_state(&s.state)),
-                    })
-                    .collect()
-            }
+            "" => match opts.view {
+                MosaicoViewMode::All => vec![
+                    VirtualNode {
+                        rel_path: "channels".to_string(),
+                        title: "Channels".to_string(),
+                        resource_kind: "mosaico.channels_index".to_string(),
+                        is_container: true,
+                        icon: Some("number".to_string()),
+                        badge_text: None,
+                        status_tone: None,
+                    },
+                    VirtualNode {
+                        rel_path: "sessions".to_string(),
+                        title: "Sessions".to_string(),
+                        resource_kind: "mosaico.sessions_index".to_string(),
+                        is_container: true,
+                        icon: Some("person.2".to_string()),
+                        badge_text: None,
+                        status_tone: None,
+                    },
+                ],
+                MosaicoViewMode::Channels => self.channel_nodes(&opts)?,
+                MosaicoViewMode::Sessions => self.session_nodes(&opts)?,
+            },
+            "channels" => self.channel_nodes(&opts)?,
+            "sessions" => self.session_nodes(&opts)?,
             _ => Vec::new(),
         };
 
@@ -362,18 +502,39 @@ impl PathProvider for MosaicoPathProvider {
         })
     }
 
-    fn stat(&self, _ctx: &ProviderContext, rel_path: &str) -> Result<VirtualNode, PluginError> {
+    fn stat(&self, ctx: &ProviderContext, rel_path: &str) -> Result<VirtualNode, PluginError> {
         let rel = validate_rel_path(rel_path)?;
+        let opts = Self::parse_options(ctx);
         match rel {
-            "" => Ok(VirtualNode {
-                rel_path: String::new(),
-                title: "Mosaico".to_string(),
-                resource_kind: "mosaico.roster".to_string(),
-                is_container: true,
-                icon: Some("bubble.left.and.text.bubble.right".to_string()),
-                badge_text: None,
-                status_tone: None,
-            }),
+            "" => match opts.view {
+                MosaicoViewMode::All => Ok(VirtualNode {
+                    rel_path: String::new(),
+                    title: "Mosaico".to_string(),
+                    resource_kind: "mosaico.roster".to_string(),
+                    is_container: true,
+                    icon: Some("bubble.left.and.text.bubble.right".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                }),
+                MosaicoViewMode::Channels => Ok(VirtualNode {
+                    rel_path: String::new(),
+                    title: "Channels".to_string(),
+                    resource_kind: "mosaico.channels_index".to_string(),
+                    is_container: true,
+                    icon: Some("number".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                }),
+                MosaicoViewMode::Sessions => Ok(VirtualNode {
+                    rel_path: String::new(),
+                    title: "Sessions".to_string(),
+                    resource_kind: "mosaico.sessions_index".to_string(),
+                    is_container: true,
+                    icon: Some("person.2".to_string()),
+                    badge_text: None,
+                    status_tone: None,
+                }),
+            },
             "channels" => Ok(VirtualNode {
                 rel_path: "channels".to_string(),
                 title: "Channels".to_string(),
@@ -478,10 +639,9 @@ impl PathProvider for MosaicoPathProvider {
 
         if let Some(raw_handle) = rel.strip_prefix("sessions/") {
             let handle = raw_handle.trim_start_matches('@');
-            let sessions = self.fetch_sessions(&MosaicoMountOptions {
-                workspace: opts.workspace.clone(),
-                include_stopped_sessions: true,
-            })?;
+            let mut session_opts = opts.clone();
+            session_opts.include_stopped_sessions = true;
+            let sessions = self.fetch_sessions(&session_opts)?;
             let found = sessions
                 .into_iter()
                 .find(|s| s.handle == handle)
@@ -562,11 +722,9 @@ impl PathProvider for MosaicoPathProvider {
             ensure_hash_prefix(slug)
         } else if let Some(raw_handle) = rel.strip_prefix("sessions/") {
             let handle = raw_handle.trim_start_matches('@');
-            let opts = Self::parse_options(ctx);
-            let sessions = self.fetch_sessions(&MosaicoMountOptions {
-                workspace: opts.workspace,
-                include_stopped_sessions: true,
-            })?;
+            let mut opts = Self::parse_options(ctx);
+            opts.include_stopped_sessions = true;
+            let sessions = self.fetch_sessions(&opts)?;
             sessions
                 .into_iter()
                 .find(|s| s.handle == handle)
@@ -902,5 +1060,47 @@ mod tests {
         assert_eq!(roster.sessions[0].handle, "quill-964-agy");
         assert_eq!(roster.permanent_agents.len(), 1);
         assert_eq!(roster.permanent_agents[0].slug, "work-organizer-pi");
+    }
+
+    #[test]
+    fn view_mode_and_channel_workspace_filters_shape_mount_tree() {
+        let (_dir, sock) = spawn_mock_mosaico_daemon();
+        let provider = MosaicoPathProvider::new(Some(sock));
+
+        let channels_ctx = ProviderContext {
+            group_id: "g1".to_string(),
+            mount_id: "m-ch".to_string(),
+            options_json: serde_json::to_string(&MosaicoMountOptions {
+                view: MosaicoViewMode::Channels,
+                include_workspaces: vec!["household".to_string()],
+                exclude_channels: vec!["#household/android".to_string()],
+                ..Default::default()
+            })
+            .unwrap(),
+        };
+        assert_eq!(
+            provider.stat(&channels_ctx, "").unwrap().resource_kind,
+            "mosaico.channels_index"
+        );
+        let ch_root = provider.list_children(&channels_ctx, "", None, 50).unwrap();
+        assert_eq!(ch_root.nodes.len(), 1);
+        assert_eq!(ch_root.nodes[0].rel_path, "channels/household");
+
+        let sessions_ctx = ProviderContext {
+            group_id: "g1".to_string(),
+            mount_id: "m-sess".to_string(),
+            options_json: serde_json::to_string(&MosaicoMountOptions {
+                view: MosaicoViewMode::Sessions,
+                exclude_workspaces: vec!["household".to_string()],
+                ..Default::default()
+            })
+            .unwrap(),
+        };
+        assert_eq!(
+            provider.stat(&sessions_ctx, "").unwrap().resource_kind,
+            "mosaico.sessions_index"
+        );
+        let sess_root = provider.list_children(&sessions_ctx, "", None, 50).unwrap();
+        assert!(sess_root.nodes.is_empty());
     }
 }

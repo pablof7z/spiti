@@ -1,5 +1,6 @@
 import NotesPeer
 import PhotosUI
+import SpitiPluginKit
 import SwiftUI
 
 struct NewNoteDraft: Codable, Hashable, Sendable {
@@ -144,6 +145,7 @@ private struct WorkspaceCreationSheetsModifier: ViewModifier {
                     }
                 }
             }
+            .modifier(PluginSheetPresenter(pluginHost: store.pluginHost))
             .alert(
                 "Couldn’t Create View",
                 isPresented: Binding(
@@ -1700,6 +1702,20 @@ struct WorkspaceRootView: View {
                 acceptsTypedTitle: true, footerVerb: "create") { typedTitle in
                 newContactTarget = CreationDirectoryTarget(directory: trimmedDir, initialTitle: typedTitle ?? "")
             }
+            for pluginCmd in store.pluginHost.launcherCommands() where pluginCmd.acceptsPathInput {
+                add(pluginCmd.id, title: pluginCmd.title,
+                    category: .create, systemImage: pluginCmd.systemImage,
+                    keywords: ["plugin", "mount", pluginCmd.title],
+                    acceptsTypedTitle: true, footerVerb: "mount") { typedTitle in
+                    let resolvedInput: String?
+                    if let raw = typedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                        resolvedInput = trimmedDir.isEmpty ? "/\(raw)" : "/\(trimmedDir)/\(raw)"
+                    } else {
+                        resolvedInput = nil
+                    }
+                    runPluginLauncherCommand(pluginCmd, input: resolvedInput)
+                }
+            }
         }
 
         // 3. Note-only commands (only when an owning note/README exists at this path)
@@ -2057,14 +2073,32 @@ struct WorkspaceRootView: View {
                 cmd.id,
                 title: cmd.title,
                 subtitle: cmd.subtitle,
-                category: .navigation,
+                category: cmd.acceptsPathInput ? .create : .navigation,
                 systemImage: cmd.systemImage,
                 keywords: ["plugin", cmd.title],
-                perform: cmd.perform
+                perform: {
+                    runPluginLauncherCommand(cmd, input: nil)
+                }
             )
         }
 
         return commands
+    }
+
+    private func runPluginLauncherCommand(_ cmd: PluginLauncherCommand, input: String?) {
+        store.pluginHost.selectedLogicalPathProvider = { [weak store] in
+            _ = store
+            guard let folder = activeQuickOpenFolder, !folder.isEmpty else { return nil }
+            return "/\(folder)"
+        }
+        switch cmd.perform(input) {
+        case .handled:
+            break
+        case .promptLauncher:
+            // Re-open the launcher so the user can pick/type a non-existent path;
+            // pre-populated scope/query/commandPrompt hooks into LauncherPresentationState when it lands.
+            showingLauncher = true
+        }
     }
 
     private func resolveLauncherCommand(for key: LauncherItemKey) -> LauncherCommand? {

@@ -17,8 +17,29 @@ private final class MockMosaicoHostContext: PluginHostContext {
         )
     ]
     var properties: [String: [String: String]] = [:]
+    var existingPaths: Set<String> = ["/projects/spiti", "/projects/spiti/mosaico"]
+    var selectedLogicalPath: String? = "/projects/spiti"
     var openedPaths: [String] = []
     var invokedActions: [(String, String, String)] = []
+    var upsertedMounts: [PluginMountBinding] = []
+    var presentedSheetCount = 0
+    var dismissedSheetCount = 0
+
+    func pathExists(_ logicalPath: String) -> Bool {
+        existingPaths.contains(logicalPath)
+    }
+
+    func upsertMount(_ binding: PluginMountBinding) throws {
+        upsertedMounts.append(binding)
+    }
+
+    func presentSheet(_ view: AnyView) {
+        presentedSheetCount += 1
+    }
+
+    func dismissSheet() {
+        dismissedSheetCount += 1
+    }
 
     func mountPoints(for pluginID: String) -> [PluginMountPoint] {
         mounts.filter { $0.pluginID == pluginID }
@@ -193,7 +214,69 @@ final class MosaicoPluginTests: XCTestCase {
         let commands = plugin.launcherCommands(context: ctx)
         let openChannels = commands.first { $0.id == "mosaico.open-channels" }
         XCTAssertNotNil(openChannels)
-        openChannels?.perform()
+        XCTAssertEqual(openChannels?.title, "Open Channels")
+        XCTAssertEqual(openChannels?.perform(nil), .handled)
         XCTAssertEqual(ctx.openedPaths, ["/projects/spiti/mosaico/channels"])
+    }
+
+    func testMountMosaicoViewPromptsWhenNoNewPathAndOpensSheetForNewPath() {
+        let ctx = MockMosaicoHostContext()
+        let plugin = MosaicoUIPlugin()
+        let mountCmd = plugin.launcherCommands(context: ctx).first { $0.id == "mosaico.mount-view" }
+        XCTAssertNotNil(mountCmd)
+        XCTAssertEqual(mountCmd?.acceptsPathInput, true)
+
+        // Invoked without a non-existent path -> prompts launcher with current scope + "mosaico"
+        let promptOutcome = mountCmd?.perform(nil)
+        XCTAssertEqual(
+            promptOutcome,
+            .promptLauncher(
+                PluginLauncherPrompt(
+                    scopePath: "/projects/spiti",
+                    query: "mosaico",
+                    selectQuery: true,
+                    verb: "Mount Mosaico View"
+                )
+            )
+        )
+        XCTAssertEqual(ctx.presentedSheetCount, 0)
+
+        // Invoked with an already-existing path -> also prompts launcher
+        XCTAssertEqual(mountCmd?.perform("/projects/spiti/mosaico"), promptOutcome)
+        XCTAssertEqual(ctx.presentedSheetCount, 0)
+
+        // Invoked with a non-existent path -> presents native mount editor sheet
+        XCTAssertEqual(mountCmd?.perform("/projects/spiti/agents"), .handled)
+        XCTAssertEqual(ctx.presentedSheetCount, 1)
+    }
+
+    func testMosaicoMountEditorViewMountsNativeFormAndOptionsRoundTrip() {
+        let opts = MosaicoMountOptions(
+            view: .channels,
+            includeWorkspaces: ["household"],
+            excludeWorkspaces: ["tmp"],
+            includeChannels: ["#household"],
+            excludeChannels: ["#household/noise"],
+            includeStoppedSessions: true
+        )
+        let decoded = MosaicoMountOptions.decode(fromJSON: opts.encodeToJSON())
+        XCTAssertEqual(decoded, opts)
+
+        let ctx = MockMosaicoHostContext()
+        let (window, controller) = hostInWindow(
+            NavigationStack {
+                MosaicoMountEditorView(
+                    binding: nil,
+                    suggestedMountPath: "/projects/spiti/agents",
+                    context: ctx,
+                    onSave: { _ in },
+                    onCancel: {}
+                )
+            }
+        )
+        defer { window.isHidden = true }
+        let views = collectSubviews(in: controller.view)
+        XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView })
+        XCTAssertTrue(views.contains { $0 is UITextField })
     }
 }

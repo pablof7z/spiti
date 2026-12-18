@@ -170,4 +170,28 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(tree[0].children?.first?.title, "Channels")
         XCTAssertEqual(tree[0].children?.first?.children?.first?.title, "#household")
     }
+
+    func testPluginHostPrefixesLauncherCommandsWithPluginDisplayNameAndChecksPathExistence() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-plugin-host-prefix-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
+        try store.pluginHost.upsertMount(
+            PluginMountBinding(
+                id: "spiti-mosaico",
+                pluginID: "mosaico",
+                mountPath: "/projects/spiti/mosaico",
+                optionsJSON: "{}"
+            )
+        )
+
+        let commands = store.pluginHost.launcherCommands()
+        XCTAssertTrue(commands.contains { $0.title == "Mosaico: Mount Mosaico View" && $0.acceptsPathInput })
+        XCTAssertTrue(commands.contains { $0.title == "Mosaico: Open Channels" })
+        XCTAssertTrue(store.pluginHost.pathExists("/projects/spiti/mosaico"))
+        XCTAssertFalse(store.pluginHost.pathExists("/projects/spiti/brand-new-mount"))
+    }
 }

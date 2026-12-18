@@ -182,25 +182,77 @@ public struct MentionEntity: Identifiable, Hashable, Sendable {
     }
 }
 
+/// Synced mount binding owned by `.settings.json` (`plugins.mounts`).
+public struct PluginMountBinding: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let pluginID: String
+    public let mountPath: String?
+    public let pattern: String?
+    public let optionsJSON: String
+
+    public init(
+        id: String,
+        pluginID: String,
+        mountPath: String?,
+        pattern: String? = nil,
+        optionsJSON: String = "{}"
+    ) {
+        self.id = id
+        self.pluginID = pluginID
+        self.mountPath = mountPath
+        self.pattern = pattern
+        self.optionsJSON = optionsJSON
+    }
+}
+
+/// Pure launcher prompt returned by a plugin command that requires a target path/input.
+public struct PluginLauncherPrompt: Equatable, Sendable {
+    public let scopePath: String?
+    public let query: String
+    public let selectQuery: Bool
+    public let verb: String
+
+    public init(
+        scopePath: String?,
+        query: String,
+        selectQuery: Bool = true,
+        verb: String
+    ) {
+        self.scopePath = scopePath
+        self.query = query
+        self.selectQuery = selectQuery
+        self.verb = verb
+    }
+}
+
+/// Pure outcome returned by `PluginLauncherCommand.perform`.
+public enum PluginCommandOutcome: Equatable, Sendable {
+    case handled
+    case promptLauncher(PluginLauncherPrompt)
+}
+
 /// Command contributed by an enabled plugin to the unified `⌘P` launcher.
 public struct PluginLauncherCommand: Identifiable {
     public let id: String
     public let title: String
     public let subtitle: String?
     public let systemImage: String
-    public let perform: @MainActor () -> Void
+    public let acceptsPathInput: Bool
+    public let perform: @MainActor (_ input: String?) -> PluginCommandOutcome
 
     public init(
         id: String,
         title: String,
         subtitle: String? = nil,
         systemImage: String,
-        perform: @escaping @MainActor () -> Void
+        acceptsPathInput: Bool = false,
+        perform: @escaping @MainActor (_ input: String?) -> PluginCommandOutcome
     ) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.systemImage = systemImage
+        self.acceptsPathInput = acceptsPathInput
         self.perform = perform
     }
 }
@@ -223,7 +275,14 @@ public struct PluginInspectorTab: Identifiable {
 /// Generic host capabilities exposed to compiled UI plugins (zero plugin-specific methods).
 @MainActor
 public protocol PluginHostContext: AnyObject {
+    var selectedLogicalPath: String? { get }
+    func pathExists(_ logicalPath: String) -> Bool
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
+    func mountBindings(for pluginID: String) -> [PluginMountBinding]
+    func upsertMount(_ binding: PluginMountBinding) throws
+    func removeMount(id: String) throws
+    func presentSheet(_ view: AnyView)
+    func dismissSheet()
     func noteProperties(for logicalPath: String) -> [String: String]
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage
     func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload
@@ -232,10 +291,21 @@ public protocol PluginHostContext: AnyObject {
     func openPath(_ logicalPath: String)
 }
 
+public extension PluginHostContext {
+    var selectedLogicalPath: String? { nil }
+    func pathExists(_ logicalPath: String) -> Bool { false }
+    func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
+    func upsertMount(_ binding: PluginMountBinding) throws {}
+    func removeMount(id: String) throws {}
+    func presentSheet(_ view: AnyView) {}
+    func dismissSheet() {}
+}
+
 /// Root UI protocol implemented by every compiled Swift plugin package.
 @MainActor
 public protocol SpitiUIPlugin: AnyObject {
     var pluginID: String { get }
+    var displayName: String { get }
     var registeredFenceLanguages: Set<String> { get }
 
     func makeResourceView(
@@ -251,6 +321,14 @@ public protocol SpitiUIPlugin: AnyObject {
         context: any PluginHostContext
     ) -> AnyView?
 
+    func makeMountEditorView(
+        binding: PluginMountBinding?,
+        suggestedMountPath: String?,
+        context: any PluginHostContext,
+        onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
+        onCancel: @escaping @MainActor () -> Void
+    ) -> AnyView?
+
     func inspectorTab(
         for logicalPath: String,
         context: any PluginHostContext
@@ -262,6 +340,7 @@ public protocol SpitiUIPlugin: AnyObject {
 }
 
 public extension SpitiUIPlugin {
+    var displayName: String { pluginID.capitalized }
     var registeredFenceLanguages: Set<String> { [] }
 
     func makeResourceView(
@@ -275,6 +354,14 @@ public extension SpitiUIPlugin {
         source: String,
         noteLogicalPath: String,
         context: any PluginHostContext
+    ) -> AnyView? { nil }
+
+    func makeMountEditorView(
+        binding: PluginMountBinding?,
+        suggestedMountPath: String?,
+        context: any PluginHostContext,
+        onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
+        onCancel: @escaping @MainActor () -> Void
     ) -> AnyView? { nil }
 
     func inspectorTab(

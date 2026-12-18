@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 public final class MosaicoUIPlugin: SpitiUIPlugin {
     public let pluginID = "mosaico"
+    public let displayName = "Mosaico"
     public let registeredFenceLanguages: Set<String> = ["mosaico"]
 
     private var cachedMountKey: String = ""
@@ -75,6 +76,24 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
         return AnyView(MosaicoRosterBlockView(noteLogicalPath: noteLogicalPath, context: context))
     }
 
+    public func makeMountEditorView(
+        binding: PluginMountBinding?,
+        suggestedMountPath: String?,
+        context: any PluginHostContext,
+        onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
+        onCancel: @escaping @MainActor () -> Void
+    ) -> AnyView? {
+        AnyView(
+            MosaicoMountEditorView(
+                binding: binding,
+                suggestedMountPath: suggestedMountPath,
+                context: context,
+                onSave: onSave,
+                onCancel: onCancel
+            )
+        )
+    }
+
     public func inspectorTab(
         for logicalPath: String,
         context: any PluginHostContext
@@ -112,44 +131,125 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
 
     public func launcherCommands(context: any PluginHostContext) -> [PluginLauncherCommand] {
         let mounts = context.mountPoints(for: pluginID).filter(\.available)
-        var commands: [PluginLauncherCommand] = []
+        var commands: [PluginLauncherCommand] = [
+            PluginLauncherCommand(
+                id: "mosaico.mount-view",
+                title: "Mount Mosaico View",
+                subtitle: "Attach a live Mosaico view at a new path",
+                systemImage: "plus.rectangle.on.folder",
+                acceptsPathInput: true,
+                perform: { input in
+                    if let targetPath = Self.resolvedNonExistentMountPath(from: input, context: context) {
+                        context.presentSheet(
+                            AnyView(
+                                NavigationStack {
+                                    MosaicoMountEditorView(
+                                        binding: nil,
+                                        suggestedMountPath: targetPath,
+                                        context: context,
+                                        onSave: { binding in
+                                            try context.upsertMount(binding)
+                                            context.dismissSheet()
+                                            if let path = binding.mountPath {
+                                                context.openPath(path)
+                                            }
+                                        },
+                                        onCancel: {
+                                            context.dismissSheet()
+                                        }
+                                    )
+                                }
+                            )
+                        )
+                        return .handled
+                    }
+                    let scopePath = Self.defaultScopePath(for: context.selectedLogicalPath)
+                    return .promptLauncher(
+                        PluginLauncherPrompt(
+                            scopePath: scopePath,
+                            query: "mosaico",
+                            selectQuery: true,
+                            verb: "Mount Mosaico View"
+                        )
+                    )
+                }
+            )
+        ]
         if let primary = mounts.first {
             commands.append(
                 PluginLauncherCommand(
                     id: "mosaico.open-channels",
-                    title: "Open Mosaico Channels",
+                    title: "Open Channels",
                     subtitle: "\(primary.logicalPath)/channels",
                     systemImage: "number",
-                    perform: { context.openPath("\(primary.logicalPath)/channels") }
+                    perform: { _ in
+                        context.openPath("\(primary.logicalPath)/channels")
+                        return .handled
+                    }
                 )
             )
             commands.append(
                 PluginLauncherCommand(
                     id: "mosaico.open-sessions",
-                    title: "Open Mosaico Sessions",
+                    title: "Open Sessions",
                     subtitle: "\(primary.logicalPath)/sessions",
                     systemImage: "terminal",
-                    perform: { context.openPath("\(primary.logicalPath)/sessions") }
+                    perform: { _ in
+                        context.openPath("\(primary.logicalPath)/sessions")
+                        return .handled
+                    }
                 )
             )
         }
         commands.append(
             PluginLauncherCommand(
                 id: "mosaico.refresh-roster",
-                title: "Refresh Mosaico Roster",
+                title: "Refresh Roster",
                 subtitle: "Reload active agents and channels",
                 systemImage: "arrow.clockwise",
-                perform: { [weak self] in
-                    guard let self else { return }
+                perform: { [weak self] _ in
+                    guard let self else { return .handled }
                     let currentMounts = context.mountPoints(for: self.pluginID).filter(\.available)
                     let key = currentMounts.map(\.logicalPath).sorted().joined(separator: "|")
                     Task { @MainActor in
                         await self.refreshRosterCache(mounts: currentMounts, mountKey: key, context: context)
                     }
+                    return .handled
                 }
             )
         )
         return commands
+    }
+
+    private static func resolvedNonExistentMountPath(
+        from input: String?,
+        context: any PluginHostContext
+    ) -> String? {
+        guard let raw = input?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let candidate: String
+        if raw.hasPrefix("/") {
+            candidate = MosaicoMountEditorView.normalizeLogicalPath(raw)
+        } else if let scope = defaultScopePath(for: context.selectedLogicalPath), scope != "/" {
+            candidate = MosaicoMountEditorView.normalizeLogicalPath("\(scope)/\(raw)")
+        } else {
+            candidate = MosaicoMountEditorView.normalizeLogicalPath("/\(raw)")
+        }
+        guard !candidate.isEmpty, candidate != "/", !context.pathExists(candidate) else {
+            return nil
+        }
+        return candidate
+    }
+
+    private static func defaultScopePath(for selectedLogicalPath: String?) -> String? {
+        guard let selected = selectedLogicalPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !selected.isEmpty,
+              selected != "/" else {
+            return nil
+        }
+        let normalized = MosaicoMountEditorView.normalizeLogicalPath(selected)
+        return normalized == "/" ? nil : normalized
     }
 
     @MainActor

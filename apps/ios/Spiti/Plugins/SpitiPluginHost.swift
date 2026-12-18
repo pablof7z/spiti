@@ -3,6 +3,23 @@ import NotesPeer
 import SpitiPluginKit
 import SwiftUI
 
+/// Identifiable sheet wrapper for plugin-presented native SwiftUI views.
+struct IdentifiedPluginSheet: Identifiable {
+    let id = UUID()
+    let view: AnyView
+}
+
+/// Observes `SpitiPluginHost.presentedSheet` and presents plugin-owned SwiftUI sheets natively.
+struct PluginSheetPresenter: ViewModifier {
+    @ObservedObject var pluginHost: SpitiPluginHost
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $pluginHost.presentedSheet) { sheet in
+            sheet.view
+        }
+    }
+}
+
 /// Central runtime plugin host for one `WorkspaceStore` / group.
 @MainActor
 final class SpitiPluginHost: ObservableObject, PluginHostContext {
@@ -11,10 +28,12 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     @Published private(set) var mountPoints: [PluginMountPoint] = []
     @Published private(set) var mounts: [FfiMountBinding] = []
     @Published private(set) var virtualChildrenByPath: [String: [PluginVirtualNode]] = [:]
+    @Published var presentedSheet: IdentifiedPluginSheet?
 
     private let uiPlugins: [any SpitiUIPlugin]
     private weak var store: WorkspaceStore?
     private var openPathHandler: ((String) -> Void)?
+    var selectedLogicalPathProvider: (() -> String?)?
 
     init(
         store: WorkspaceStore? = nil,
@@ -166,13 +185,102 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     }
 
     func launcherCommands() -> [PluginLauncherCommand] {
-        enabledUIPlugins.flatMap { $0.launcherCommands(context: self) }
+        enabledUIPlugins.flatMap { plugin in
+            let prefix = "\(plugin.displayName): "
+            return plugin.launcherCommands(context: self).map { cmd in
+                let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
+                return PluginLauncherCommand(
+                    id: cmd.id,
+                    title: prefixedTitle,
+                    subtitle: cmd.subtitle,
+                    systemImage: cmd.systemImage,
+                    acceptsPathInput: cmd.acceptsPathInput,
+                    perform: cmd.perform
+                )
+            }
+        }
+    }
+
+    func makeMountEditorView(
+        for pluginID: String,
+        binding: PluginMountBinding?,
+        suggestedMountPath: String?,
+        onSave: @escaping @MainActor (PluginMountBinding) throws -> Void,
+        onCancel: @escaping @MainActor () -> Void
+    ) -> AnyView? {
+        guard let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }) else {
+            return nil
+        }
+        return plugin.makeMountEditorView(
+            binding: binding,
+            suggestedMountPath: suggestedMountPath,
+            context: self,
+            onSave: onSave,
+            onCancel: onCancel
+        )
+    }
+
+    func displayName(for pluginID: String) -> String {
+        if let plugin = uiPlugins.first(where: { $0.pluginID == pluginID }) {
+            return plugin.displayName
+        }
+        if let descriptor = compiledDescriptors.first(where: { $0.id == pluginID }) {
+            return descriptor.displayName
+        }
+        return pluginID.capitalized
     }
 
     // MARK: - PluginHostContext
 
+    var selectedLogicalPath: String? {
+        selectedLogicalPathProvider?()
+    }
+
+    func pathExists(_ logicalPath: String) -> Bool {
+        let trimmed = logicalPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+        if isKnownVirtualOrUnavailablePath(normalized) {
+            return true
+        }
+        guard let store else { return false }
+        if store.pathCatalog.resolveStoragePath(forLogical: normalized) != nil {
+            return true
+        }
+        let dirPrefix = String(normalized.dropFirst()).lowercased() + "/"
+        return store.index.entries.contains { entry in
+            entry.path.lowercased().hasPrefix(dirPrefix)
+        }
+    }
+
     func mountPoints(for pluginID: String) -> [PluginMountPoint] {
         mountPoints.filter { $0.pluginID == pluginID }
+    }
+
+    func mountBindings(for pluginID: String) -> [PluginMountBinding] {
+        mounts
+            .filter { $0.pluginId == pluginID }
+            .map(Self.mapBinding)
+    }
+
+    func upsertMount(_ binding: PluginMountBinding) throws {
+        try upsertMount(
+            FfiMountBinding(
+                id: binding.id,
+                mountPath: binding.mountPath,
+                pattern: binding.pattern,
+                pluginId: binding.pluginID,
+                optionsJson: binding.optionsJSON
+            )
+        )
+    }
+
+    func presentSheet(_ view: AnyView) {
+        presentedSheet = IdentifiedPluginSheet(view: view)
+    }
+
+    func dismissSheet() {
+        presentedSheet = nil
     }
 
     func noteProperties(for logicalPath: String) -> [String: String] {
@@ -253,6 +361,16 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func openPath(_ logicalPath: String) {
         openPathHandler?(logicalPath)
+    }
+
+    private static func mapBinding(_ b: FfiMountBinding) -> PluginMountBinding {
+        PluginMountBinding(
+            id: b.id,
+            pluginID: b.pluginId,
+            mountPath: b.mountPath,
+            pattern: b.pattern,
+            optionsJSON: b.optionsJson
+        )
     }
 
     private static func mapNode(_ n: FfiVirtualNode) -> PluginVirtualNode {
