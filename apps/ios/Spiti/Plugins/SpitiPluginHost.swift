@@ -33,6 +33,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private let uiPlugins: [any SpitiUIPlugin]
     private weak var store: WorkspaceStore?
     private var openPathHandler: ((String) -> Void)?
+    private var lastSyncedPeerID: ObjectIdentifier?
+    private var localConfigObserver: NSObjectProtocol?
     var selectedLogicalPathProvider: (() -> String?)?
 
     init(
@@ -43,21 +45,50 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         self.store = store
         self.uiPlugins = uiPlugins ?? GeneratedPluginRegistry.compiledUIPlugins()
         self.openPathHandler = openPathHandler
+        self.localConfigObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("SpitiPluginLocalConfigDidChange"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.store?.notes != nil else { return }
+                for plugin in self.uiPlugins {
+                    plugin.onHostAttached(context: self)
+                }
+            }
+        }
+    }
+
+    deinit {
+        if let observer = localConfigObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     func attach(store: WorkspaceStore, openPathHandler: @escaping (String) -> Void) {
         self.store = store
         self.openPathHandler = openPathHandler
+        for plugin in uiPlugins {
+            plugin.onHostAttached(context: self)
+        }
         refreshFromStore()
     }
 
     func refreshFromStore() {
         guard let peer = store?.notes else {
+            lastSyncedPeerID = nil
             enabledPluginIDs = []
             compiledDescriptors = []
             mountPoints = []
             mounts = []
             return
+        }
+        let peerID = ObjectIdentifier(peer)
+        if lastSyncedPeerID != peerID {
+            lastSyncedPeerID = peerID
+            for plugin in uiPlugins {
+                plugin.onHostAttached(context: self)
+            }
         }
         compiledDescriptors = peer.compiledPlugins()
         if let cfg = try? peer.pluginGroupConfig() {
@@ -106,10 +137,29 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         return langs
     }
 
+    func isPluginEnabled(_ pluginID: String) -> Bool {
+        enabledPluginIDs.contains(pluginID)
+    }
+
     func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {
         guard let peer = store?.notes else { return }
         try peer.setPluginEnabled(pluginId: pluginID, enabled: enabled)
         refreshFromStore()
+    }
+
+    func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
+        guard let peer = store?.notes else { return }
+        try peer.setPluginLocalConfig(pluginId: pluginID, configJson: configJSON)
+        let previouslyLoadedPaths = Array(virtualChildrenByPath.keys)
+        virtualChildrenByPath.removeAll()
+        store?.bumpSidebarRevisionForPluginUpdate()
+        for path in previouslyLoadedPaths {
+            loadVirtualChildrenIfNeeded(for: path)
+        }
+    }
+
+    func appSettingsEntries() -> [PluginAppSettingsEntry] {
+        uiPlugins.compactMap { $0.appSettingsEntry(context: self) }
     }
 
     func upsertMount(_ binding: FfiMountBinding) throws {

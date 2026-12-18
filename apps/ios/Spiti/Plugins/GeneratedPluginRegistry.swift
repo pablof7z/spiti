@@ -2,17 +2,13 @@
 
 import Foundation
 import SpitiPluginKit
-#if targetEnvironment(macCatalyst) || os(macOS)
 import SpitiMosaicoPlugin
-#endif
 
 @MainActor
 enum GeneratedPluginRegistry {
     static func compiledUIPlugins() -> [any SpitiUIPlugin] {
         var plugins: [any SpitiUIPlugin] = []
-        #if targetEnvironment(macCatalyst) || os(macOS)
         plugins.append(MosaicoUIPlugin())
-        #endif
         return plugins
     }
 }

@@ -27,6 +27,7 @@ enum SettingsDestination: Hashable {
     case groups
     case devices
     case storage // Mac Catalyst only
+    case plugin(String)
     case advanced
 }
 
@@ -162,6 +163,17 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings-storage-row")
                     }
 
+                    ForEach(store.pluginHost.appSettingsEntries()) { entry in
+                        NavigationLink(value: SettingsDestination.plugin(entry.id)) {
+                            HStack(spacing: 10) {
+                                SettingsIconBadge(systemImage: entry.systemImage, color: entry.badgeTint, size: 24)
+                                Text(entry.title)
+                                    .foregroundStyle(Color(.label))
+                            }
+                        }
+                        .accessibilityIdentifier("settings-plugin-\(entry.id)-row")
+                    }
+
                     NavigationLink(value: SettingsDestination.advanced) {
                         HStack(spacing: 10) {
                             SettingsIconBadge(systemImage: "gearshape.2.fill", color: Color(.secondaryLabel), size: 24)
@@ -230,6 +242,13 @@ struct SettingsView: View {
             )
         case .storage:
             StorageSettingsView(store: store, changeFolder: changeFolder)
+        case .plugin(let pluginID):
+            if let entry = store.pluginHost.appSettingsEntries().first(where: { $0.id == pluginID }) {
+                entry.content
+                    .id("\(store.groupID):\(pluginID)")
+            } else {
+                ContentUnavailableView("Unavailable", systemImage: "gearshape")
+            }
         case .advanced:
             AdvancedSettingsView()
         }
@@ -358,6 +377,22 @@ struct SettingsView: View {
                             }
                         }
                         .accessibilityIdentifier("settings-hotkeys-row")
+                    }
+
+                    ForEach(store.pluginHost.appSettingsEntries()) { entry in
+                        NavigationLink {
+                            entry.content
+                        } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemImage: entry.systemImage, color: entry.badgeTint)
+                                Text(entry.title)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .padding(.vertical, 2)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-plugin-\(entry.id)-row")
                     }
 
                     NavigationLink {
@@ -1232,22 +1267,6 @@ struct GroupSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("group-members-row")
-
-                NavigationLink {
-                    GroupPluginsSettingsView(pluginHost: store.pluginHost)
-                } label: {
-                    HStack(spacing: 12) {
-                        SettingsIconBadge(systemImage: "puzzlepiece.extension.fill", color: .orange, size: 26)
-                        Text("Plugins")
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                        Spacer(minLength: 8)
-                        Text("\(store.pluginHost.enabledPluginIDs.count)")
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                    }
-                }
-                .accessibilityIdentifier("group-plugins-row")
 
                 NavigationLink {
                     PathAppearanceContentView(

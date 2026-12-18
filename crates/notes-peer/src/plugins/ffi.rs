@@ -618,4 +618,19 @@ impl LocalNotes {
         )?;
         Ok(delta.map(Into::into))
     }
+
+    /// Applies device-local, non-synced configuration JSON to a compiled plugin
+    /// (in-memory only; never written to Loro or `.settings.json`).
+    pub fn set_plugin_local_config(
+        &self,
+        plugin_id: String,
+        config_json: String,
+    ) -> Result<(), FfiPluginError> {
+        let plugin = self
+            .plugin_registry()
+            .get(&plugin_id)
+            .ok_or_else(|| FfiPluginError::NotFound { message: plugin_id })?;
+        plugin.update_local_config(&config_json)?;
+        Ok(())
+    }
 }

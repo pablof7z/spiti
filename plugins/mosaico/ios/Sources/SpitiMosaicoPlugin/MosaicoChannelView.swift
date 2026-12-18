@@ -5,6 +5,7 @@ import SwiftUI
 public struct MosaicoChannelView: View {
     public let logicalPath: String
     public let context: any PluginHostContext
+    @ObservedObject private var localSettings = MosaicoLocalSettingsStore.shared
     @State private var payload: MosaicoChannelPayload?
     @State private var errorMessage: String?
     @State private var selectedTarget: String = ""
@@ -12,6 +13,7 @@ public struct MosaicoChannelView: View {
     @State private var loadedPath: String?
     @State private var lastCursor: String?
 
+    @MainActor
     public init(
         logicalPath: String,
         context: any PluginHostContext,
@@ -20,11 +22,12 @@ public struct MosaicoChannelView: View {
     ) {
         self.logicalPath = logicalPath
         self.context = context
+        let rev = MosaicoLocalSettingsStore.shared.revision
         _payload = State(initialValue: initialPayload)
         _errorMessage = State(initialValue: initialError)
         _selectedTarget = State(initialValue: initialPayload?.onlineAgents.first?.handle ?? "")
         _isLoading = State(initialValue: initialPayload == nil && initialError == nil)
-        _loadedPath = State(initialValue: (initialPayload != nil || initialError != nil) ? logicalPath : nil)
+        _loadedPath = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(logicalPath)#\(rev)" : nil)
     }
 
     public var body: some View {
@@ -78,15 +81,15 @@ public struct MosaicoChannelView: View {
                 ProgressView("Loading channel…")
             } else {
                 ContentUnavailableView(
-                    "Mosaico Daemon Unavailable",
+                    "Mosaico Unavailable",
                     systemImage: "exclamationmark.triangle",
-                    description: Text(errorMessage ?? "Start mosaico daemon to view live channels.")
+                    description: Text(errorMessage ?? "Configure your Mosaico relay in Settings → Mosaico to view live channels.")
                 )
             }
         }
-        .task(id: logicalPath) {
-            if loadedPath != logicalPath {
-                loadedPath = logicalPath
+        .task(id: "\(logicalPath)#\(localSettings.revision)") {
+            if loadedPath != "\(logicalPath)#\(localSettings.revision)" {
+                loadedPath = "\(logicalPath)#\(localSettings.revision)"
                 payload = nil
                 errorMessage = nil
                 selectedTarget = ""

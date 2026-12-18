@@ -5,12 +5,14 @@ import SwiftUI
 public struct MosaicoSessionView: View {
     public let logicalPath: String
     public let context: any PluginHostContext
+    @ObservedObject private var localSettings = MosaicoLocalSettingsStore.shared
     @State private var payload: MosaicoSessionPayload?
     @State private var errorMessage: String?
     @State private var isLoading: Bool
     @State private var loadedPath: String?
     @State private var lastCursor: String?
 
+    @MainActor
     public init(
         logicalPath: String,
         context: any PluginHostContext,
@@ -19,10 +21,11 @@ public struct MosaicoSessionView: View {
     ) {
         self.logicalPath = logicalPath
         self.context = context
+        let rev = MosaicoLocalSettingsStore.shared.revision
         _payload = State(initialValue: initialPayload)
         _errorMessage = State(initialValue: initialError)
         _isLoading = State(initialValue: initialPayload == nil && initialError == nil)
-        _loadedPath = State(initialValue: (initialPayload != nil || initialError != nil) ? logicalPath : nil)
+        _loadedPath = State(initialValue: (initialPayload != nil || initialError != nil) ? "\(logicalPath)#\(rev)" : nil)
     }
 
     public var body: some View {
@@ -38,9 +41,9 @@ public struct MosaicoSessionView: View {
             }
         }
         .navigationTitle(payload.map { "@\($0.handle)" } ?? "Session")
-        .task(id: logicalPath) {
-            if loadedPath != logicalPath {
-                loadedPath = logicalPath
+        .task(id: "\(logicalPath)#\(localSettings.revision)") {
+            if loadedPath != "\(logicalPath)#\(localSettings.revision)" {
+                loadedPath = "\(logicalPath)#\(localSettings.revision)"
                 payload = nil
                 errorMessage = nil
                 lastCursor = nil

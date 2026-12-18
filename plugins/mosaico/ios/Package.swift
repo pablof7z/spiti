@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "SpitiMosaicoPlugin",
-    platforms: [.iOS("17.5"), .macCatalyst("17.5"), .macOS(.v14)],
+    platforms: [.iOS("17.5"), .macCatalyst("17.5")],
     products: [
         .library(name: "SpitiMosaicoPlugin", targets: ["SpitiMosaicoPlugin"]),
     ],

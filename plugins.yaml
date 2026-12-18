@@ -14,7 +14,7 @@ plugins:
     swift_module: SpitiMosaicoPlugin
     swift_class: MosaicoUIPlugin
     swift_tests: plugins/mosaico/ios/Tests/SpitiMosaicoPluginTests
-    platforms: [macos, daemon]
+    platforms: [macos, ios, daemon]
     macos_entitlements:
       home_relative_read_write: ["/.mosaico/"]
       home_relative_read_only: ["/.spiti/daemon/"]

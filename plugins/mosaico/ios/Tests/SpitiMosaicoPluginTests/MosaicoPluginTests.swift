@@ -27,6 +27,20 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var removedMemberIDs: [String] = []
     var presentedSheetCount = 0
     var dismissedSheetCount = 0
+    var enabledPlugins: Set<String> = ["mosaico"]
+    var localConfigByPlugin: [String: String] = [:]
+
+    func isPluginEnabled(_ pluginID: String) -> Bool {
+        enabledPlugins.contains(pluginID)
+    }
+
+    func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {
+        if enabled { enabledPlugins.insert(pluginID) } else { enabledPlugins.remove(pluginID) }
+    }
+
+    func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
+        localConfigByPlugin[pluginID] = configJSON
+    }
 
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember {
         upsertedMembers.append((stableKey, name, detail))
@@ -341,6 +355,26 @@ final class MosaicoPluginTests: XCTestCase {
                 onDismiss: {}
             )
         )
+        defer { window.isHidden = true }
+        XCTAssertTrue(collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView })
+    }
+
+    func testAppSettingsEntryMountsNativeMosaicoFormAndSyncsLocalConfig() throws {
+        let ctx = MockMosaicoHostContext()
+        let plugin = MosaicoUIPlugin()
+        let entry = try XCTUnwrap(plugin.appSettingsEntry(context: ctx))
+        XCTAssertEqual(entry.id, "mosaico")
+        XCTAssertEqual(entry.title, "Mosaico")
+
+        let suiteName = "spiti-mosaico-settings-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = MosaicoLocalSettingsStore(defaults: defaults)
+        try store.saveRelayURL("wss://nip29.f7z.io", context: ctx)
+        XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains("wss://nip29.f7z.io") == true)
+
+        let (window, controller) = hostInWindow(MosaicoSettingsView(context: ctx, settings: store))
         defer { window.isHidden = true }
         XCTAssertTrue(collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView })
     }
