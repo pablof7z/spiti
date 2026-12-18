@@ -662,7 +662,7 @@ class WorkspaceStore(
                         key to NotePresenceSummary(
                             activeCount = entry.active.size,
                             lastSeenMs = entry.lastSeenMs.toLong().takeIf { it > 0L },
-                            activeNames = entry.active.mapNotNull { it.displayName.trim().takeIf(String::isNotEmpty) }.distinct(),
+                            activeNames = entry.active.mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }.distinct(),
                         )
                     }
                     _uiState.update { it.copy(groupPresenceByPath = mapped) }

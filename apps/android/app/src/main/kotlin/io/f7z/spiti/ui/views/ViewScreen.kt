@@ -2196,7 +2196,7 @@ private fun FilterRuleCriterionEditor(
                     }
                     val currentRelDir = when (currentDateVal) {
                         is FilterDateValue.Relative -> currentDateVal.direction
-                        is FilterDateValue.RelativeDays -> if (currentDateVal.days < 0) RelativeDateDirection.AGO else RelativeDateDirection.IN_THE_FUTURE
+                        is FilterDateValue.RelativeDays -> if (currentDateVal.days < 0) RelativeDateDirection.AGO else RelativeDateDirection.FROM_NOW
                         else -> RelativeDateDirection.AGO
                     }
                     fun buildRelative(amount: Int, unit: RelativeDateUnit, dir: RelativeDateDirection): FilterDateValue {
@@ -2335,7 +2335,7 @@ private fun FilterRuleCriterionEditor(
                         val unit = (currentPropDate as? FilterDateValue.Relative)?.unit ?: RelativeDateUnit.DAYS
                         val dir = when (currentPropDate) {
                             is FilterDateValue.Relative -> currentPropDate.direction
-                            is FilterDateValue.RelativeDays -> if (currentPropDate.days < 0) RelativeDateDirection.AGO else RelativeDateDirection.IN_THE_FUTURE
+                            is FilterDateValue.RelativeDays -> if (currentPropDate.days < 0) RelativeDateDirection.AGO else RelativeDateDirection.FROM_NOW
                             else -> RelativeDateDirection.AGO
                         }
                         fun buildPropRel(a: Int, u: RelativeDateUnit, d: RelativeDateDirection): FilterDateValue {
