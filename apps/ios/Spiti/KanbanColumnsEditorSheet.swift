@@ -1,19 +1,27 @@
 import SwiftUI
 
+private struct KanbanEditorColumnDestination: Hashable {
+    let columnID: String
+}
+
 /// Native sheet editor for configuring Kanban columns, matching rules, colors, folded defaults,
 /// fallback catch-all behavior, and column order (left-to-right first-match-wins).
 struct KanbanColumnsEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
+    @ObservedObject var store: WorkspaceStore
     @State private var draft: KanbanBoardConfig
+    @State private var navigationPath = NavigationPath()
     let viewFilter: FilterGroup
     let onSave: (KanbanBoardConfig) -> Void
 
     init(
+        store: WorkspaceStore,
         config: KanbanBoardConfig,
         viewFilter: FilterGroup = FilterGroup(),
         onSave: @escaping (KanbanBoardConfig) -> Void
     ) {
+        self.store = store
         self._draft = State(initialValue: config)
         self.viewFilter = viewFilter
         self.onSave = onSave
@@ -28,8 +36,23 @@ struct KanbanColumnsEditorSheet: View {
         return draft.columns.allSatisfy { $0.isValid && issues[$0.id] == nil }
     }
 
+    private func columnBinding(for columnID: String) -> Binding<KanbanColumn>? {
+        guard draft.columns.contains(where: { $0.id == columnID }) else { return nil }
+        return Binding(
+            get: {
+                draft.columns.first(where: { $0.id == columnID })
+                    ?? KanbanColumn(id: columnID, title: "")
+            },
+            set: { updated in
+                if let idx = draft.columns.firstIndex(where: { $0.id == columnID }) {
+                    draft.columns[idx] = updated
+                }
+            }
+        )
+    }
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             List {
                 Section("Nested Notes") {
                     KanbanChildNotesModePicker(selection: $draft.childNotes)
@@ -37,21 +60,14 @@ struct KanbanColumnsEditorSheet: View {
                 }
 
                 Section {
-                    ForEach($draft.columns) { $column in
+                    ForEach(draft.columns) { column in
                         let conflictIssue = columnIssues[column.id]
                         let isRowValid = column.isValid && conflictIssue == nil
-                        NavigationLink {
-                            KanbanColumnRuleEditorView(
-                                column: $column,
-                                viewFilter: viewFilter,
-                                onToggleFallback: { enabled in
-                                    guard enabled else { return }
-                                    for idx in draft.columns.indices where draft.columns[idx].id != column.id {
-                                        draft.columns[idx].isFallback = false
-                                    }
-                                }
-                            )
-                        } label: {
+                        let filterSummary = ViewRuleFormatter.englishSummary(
+                            for: column.toFilterGroup(roster: store.roster),
+                            roster: store.roster
+                        )
+                        NavigationLink(value: KanbanEditorColumnDestination(columnID: column.id)) {
                             HStack(spacing: 10) {
                                 Circle()
                                     .fill(column.color.swiftUIColor)
@@ -83,11 +99,11 @@ struct KanbanColumnsEditorSheet: View {
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     } else if column.rules.isEmpty {
-                                        Text("Add at least one property rule")
+                                        Text("Add at least one filter")
                                             .font(.caption)
                                             .foregroundStyle(.red)
                                     } else {
-                                        Text(column.rules.map(\.summaryLabel).joined(separator: " • "))
+                                        Text(filterSummary.isEmpty ? column.rules.map(\.summaryLabel).joined(separator: " • ") : filterSummary)
                                             .font(.caption)
                                             .foregroundStyle(column.isValid ? Color.secondary : Color.red)
                                             .lineLimit(2)
@@ -120,10 +136,26 @@ struct KanbanColumnsEditorSheet: View {
                 } header: {
                     Text("Columns")
                 } footer: {
-                    Text("Columns are evaluated top-to-bottom (left-to-right on the board). First match wins. Moving a card applies only the target column's rules.")
+                    Text("Columns are evaluated top-to-bottom (left-to-right on the board). First match wins. Moving a card applies only the target column's filters.")
                 }
             }
             .listStyle(.insetGrouped)
+            .navigationDestination(for: KanbanEditorColumnDestination.self) { destination in
+                if let binding = columnBinding(for: destination.columnID) {
+                    KanbanColumnRuleEditorView(
+                        store: store,
+                        column: binding,
+                        viewFilter: viewFilter,
+                        navigationPath: $navigationPath,
+                        onToggleFallback: { enabled in
+                            guard enabled else { return }
+                            for idx in draft.columns.indices where draft.columns[idx].id != destination.columnID {
+                                draft.columns[idx].isFallback = false
+                            }
+                        }
+                    )
+                }
+            }
             .navigationTitle("Kanban Columns")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -154,12 +186,23 @@ struct KanbanColumnsEditorSheet: View {
 }
 
 struct KanbanColumnRuleEditorView: View {
+    @ObservedObject var store: WorkspaceStore
     @Binding var column: KanbanColumn
     var viewFilter: FilterGroup = FilterGroup()
+    var navigationPath: Binding<NavigationPath>? = nil
     var onToggleFallback: ((Bool) -> Void)? = nil
 
     private var conflictIssue: String? {
         KanbanColumnValidator.validate(column: column, against: viewFilter)
+    }
+
+    private var columnFilterBinding: Binding<FilterGroup> {
+        Binding(
+            get: { column.toFilterGroup(roster: store.roster) },
+            set: { updated in
+                column.applyFilterGroup(updated, roster: store.roster)
+            }
+        )
     }
 
     var body: some View {
@@ -196,37 +239,46 @@ struct KanbanColumnRuleEditorView: View {
                 )
                 .accessibilityIdentifier("kanban-column-fallback-toggle")
             } footer: {
-                Text("Shows notes that match this board's filters but don't match any other column. Fallback columns don't take matching rules.")
+                Text("Shows notes that match this board's filters but don't match any other column. Fallback columns don't take matching filters.")
             }
 
             if !column.isFallback {
-                Section {
-                    ForEach($column.rules) { $rule in
-                        KanbanRuleRowEditor(rule: $rule)
-                    }
-                    .onDelete { offsets in
-                        column.rules.remove(atOffsets: offsets)
-                    }
-
-                    Button {
-                        column.rules.append(
-                            KanbanPropertyRule(key: "status", target: .value(""))
+                if !column.rules.isEmpty {
+                    Section {
+                        FilterBuilderActiveRows(
+                            store: store,
+                            filter: columnFilterBinding,
+                            isRoot: true,
+                            mode: .kanbanColumn
                         )
-                    } label: {
-                        Label("Add Rule", systemImage: "plus.circle")
+                    } header: {
+                        Text("Active Filters (All Must Match)")
+                    } footer: {
+                        if let conflictIssue {
+                            Label(conflictIssue, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                        }
                     }
-                    .accessibilityIdentifier("kanban-column-add-rule")
+                }
+
+                Section {
+                    FilterBuilderCategoryRows(
+                        mode: .kanbanColumn,
+                        includeArchived: false
+                    )
                 } header: {
-                    Text("Matching Rules (All Must Match)")
+                    Text(column.rules.isEmpty ? "Filter By (All Must Match)" : "Add Filter")
                 } footer: {
-                    if let conflictIssue {
-                        Label(conflictIssue, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                    } else if column.rules.isEmpty {
-                        Text("Each column requires at least one property rule unless it is used as a fallback.")
-                            .foregroundStyle(.red)
+                    if column.rules.isEmpty {
+                        if let conflictIssue {
+                            Label(conflictIssue, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                        } else {
+                            Text("Each column requires at least one filter unless it is used as a fallback.")
+                                .foregroundStyle(.red)
+                        }
                     } else {
-                        Text("Use Empty to match notes without that property and remove it when moving a card here. Use Current user with assigned_to for dynamic member boards.")
+                        Text("Moving a card into this column applies these filters to the note.")
                     }
                 }
             }
@@ -274,6 +326,12 @@ struct KanbanColumnRuleEditorView: View {
                 Text("When Nested Notes is set to Grouped, shows this property's value on attached child rows in this column.")
             }
         }
+        .filterBuilderNavigationDestinations(
+            store: store,
+            filter: columnFilterBinding,
+            mode: .kanbanColumn,
+            navigationPath: navigationPath
+        )
         .navigationTitle(column.trimmedTitle.isEmpty ? "Edit Column" : column.trimmedTitle)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -453,82 +511,5 @@ private struct KanbanChildNotesIllustration: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 3)
         }
-    }
-}
-
-private struct KanbanRuleRowEditor: View {
-    @Binding var rule: KanbanPropertyRule
-
-    private enum TargetKind: String, CaseIterable, Identifiable {
-        case value
-        case empty
-        case currentUser
-
-        var id: String { rawValue }
-
-        var label: String {
-            switch self {
-            case .value: return "Value"
-            case .empty: return "Empty"
-            case .currentUser: return "Current user"
-            }
-        }
-    }
-
-    private var kindBinding: Binding<TargetKind> {
-        Binding(
-            get: {
-                switch rule.target {
-                case .value: return .value
-                case .empty: return .empty
-                case .currentUser: return .currentUser
-                }
-            },
-            set: { newKind in
-                switch newKind {
-                case .value:
-                    if case .value = rule.target { break }
-                    rule.target = .value("")
-                case .empty:
-                    rule.target = .empty
-                case .currentUser:
-                    rule.target = .currentUser
-                }
-            }
-        )
-    }
-
-    private var valueTextBinding: Binding<String> {
-        Binding(
-            get: {
-                if case .value(let raw) = rule.target { return raw }
-                return ""
-            },
-            set: { newValue in
-                rule.target = .value(newValue)
-            }
-        )
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextField("Property key (e.g. status, assigned_to)", text: $rule.key)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-
-            Picker("Match", selection: kindBinding) {
-                ForEach(TargetKind.allCases) { kind in
-                    Text(kind.label).tag(kind)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            if case .value = rule.target {
-                TextField("Value (e.g. research, dev-agent)", text: valueTextBinding)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
-        }
-        .padding(.vertical, 4)
     }
 }

@@ -657,8 +657,10 @@ final class KanbanTests: XCTestCase {
         XCTAssertFalse(cells.isEmpty, "Expanded columns must mount real UICollectionViewListCell card rows")
     }
 
-    func testColumnsEditorMountsRealNavigationAndCollectionView() {
-        let sheet = KanbanColumnsEditorSheet(config: .fizzyDefaults) { _ in }
+    func testColumnsEditorMountsRealNavigationAndCollectionView() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sheet = KanbanColumnsEditorSheet(store: store, config: .fizzyDefaults) { _ in }
         let (window, host) = mountInWindow(sheet, size: CGSize(width: 430, height: 840))
         defer { window.isHidden = true }
 
@@ -670,8 +672,11 @@ final class KanbanTests: XCTestCase {
         XCTAssertFalse(cells.isEmpty, "KanbanColumnsEditorSheet must mount real UICollectionViewListCell rows")
     }
 
-    func testColumnRuleEditorMountsRealFormControls() {
+    func testColumnRuleEditorMountsSharedFilterBuilderControls() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
         struct RuleEditorHost: View {
+            let store: WorkspaceStore
             @State var column = KanbanColumn(
                 id: "col-edit",
                 title: "Research",
@@ -681,18 +686,22 @@ final class KanbanTests: XCTestCase {
             )
             var body: some View {
                 NavigationStack {
-                    KanbanColumnRuleEditorView(column: $column)
+                    KanbanColumnRuleEditorView(store: store, column: $column)
                 }
             }
         }
-        let (window, host) = mountInWindow(RuleEditorHost(), size: CGSize(width: 430, height: 840))
+        let (window, host) = mountInWindow(RuleEditorHost(store: store), size: CGSize(width: 430, height: 840))
         defer { window.isHidden = true }
 
         XCTAssertFalse(collectSubviews(of: UICollectionView.self, in: host.view).isEmpty, "KanbanColumnRuleEditorView Form must mount a real UICollectionView")
-        XCTAssertFalse(collectSubviews(of: UICollectionViewListCell.self, in: host.view).isEmpty, "KanbanColumnRuleEditorView Form must mount real UICollectionViewListCell rows")
+        let cells = collectSubviews(of: UICollectionViewListCell.self, in: host.view)
+        XCTAssertFalse(cells.isEmpty, "KanbanColumnRuleEditorView Form must mount real UICollectionViewListCell rows")
         XCTAssertFalse(collectSubviews(of: UITextField.self, in: host.view).isEmpty, "KanbanColumnRuleEditorView must mount real UITextField controls")
-        XCTAssertFalse(collectSubviews(of: UISegmentedControl.self, in: host.view).isEmpty, "KanbanColumnRuleEditorView must mount a real UISegmentedControl for match target Picker")
         XCTAssertFalse(collectSubviews(of: UISwitch.self, in: host.view).isEmpty, "KanbanColumnRuleEditorView must mount a real UISwitch for Start Folded Toggle")
+        XCTAssertTrue(
+            collectSubviews(of: UISegmentedControl.self, in: host.view).isEmpty,
+            "KanbanColumnRuleEditorView must reuse ViewFilterEditor rows instead of the legacy segmented KanbanRuleRowEditor"
+        )
     }
 
     func testEmptyBoardStatesMountRealContentUnavailableAndPreserveTitleAndFilters() {
@@ -1130,10 +1139,12 @@ final class KanbanTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(cells.count, 7, "Grouped KanbanBoardView must mount native UICollectionViewListCell rows for parent, visible children, and overflow toggle (found \(cells.count))")
     }
 
-    func testKanbanColumnsEditorMountsNativeListAndSchematicPicker() {
+    func testKanbanColumnsEditorMountsNativeListAndSchematicPicker() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
         var config = KanbanBoardConfig.fizzyDefaults
         config.childNotes = .grouped
-        let sheet = KanbanColumnsEditorSheet(config: config) { _ in }
+        let sheet = KanbanColumnsEditorSheet(store: store, config: config) { _ in }
         let (window, host) = mountInWindow(sheet, size: CGSize(width: 430, height: 840))
         defer { window.isHidden = true }
 
@@ -1147,8 +1158,11 @@ final class KanbanTests: XCTestCase {
         )
     }
 
-    func testKanbanColumnRuleEditorMountsNativeFormAndTextField() {
+    func testKanbanColumnRuleEditorMountsNativeFormAndTextField() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
         struct FallbackColumnEditorHost: View {
+            let store: WorkspaceStore
             @State var column = KanbanColumn(
                 id: KanbanBoardConfig.maybeColumnID,
                 title: "Maybe?",
@@ -1160,11 +1174,11 @@ final class KanbanTests: XCTestCase {
             )
             var body: some View {
                 NavigationStack {
-                    KanbanColumnRuleEditorView(column: $column)
+                    KanbanColumnRuleEditorView(store: store, column: $column)
                 }
             }
         }
-        let (window, host) = mountInWindow(FallbackColumnEditorHost(), size: CGSize(width: 430, height: 840))
+        let (window, host) = mountInWindow(FallbackColumnEditorHost(store: store), size: CGSize(width: 430, height: 840))
         defer { window.isHidden = true }
 
         XCTAssertFalse(collectSubviews(of: UICollectionView.self, in: host.view).isEmpty, "KanbanColumnRuleEditorView must mount a real UICollectionView")
@@ -1173,5 +1187,74 @@ final class KanbanTests: XCTestCase {
             textFields.contains(where: { $0.text == "status" || $0.placeholder?.contains("Property key") == true }),
             "KanbanColumnRuleEditorView must mount the Child Row Property UITextField (found: \(textFields.map { ($0.text ?? "", $0.placeholder ?? "") }))"
         )
+    }
+
+    func testKanbanColumnFilterGroupRoundTripPreservesAllRuleKinds() {
+        let aliceID = UUID()
+        let alice = HouseholdMember(id: aliceID, name: "Alice", detail: nil, active: true)
+        let roster = HouseholdRoster(currentMemberID: aliceID, members: [alice])
+        let aliceRef = alice.reference(in: roster)
+
+        let original = KanbanColumn(
+            id: "col-roundtrip",
+            title: "Active",
+            rules: [
+                KanbanPropertyRule(id: "r-status", key: "status", target: .value("in-progress")),
+                KanbanPropertyRule(id: "r-phase", key: "phase", target: .empty),
+                KanbanPropertyRule(id: "r-me", key: "assigned_to", target: .currentUser),
+                KanbanPropertyRule(id: "r-unassigned", key: "assigned_to", target: .empty),
+                KanbanPropertyRule(id: "r-alice", key: "assigned_to", target: .value(aliceRef)),
+                KanbanPropertyRule(id: "r-agent", key: "assigned_to", target: .value("dev-agent")),
+                KanbanPropertyRule(id: "r-reviewer", key: "reviewer", target: .currentUser)
+            ]
+        )
+
+        let group = original.toFilterGroup(roster: roster)
+        XCTAssertEqual(group.match, FilterMatchMode.all)
+        XCTAssertEqual(group.children.count, original.rules.count)
+
+        var rebuilt = original
+        rebuilt.rules = []
+        rebuilt.applyFilterGroup(group, roster: roster)
+        XCTAssertEqual(rebuilt.rules, original.rules)
+
+        let summary = ViewRuleFormatter.englishSummary(for: group, roster: roster)
+        XCTAssertTrue(summary.contains("status is in-progress"))
+        XCTAssertTrue(summary.contains("phase is empty"))
+        XCTAssertTrue(summary.contains("reviewer is current user"))
+        XCTAssertTrue(summary.contains("Alice"))
+    }
+
+    func testFilterCriterionEditorStateInKanbanColumnModeDisablesNegationAndPropertyDateMode() {
+        let state = FilterCriterionEditorState(
+            existingRuleID: "r1",
+            field: .property("status"),
+            initialRule: FilterRule(id: "r1", field: .property("status"), op: .equals, value: .string("planning")),
+            defaultPropertyMode: .date,
+            mode: .kanbanColumn
+        )
+        XCTAssertFalse(state.showsExcludeSwitch)
+        XCTAssertFalse(state.usesDateEditor)
+        XCTAssertEqual(state.propertyMode, .values)
+        XCTAssertEqual(
+            state.builtRule,
+            FilterRule(id: "r1", field: .property("status"), op: .equals, value: .string("planning"))
+        )
+    }
+
+    func testPropertyKeyPickerFiltersNonWritableReservedKeysInKanbanColumnMode() {
+        let keys = [
+            WorkspacePropertyKeySummary(key: "status", count: 10),
+            WorkspacePropertyKeySummary(key: "created_at", count: 10),
+            WorkspacePropertyKeySummary(key: "updated_at", count: 10),
+            WorkspacePropertyKeySummary(key: "archived", count: 5),
+            WorkspacePropertyKeySummary(key: "phase", count: 4)
+        ]
+
+        let viewKeys = PropertyKeyPickerView.filterPropertyKeys(keys, matching: "", mode: .viewFilter)
+        XCTAssertEqual(viewKeys.map(\.key), ["status", "created_at", "updated_at", "archived", "phase"])
+
+        let kanbanKeys = PropertyKeyPickerView.filterPropertyKeys(keys, matching: "", mode: .kanbanColumn)
+        XCTAssertEqual(kanbanKeys.map(\.key), ["status", "phase"])
     }
 }

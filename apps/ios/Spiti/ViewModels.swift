@@ -302,6 +302,151 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
             rules: []
         )
     }
+
+    /// Converts writable Kanban column property rules into a `FilterGroup` so the column editor
+    /// can reuse the exact same filter builder UI (`ViewFilterEditor`) as board filters.
+    func toFilterGroup(roster: HouseholdRoster?) -> FilterGroup {
+        let nodes: [FilterNode] = rules.compactMap { rule in
+            let key = rule.trimmedKey
+            guard !key.isEmpty else { return nil }
+
+            if rule.isAssigneeRule {
+                switch rule.target {
+                case .currentUser:
+                    return .rule(FilterRule(
+                        id: rule.id,
+                        field: .assigned,
+                        op: .inList,
+                        value: .stringList([ViewAssigneeToken.currentUser])
+                    ))
+                case .empty:
+                    return .rule(FilterRule(
+                        id: rule.id,
+                        field: .assigned,
+                        op: .inList,
+                        value: .stringList([ViewAssigneeToken.unassigned])
+                    ))
+                case .value(let raw):
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return nil }
+                    if let memberID = HouseholdMember.id(for: trimmed) {
+                        return .rule(FilterRule(
+                            id: rule.id,
+                            field: .assigned,
+                            op: .inList,
+                            value: .stringList([memberID.uuidString])
+                        ))
+                    }
+                    if let uuid = UUID(uuidString: trimmed),
+                       roster?.members.contains(where: { $0.id == uuid }) == true {
+                        return .rule(FilterRule(
+                            id: rule.id,
+                            field: .assigned,
+                            op: .inList,
+                            value: .stringList([uuid.uuidString])
+                        ))
+                    }
+                    return .rule(FilterRule(
+                        id: rule.id,
+                        field: .property(key),
+                        op: .equals,
+                        value: .string(trimmed)
+                    ))
+                }
+            }
+
+            switch rule.target {
+            case .empty:
+                return .rule(FilterRule(
+                    id: rule.id,
+                    field: .property(key),
+                    op: .isEmpty,
+                    value: .none
+                ))
+            case .currentUser:
+                return .rule(FilterRule(
+                    id: rule.id,
+                    field: .property(key),
+                    op: .equals,
+                    value: .string(ViewAssigneeToken.currentUser)
+                ))
+            case .value(let raw):
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return .rule(FilterRule(
+                    id: rule.id,
+                    field: .property(key),
+                    op: .equals,
+                    value: .string(trimmed)
+                ))
+            }
+        }
+        return FilterGroup(id: id, match: .all, children: nodes)
+    }
+
+    /// Replaces `rules` from a `FilterGroup` edited by `ViewFilterEditor` in `.kanbanColumn` mode.
+    mutating func applyFilterGroup(_ group: FilterGroup, roster: HouseholdRoster?) {
+        let existingByID = Dictionary(uniqueKeysWithValues: rules.map { ($0.id, $0) })
+        var updated: [KanbanPropertyRule] = []
+
+        for node in group.children {
+            guard case .rule(let rule) = node else { continue }
+            let existing = existingByID[rule.id]
+
+            switch rule.field {
+            case .assigned:
+                let key = (existing?.isAssigneeRule == true && !(existing?.trimmedKey.isEmpty ?? true))
+                    ? existing!.trimmedKey
+                    : "assigned_to"
+                if rule.op == .isEmpty {
+                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .empty))
+                    continue
+                }
+                guard let token = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !token.isEmpty else { continue }
+                let lower = token.lowercased()
+                if lower == ViewAssigneeToken.currentUser || lower == "me" {
+                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .currentUser))
+                } else if lower == ViewAssigneeToken.unassigned {
+                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .empty))
+                } else if let uuid = UUID(uuidString: token) {
+                    if let roster, let member = roster.members.first(where: { $0.id == uuid }) {
+                        updated.append(KanbanPropertyRule(
+                            id: rule.id,
+                            key: key,
+                            target: .value(member.reference(in: roster))
+                        ))
+                    } else if let existing, case .value(let existingRaw) = existing.target,
+                              HouseholdMember.id(for: existingRaw) == uuid {
+                        updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .value(existingRaw)))
+                    } else {
+                        updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .value(token)))
+                    }
+                } else {
+                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .value(token)))
+                }
+
+            case .property(let rawKey):
+                let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !key.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(key) else { continue }
+                if rule.op == .isEmpty {
+                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .empty))
+                } else if let firstValue = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !firstValue.isEmpty {
+                    if firstValue.lowercased() == ViewAssigneeToken.currentUser {
+                        updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .currentUser))
+                    } else {
+                        updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .value(firstValue)))
+                    }
+                }
+
+            default:
+                continue
+            }
+        }
+
+        rules = isFallback ? [] : updated
+    }
 }
 
 struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
@@ -2613,7 +2758,13 @@ enum ViewRuleFormatter {
                 }
             }
             let values = rule.value.listValue
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .map { raw -> String in
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.lowercased() == ViewAssigneeToken.currentUser {
+                        return "current user"
+                    }
+                    return trimmed
+                }
                 .filter { !$0.isEmpty }
             if !values.isEmpty {
                 let joined = joinWithOr(values)

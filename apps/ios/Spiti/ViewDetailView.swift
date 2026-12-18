@@ -211,6 +211,7 @@ struct ViewDetailView: View {
                     Button("Cancel", role: .cancel) {}
                 }
                 .modifier(ViewKanbanPresentationModifier(
+                    store: store,
                     showingColumnsEditor: $showingKanbanColumnsEditor,
                     draftKanbanConfig: draftKanbanConfigBinding,
                     viewFilter: activeView.filter,
@@ -1064,6 +1065,7 @@ struct ViewInlineTitle: View {
 }
 
 private struct ViewKanbanPresentationModifier: ViewModifier {
+    let store: WorkspaceStore
     @Binding var showingColumnsEditor: Bool
     @Binding var draftKanbanConfig: KanbanBoardConfig
     let viewFilter: FilterGroup
@@ -1074,7 +1076,7 @@ private struct ViewKanbanPresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $showingColumnsEditor) {
-                KanbanColumnsEditorSheet(config: draftKanbanConfig, viewFilter: viewFilter) { updatedConfig in
+                KanbanColumnsEditorSheet(store: store, config: draftKanbanConfig, viewFilter: viewFilter) { updatedConfig in
                     onSaveKanbanConfig(updatedConfig)
                 }
             }

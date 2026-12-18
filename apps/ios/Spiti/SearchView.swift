@@ -244,7 +244,7 @@ struct WorkspaceSearchView: View {
             Text(saveErrorMessage ?? "Please try again.")
         }
         .sheet(isPresented: $showingKanbanColumnsEditor) {
-            KanbanColumnsEditorSheet(config: kanbanConfig, viewFilter: filterGroup) { updatedConfig in
+            KanbanColumnsEditorSheet(store: store, config: kanbanConfig, viewFilter: filterGroup) { updatedConfig in
                 kanbanConfig = updatedConfig
             }
         }
