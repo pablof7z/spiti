@@ -33,6 +33,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   29. no-unequatable-anyview-in-editor: do not use un-Equatable `AnyView` (or un-Equatable plugin footer/block AnyView factories) inside `SegmentedNoteEditor` block/footer rendering paths; wrap dynamic plugin blocks/footers in concrete or `Equatable` views so SwiftUI structural diffing preserves `SelfSizingLinkListCollectionView` and inline-edit focus.
   30. no-extract-linked-paths-in-plugin-views: do not call `MarkdownBlocks.extractLinkedWorkspacePaths` inside plugin view bodies or SwiftUI `body` blocks; use precomputed codec/index metadata instead of re-parsing Markdown on render.
   31. no-uniffi-error-message-field: do not name a variant field `message` in any Rust `#[derive(...uniffi::Error...)]` enum under `crates/`; Kotlin UniFFI collides with `java.lang.Throwable.message` (use `detail: String` instead).
+  32. no-scrollview-scaleeffect-zoom: do not build zoomable diagram/media viewers with SwiftUI `.scaleEffect(zoomScale/magnification/pinchScale)` or `.scaleEffect(..., anchor: .topLeading)`; use a viewport camera (`MermaidViewportCamera` in `MermaidFlowchart.swift`) or native `UIScrollView` (`PhotoViews.swift`) inside `.fullScreenCover`.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -1152,6 +1153,32 @@ def check_no_uniffi_error_message_field(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_scrollview_scaleeffect_zoom(root: pathlib.Path) -> list[str]:
+    """Rule 32: forbid zoomable viewers built with SwiftUI .scaleEffect(zoomScale/anchor: .topLeading)."""
+    zoom_scale_re = re.compile(
+        r"\.scaleEffect\([^)]*(?:\b(?:zoomScale|magnification|pinchScale|currentScale)\b|anchor:\s*\.topLeading)"
+    )
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    for path in iter_ios_swift_files(root):
+        rel = path.relative_to(root)
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            code = line.split("//", 1)[0]
+            if zoom_scale_re.search(code):
+                allowed, allow_err = is_allowed(line, "no-scrollview-scaleeffect-zoom", today)
+                if allow_err:
+                    errors.append(f"{rel}:{lineno}: [no-scrollview-scaleeffect-zoom] {allow_err}")
+                elif not allowed:
+                    errors.append(
+                        f"{rel}:{lineno}: [no-scrollview-scaleeffect-zoom] "
+                        "Do not build zoomable viewers with SwiftUI .scaleEffect(...) inside a ScrollView; "
+                        "use MermaidViewportCamera (apps/ios/Spiti/MermaidFlowchart.swift) or UIScrollView "
+                        "(apps/ios/Spiti/PhotoViews.swift) inside .fullScreenCover."
+                    )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -1164,6 +1191,7 @@ def main(argv: list[str]) -> int:
         + check_no_saved_view_terminology(root)
         + check_no_duplicate_workspace_link_routing(root)
         + check_no_uniffi_error_message_field(root)
+        + check_no_scrollview_scaleeffect_zoom(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)
