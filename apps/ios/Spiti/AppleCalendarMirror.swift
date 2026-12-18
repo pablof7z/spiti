@@ -1,6 +1,7 @@
 import CoreTransferable
 import EventKit
 import Foundation
+import Observation
 import UniformTypeIdentifiers
 
 // MARK: - Spiti Note Deep Link (spiti://note)
@@ -710,17 +711,18 @@ private actor EventKitMirrorWorker {
 }
 
 @MainActor
-final class AppleCalendarMirrorCoordinator: ObservableObject {
-    @Published private(set) var configsByViewID: [String: AppleCalendarMirrorConfig]
-    @Published private(set) var syncingViewIDs: Set<String> = []
+@Observable
+final class AppleCalendarMirrorCoordinator {
+    private(set) var configsByViewID: [String: AppleCalendarMirrorConfig]
+    private(set) var syncingViewIDs: Set<String> = []
 
-    private let store: AppleCalendarMirrorStore
-    private let client: EventKitCalendarClient
-    private let worker: EventKitMirrorWorker
-    private let calendar: Calendar
-    private var pendingBackgroundTasks: [Task<Void, Never>] = []
-    private var syncingCountsByViewID: [String: Int] = [:]
-    private var pendingRemovalViewIDs: Set<String> = []
+    @ObservationIgnored private let store: AppleCalendarMirrorStore
+    @ObservationIgnored private let client: EventKitCalendarClient
+    @ObservationIgnored private let worker: EventKitMirrorWorker
+    @ObservationIgnored private let calendar: Calendar
+    @ObservationIgnored private var pendingBackgroundTasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var syncingCountsByViewID: [String: Int] = [:]
+    @ObservationIgnored private var pendingRemovalViewIDs: Set<String> = []
 
     init(
         rootDirectory: URL,
@@ -1061,6 +1063,142 @@ final class AppleCalendarMirrorCoordinator: ObservableObject {
             suffix += 1
         }
         return "\(baseTitle) (\(suffix))"
+    }
+}
+
+/// Owns the per-workspace EventKit calendar mirror lifecycle, debounced reconciliation,
+/// and observation of `WorkspaceStore` mutations so `WorkspaceStore` stays unaware of
+/// Apple Calendar / EventKit.
+@MainActor
+@Observable
+final class AppleCalendarMirrorController {
+    let coordinator: AppleCalendarMirrorCoordinator
+    @ObservationIgnored private weak var store: WorkspaceStore?
+    @ObservationIgnored private var storeObserverID: UUID?
+    @ObservationIgnored private var pendingReconcileTask: Task<Void, Never>?
+    @ObservationIgnored var debounceMilliseconds: Int = 350
+
+    init(
+        store: WorkspaceStore,
+        rootDirectory: URL,
+        client: EventKitCalendarClient = EKEventStoreCalendarClient(),
+        calendar: Calendar = .current
+    ) {
+        self.store = store
+        self.coordinator = AppleCalendarMirrorCoordinator(
+            rootDirectory: rootDirectory,
+            client: client,
+            calendar: calendar
+        )
+        self.storeObserverID = store.addChangeObserver { [weak self] event in
+            self?.handleWorkspaceChange(event)
+        }
+        reconcileIfNeeded()
+    }
+
+    deinit {
+        pendingReconcileTask?.cancel()
+    }
+
+    var configsByViewID: [String: AppleCalendarMirrorConfig] {
+        coordinator.configsByViewID
+    }
+
+    var syncingViewIDs: Set<String> {
+        coordinator.syncingViewIDs
+    }
+
+    var hasAnyEnabledMirror: Bool {
+        coordinator.hasAnyEnabledMirror
+    }
+
+    func config(for viewID: String) -> AppleCalendarMirrorConfig? {
+        coordinator.config(for: viewID)
+    }
+
+    func isEnabled(for viewID: String) -> Bool {
+        coordinator.isEnabled(for: viewID)
+    }
+
+    func statusSubtitle(for viewID: String) -> String? {
+        coordinator.statusSubtitle(for: viewID)
+    }
+
+    @discardableResult
+    func enable(
+        view: WorkspaceView,
+        items: [WorkspaceCalendarItem]? = nil,
+        now: Date = Date()
+    ) async throws -> AppleCalendarReconcileStats {
+        let resolvedItems = items ?? store?.evaluateView(view).calendarItems ?? []
+        return try await coordinator.enable(
+            view: view,
+            items: resolvedItems,
+            groupID: store?.groupID,
+            groupName: store?.groupName,
+            now: now
+        )
+    }
+
+    func disable(viewID: String, removeCalendar: Bool) {
+        coordinator.disable(viewID: viewID, removeCalendar: removeCalendar)
+    }
+
+    func disableAsync(viewID: String, removeCalendar: Bool) async {
+        await coordinator.disableAsync(viewID: viewID, removeCalendar: removeCalendar)
+    }
+
+    func disableAll(removeCalendars: Bool) {
+        coordinator.disableAll(removeCalendars: removeCalendars)
+    }
+
+    func reconcileIfNeeded() {
+        guard !ProcessInfo.isBenchmarkIsolated, coordinator.hasAnyEnabledMirror else { return }
+        pendingReconcileTask?.cancel()
+        let delayMs = debounceMilliseconds
+        pendingReconcileTask = Task { @MainActor [weak self] in
+            if delayMs > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+            }
+            guard !Task.isCancelled, let self, self.coordinator.hasAnyEnabledMirror else { return }
+            await self.performReconcile()
+        }
+    }
+
+    func waitForPendingReconcile() async {
+        await pendingReconcileTask?.value
+    }
+
+    func waitForPendingBackgroundWork() async {
+        await coordinator.waitForPendingBackgroundWork()
+    }
+
+    private func handleWorkspaceChange(_ event: WorkspaceStore.WorkspaceChangeEvent) {
+        switch event {
+        case .contentChanged:
+            reconcileIfNeeded()
+        case .pathsMoved(let pathMapping):
+            coordinator.remapMovedPaths(pathMapping)
+            reconcileIfNeeded()
+        }
+    }
+
+    private func performReconcile() async {
+        guard let store else { return }
+        let views = store.index.entries
+            .filter(\.isView)
+            .compactMap { store.resolveView(at: $0.path)?.resolvedView }
+        let gid = store.groupID
+        let gname = store.groupName
+        await coordinator.reconcileAllEnabled(
+            views: views,
+            evaluate: { [weak store] view in
+                guard let store else { return [] }
+                return store.evaluateView(view).calendarItems
+            },
+            groupID: gid,
+            groupName: gname
+        )
     }
 }
 

@@ -8,16 +8,19 @@ final class WorkspaceSession: Identifiable {
     let id = UUID()
     let location: WorkspaceLocation
     let coordinator: WorkspaceSyncCoordinator
+    let calendarMirror: AppleCalendarMirrorController
 
     var store: WorkspaceStore { coordinator.store }
     var isLinked: Bool { coordinator.isLinked }
 
     init(
         location: WorkspaceLocation,
-        coordinator: WorkspaceSyncCoordinator
+        coordinator: WorkspaceSyncCoordinator,
+        calendarMirror: AppleCalendarMirrorController
     ) {
         self.location = location
         self.coordinator = coordinator
+        self.calendarMirror = calendarMirror
     }
 }
 
@@ -533,7 +536,15 @@ final class WorkspacePool: ObservableObject {
         attachMetadataObserver(to: store, location: location)
         let coordinator = makeCoordinator(store: store, location: location)
         coordinator.stampDeviceMetadata(pairingCoordinator.localIdentity)
-        let session = WorkspaceSession(location: location, coordinator: coordinator)
+        let calendarMirror = AppleCalendarMirrorController(
+            store: store,
+            rootDirectory: location.directory(in: storageDirectory)
+        )
+        let session = WorkspaceSession(
+            location: location,
+            coordinator: coordinator,
+            calendarMirror: calendarMirror
+        )
         onSessionCreated?(session)
         return session
     }
@@ -1025,7 +1036,7 @@ final class WorkspacePool: ObservableObject {
         activeLocation: WorkspaceLocation
     ) async throws -> (replacement: WorkspaceSession?, hadFallback: Bool) {
         if let loaded = sessions.removeValue(forKey: entry.location) {
-            loaded.store.appleCalendarMirror.disableAll(removeCalendars: true)
+            loaded.calendarMirror.disableAll(removeCalendars: true)
             await loaded.coordinator.stopSharing()
         }
 

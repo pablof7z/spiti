@@ -49,11 +49,9 @@ final class WorkspaceStore: ObservableObject {
     let launcherHistory: LauncherHistoryStore
     let launcherPins: LauncherPinStore
     let layoutStore: WorkspaceLayoutStore
-    let appleCalendarMirror: AppleCalendarMirrorCoordinator
     @Published private(set) var folderUnavailable = false
     private let seenStore: SeenChangeStore
     private let recentSearchesStore: RecentSearchesStore
-    private var appleCalendarMirrorCancellable: AnyCancellable?
     private var latestNoteFingerprints: [String: SeenNoteFingerprint] = [:]
     private var visibleNoteStack: [(token: UUID, path: String)] = []
     private(set) var isAppActive: Bool = true
@@ -171,10 +169,33 @@ final class WorkspaceStore: ObservableObject {
     private var reviewChangesOverrides: [String: [NoteChangeEntry]] = [:]
     #endif
 
+    enum WorkspaceChangeEvent {
+        case contentChanged
+        case pathsMoved([String: String])
+    }
+
     var didSave: (() -> Void)?
     var didReloadFromRemote: (([String: String], [String: String]) -> Void)?
     var didUpdateGroupMetadata: ((UUID, String, Int) -> Void)?
     var didReconcileExternalEdit: (() -> Void)?
+    private var changeObservers: [UUID: (WorkspaceChangeEvent) -> Void] = [:]
+
+    @discardableResult
+    func addChangeObserver(_ observer: @escaping (WorkspaceChangeEvent) -> Void) -> UUID {
+        let id = UUID()
+        changeObservers[id] = observer
+        return id
+    }
+
+    func removeChangeObserver(_ id: UUID) {
+        changeObservers.removeValue(forKey: id)
+    }
+
+    private func notifyChangeObservers(_ event: WorkspaceChangeEvent) {
+        for observer in changeObservers.values {
+            observer(event)
+        }
+    }
 
     init(
         rootDirectory: URL,
@@ -182,7 +203,6 @@ final class WorkspaceStore: ObservableObject {
         cacheNamespace: String? = nil,
         profileStore: UserProfileStore? = nil,
         beforeSave: ((String) throws -> Void)? = nil,
-        appleCalendarClient: EventKitCalendarClient = EKEventStoreCalendarClient(),
         preopenedNotes: LocalNotes? = nil
     ) throws {
         try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true,
@@ -205,10 +225,6 @@ final class WorkspaceStore: ObservableObject {
         self.recentSearchesStore = resolvedRecentSearches
         self.recentSearches = resolvedRecentSearches.entries
         self.layoutStore = WorkspaceLayoutStore(rootDirectory: directory)
-        self.appleCalendarMirror = AppleCalendarMirrorCoordinator(
-            rootDirectory: directory,
-            client: appleCalendarClient
-        )
         self.folder = folder
         self.markdownFolderURL = markdownFolderURL
         self.cacheNamespace = cacheNamespace
@@ -225,9 +241,6 @@ final class WorkspaceStore: ObservableObject {
             )
         }
         self.beforeSave = beforeSave
-        self.appleCalendarMirrorCancellable = self.appleCalendarMirror.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
-        }
         let migratedProfile = resolvedProfileStore.migrateLegacyDisplayNameIfNeeded(from: directory)
         self.displayName = migratedProfile.displayName
         self.avatarData = migratedProfile.avatarData
@@ -254,7 +267,6 @@ final class WorkspaceStore: ObservableObject {
         cacheNamespace: String? = nil,
         profileStore: UserProfileStore? = nil,
         beforeSave: ((String) throws -> Void)? = nil,
-        appleCalendarClient: EventKitCalendarClient = EKEventStoreCalendarClient(),
         priority: TaskPriority = .userInitiated
     ) async throws -> WorkspaceStore {
         try FileManager.default.createDirectory(
@@ -283,7 +295,6 @@ final class WorkspaceStore: ObservableObject {
             cacheNamespace: cacheNamespace,
             profileStore: profileStore,
             beforeSave: beforeSave,
-            appleCalendarClient: appleCalendarClient,
             preopenedNotes: preopened
         )
     }
@@ -1022,7 +1033,7 @@ final class WorkspaceStore: ObservableObject {
         if let gid = groupID, let gname = groupName {
             didUpdateGroupMetadata?(gid, gname, roster?.choices.count ?? 0)
         }
-        reconcileAppleCalendarMirrorsIfNeeded()
+        notifyChangeObservers(.contentChanged)
     }
 
     var activeVisiblePath: String? {
@@ -1824,7 +1835,7 @@ final class WorkspaceStore: ObservableObject {
         pinnedViewSummariesTick += 1
         revisionTick += 1
         didSave?()
-        reconcileAppleCalendarMirrorsIfNeeded()
+        notifyChangeObservers(.contentChanged)
     }
 
     private static func touchesViewDefinition(previous: String?, next: String) -> Bool {
@@ -1997,7 +2008,7 @@ final class WorkspaceStore: ObservableObject {
         }
         revisionTick += 1
         didSave?()
-        reconcileAppleCalendarMirrorsIfNeeded()
+        notifyChangeObservers(.contentChanged)
     }
 
     func retrySave(_ rawPath: String) {
@@ -2262,8 +2273,7 @@ final class WorkspaceStore: ObservableObject {
             }
         }
         didSave?()
-        appleCalendarMirror.remapMovedPaths(pathMapping)
-        reconcileAppleCalendarMirrorsIfNeeded()
+        notifyChangeObservers(.pathsMoved(pathMapping))
         return WorkspaceMoveResult(primaryNewPath: moveResult.primaryNewPath, pathMapping: pathMapping)
     }
 
@@ -2549,7 +2559,6 @@ final class WorkspaceStore: ObservableObject {
         try notes.saveNote(path: canonical, markdown: updated)
         let savedText = resolvedSavedText(for: canonical, fallback: updated)
         didWrite([canonical: savedText])
-        reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     func saveViewNote(_ view: WorkspaceView, at rawPath: String) throws {
@@ -2568,7 +2577,6 @@ final class WorkspaceStore: ObservableObject {
         try notes.saveNote(path: path, markdown: serialized)
         let savedText = resolvedSavedText(for: path, fallback: serialized)
         didWrite([path: savedText])
-        reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     @discardableResult
@@ -2600,7 +2608,6 @@ final class WorkspaceStore: ObservableObject {
         }
         try notes.applyWorkspaceChanges(writes: [], deletes: [path])
         try reload()
-        reconcileAppleCalendarMirrorsIfNeeded()
     }
 
     func seedDefaultViewNotesIfNeeded() {
@@ -3035,43 +3042,6 @@ final class WorkspaceStore: ObservableObject {
         cachedPinnedViewSummariesFastKey = fastKey
         cachedPinnedViewSummariesDict = dict
         return dict
-    }
-
-    private var pendingCalendarMirrorReconcileTask: Task<Void, Never>?
-    var appleCalendarMirrorDebounceMilliseconds: Int = 350
-
-    func reconcileAppleCalendarMirrorsIfNeeded() {
-        guard !ProcessInfo.isBenchmarkIsolated, appleCalendarMirror.hasAnyEnabledMirror else { return }
-        pendingCalendarMirrorReconcileTask?.cancel()
-        let delayMs = appleCalendarMirrorDebounceMilliseconds
-        pendingCalendarMirrorReconcileTask = Task { @MainActor [weak self] in
-            if delayMs > 0 {
-                try? await Task.sleep(for: .milliseconds(delayMs))
-            }
-            guard !Task.isCancelled, let self, self.appleCalendarMirror.hasAnyEnabledMirror else { return }
-            await self.performAppleCalendarMirrorReconcile()
-        }
-    }
-
-    func waitForPendingCalendarMirrorReconcile() async {
-        await pendingCalendarMirrorReconcileTask?.value
-    }
-
-    private func performAppleCalendarMirrorReconcile() async {
-        let views = index.entries
-            .filter(\.isView)
-            .compactMap { resolveView(at: $0.path)?.resolvedView }
-        let gid = groupID
-        let gname = groupName
-        await appleCalendarMirror.reconcileAllEnabled(
-            views: views,
-            evaluate: { [weak self] view in
-                guard let self else { return [] }
-                return self.evaluateView(view).calendarItems
-            },
-            groupID: gid,
-            groupName: gname
-        )
     }
 
     func recordRecentSearch(_ entry: RecentSearchEntry) {

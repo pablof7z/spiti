@@ -721,6 +721,7 @@ private struct WorkspaceWindowHost: View {
                 openSettings: openSettings,
                 closeSettings: closeSettings
             )
+            .environment(session.calendarMirror)
             .id(ObjectIdentifier(sync))
             .sheet(isPresented: $showingSettings) {
                 SettingsView(
@@ -949,6 +950,7 @@ private struct DetachedWorkspaceWindowHost: View {
                         }
                     }
                 )
+                .environment(session.calendarMirror)
                 .id(ObjectIdentifier(session.coordinator))
             case .failed:
                 ContentUnavailableView(

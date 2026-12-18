@@ -37,6 +37,7 @@ struct ViewDetailView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
+    @Environment(AppleCalendarMirrorController.self) private var calendarMirror: AppleCalendarMirrorController?
 
     private struct EvaluationCacheKey: Equatable {
         let viewID: String
@@ -148,8 +149,6 @@ struct ViewDetailView: View {
 
     var body: some View {
         let _ = store.revisionTick
-        let _ = store.appleCalendarMirror.configsByViewID
-        let _ = store.appleCalendarMirror.syncingViewIDs
 
         if case .resolved(let original, let basePath) = currentResolution() {
             let activeView = liveDraftView(from: original)
@@ -297,14 +296,14 @@ struct ViewDetailView: View {
                     titleVisibility: .visible
                 ) {
                     Button("Remove Calendar from Apple Calendar", role: .destructive) {
-                        store.appleCalendarMirror.disable(viewID: activeView.id, removeCalendar: true)
+                        calendarMirror?.disable(viewID: activeView.id, removeCalendar: true)
                     }
                     Button("Keep Events, Stop Syncing") {
-                        store.appleCalendarMirror.disable(viewID: activeView.id, removeCalendar: false)
+                        calendarMirror?.disable(viewID: activeView.id, removeCalendar: false)
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    let calendarName = store.appleCalendarMirror.config(for: activeView.id)?.calendarTitle
+                    let calendarName = calendarMirror?.config(for: activeView.id)?.calendarTitle
                         ?? AppleCalendarMirrorCoordinator.managedCalendarTitle(
                             viewTitle: activeView.title,
                             groupName: store.groupName
@@ -521,8 +520,8 @@ struct ViewDetailView: View {
         activeView: WorkspaceView,
         evaluation: ViewEvaluationResult
     ) -> some View {
-        let isMirrored = store.appleCalendarMirror.isEnabled(for: activeView.id)
-        let mirrorStatus = store.appleCalendarMirror.statusSubtitle(for: activeView.id)
+        let isMirrored = calendarMirror?.isEnabled(for: activeView.id) ?? false
+        let mirrorStatus = calendarMirror?.statusSubtitle(for: activeView.id)
         let exportItem: ICalendarExportItem? = {
             guard activeView.viewAs == .calendar else { return nil }
             let items = evaluation.calendarItems
@@ -569,7 +568,7 @@ struct ViewDetailView: View {
             onEditCalendarIcon: activeView.viewAs == .calendar ? { showsIconEditor = true } : nil,
             isAppleCalendarMirrored: isMirrored,
             appleCalendarStatus: mirrorStatus,
-            onToggleAppleCalendarMirror: activeView.viewAs == .calendar ? {
+            onToggleAppleCalendarMirror: (activeView.viewAs == .calendar && calendarMirror != nil) ? {
                 if isMirrored {
                     showingDisableAppleCalendarDialog = true
                 } else {
@@ -751,13 +750,12 @@ struct ViewDetailView: View {
     }
 
     private func enableAppleCalendarMirror(view: WorkspaceView, items: [WorkspaceCalendarItem]) {
+        guard let calendarMirror else { return }
         Task {
             do {
-                try await store.appleCalendarMirror.enable(
+                try await calendarMirror.enable(
                     view: view,
-                    items: items,
-                    groupID: store.groupID,
-                    groupName: store.groupName
+                    items: items
                 )
             } catch let mirrorError as AppleCalendarMirrorError {
                 appleCalendarNeedsSettings = (mirrorError == .permissionDenied)

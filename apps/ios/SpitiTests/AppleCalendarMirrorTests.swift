@@ -599,28 +599,27 @@ final class AppleCalendarMirrorTests: XCTestCase {
     func testWorkspaceStoreLocalMutationsReconcileMirror() async throws {
         let dir = try makeTempDir()
         let client = MockEventKitCalendarClient()
-        let store = try WorkspaceStore(rootDirectory: dir, appleCalendarClient: client)
-        store.appleCalendarMirrorDebounceMilliseconds = 0
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let mirror = AppleCalendarMirrorController(store: store, rootDirectory: dir, client: client)
+        mirror.debounceMilliseconds = 0
 
         let calendarView = makeCalendarView(id: "views/my-cal.md", title: "My Cal")
         try store.saveViewNote(calendarView, at: calendarView.id)
-        _ = try await store.appleCalendarMirror.enable(
+        _ = try await mirror.enable(
             view: calendarView,
-            items: store.evaluateView(calendarView).calendarItems,
-            groupID: store.groupID,
-            groupName: store.groupName
+            items: store.evaluateView(calendarView).calendarItems
         )
 
         let before = client.fetchCallCount
         store.edit("trip.md", text: "---\ndate: 2026-07-10\n---\n# Summer Trip\n")
-        await store.waitForPendingCalendarMirrorReconcile()
+        await mirror.waitForPendingReconcile()
         XCTAssertGreaterThan(client.fetchCallCount, before)
-        let calID = try XCTUnwrap(store.appleCalendarMirror.config(for: calendarView.id)?.calendarIdentifier)
+        let calID = try XCTUnwrap(mirror.config(for: calendarView.id)?.calendarIdentifier)
         XCTAssertEqual(client.eventsByCalendar[calID]?.map(\.title), ["Summer Trip"])
 
         let afterEdit = client.fetchCallCount
         try store.softDelete("trip.md")
-        await store.waitForPendingCalendarMirrorReconcile()
+        await mirror.waitForPendingReconcile()
         XCTAssertGreaterThan(client.fetchCallCount, afterEdit)
         XCTAssertTrue(client.eventsByCalendar[calID]?.isEmpty == true)
     }
@@ -804,8 +803,9 @@ final class AppleCalendarMirrorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let client = MockEventKitCalendarClient()
-        let store = try WorkspaceStore(rootDirectory: dir, appleCalendarClient: client)
-        store.appleCalendarMirrorDebounceMilliseconds = 0
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let mirror = AppleCalendarMirrorController(store: store, rootDirectory: dir, client: client)
+        mirror.debounceMilliseconds = 0
 
         let todayISO = NoteDocument.formatISODate(Date())
         store.edit("trips/flight.md", text: "---\ndate: \(todayISO)\n---\n# Flight to Athens\n")
@@ -833,18 +833,16 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let initialItems = store.evaluateView(resolved).calendarItems
         XCTAssertEqual(initialItems.map(\.pagePath), ["trips/flight.md"])
 
-        try await store.appleCalendarMirror.enable(
+        try await mirror.enable(
             view: resolved,
-            items: initialItems,
-            groupID: store.groupID,
-            groupName: store.groupName
+            items: initialItems
         )
-        let calID = try XCTUnwrap(store.appleCalendarMirror.config(for: extendedCalendar.id)?.calendarIdentifier)
+        let calID = try XCTUnwrap(mirror.config(for: extendedCalendar.id)?.calendarIdentifier)
         XCTAssertEqual((client.eventsByCalendar[calID] ?? []).map(\.title), ["Flight to Athens"])
 
-        // Reconciling via WorkspaceStore must resolve `extends` (not evaluate raw view without base filter).
-        store.reconcileAppleCalendarMirrorsIfNeeded()
-        await store.waitForPendingCalendarMirrorReconcile()
+        // Reconciling via AppleCalendarMirrorController must resolve `extends` (not evaluate raw view without base filter).
+        mirror.reconcileIfNeeded()
+        await mirror.waitForPendingReconcile()
         XCTAssertEqual(
             (client.eventsByCalendar[calID] ?? []).map(\.title),
             ["Flight to Athens"],
@@ -865,11 +863,11 @@ final class AppleCalendarMirrorTests: XCTestCase {
         )
         let moveResult = try XCTUnwrap(store.moveNode(viewNode, toDirectory: "trips"))
         let movedPath = moveResult.primaryNewPath
-        await store.waitForPendingCalendarMirrorReconcile()
+        await mirror.waitForPendingReconcile()
 
-        XCTAssertNil(store.appleCalendarMirror.config(for: extendedCalendar.id))
-        XCTAssertTrue(store.appleCalendarMirror.isEnabled(for: movedPath))
-        XCTAssertEqual(store.appleCalendarMirror.config(for: movedPath)?.calendarIdentifier, calID)
+        XCTAssertNil(mirror.config(for: extendedCalendar.id))
+        XCTAssertTrue(mirror.isEnabled(for: movedPath))
+        XCTAssertEqual(mirror.config(for: movedPath)?.calendarIdentifier, calID)
         XCTAssertEqual((client.eventsByCalendar[calID] ?? []).map(\.title), ["Flight to Athens"])
     }
 }
