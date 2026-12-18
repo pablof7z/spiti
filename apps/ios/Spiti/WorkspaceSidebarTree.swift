@@ -1123,19 +1123,20 @@ enum WorkspaceSidebarTree {
         )
     }
 
-    // MARK: - Leaf Sibling Collapsing
+    // MARK: - Sibling Collapsing
 
-    static let leafCollapseThreshold = 5
+    static let siblingCollapseThreshold = 5
     static let recentModificationWindow: TimeInterval = 24 * 3600
 
-    struct LeafDisplayPartition: Equatable {
+    struct SiblingDisplayPartition: Equatable {
         let visibleNodes: [WorkspaceSidebarNode]
         let collapsedCount: Int
     }
 
-    /// Collapses inactive leaf siblings when a folder has more than `leafCollapseThreshold` (5)
-    /// leaf siblings and the user has not expanded them. Non-leaf branches, currently opened items,
-    /// recently opened items, recently modified items, and items with unread changes stay visible.
+    /// Collapses inactive sibling nodes (both folders and leaves) when a parent has more than
+    /// `siblingCollapseThreshold` (5) siblings and the user has not expanded them. Nodes that
+    /// (themselves or via any descendant) are currently opened, recently opened, recently modified,
+    /// or have unread changes stay visible.
     static func partitionSiblingsForDisplay(
         _ nodes: [WorkspaceSidebarNode],
         isExpanded: Bool,
@@ -1143,15 +1144,9 @@ enum WorkspaceSidebarTree {
         recentlyOpenedPaths: Set<String>,
         unseenPaths: Set<String>,
         now: Date = Date()
-    ) -> LeafDisplayPartition {
-        guard !isExpanded else {
-            return LeafDisplayPartition(visibleNodes: nodes, collapsedCount: 0)
-        }
-        let leafCount = nodes.reduce(0) { count, node in
-            count + (isLeafNode(node) ? 1 : 0)
-        }
-        guard leafCount > leafCollapseThreshold else {
-            return LeafDisplayPartition(visibleNodes: nodes, collapsedCount: 0)
+    ) -> SiblingDisplayPartition {
+        guard !isExpanded, nodes.count > siblingCollapseThreshold else {
+            return SiblingDisplayPartition(visibleNodes: nodes, collapsedCount: 0)
         }
 
         let recentCutoff = now.addingTimeInterval(-recentModificationWindow)
@@ -1160,26 +1155,49 @@ enum WorkspaceSidebarTree {
         var collapsedCount = 0
 
         for node in nodes {
-            if !isLeafNode(node) {
-                visible.append(node)
-                continue
-            }
-            let lowerPath = node.notePath.lowercased()
-            let staysVisible = activeNotePaths.contains(lowerPath)
-                || recentlyOpenedPaths.contains(lowerPath)
-                || unseenPaths.contains(lowerPath)
-                || (node.updatedAt.map { $0 >= recentCutoff } ?? false)
-            if staysVisible {
+            if nodeOrDescendantStaysVisible(
+                node,
+                activeNotePaths: activeNotePaths,
+                recentlyOpenedPaths: recentlyOpenedPaths,
+                unseenPaths: unseenPaths,
+                recentCutoff: recentCutoff
+            ) {
                 visible.append(node)
             } else {
                 collapsedCount += 1
             }
         }
 
-        return LeafDisplayPartition(visibleNodes: visible, collapsedCount: collapsedCount)
+        return SiblingDisplayPartition(visibleNodes: visible, collapsedCount: collapsedCount)
     }
 
-    private static func isLeafNode(_ node: WorkspaceSidebarNode) -> Bool {
-        !node.isDirectory && (node.children?.isEmpty ?? true)
+    private static func nodeOrDescendantStaysVisible(
+        _ node: WorkspaceSidebarNode,
+        activeNotePaths: Set<String>,
+        recentlyOpenedPaths: Set<String>,
+        unseenPaths: Set<String>,
+        recentCutoff: Date
+    ) -> Bool {
+        let lowerPath = node.notePath.lowercased()
+        if activeNotePaths.contains(lowerPath)
+            || recentlyOpenedPaths.contains(lowerPath)
+            || unseenPaths.contains(lowerPath)
+            || (node.updatedAt.map { $0 >= recentCutoff } ?? false) {
+            return true
+        }
+        if let children = node.children {
+            for child in children {
+                if nodeOrDescendantStaysVisible(
+                    child,
+                    activeNotePaths: activeNotePaths,
+                    recentlyOpenedPaths: recentlyOpenedPaths,
+                    unseenPaths: unseenPaths,
+                    recentCutoff: recentCutoff
+                ) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 }

@@ -1067,7 +1067,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(cardsWithArchived.map(\.title), workChildrenWithArch.map(\.title))
     }
 
-    func testSidebarCollapsesInactiveLeavesWhenMoreThanFiveLeafSiblings() {
+    func testSidebarCollapsesInactiveSiblingsWhenMoreThanFiveSiblings() {
         let now = Date(timeIntervalSince1970: 1_700_500_000)
         let old = now.addingTimeInterval(-5 * 24 * 3600)
         let recent = now.addingTimeInterval(-3600)
@@ -1087,31 +1087,45 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             )
         }
 
-        let folderNode = WorkspaceSidebarNode(
-            id: "work/sub/README.md",
-            title: "Subfolder",
-            notePath: "work/sub/README.md",
-            logicalPath: "/work/sub",
-            childDirectory: "work/sub",
+        let staleFolder = WorkspaceSidebarNode(
+            id: "work/stale-sub/README.md",
+            title: "StaleSubfolder",
+            notePath: "work/stale-sub/README.md",
+            logicalPath: "/work/stale-sub",
+            childDirectory: "work/stale-sub",
             isDirectory: true,
             iconKind: .folder,
             icon: nil,
             updatedAt: old,
-            children: [makeLeaf("nested", updatedAt: old)]
+            children: [makeLeaf("nested-old", updatedAt: old)]
+        )
+
+        let activeChildFolder = WorkspaceSidebarNode(
+            id: "work/active-sub/README.md",
+            title: "ActiveSubfolder",
+            notePath: "work/active-sub/README.md",
+            logicalPath: "/work/active-sub",
+            childDirectory: "work/active-sub",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            updatedAt: old,
+            children: [makeLeaf("nested-recent", updatedAt: recent)]
         )
 
         let nodes: [WorkspaceSidebarNode] = [
-            folderNode,
+            staleFolder,
+            activeChildFolder,
             makeLeaf("open", updatedAt: old),
             makeLeaf("recent-open", updatedAt: old),
             makeLeaf("recent-mod", updatedAt: recent),
             makeLeaf("unread", updatedAt: old),
             makeLeaf("stale-1", updatedAt: old),
             makeLeaf("stale-2", updatedAt: old),
-            makeLeaf("stale-3", updatedAt: old),
         ]
 
-        // 7 leaf siblings (> 5): folder + 4 active/recent/unread leaves stay visible, 3 stale leaves collapse
+        // 8 siblings (> 5): active folder + 4 active/recent/unread leaves stay visible;
+        // stale folder + 2 stale leaves (3 total) collapse
         let collapsed = WorkspaceSidebarTree.partitionSiblingsForDisplay(
             nodes,
             isExpanded: false,
@@ -1120,7 +1134,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             unseenPaths: ["work/unread.md"],
             now: now
         )
-        XCTAssertEqual(collapsed.visibleNodes.map(\.title), ["Subfolder", "open", "recent-open", "recent-mod", "unread"])
+        XCTAssertEqual(collapsed.visibleNodes.map(\.title), ["ActiveSubfolder", "open", "recent-open", "recent-mod", "unread"])
         XCTAssertEqual(collapsed.collapsedCount, 3)
 
         // Expanded reveals everything
@@ -1135,10 +1149,10 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(expanded.visibleNodes.count, nodes.count)
         XCTAssertEqual(expanded.collapsedCount, 0)
 
-        // 5 or fewer leaves never collapse
-        let fiveLeaves = Array(nodes.dropFirst().prefix(5))
+        // 5 or fewer siblings never collapse
+        let fiveNodes = Array(nodes.prefix(5))
         let underThreshold = WorkspaceSidebarTree.partitionSiblingsForDisplay(
-            fiveLeaves,
+            fiveNodes,
             isExpanded: false,
             activeNotePaths: [],
             recentlyOpenedPaths: [],
