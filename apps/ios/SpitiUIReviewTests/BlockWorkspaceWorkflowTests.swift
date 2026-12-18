@@ -3658,4 +3658,72 @@ extension BlockWorkspaceWorkflowTests {
         )
         capture("Sidebar after leaving cleared draft — no How abo file remains", in: app)
     }
+
+    @MainActor
+    func testCompactPageHeaderOpensFocusedSubtreeAndPushesNavigation() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Compact header subtree is iPhone-specific")
+        continueAfterFailure = false
+
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
+        app.launch()
+
+        // 1. On Home, the compact nav header shows the Home title and tapping it opens top-level children collapsed.
+        let headerButton = app.buttons["compact-page-header-button"].firstMatch
+        XCTAssertTrue(headerButton.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(headerButton.label, "Home")
+        capture("iPhone Home with header title", in: app)
+
+        headerButton.tap()
+        let sheet = app.descendants(matching: .any)["focused-subtree-sheet"].firstMatch
+        let focusedTitle = sheet.staticTexts["focused-subtree-title"].firstMatch
+        XCTAssertTrue(focusedTitle.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(focusedTitle.label, "Home")
+
+        // Direct children of Home are visible inside the focused subtree sheet, while deeper descendants start collapsed.
+        let projectsRow = sheet.staticTexts["Projects"].firstMatch
+        XCTAssertTrue(projectsRow.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(sheet.staticTexts["Project 1"].exists)
+        capture("iPhone Home focused subtree collapsed", in: app)
+
+        // 2. Tap Projects in the focused subtree — pushes onto NavigationStack so Back returns to Home.
+        projectsRow.tap()
+        XCTAssertTrue(app.buttons["nav-back-button"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(headerButton.label, "Projects")
+        capture("iPhone Projects pushed with header title and Back", in: app)
+
+        // 3. Tap the Projects header — opens focused subtree anchored strictly at Projects (NOT Home or Something else).
+        headerButton.tap()
+        XCTAssertTrue(focusedTitle.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(focusedTitle.label, "Projects")
+        XCTAssertTrue(sheet.staticTexts["Project 1"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(sheet.staticTexts["Something else"].exists)
+        XCTAssertFalse(sheet.staticTexts["Tile samples"].exists)
+        capture("iPhone Projects focused subtree collapsed", in: app)
+
+        // 4. Expand Project 1 in place via its disclosure caret to reveal its children.
+        let disclosure = sheet.buttons["sidebar-disclosure-projects/project-1.md"].firstMatch
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5), app.debugDescription)
+        disclosure.tap()
+        let tileSamplesRow = sheet.staticTexts["Tile samples"].firstMatch
+        XCTAssertTrue(tileSamplesRow.waitForExistence(timeout: 5), app.debugDescription)
+        capture("iPhone Projects focused subtree expanded", in: app)
+
+        // 5. Tap Tile samples — dismisses sheet and pushes onto NavigationStack.
+        tileSamplesRow.tap()
+        XCTAssertTrue(headerButton.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(headerButton.label, "Tile samples")
+        capture("iPhone Tile samples pushed from focused subtree", in: app)
+
+        // 6. Pressing Back pops back to Projects, then pressing Back again pops back to Home.
+        app.buttons["nav-back-button"].firstMatch.tap()
+        XCTAssertTrue(headerButton.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(headerButton.label, "Projects")
+
+        app.buttons["nav-back-button"].firstMatch.tap()
+        XCTAssertTrue(headerButton.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(headerButton.label, "Home")
+        XCTAssertFalse(app.buttons["nav-back-button"].exists)
+    }
 }

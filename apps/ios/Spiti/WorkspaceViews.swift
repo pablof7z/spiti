@@ -1075,7 +1075,9 @@ struct WorkspaceRootView: View {
                 store: store,
                 sync: sync,
                 pluginHost: store.pluginHost,
-                onOpenPluginSettings: openSettings
+                onOpenPluginSettings: openSettings,
+                onOpenTreeSheet: { showingTreeSheet = true },
+                onNavigate: { compactNavPath.append($0) }
             )
             .id("compact-plugin-\(path)")
 
@@ -2654,7 +2656,8 @@ struct WorkspaceDestinationRouter: View {
                 store: store,
                 sync: sync,
                 pluginHost: store.pluginHost,
-                onOpenPluginSettings: onOpenPluginSettings
+                onOpenPluginSettings: onOpenPluginSettings,
+                onNavigate: onNavigate
             )
             .id(destination)
         case .file(let path, let autoFocus, let pendingSubNote):
@@ -3233,7 +3236,8 @@ struct WorkspaceDocumentScreen: View {
                         onJumpToHierarchy(.note(path: WorkspacePath.rootStoragePath))
                     },
                     onOpenTagSearch: onOpenTagSearch,
-                    onOpenTreeSheet: onOpenTreeSheet,
+                    onOpenTreeSheet: (isRoot || !showsBackButton) ? onOpenTreeSheet : nil,
+                    onNavigate: onNavigate,
                     usesInspectorSidebar: usesInspectorSidebar,
                     isPropertiesPresented: isPropertiesPresented,
                     onToggleProperties: togglePropertiesInspector,
@@ -3700,6 +3704,16 @@ struct WorkspaceDocumentScreen: View {
         }
         #endif
         .modifier(DocumentToolbarModifier(state: toolbarState, actions: toolbarActions))
+        .compactPageHeader(
+            title: scopeHeader.title,
+            icon: document.icon,
+            iconImage: pageIconImage,
+            focusPath: activePath,
+            isActivePane: isActivePane,
+            store: store,
+            onWillOpen: { flushAndCommitDraftIfNeeded(notifyRoute: false) },
+            onNavigate: onNavigate
+        )
         .sheet(isPresented: $showsIconEditor) {
             NoteIconEditor(icon: document.icon, onSave: handleIconSave)
         }

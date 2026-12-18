@@ -14,6 +14,7 @@ struct ViewDetailView: View {
     let onJumpToHome: () -> Void
     let onOpenTagSearch: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
+    let onNavigate: ((WorkspaceDestination) -> Void)?
     let usesInspectorSidebar: Bool
     let isPropertiesPresented: Bool
     let onToggleProperties: (() -> Void)?
@@ -79,6 +80,7 @@ struct ViewDetailView: View {
         onJumpToHome: @escaping () -> Void,
         onOpenTagSearch: @escaping (String) -> Void,
         onOpenTreeSheet: (() -> Void)?,
+        onNavigate: ((WorkspaceDestination) -> Void)? = nil,
         usesInspectorSidebar: Bool = false,
         isPropertiesPresented: Bool = false,
         onToggleProperties: (() -> Void)? = nil,
@@ -94,6 +96,7 @@ struct ViewDetailView: View {
         self.onJumpToHome = onJumpToHome
         self.onOpenTagSearch = onOpenTagSearch
         self.onOpenTreeSheet = onOpenTreeSheet
+        self.onNavigate = onNavigate
         self.usesInspectorSidebar = usesInspectorSidebar
         self.isPropertiesPresented = isPropertiesPresented
         self.onToggleProperties = onToggleProperties
@@ -504,8 +507,23 @@ struct ViewDetailView: View {
         #if targetEnvironment(macCatalyst)
         .navigationBarTitleDisplayMode(.inline)
         #else
-        .navigationBarTitleDisplayMode(activeView.viewAs == .calendar ? .large : .inline)
+        .navigationBarTitleDisplayMode((activeView.viewAs == .calendar && horizontalSizeClass != .compact) ? .large : .inline)
         #endif
+        .compactPageHeader(
+            title: activeView.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? WorkspacePath.displayName(for: path)
+                : activeView.title,
+            icon: activeView.emojiIcon,
+            iconImage: store.noteIconImage(forPath: path, frontmatterIcon: activeView.emojiIcon),
+            focusPath: path,
+            isActivePane: isActiveWorkspacePane,
+            store: store,
+            onNavigate: onNavigate ?? { destination in
+                if case .file(let targetPath, _, _) = destination {
+                    onOpenPage(targetPath)
+                }
+            }
+        )
         #if targetEnvironment(macCatalyst)
         .searchable(text: $inlineSearchQuery, placement: .toolbar, prompt: "Search")
         .searchToolbarBehavior(.minimize)

@@ -21,8 +21,11 @@ struct WorkspacePluginContentView: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     @ObservedObject var pluginHost: SpitiPluginHost
     let onOpenPluginSettings: (() -> Void)?
+    var onOpenTreeSheet: (() -> Void)? = nil
+    var onNavigate: ((WorkspaceDestination) -> Void)? = nil
 
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var settingsSheetItem: PluginSettingsSheetItem?
 
     private var resolvedState: (resolvedPath: String, resourceKind: String, available: Bool, displayTitle: String) {
@@ -47,10 +50,29 @@ struct WorkspacePluginContentView: View {
         let pluginActions = state.available
             ? pluginHost.pathOverflowActions(for: state.resourceKind, logicalPath: state.resolvedPath)
             : []
+        let focusNode = WorkspaceSidebarTree.node(forLogicalPath: state.resolvedPath, in: store.sidebarTree)
+        let headerTitle = focusNode?.title ?? state.displayTitle
 
         contentBody
+            #if !targetEnvironment(macCatalyst)
+            .navigationBarTitleDisplayMode(horizontalSizeClass == .compact ? .inline : .automatic)
+            #endif
+            .compactPageHeader(
+                title: headerTitle,
+                icon: focusNode?.icon,
+                iconImage: nil,
+                focusPath: state.resolvedPath,
+                isActivePane: isActiveWorkspacePane,
+                store: store,
+                onNavigate: onNavigate
+            )
             .toolbar {
                 if isActiveWorkspacePane {
+                    if let onOpenTreeSheet {
+                        ToolbarItem(placement: .topBarLeading) {
+                            WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
+                        }
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         PathOverflowMenu(
                             target: shellTarget,

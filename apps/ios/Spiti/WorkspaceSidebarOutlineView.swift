@@ -5,6 +5,7 @@ enum WorkspaceSidebarMode: Equatable {
     case fullSidebar
     case compactDrawer
     case pathMultiPicker
+    case focusedSubtree
 }
 
 struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
@@ -925,7 +926,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         return recognizer
     }()
     private var mode: WorkspaceSidebarMode = .fullSidebar
-    private var showsTopSection: Bool { mode != .pathMultiPicker }
+    private var showsTopSection: Bool { mode == .fullSidebar || mode == .compactDrawer }
     private var selectedFilterPathsLower: Set<String> = []
     private var alreadySelectedNoteIDAtTouchDown: String?
     private var alreadySelectedRowAtTouchDown: RowID?
@@ -1002,7 +1003,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         shouldReceive touch: UITouch
     ) -> Bool {
         if gestureRecognizer === reselectTapRecognizer {
-            if mode == .pathMultiPicker {
+            if mode == .pathMultiPicker || mode == .focusedSubtree {
                 return false
             }
             if isTouchInsideControl(touch) {
@@ -1244,7 +1245,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             collectionView.allowsMultipleSelection = (mode == .fullSidebar)
             collectionView.dragInteractionEnabled = (mode == .fullSidebar)
         }
-        let leafCollapseInputsChanged = (selectionChanged || unseenChanged || recentlyOpenedChanged) && mode != .pathMultiPicker
+        let leafCollapseInputsChanged = (selectionChanged || unseenChanged || recentlyOpenedChanged)
+            && (mode == .fullSidebar || mode == .compactDrawer)
         if modeChanged || treeChanged || pinnedChanged || expandedChanged || leafCollapseInputsChanged {
             var changedNodeIDs: [String] = []
             if treeChanged {
@@ -1535,7 +1537,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             case .pinned:
                 config.headerMode = .supplementary
             case .notes:
-                config.headerMode = (self?.mode == .pathMultiPicker) ? .none : .supplementary
+                config.headerMode = (self?.mode == .pathMultiPicker || self?.mode == .focusedSubtree) ? .none : .supplementary
             case .top, .none:
                 config.headerMode = .none
             }
@@ -1973,7 +1975,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 content.image = nil
             }
             let hasImage = (content.image != nil)
-            let allowsMultilineTitle = self.mode == .pathMultiPicker && isAccessibility
+            let allowsMultilineTitle = (self.mode == .pathMultiPicker || self.mode == .focusedSubtree) && isAccessibility
             content.textProperties.numberOfLines = allowsMultilineTitle ? 3 : 1
             content.textProperties.lineBreakMode = .byTruncatingTail
 
@@ -2371,7 +2373,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     }
 
     private var shouldShowPinnedSection: Bool {
-        guard mode != .pathMultiPicker else { return false }
+        guard mode == .fullSidebar || mode == .compactDrawer else { return false }
         return !currentPinnedItems.isEmpty || isShowingPinnedDropZone
     }
 
@@ -2504,7 +2506,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     private func applyNotesSectionSnapshot() {
         var notesSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
         if !currentTree.isEmpty {
-            let shouldCollapseLeaves = (mode != .pathMultiPicker)
+            let shouldCollapseLeaves = (mode == .fullSidebar || mode == .compactDrawer)
             let activePaths = activeSelectedNotePathsLower()
             func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String, directory: String) {
                 let displayNodes: [WorkspaceSidebarNode]
@@ -2677,7 +2679,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = id
             if let node = nodeByID[id] {
-                if !wasAlreadySelected, !(node.children?.isEmpty ?? true), !expandedNodeIDs.contains(id) {
+                if mode != .focusedSubtree, !wasAlreadySelected, !(node.children?.isEmpty ?? true), !expandedNodeIDs.contains(id) {
                     expandedNodeIDs.insert(id)
                     onExpandedChange?(expandedNodeIDs)
                     unseenKindByNodeID = WorkspaceSidebarTree.unseenKindByNodeID(

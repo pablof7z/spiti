@@ -1,4 +1,5 @@
 import Foundation
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -1213,6 +1214,196 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         // Resetting back to default (.oneHour) prunes
         let reset = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderCollapseWindow(.oneHour, target: target, shared: shared)
         XCTAssertNil(reset.node)
+    }
+
+    func testFocusedSubtreeResolvesRootNestedLeafCompanionAndPluginPaths() {
+        let entries = [
+            makeEntry(path: "projects/README.md", title: "Projects"),
+            makeEntry(path: "projects/spiti/README.md", title: "Spiti+"),
+            makeEntry(path: "projects/spiti/child-1/README.md", title: "Child 1"),
+            makeEntry(path: "projects/spiti/child-1/grandchild.md", title: "Grandchild"),
+            makeEntry(path: "projects/spiti/child-2.md", title: "Child 2"),
+            makeEntry(path: "projects/other.md", title: "Other"),
+        ]
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        var tree = WorkspaceSidebarTree.build(from: entries, pathCatalog: catalog)
+        tree = WorkspaceSidebarTree.insertingPluginMounts(
+            [
+                PluginMountPoint(
+                    mountID: "mosaico-mount",
+                    logicalPath: "/mosaico",
+                    parentLogicalPath: "/",
+                    title: "Mosaico",
+                    pluginID: "mosaico",
+                    available: true
+                ),
+            ],
+            virtualChildrenByPath: [
+                "/mosaico": [
+                    PluginVirtualNode(
+                        logicalPath: "/mosaico/household",
+                        relPath: "household",
+                        title: "#household",
+                        resourceKind: "channel",
+                        isContainer: false
+                    ),
+                ],
+            ],
+            into: tree
+        )
+
+        // Root returns top-level tree
+        let rootSubtree = WorkspaceSidebarTree.focusedSubtree(
+            forNotePath: WorkspacePath.rootStoragePath,
+            in: tree,
+            pathCatalog: catalog
+        )
+        XCTAssertNil(rootSubtree.focusNode)
+        XCTAssertEqual(rootSubtree.children.map(\.title), ["Projects", "Mosaico"])
+        XCTAssertEqual(rootSubtree.childDirectory, "")
+
+        // Nested folder returns only its direct children (with grandchildren preserved inside them)
+        let spitiSubtree = WorkspaceSidebarTree.focusedSubtree(
+            forNotePath: "projects/spiti/README.md",
+            in: tree,
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(spitiSubtree.focusNode?.title, "Spiti+")
+        XCTAssertEqual(spitiSubtree.children.map(\.title), ["Child 1", "Child 2"])
+        XCTAssertEqual(spitiSubtree.children.first?.children?.map(\.title), ["Grandchild"])
+        XCTAssertEqual(spitiSubtree.childDirectory, "projects/spiti")
+
+        // Logical path lookup also resolves the same folder
+        let logicalSubtree = WorkspaceSidebarTree.focusedSubtree(
+            forNotePath: "/projects/spiti",
+            in: tree,
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(logicalSubtree.children.map(\.title), ["Child 1", "Child 2"])
+
+        // Leaf note returns empty children with its companion directory
+        let leafSubtree = WorkspaceSidebarTree.focusedSubtree(
+            forNotePath: "projects/spiti/child-2.md",
+            in: tree,
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(leafSubtree.focusNode?.title, "Child 2")
+        XCTAssertTrue(leafSubtree.children.isEmpty)
+        XCTAssertEqual(leafSubtree.childDirectory, "projects/spiti/child-2")
+
+        // Virtual plugin mount resolves by logical path
+        let pluginSubtree = WorkspaceSidebarTree.focusedSubtree(
+            forNotePath: "/mosaico",
+            in: tree,
+            pathCatalog: catalog
+        )
+        XCTAssertEqual(pluginSubtree.focusNode?.title, "Mosaico")
+        XCTAssertEqual(pluginSubtree.children.map(\.title), ["#household"])
+
+        // Draft (nil) returns empty children
+        let draftSubtree = WorkspaceSidebarTree.focusedSubtree(
+            forNotePath: nil,
+            in: tree,
+            pathCatalog: catalog
+        )
+        XCTAssertTrue(draftSubtree.children.isEmpty)
+    }
+
+    @MainActor
+    func testFocusedSubtreeModeRendersOnlyChildrenCollapsedExpandableAndWithoutLeafHiding() throws {
+        let oldDate = Date(timeIntervalSinceNow: -86_400 * 30)
+        let grandchild = WorkspaceSidebarNode(
+            id: "projects/spiti/child-1/grandchild.md",
+            title: "Grandchild",
+            notePath: "projects/spiti/child-1/grandchild.md",
+            logicalPath: "/projects/spiti/child-1/grandchild",
+            childDirectory: "projects/spiti/child-1/grandchild",
+            isDirectory: false,
+            iconKind: .document,
+            icon: nil,
+            updatedAt: oldDate,
+            children: nil
+        )
+        let child1 = WorkspaceSidebarNode(
+            id: "projects/spiti/child-1/README.md",
+            title: "Child 1",
+            notePath: "projects/spiti/child-1/README.md",
+            logicalPath: "/projects/spiti/child-1",
+            childDirectory: "projects/spiti/child-1",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            updatedAt: oldDate,
+            children: [grandchild]
+        )
+        let extraChildren = (2...7).map { index in
+            WorkspaceSidebarNode(
+                id: "projects/spiti/child-\(index).md",
+                title: "Child \(index)",
+                notePath: "projects/spiti/child-\(index).md",
+                logicalPath: "/projects/spiti/child-\(index)",
+                childDirectory: "projects/spiti/child-\(index)",
+                isDirectory: false,
+                iconKind: .document,
+                icon: nil,
+                updatedAt: oldDate,
+                children: nil
+            )
+        }
+        let focusedChildren = [child1] + extraChildren
+
+        let controller = WorkspaceSidebarOutlineController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 600))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        var selectedPaths: [String] = []
+        var expandedUpdates: [Set<String>] = []
+        controller.onSelect = { selection in
+            if case .note(let path) = selection {
+                selectedPaths.append(path)
+            }
+        }
+        controller.onExpandedChange = { expandedUpdates.append($0) }
+
+        controller.update(
+            mode: .focusedSubtree,
+            tree: focusedChildren,
+            pinnedItems: [makeEntry(path: "views/todos.md", title: "Todos")],
+            rootIcon: nil,
+            selection: nil,
+            expandedNodeIDs: []
+        )
+        controller.view.layoutIfNeeded()
+
+        let collectionView = try XCTUnwrap(
+            controller.view.subviews.compactMap { $0 as? UICollectionView }.first
+        )
+        collectionView.layoutIfNeeded()
+
+        // Only the single `.notes` section is rendered (no Home/Search, no Pinned)
+        XCTAssertEqual(collectionView.numberOfSections, 1)
+        // All 7 direct children are shown (no collapsed-leaves hiding), and Grandchild stays collapsed
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 7)
+
+        // Expanding Child 1 reveals Grandchild in place
+        controller.update(
+            mode: .focusedSubtree,
+            tree: focusedChildren,
+            pinnedItems: [],
+            rootIcon: nil,
+            selection: nil,
+            expandedNodeIDs: [child1.id]
+        )
+        collectionView.layoutIfNeeded()
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 8)
+
+        // Selecting Child 1 invokes onSelect directly without mutating expansion state
+        expandedUpdates.removeAll()
+        controller.collectionView(collectionView, didSelectItemAt: IndexPath(item: 0, section: 0))
+        XCTAssertEqual(selectedPaths, [child1.notePath])
+        XCTAssertTrue(expandedUpdates.isEmpty)
     }
 }
 
