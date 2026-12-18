@@ -31,16 +31,14 @@
 
 ## Enforcement & Process Gates
 
-Mechanical code, UX, performance, path-layer, and zero-legacy invariants are enforced directly in CI and locally — read the scripts/tests as the source of truth rather than duplicating rules here:
-- iOS/Rust/plugin static guardrails: `python3 apps/ios/scripts/check-ios-guardrails.py`
-- Android static guardrails: `python3 apps/android/scripts/check-android-guardrails.py`
-- Rust scaling & idempotency invariants: `crates/notes-peer/tests/scaling_invariants.rs` (`tools/bazelw test //...`)
-- iOS store & editor behavioral invariants: `SpitiTests/WorkspaceStoreTests.swift`, `SpitiTests/SegmentedEditorTests.swift`
-
-Non-mechanical process & architecture gates:
-
-| Gate | Enforced by |
+| Rule | Enforced by |
 | --- | --- |
+| iOS/Rust/plugin static guardrails (native UI, neutral accent, path boundaries, zero legacy shims, deleted subsystems, `pbxproj` sync for `Spiti`/`SpitiTests`/`SpitiUIReviewTests`) | `python3 apps/ios/scripts/check-ios-guardrails.py` (local + CI `ios-guardrails`) |
+| Android static guardrails (path layer, zero legacy shims, Loro metadata, no `Saved View` terminology) | `python3 apps/android/scripts/check-android-guardrails.py` (local + CI `android-guardrails`) |
+| Views are called "View" / "Views" (never "Saved View", `SavedQuery*`, or `saved-view-*`) across iOS, Android, backend, `DESIGN.md`, and `.agents/skills/` | `no-saved-view-terminology` in `check-ios-guardrails.py` & `check-android-guardrails.py` (local + CI) |
+| `Spiti`, `SpitiTests`, and `SpitiUIReviewTests` compile cleanly on every PR | `.github/workflows/notes-peer.yml` (`apple-framework`: `build-for-testing` for `Spiti` & `SpitiUIReview`) |
+| Rust scaling, idempotency, and formatting invariants | `crates/notes-peer/tests/scaling_invariants.rs` (`tools/bazelw test //...` + `--config=fmt-check`, local + CI `rust`) |
+| iOS store & editor behavioral invariants | `SpitiTests/WorkspaceStoreTests.swift`, `SpitiTests/SegmentedEditorTests.swift` |
 | Audit plans and diffs against the 6-point hostile architecture & SRP gate (hardcoded exceptions, layer/opaque-boundary leaks, dual-path shims, wrong owner, YAGNI-from-examples, duplicated mechanisms) | `.specify/extensions/architecture-audit/` (`after_plan`, `after_implement`, `after_converge`, priority 5) + `/architect` |
 | Keep `.agents/skills/verify-spiti/` feature map and harness in sync after UI/perf feature waves | `.agents/skills/speckit-maintain-verification/SKILL.md` (`after_implement` / `after_converge` hook, priority 15) |
 | Commit and push verified changes promptly; always leave main checkout on `master == origin/master` | `.agents/skills/speckit-ship-verify/SKILL.md` + agent workflow discipline |
