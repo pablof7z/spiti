@@ -1217,8 +1217,6 @@ async fn run_move(socket: &Path, group: Option<String>, args: MoveArgs) -> Resul
             group,
             from: args.src,
             to: args.dst,
-            add_to: args.add_to,
-            remove_from: args.remove_from,
             dry_run: args.dry_run,
             force,
             session,

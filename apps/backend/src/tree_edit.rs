@@ -77,10 +77,6 @@ pub struct MoveResponse {
     pub moved: Vec<MovedEntry>,
     pub rewritten_links: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub added_to: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub removed_from: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<TreeEditResult>,
 }
 
@@ -1132,14 +1128,7 @@ async fn apply_tree_changes(
                     }
                     if blocked.len() == blocked_before {
                         if let Some(dst_raw) = &patch.move_to {
-                            match stage_move(
-                                &mut overlay,
-                                &note_path,
-                                dst_raw,
-                                &patch_force,
-                                &[],
-                                &[],
-                            )? {
+                            match stage_move(&mut overlay, &note_path, dst_raw, &patch_force)? {
                                 Ok(outcome) => {
                                     if allow_broken_links {
                                         for (_, new_p) in &outcome.moved_pairs {
@@ -1826,8 +1815,6 @@ fn build_staged_writes<'a>(dirty_notes: &'a [StagedNote]) -> Vec<StagedWrite<'a>
 struct StagedMoveOutcome {
     moved_pairs: Vec<(WorkspacePath, WorkspacePath)>,
     rewritten_notes: Vec<WorkspacePath>,
-    added_to: Vec<String>,
-    removed_from: Vec<String>,
 }
 
 fn is_under_dir_prefix(path: &WorkspacePath, dir_prefix_lower: &str) -> bool {
@@ -1836,111 +1823,6 @@ fn is_under_dir_prefix(path: &WorkspacePath, dir_prefix_lower: &str) -> bool {
     }
     let lower = path.as_str().to_ascii_lowercase();
     lower.starts_with(dir_prefix_lower)
-}
-
-fn remove_links_to_target(
-    overlay: &mut WorkspaceOverlay,
-    raw_parent: &str,
-    src_key: &str,
-    pre_move_resolver: &PathResolver,
-) -> Result<std::result::Result<bool, TreeEditResult>> {
-    let logical = match LogicalPath::parse(raw_parent) {
-        Ok(lp) => lp,
-        Err(err) => {
-            return Ok(Err(TreeEditResult {
-                path: raw_parent.trim().to_owned(),
-                status: "forbidden_path".into(),
-                change_id: None,
-                message: Some(format!("invalid --remove-from path: {raw_parent} ({err})")),
-                candidates: None,
-            }));
-        }
-    };
-    let noop = NodePatch::default();
-    let force = ForceFlags::default();
-    let target = overlay.resolve_target(logical.as_str(), &noop, &force, pre_move_resolver);
-    let (parent_path, section_filter) = match target {
-        ResolvedTarget::ExistingNote(p) => (p, None),
-        ResolvedTarget::Section {
-            note,
-            section_index,
-        } => (note, Some(section_index)),
-        ResolvedTarget::Blocked {
-            path,
-            status,
-            message,
-            candidates,
-        } => {
-            return Ok(Err(TreeEditResult {
-                path,
-                status: status.into(),
-                change_id: None,
-                message: Some(message),
-                candidates,
-            }));
-        }
-        _ => {
-            return Ok(Err(TreeEditResult {
-                path: logical.as_str().to_owned(),
-                status: "not_found".into(),
-                change_id: None,
-                message: Some(format!(
-                    "--remove-from target must be an existing note or section: {}",
-                    logical.as_str()
-                )),
-                candidates: None,
-            }));
-        }
-    };
-
-    let Some(parent_text) = overlay.get_text(&parent_path).map(str::to_owned) else {
-        return Ok(Ok(false));
-    };
-    let outline =
-        DocumentOutline::parse_with_resolver(&parent_path, &parent_text, Some(pre_move_resolver))?;
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for (idx, sec) in outline.sections.iter().enumerate() {
-        if let Some(wanted) = section_filter
-            && idx != wanted
-        {
-            continue;
-        }
-        collect_matching_item_ranges(&sec.items, src_key, overlay, &mut ranges);
-    }
-    if ranges.is_empty() {
-        return Ok(Ok(false));
-    }
-    // Sort descending so draining earlier ranges doesn't shift later indices.
-    ranges.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut lines: Vec<String> = parent_text.lines().map(str::to_owned).collect();
-    for (start, end) in ranges {
-        if start < lines.len() {
-            let clamped_end = end.min(lines.len());
-            lines.drain(start..clamped_end);
-        }
-    }
-    overlay.set_text(parent_path, join_lines_with_trailing_nl(&lines));
-    Ok(Ok(true))
-}
-
-fn collect_matching_item_ranges(
-    items: &[ParsedItem],
-    target_key: &str,
-    overlay: &WorkspaceOverlay,
-    out: &mut Vec<(usize, usize)>,
-) {
-    for item in items {
-        let matched = item
-            .resolved_path
-            .as_ref()
-            .map(|p| overlay.resolve_linked_child(p).comparison_key() == target_key)
-            .unwrap_or(false);
-        if matched {
-            out.push((item.line_index, item.branch_end));
-        } else {
-            collect_matching_item_ranges(&item.children, target_key, overlay, out);
-        }
-    }
 }
 
 fn note_display_title(
@@ -2207,8 +2089,6 @@ fn stage_move(
     src_storage: &WorkspacePath,
     dst_raw: &str,
     force: &ForceFlags,
-    remove_from: &[String],
-    add_to: &[String],
 ) -> Result<std::result::Result<StagedMoveOutcome, TreeEditResult>> {
     let pre_move_resolver = overlay.path_resolver();
     if src_storage.as_str().eq_ignore_ascii_case("README.md") {
@@ -2393,22 +2273,7 @@ fn stage_move(
         }
     }
 
-    // 1. Run --remove-from BEFORE moving/rewriting so we match links to SRC cleanly.
-    let mut removed_from_applied = Vec::new();
-    let src_key = src_storage.comparison_key();
-    for raw_parent in remove_from {
-        match remove_links_to_target(overlay, raw_parent, &src_key, &pre_move_resolver)? {
-            Ok(true) => removed_from_applied.push(
-                LogicalPath::parse(raw_parent)
-                    .map(|l| l.as_str().to_owned())
-                    .unwrap_or_else(|_| raw_parent.clone()),
-            ),
-            Ok(false) => {}
-            Err(blocked) => return Ok(Err(blocked)),
-        }
-    }
-
-    // 2. Capture moved contents and apply moves in overlay.
+    // 1. Capture moved contents and apply moves in overlay.
     let mut moved_paths: HashMap<String, WorkspacePath> = HashMap::with_capacity(moved_pairs.len());
     let mut moved_contents: Vec<(WorkspacePath, WorkspacePath, String)> =
         Vec::with_capacity(moved_pairs.len());
@@ -2446,7 +2311,7 @@ fn stage_move(
         overlay.moved_destinations.insert(new_p.comparison_key());
     }
 
-    // 3. Relocate companion assets via shared planner and rewrite links in moved & unmoved notes.
+    // 2. Relocate companion assets via shared planner and rewrite links in moved & unmoved notes.
     let post_move_resolver = overlay.path_resolver();
     let live_assets_map: HashMap<String, AssetPath> = overlay
         .live_assets
@@ -2510,37 +2375,14 @@ fn stage_move(
     }
     rewritten_notes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
 
-    // 4. Run --add-to AFTER move so relative links and H1 title resolve cleanly against DST.
-    let dst_title = note_display_title(overlay, &dst_storage, &post_move_resolver);
-    let mut added_to_applied = Vec::new();
-    for raw_parent in add_to {
-        match add_link_to_target(
-            overlay,
-            raw_parent,
-            &dst_storage,
-            &dst_title,
-            &post_move_resolver,
-        )? {
-            Ok(true) => added_to_applied.push(
-                LogicalPath::parse(raw_parent)
-                    .map(|l| l.as_str().to_owned())
-                    .unwrap_or_else(|_| raw_parent.clone()),
-            ),
-            Ok(false) => {}
-            Err(blocked) => return Ok(Err(blocked)),
-        }
-    }
-
     Ok(Ok(StagedMoveOutcome {
         moved_pairs,
         rewritten_notes,
-        added_to: added_to_applied,
-        removed_from: removed_from_applied,
     }))
 }
 
 /// Moves a note (and any companion-directory children) atomically, rewriting incoming links
-/// across the workspace and optionally updating parent lists via `remove_from` / `add_to`.
+/// across the workspace.
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_move(
     workspace: &FolderWorkspace,
@@ -2548,8 +2390,6 @@ pub async fn apply_move(
     edit_lock: &tokio::sync::Mutex<()>,
     from_raw: &str,
     to_raw: &str,
-    add_to: &[String],
-    remove_from: &[String],
     dry_run: bool,
     force: &ForceFlags,
     session: Option<&EditSession>,
@@ -2578,8 +2418,6 @@ pub async fn apply_move(
                             dry_run,
                             moved: Vec::new(),
                             rewritten_links: Vec::new(),
-                            added_to: Vec::new(),
-                            removed_from: Vec::new(),
                             blocked: vec![TreeEditResult {
                                 path: logical.as_str().to_owned(),
                                 status: "not_found".into(),
@@ -2597,8 +2435,6 @@ pub async fn apply_move(
                             dry_run,
                             moved: Vec::new(),
                             rewritten_links: Vec::new(),
-                            added_to: Vec::new(),
-                            removed_from: Vec::new(),
                             blocked: vec![TreeEditResult {
                                 path: from_raw.trim().to_owned(),
                                 status: "not_found".into(),
@@ -2612,14 +2448,7 @@ pub async fn apply_move(
                 }
             };
 
-            let staged_outcome = match stage_move(
-                &mut overlay,
-                &src_storage,
-                to_raw,
-                force,
-                remove_from,
-                add_to,
-            )? {
+            let staged_outcome = match stage_move(&mut overlay, &src_storage, to_raw, force)? {
                 Ok(outcome) => outcome,
                 Err(blocked) => {
                     return Ok((
@@ -2627,8 +2456,6 @@ pub async fn apply_move(
                             dry_run,
                             moved: Vec::new(),
                             rewritten_links: Vec::new(),
-                            added_to: Vec::new(),
-                            removed_from: Vec::new(),
                             blocked: vec![blocked],
                         },
                         None,
@@ -2674,8 +2501,6 @@ pub async fn apply_move(
                         dry_run,
                         moved: Vec::new(),
                         rewritten_links: Vec::new(),
-                        added_to: Vec::new(),
-                        removed_from: Vec::new(),
                         blocked: vec![TreeEditResult {
                             path: canonical_tree_path_with_resolver(&violation.path, resolver),
                             status: "conflict".into(),
@@ -2694,8 +2519,6 @@ pub async fn apply_move(
                         dry_run: true,
                         moved: moved_entries,
                         rewritten_links,
-                        added_to: staged_outcome.added_to,
-                        removed_from: staged_outcome.removed_from,
                         blocked: Vec::new(),
                     },
                     None,
@@ -2719,8 +2542,6 @@ pub async fn apply_move(
                     dry_run: false,
                     moved: moved_entries,
                     rewritten_links,
-                    added_to: staged_outcome.added_to,
-                    removed_from: staged_outcome.removed_from,
                     blocked: Vec::new(),
                 },
                 primary,

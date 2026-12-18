@@ -1186,7 +1186,7 @@ fn item_patch_add_baseline_and_disk_delete_projection_regressions() {
 }
 
 #[test]
-fn cli_mv_preserves_content_rewrites_links_reparents_and_moves_children() {
+fn cli_mv_preserves_content_rewrites_links_and_moves_children() {
     let d = TestDaemon::start();
 
     let setup = json!({
@@ -1213,16 +1213,12 @@ fn cli_mv_preserves_content_rewrites_links_reparents_and_moves_children() {
     let (code, stdout, stderr) = d.run_spiti(&["apply"], Some(&setup.to_string()), Some("s1"));
     assert_eq!(code, 0, "setup failed: stderr={stderr}, stdout={stdout}");
 
-    // 1. Dry-run previews move + rewritten links + reparenting without mutating disk.
+    // 1. Dry-run previews move + rewritten links without mutating disk.
     let (code, stdout, stderr) = d.run_spiti(
         &[
             "mv",
             "/projects/spiti/work/item-2",
             "/projects/spiti/ideas/templates",
-            "--remove-from",
-            "/projects/spiti/work",
-            "--add-to",
-            "/projects/spiti/ideas",
             "--dry-run",
         ],
         None,
@@ -1244,10 +1240,6 @@ fn cli_mv_preserves_content_rewrites_links_reparents_and_moves_children() {
             "mv",
             "/projects/spiti/work/item-2",
             "/projects/spiti/ideas/templates",
-            "--remove-from",
-            "/projects/spiti/work",
-            "--add-to",
-            "/projects/spiti/ideas",
         ],
         None,
         Some("s2"),
@@ -1299,11 +1291,11 @@ fn cli_mv_preserves_content_rewrites_links_reparents_and_moves_children() {
         "child back-link not rewritten: {moved_child}"
     );
 
-    // Old parent had item removed; new parent had bullet link added.
+    // Parent list links are rewritten in place rather than mutated (list edits stay in `spiti edit`).
     let work_md = d.read_disk("projects/spiti/work.md").unwrap();
     assert!(
-        !work_md.contains("item-2"),
-        "old link not removed: {work_md}"
+        work_md.contains("- [ ] [Templates](ideas/templates.md)"),
+        "work link not rewritten: {work_md}"
     );
     assert!(
         work_md.contains("- [ ] Keep me"),
@@ -1311,8 +1303,8 @@ fn cli_mv_preserves_content_rewrites_links_reparents_and_moves_children() {
     );
     let ideas_md = d.read_disk("projects/spiti/ideas.md").unwrap();
     assert!(
-        ideas_md.contains("- [Templates](ideas/templates.md)"),
-        "new link not added: {ideas_md}"
+        !ideas_md.contains("templates.md"),
+        "mv should not mutate unrelated parent lists: {ideas_md}"
     );
 
     // Unrelated note backlinks rewritten (markdown, wikilink, root-relative) while inline code untouched.

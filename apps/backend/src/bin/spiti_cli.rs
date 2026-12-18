@@ -248,10 +248,10 @@ pub(crate) enum Command {
     /// Move or rename a note and rewrite backlinks
     #[command(
         display_order = 105,
-        long_about = "Losslessly move or rename a note (and its child subtree) while rewriting Markdown and wiki backlinks across the group.\n\nOptionally add a link to the moved note in target notes (--add-to) or remove references from source notes (--remove-from). Exits with code 3 if blocked.",
+        long_about = "Losslessly move or rename a note (and its child subtree) while rewriting Markdown and wiki backlinks across the group.\n\nUse `spiti edit` to add or remove parent list links. Exits with code 3 if blocked.",
         after_long_help = styled_examples(&[
             "spiti mv /inbox/draft /projects/spiti/spec -g personal",
-            "spiti mv /work/item /ideas/item --remove-from /work --add-to /ideas --dry-run -g personal",
+            "spiti mv /work/item /ideas/item --dry-run -g personal",
         ])
     )]
     Mv(MoveArgs),
@@ -762,14 +762,6 @@ pub(crate) struct MoveArgs {
     /// Destination logical note path
     #[arg(value_name = "DST")]
     pub(crate) dst: String,
-
-    /// Add a link to the moved note in TARGET note/section (repeatable)
-    #[arg(long = "add-to", value_name = "TARGET", action = ArgAction::Append)]
-    pub(crate) add_to: Vec<String>,
-
-    /// Remove links to the moved note from SOURCE note/section (repeatable)
-    #[arg(long = "remove-from", value_name = "SOURCE", action = ArgAction::Append)]
-    pub(crate) remove_from: Vec<String>,
 
     /// Preview the move and backlink rewrites without committing
     #[arg(long = "dry-run")]

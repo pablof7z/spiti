@@ -105,10 +105,6 @@ pub enum ControlRequest {
         from: String,
         to: String,
         #[serde(default)]
-        add_to: Vec<String>,
-        #[serde(default)]
-        remove_from: Vec<String>,
-        #[serde(default)]
         dry_run: bool,
         #[serde(default)]
         force: Vec<ForceOption>,
@@ -712,8 +708,6 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
             group,
             from,
             to,
-            add_to,
-            remove_from,
             dry_run,
             force,
             session,
@@ -736,8 +730,6 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 &entry.edit_lock,
                 &from,
                 &to,
-                &add_to,
-                &remove_from,
                 dry_run,
                 &force_flags,
                 session.as_ref(),

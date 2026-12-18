@@ -667,8 +667,6 @@ async fn repro_case_only_move_between_list_all_and_store_lock_gets_reverted_on_a
             &edit_lock,
             from,
             to,
-            &[],
-            &[],
             false,
             &Default::default(),
             None,

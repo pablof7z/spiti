@@ -160,6 +160,12 @@ fn force_options_are_scoped_per_command() {
     let bad_mv = run_spiti(&["mv", "/a", "/b", "--force", "ignore-hook-filter"], &[]);
     assert_eq!(bad_mv.status.code(), Some(2));
 
+    // `spiti mv` does not accept list-editing flags (`--add-to` / `--remove-from`).
+    let mv_add_to = run_spiti(&["mv", "/a", "/b", "--add-to", "/c"], &[]);
+    assert_eq!(mv_add_to.status.code(), Some(2));
+    let mv_remove_from = run_spiti(&["mv", "/a", "/b", "--remove-from", "/c"], &[]);
+    assert_eq!(mv_remove_from.status.code(), Some(2));
+
     let bad_hook = run_spiti(
         &[
             "hook",
