@@ -735,4 +735,136 @@ final class PathQuickActionsTests: XCTestCase {
             .created(path: "projects/subnote.md")
         )
     }
+
+    func testNewNoteDraftDoesNotAutoCommitSingleLineTitleAndRejectsClearedContent() {
+        let qaInitial = "---\n\"mosaico\": \"true\"\n---\n"
+        let typedTitle = "---\n\"mosaico\": \"true\"\n---\n# How abo\n"
+        let clearedTitle = "---\n\"mosaico\": \"true\"\n---\n# \n"
+        let typedTitleAndBody = "---\n\"mosaico\": \"true\"\n---\n# How abo\n\nDetails\n"
+
+        // Single-line title (with trailing newline appended by SegmentedDocumentCodec.updatingLeadingTitle)
+        // must NOT auto-commit mid-typing, but MUST commit if the user explicitly leaves with it populated.
+        XCTAssertFalse(NewNoteDraft.shouldAutoCommitWhileEditing(initialMarkdown: qaInitial, currentMarkdown: typedTitle))
+        XCTAssertTrue(NewNoteDraft.shouldCommit(initialMarkdown: qaInitial, currentMarkdown: typedTitle))
+
+        // Writing body text below the title allows live auto-commit.
+        XCTAssertTrue(NewNoteDraft.shouldAutoCommitWhileEditing(initialMarkdown: qaInitial, currentMarkdown: typedTitleAndBody))
+
+        // Clearing the title back to empty "# \n" must never commit.
+        XCTAssertFalse(NewNoteDraft.shouldAutoCommitWhileEditing(initialMarkdown: qaInitial, currentMarkdown: clearedTitle))
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: qaInitial, currentMarkdown: clearedTitle))
+
+        // Clearing a prefilled title (e.g., Quick Open or Quick Action with initialTitle) must not commit an empty file.
+        let prefilled = "---\n\"mosaico\": \"true\"\n---\n# How abo\n"
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: prefilled, currentMarkdown: clearedTitle))
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: "# Kitchen Plan\n", currentMarkdown: "# \n"))
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: "# Kitchen Plan\n", currentMarkdown: ""))
+
+        // Typing then clearing a title above a template body returns to untouched state.
+        let templateInitial = "---\ntype: bug\n---\n\n## Steps\n"
+        let templateWithClearedTitle = "---\ntype: bug\n---\n# \n\n## Steps\n"
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: templateInitial, currentMarkdown: templateWithClearedTitle))
+
+        // Trailing newline normalization after frontmatter fence does not look like a property edit.
+        let noTrailingNewline = "---\nmosaico: \"true\"\n---"
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: noTrailingNewline, currentMarkdown: "---\nmosaico: \"true\"\n---\n# \n"))
+    }
+
+    @MainActor
+    func testFinalizeSessionDraftRemovesNewlyCreatedNoteEmptiedBeforeClosing() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-empty-draft-cleanup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        store.edit("projects/spiti/existing.md", text: "# Existing Note\n")
+        let initialPaths = Set(store.paths)
+
+        let qaInitial = "---\n\"mosaico\": \"true\"\n---\n"
+        let draft = NewNoteDraft(
+            directory: "projects/spiti/work",
+            explicitPath: nil,
+            fallbackSlug: "item",
+            initialMarkdown: qaInitial,
+            displayTitle: "Spiti+ new item"
+        )
+
+        // 1. Committed draft whose title is then cleared before closing must be deleted cleanly.
+        let created = try store.commitNewNoteDraft(draft, markdown: qaInitial + "# How abo\n")
+        XCTAssertEqual(created, "projects/spiti/work/how-abo.md")
+        XCTAssertTrue(store.exists(created))
+
+        store.edit(created, text: qaInitial + "# \n")
+        XCTAssertTrue(store.finalizeSessionDraftIfNeeded(at: created))
+        XCTAssertFalse(store.exists(created))
+        XCTAssertEqual(Set(store.paths), initialPaths)
+
+        // 2. Committed draft with body text that is all cleared before closing must also be deleted cleanly.
+        let createdWithBody = try store.commitNewNoteDraft(draft, markdown: qaInitial + "# How abo\n\nSome text\n")
+        XCTAssertTrue(store.exists(createdWithBody))
+        store.edit(createdWithBody, text: qaInitial + "# \n")
+        XCTAssertTrue(store.finalizeSessionDraftIfNeeded(at: createdWithBody))
+        XCTAssertFalse(store.exists(createdWithBody))
+
+        // 3. Committed draft that still has content when leaving stays saved, and later clearing its title
+        // in a separate visit must NOT auto-delete it.
+        let kept = try store.commitNewNoteDraft(draft, markdown: qaInitial + "# Real Task\n")
+        XCTAssertFalse(store.finalizeSessionDraftIfNeeded(at: kept))
+        XCTAssertTrue(store.exists(kept))
+
+        store.edit(kept, text: qaInitial + "# \n")
+        XCTAssertFalse(store.finalizeSessionDraftIfNeeded(at: kept))
+        XCTAssertTrue(store.exists(kept))
+
+        // 4. Pre-existing notes are never auto-deleted when emptied.
+        store.edit("projects/spiti/existing.md", text: "# \n")
+        XCTAssertFalse(store.finalizeSessionDraftIfNeeded(at: "projects/spiti/existing.md"))
+        XCTAssertTrue(store.exists("projects/spiti/existing.md"))
+
+        // 5. Draft with modified properties (even with empty body) is kept.
+        let propEdited = try NoteDocument(qaInitial).settingProperty(key: "status", value: "in-progress")
+        let keptByProp = try store.commitNewNoteDraft(draft, markdown: propEdited)
+        XCTAssertFalse(store.finalizeSessionDraftIfNeeded(at: keptByProp))
+        XCTAssertTrue(store.exists(keptByProp))
+    }
+
+    @MainActor
+    func testSegmentedEditorTitleTypeThenClearLeavesNoFileBehind() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-editor-empty-draft-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        let qaInitial = "---\n\"mosaico\": \"true\"\n---\n"
+        let draft = NewNoteDraft(
+            directory: "projects/spiti/work",
+            explicitPath: nil,
+            fallbackSlug: "item",
+            initialMarkdown: qaInitial,
+            displayTitle: "Spiti+ new item"
+        )
+
+        var draftSource = draft.initialMarkdown
+        let session = SegmentedEditorSession()
+        session.persistDebounceNanoseconds = 0
+        session.loadFromBody(NoteDocument(draftSource).body)
+        session.onEdit = { _, updatedBody in
+            draftSource = NoteDocument(draftSource).replacingBody(with: updatedBody)
+            return true
+        }
+
+        // User types "How abo" in title -> stays uncommitted while editing title.
+        session.updateTitle("How abo")
+        XCTAssertEqual(NoteDocument(draftSource).body, "# How abo\n")
+        XCTAssertFalse(NewNoteDraft.shouldAutoCommitWhileEditing(initialMarkdown: draft.initialMarkdown, currentMarkdown: draftSource))
+
+        // User changes their mind, empties the title, and closes -> nothing should commit.
+        session.updateTitle("")
+        XCTAssertEqual(NoteDocument(draftSource).body, "# \n")
+        XCTAssertFalse(NewNoteDraft.shouldCommit(initialMarkdown: draft.initialMarkdown, currentMarkdown: draftSource))
+        XCTAssertTrue(store.paths.isEmpty)
+    }
 }

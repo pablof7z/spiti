@@ -122,6 +122,10 @@ final class WorkspaceStore: ObservableObject {
     private var cachedNoteIconSourceByLowerPath: [String: String?] = [:]
     private var failedDrafts: [String: String] = [:]
     private var failedLinkSaves: [String: (String) -> Void] = [:]
+    /// Initial markdown baselines for notes materialized from `NewNoteDraft` during this session.
+    /// Cleared on first leave/close; if the note was emptied back to its initial state before leaving,
+    /// `finalizeSessionDraftIfNeeded(at:)` deletes it so no empty file remains.
+    private var sessionDraftInitialMarkdownByLowerPath: [String: String] = [:]
     private var indexPages = WorkspaceIndex.PageCache()
     private var cachedIndexTick = -1
     private var cachedIndexAssetTick = -1
@@ -850,13 +854,42 @@ final class WorkspaceStore: ObservableObject {
         folderWatcher?.recordLocalWrite(relativePath: candidate, expectedByteCount: working.utf8.count)
         let savedText = resolvedSavedText(for: candidate, fallback: working)
         didWrite([candidate: savedText])
+        sessionDraftInitialMarkdownByLowerPath[candidate.lowercased()] = draft.initialMarkdown
         return candidate
+    }
+
+    /// Finalizes a note that was materialized from a `NewNoteDraft` in the current editing session.
+    /// If the user emptied it back to its initial draft state before closing/leaving, removes it so
+    /// no empty file remains; otherwise stops tracking it so later edits treat it as a normal note.
+    @discardableResult
+    func finalizeSessionDraftIfNeeded(at rawPath: String) -> Bool {
+        let key = rawPath.lowercased()
+        guard let initialMarkdown = sessionDraftInitialMarkdownByLowerPath.removeValue(forKey: key) else {
+            return false
+        }
+        guard let resolved = notePath(rawPath),
+              exists(resolved),
+              !didFailSave(resolved) else {
+            return false
+        }
+        let currentMarkdown = text(for: resolved)
+        guard !NewNoteDraft.shouldCommit(initialMarkdown: initialMarkdown, currentMarkdown: currentMarkdown) else {
+            return false
+        }
+        do {
+            try softDelete(resolved)
+            return true
+        } catch {
+            return false
+        }
     }
 
     @discardableResult
     func executeQuickAction(_ resolved: ResolvedPathQuickAction) throws -> String {
         let draft = prepareQuickActionDraft(resolved)
-        return try commitNewNoteDraft(draft, markdown: draft.initialMarkdown)
+        let created = try commitNewNoteDraft(draft, markdown: draft.initialMarkdown)
+        sessionDraftInitialMarkdownByLowerPath.removeValue(forKey: created.lowercased())
+        return created
     }
 
     func prunePersonalSettings(forGroupID removedGroupID: UUID) {
@@ -1936,6 +1969,7 @@ final class WorkspaceStore: ObservableObject {
             pathMetadata.removePath(item.path)
             sidebarSignatureByPath.removeValue(forKey: item.path)
             pendingPaths.remove(item.path)
+            sessionDraftInitialMarkdownByLowerPath.removeValue(forKey: item.path.lowercased())
             latestNoteFingerprints.removeValue(forKey: item.path.lowercased())
         }
         let syncSnapshot = notes.syncSnapshot()
