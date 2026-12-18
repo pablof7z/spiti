@@ -207,7 +207,7 @@ class ViewsAndSearchUiTest {
     }
 
     @Test
-    fun calendarMonthWeekAgendaAndEventCreation() {
+    fun calendarMonthAndAgendaOnly() {
         val todayIso = NoteDocument.formatISODate(LocalDate.now())
         val notes = mutableStateMapOf(
             "README.md" to "# Home\n",
@@ -228,9 +228,6 @@ class ViewsAndSearchUiTest {
             )),
         )
 
-        val firstSave = CompletableDeferred<String>()
-        var attempts = 0
-
         composeRule.setContent {
             val index = remember(notes.toMap()) {
                 WorkspaceIndex.build(notes.keys.sorted(), { notes[it].orEmpty() })
@@ -247,42 +244,17 @@ class ViewsAndSearchUiTest {
                     onSaveView = { _, _, _ -> null },
                     onOpenPage = {},
                     onSaveNote = { path, markdown -> notes[path] = markdown },
-                    onCreateCalendarNote = { path, markdown ->
-                        assertEquals("events/renew-passport.md", path)
-                        attempts += 1
-                        if (attempts == 1) firstSave.await() else {
-                            notes[path] = markdown
-                            null
-                        }
-                    },
                 )
             }
         }
 
-        // Month shows today's item in compact or expanded layout
-        composeRule.onNodeWithTag("calendar-layout-week").performClick()
+        // Calendar is trimmed to Month and Agenda only (no Week view or in-calendar event creation)
+        composeRule.onNodeWithTag("calendar-layout-week").assertDoesNotExist()
+        composeRule.onNodeWithTag("calendar-new-event-button").assertDoesNotExist()
         composeRule.onNodeWithTag("calendar-layout-agenda").performClick()
         composeRule.onNodeWithText("Family Picnic").assertIsDisplayed()
-
-        // Switch back to Month and create a new event
         composeRule.onNodeWithTag("calendar-layout-month").performClick()
-        composeRule.onNodeWithTag("calendar-new-event-button").performClick()
-        composeRule.onNodeWithTag("calendar-event-creation-sheet").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("calendar-event-kind-due").performClick()
-        composeRule.onNodeWithTag("calendar-event-title-field").performTextInput("Renew Passport")
-        composeRule.onNodeWithTag("calendar-event-save-button").performScrollTo().performClick()
-        composeRule.onNodeWithTag("calendar-event-save-button").assertIsNotEnabled()
-        firstSave.complete("A note already exists. Try again.")
-        composeRule.onNodeWithText("A note already exists. Try again.").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("calendar-event-title-field").performScrollTo().assertTextContains("Renew Passport")
-        composeRule.onNodeWithTag("calendar-event-save-button").performScrollTo().performClick()
-
-        composeRule.waitUntil(5_000) {
-            composeRule.onAllNodesWithTag("calendar-event-creation-sheet").fetchSemanticsNodes().isEmpty()
-        }
-        val created = notes["events/renew-passport.md"]
-        assertTrue(created != null && created.contains("due: $todayIso"))
+        composeRule.onNodeWithTag("calendar-period-title").assertIsDisplayed()
     }
 
     @Test
