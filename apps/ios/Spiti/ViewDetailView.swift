@@ -606,9 +606,11 @@ struct ViewDetailView: View {
         }()
 
         PathOverflowMenu(
-            store: store,
             target: shellTarget,
             capabilities: capabilities,
+            isPinned: store.isPinned(path: path),
+            isDirectlyArchived: store.isDirectlyArchived(path: path),
+            archivedAncestorPath: store.archivedAncestorPath(for: path),
             usesInspectorSidebar: usesInspectorSidebar,
             isPropertiesPresented: isPropertiesPresented,
             hasViewContributions: true,

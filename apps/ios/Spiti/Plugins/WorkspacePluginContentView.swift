@@ -53,7 +53,6 @@ struct WorkspacePluginContentView: View {
                 if isActiveWorkspacePane {
                     ToolbarItem(placement: .topBarTrailing) {
                         PathOverflowMenu(
-                            store: store,
                             target: shellTarget,
                             capabilities: capabilities,
                             pluginActions: pluginActions,

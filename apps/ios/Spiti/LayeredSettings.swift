@@ -1396,6 +1396,27 @@ enum LayeredSettingsResolver {
             self.personalFlags = collected.personal
         }
 
+        /// Fast O(depth) hidden check equivalent to `LayeredSettingsResolver.resolveHidden(...).value`
+        /// using the already-normalized `sharedFlags` table without re-splitting or walking `shared` nodes.
+        func isHidden(scopePath: String) -> Bool {
+            guard !sharedFlags.isEmpty else { return false }
+            let lower = scopePath.lowercased()
+            var candidate: Substring = lower[...]
+            while candidate.hasSuffix("/") && candidate.count > 1 {
+                candidate = candidate.dropLast()
+            }
+            guard candidate != "/", !candidate.isEmpty else { return false }
+            while candidate.count > 1 {
+                if let flag = sharedFlags[String(candidate)] {
+                    return flag
+                }
+                guard let slash = candidate.lastIndex(of: "/") else { break }
+                if slash == candidate.startIndex { break }
+                candidate = candidate[..<slash]
+            }
+            return false
+        }
+
         var hasAnyHiddenPath: Bool {
             sharedFlags.values.contains(true) || personalFlags.values.contains(true)
         }

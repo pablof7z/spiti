@@ -545,7 +545,7 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         running = Task { [weak self] in
             await previousPause?.value
             guard !Task.isCancelled else { return }
-            var lastDataRevision = notes.syncSnapshot().dataRevision
+            var lastDataRevision = await Task.detached(priority: .utility) { notes.syncSnapshot().dataRevision }.value
             while !Task.isCancelled {
                 do {
                     try await notes.startSync()
@@ -568,7 +568,8 @@ final class WorkspaceSyncCoordinator: ObservableObject {
             var lastCoverageRevision: UInt64 = 0
             while !Task.isCancelled {
                 guard let self else { break }
-                let snapshot = notes.syncSnapshot()
+                let snapshot = await Task.detached(priority: .utility) { notes.syncSnapshot() }.value
+                guard !Task.isCancelled else { break }
                 if snapshot.dataRevision != lastDataRevision {
                     lastDataRevision = snapshot.dataRevision
                     lastCoverageRevision = snapshot.coverageRevision

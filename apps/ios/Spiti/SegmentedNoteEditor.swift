@@ -516,6 +516,7 @@ struct SegmentedNoteEditor: View {
                                         }
                                     }
                                 )
+                                .equatable()
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
                                 .onDrop(

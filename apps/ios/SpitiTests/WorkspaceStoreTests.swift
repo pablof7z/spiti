@@ -1111,4 +1111,63 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
         XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
     }
+
+    func testHiddenSettingsSignatureFastCheckMatchesResolver() {
+        var rootNode = SettingsNode()
+        rootNode.isHidden = false
+        var secretNode = SettingsNode()
+        secretNode.isHidden = true
+        var visibleChild = SettingsNode()
+        visibleChild.isHidden = false
+        secretNode.setChild(visibleChild, named: "public")
+        let shared: [String: SettingsNode] = [
+            "/": rootNode,
+            "/secret": secretNode,
+        ]
+        let local = LocalSettingsDocument()
+        let sig = LayeredSettingsResolver.HiddenSettingsSignature(
+            groupKey: "g1",
+            local: local,
+            shared: shared
+        )
+        for path in ["/", "/normal", "/secret", "/Secret/", "/secret/nested/doc", "/secret/public", "/secret/public/child"] {
+            let expected = LayeredSettingsResolver.resolveHidden(
+                groupKey: "g1",
+                path: path,
+                local: local,
+                shared: shared
+            ).value
+            XCTAssertEqual(sig.isHidden(scopePath: path), expected, "Mismatch for \(path)")
+        }
+    }
+
+    @MainActor
+    func testArchiveStatusCacheUpdatesAcrossBodyEditsAndArchiveToggle() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-archive-cache-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/alpha/README.md", text: "# Alpha\n\nBody\n")
+        store.edit("projects/alpha/child.md", text: "# Child\n\nText\n")
+
+        XCTAssertFalse(store.isArchived(path: "projects/alpha/README.md"))
+        XCTAssertFalse(store.isArchived(path: "projects/alpha/child.md"))
+
+        // Plain body edit preserves non-archived state
+        store.edit("projects/alpha/child.md", text: "# Child\n\nText updated\n")
+        XCTAssertFalse(store.isArchived(path: "projects/alpha/child.md"))
+
+        // Archiving parent propagates to child via cache invalidation
+        try store.setArchived(true, path: "projects/alpha/README.md")
+        XCTAssertTrue(store.isDirectlyArchived(path: "projects/alpha/README.md"))
+        XCTAssertTrue(store.isArchived(path: "projects/alpha/child.md"))
+        XCTAssertEqual(store.archivedAncestorPath(for: "projects/alpha/child.md"), "projects/alpha/README.md")
+
+        // Unarchiving parent clears child archived state
+        try store.setArchived(false, path: "projects/alpha/README.md")
+        XCTAssertFalse(store.isDirectlyArchived(path: "projects/alpha/README.md"))
+        XCTAssertFalse(store.isArchived(path: "projects/alpha/child.md"))
+        XCTAssertNil(store.archivedAncestorPath(for: "projects/alpha/child.md"))
+    }
 }

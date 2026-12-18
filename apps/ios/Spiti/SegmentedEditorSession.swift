@@ -136,7 +136,7 @@ final class SegmentedEditorSession {
         }
     }
     var proseAction: SegmentedProseAction = .none
-    var proseActiveState = SegmentedProseActiveState() {
+    @ObservationIgnored var proseActiveState = SegmentedProseActiveState() {
         didSet {
             if proseActiveState != oldValue {
                 refreshToolbarState()

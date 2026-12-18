@@ -187,9 +187,11 @@ struct PathSettingsSectionItem: Identifiable {
 /// 2. Host path actions gated by `PathCapabilities` (Properties, Pin/Unpin, Archive/Unarchive, Settings)
 /// 3. Destructive actions gated by `PathCapabilities` (Delete)
 struct PathOverflowMenu<ViewContributions: View>: View {
-    @ObservedObject var store: WorkspaceStore
     let target: PathShellTarget
     let capabilities: PathCapabilities
+    let isPinned: Bool
+    let isDirectlyArchived: Bool
+    let archivedAncestorPath: String?
     let usesInspectorSidebar: Bool
     let isPropertiesPresented: Bool
     let hasViewContributions: Bool
@@ -203,9 +205,11 @@ struct PathOverflowMenu<ViewContributions: View>: View {
     @ViewBuilder let viewContributions: () -> ViewContributions
 
     init(
-        store: WorkspaceStore,
         target: PathShellTarget,
         capabilities: PathCapabilities,
+        isPinned: Bool = false,
+        isDirectlyArchived: Bool = false,
+        archivedAncestorPath: String? = nil,
         usesInspectorSidebar: Bool = false,
         isPropertiesPresented: Bool = false,
         hasViewContributions: Bool = false,
@@ -218,9 +222,11 @@ struct PathOverflowMenu<ViewContributions: View>: View {
         onRequestDelete: ((String) -> Void)? = nil,
         @ViewBuilder viewContributions: @escaping () -> ViewContributions = { EmptyView() }
     ) {
-        self.store = store
         self.target = target
         self.capabilities = capabilities
+        self.isPinned = isPinned
+        self.isDirectlyArchived = isDirectlyArchived
+        self.archivedAncestorPath = archivedAncestorPath
         self.usesInspectorSidebar = usesInspectorSidebar
         self.isPropertiesPresented = isPropertiesPresented
         self.hasViewContributions = hasViewContributions
@@ -274,7 +280,7 @@ struct PathOverflowMenu<ViewContributions: View>: View {
             }
 
             if capabilities.contains(.pin), let path = target.actionPath, let onTogglePinned {
-                let pinned = store.isPinned(path: path)
+                let pinned = isPinned
                 Button {
                     onTogglePinned(path, !pinned)
                 } label: {
@@ -314,8 +320,8 @@ struct PathOverflowMenu<ViewContributions: View>: View {
         let action = NoteArchiveMenuAction.resolve(
             path: path,
             hasSavedDocument: target.hasSavedDocument,
-            isDirectlyArchived: store.isDirectlyArchived(path: path),
-            archivedAncestorPath: store.archivedAncestorPath(for: path)
+            isDirectlyArchived: isDirectlyArchived,
+            archivedAncestorPath: archivedAncestorPath
         )
         switch action {
         case .none:

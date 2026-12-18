@@ -2851,6 +2851,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var focusTitleTrigger = 0
     @State private var focusEditorTrigger = 0
     @State private var editorFlushHandle = EditorFlushHandle()
+    @State private var toolbarActions = DocumentToolbarActionsBox()
     @State private var hasEditedSinceLastExplicitSave = false
     @State private var isEditing: Bool
     @State private var viewVisibilityToken = UUID()
@@ -3460,18 +3461,161 @@ struct WorkspaceDocumentScreen: View {
         let usesNativeLargeTitle = false
         let scopeHeader = documentScopeHeader(for: summary)
         let pageIconImage = store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon)
-        let inlinePageIconText: String? = {
-            guard pageIconImage == nil,
-                  let icon = document.icon,
-                  !icon.isEmpty,
-                  WorkspacePath.attachmentKind(for: icon) != .image else {
-                return nil
-            }
-            return icon
-        }()
-
         let resolvedAppearance = store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective
-        let hasCustomLargeTitleTypography = resolvedAppearance.effectiveHeadingFont != .default || resolvedAppearance.fontSize != .default
+
+        let toolbarState: DocumentToolbarState = {
+            guard isActivePane else {
+                return DocumentToolbarState.inactive
+            }
+            let hierarchy: WorkspaceNavigationHierarchy? = (!isRoot && showsBackButton)
+                ? WorkspaceSidebarTree.navigationHierarchy(
+                    forPath: activePath,
+                    draftDirectory: draftDirectory,
+                    isContact: documentIsContact,
+                    contacts: store.linkMetadataContacts,
+                    pathCatalog: store.pathCatalog,
+                    entriesForFallback: store.linkMetadata.entries,
+                    sidebarTree: store.sidebarTree
+                )
+                : nil
+            let collaborators: [DocumentToolbarCollaborator] = isDraft ? [] : sync.collaborators.map { peer in
+                let label: String
+                let isExternal: Bool
+                switch peer.presentity {
+                case .member:
+                    isExternal = false
+                    label = peer.editing ? "\(peer.name), editing" : peer.name
+                case .external(let system, _, let name):
+                    isExternal = true
+                    switch peer.activity {
+                    case .working(let status):
+                        if let status, !status.isEmpty {
+                            label = "@\(name) (\(system)) — \(status)"
+                        } else {
+                            label = "@\(name) (\(system)), working"
+                        }
+                    case .editing:
+                        label = "@\(name) (\(system)), editing"
+                    case .viewing:
+                        label = "@\(name) (\(system))"
+                    }
+                }
+                let avatarByteCount = isExternal
+                    ? 0
+                    : (store.roster?.avatarData(forPeerEndpoint: peer.endpoint, fallbackName: peer.name)?.count ?? 0)
+                return DocumentToolbarCollaborator(
+                    endpoint: peer.endpoint,
+                    name: peer.name,
+                    label: label,
+                    isExternal: isExternal,
+                    avatarByteCount: avatarByteCount
+                )
+            }
+            let overflowTarget: PathShellTarget?
+            let overflowCapabilities: PathCapabilities
+            let isPinned: Bool
+            let isDirectlyArchived: Bool
+            let archivedAncestorPath: String?
+            let showsContactEdit: Bool
+            if let path = activePath {
+                let shellTarget: PathShellTarget = WorkspacePath.isRoot(path)
+                    ? .root(path: path)
+                    : .note(path: path, hasSavedDocument: hasSavedDocument)
+                overflowTarget = shellTarget
+                overflowCapabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
+                isPinned = store.isPinned(path: path)
+                isDirectlyArchived = store.isDirectlyArchived(path: path)
+                archivedAncestorPath = store.archivedAncestorPath(for: path)
+                showsContactEdit = documentIsContact && !isDraft && !isEditing
+            } else if draft != nil {
+                overflowTarget = .draft
+                overflowCapabilities = PathActionPolicy.capabilities(for: .draft, in: store)
+                isPinned = false
+                isDirectlyArchived = false
+                archivedAncestorPath = nil
+                showsContactEdit = false
+            } else {
+                overflowTarget = nil
+                overflowCapabilities = .none
+                isPinned = false
+                isDirectlyArchived = false
+                archivedAncestorPath = nil
+                showsContactEdit = false
+            }
+            return DocumentToolbarState(
+                isActivePane: true,
+                showsBackHierarchyButton: !isRoot && showsBackButton,
+                showsTreeSheetButton: (isRoot || !showsBackButton) && onOpenTreeSheet != nil,
+                showsBackButton: showsBackButton,
+                hierarchy: hierarchy,
+                pageQuickActions: runQuickAction != nil ? pageQuickActions : [],
+                collaborators: collaborators,
+                colorScheme: colorScheme,
+                showsSearchButton: onOpenSearch != nil && !isEditorFocused && !isDraft,
+                showsDoneButton: !isDraft && (isEditorFocused || (documentIsContact && isEditing)),
+                overflowTarget: overflowTarget,
+                overflowCapabilities: overflowCapabilities,
+                isPinned: isPinned,
+                isDirectlyArchived: isDirectlyArchived,
+                archivedAncestorPath: archivedAncestorPath,
+                usesInspectorSidebar: usesInspectorSidebar,
+                isPropertiesPresented: isPropertiesPresented,
+                showsContactEdit: showsContactEdit
+            )
+        }()
+        let _ = {
+            toolbarActions.onBack = {
+                flushAndCommitDraftIfNeeded(notifyRoute: false)
+                onNavigateBack()
+            }
+            toolbarActions.onSelectHierarchy = { target in
+                flushAndCommitDraftIfNeeded(notifyRoute: false)
+                onJumpToHierarchy(target)
+            }
+            toolbarActions.onOpenTreeSheet = onOpenTreeSheet
+            toolbarActions.onRunQuickAction = runQuickAction
+            toolbarActions.avatarForCollaborator = { endpoint, name in
+                let data = store.roster?.avatarData(forPeerEndpoint: endpoint, fallbackName: name)
+                return WorkspaceMedia.avatarImage(for: data)
+            }
+            toolbarActions.onOpenSearch = onOpenSearch
+            toolbarActions.onDone = {
+                editorFlushHandle.flush?()
+                if let activePath {
+                    markExplicitSave(for: activePath, force: true)
+                }
+                editorFlushHandle.dismissEditing?()
+                isEditing = false
+            }
+            toolbarActions.onToggleProperties = togglePropertiesInspector
+            toolbarActions.onTogglePinned = { capturedPath, nextPinned in
+                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
+                guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
+                performNoteAction {
+                    try sync.setPinned(nextPinned, path: capturedPath)
+                }
+            }
+            toolbarActions.onSetArchived = { capturedPath, archived in
+                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
+                guard PathActionPolicy.authorize(.archive, for: capturedTarget, in: store) else { return }
+                performNoteAction {
+                    try sync.setArchived(archived, path: capturedPath)
+                }
+            }
+            toolbarActions.onOpenArchivedParent = { ancestor in
+                onNavigate(.file(path: ancestor, autoFocus: false))
+            }
+            toolbarActions.onOpenSettings = {
+                showsPageSettings = true
+            }
+            toolbarActions.onRequestDelete = { capturedPath in
+                pendingDeletePath = capturedPath
+            }
+            toolbarActions.onStartContactEdit = {
+                isEditing = true
+                focusEditorTrigger += 1
+            }
+        }()
 
         Group {
             if showsContactRenderer {
@@ -3557,159 +3701,7 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         #endif
-        .toolbar {
-            if isActivePane {
-            if usesNativeLargeTitle, (pageIconImage != nil || inlinePageIconText != nil || hasCustomLargeTitleTypography) {
-                ToolbarItem(placement: .largeTitle) {
-                    HStack(alignment: .center, spacing: 10) {
-                        if let pageIconImage {
-                            Image(uiImage: pageIconImage)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 34, height: 34)
-                                .accessibilityHidden(true)
-                        } else if let inlinePageIconText {
-                            Text(inlinePageIconText)
-                                .font(.system(size: 30))
-                                .accessibilityHidden(true)
-                        }
-                        Text(scopeHeader.title)
-                            .font(AppearanceTypography.titleSwiftUIFont(for: resolvedAppearance))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            if !isRoot && showsBackButton {
-                    let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
-                        forPath: activePath,
-                        draftDirectory: draftDirectory,
-                        isContact: documentIsContact,
-                        contacts: store.linkMetadataContacts,
-                        pathCatalog: store.pathCatalog,
-                        entriesForFallback: store.linkMetadata.entries,
-                        sidebarTree: store.sidebarTree
-                    )
-                    ToolbarItem(placement: .topBarLeading) {
-                        BackHierarchyButton(
-                            hierarchy: hierarchy.isEmpty ? nil : hierarchy,
-                            onBack: {
-                                flushAndCommitDraftIfNeeded(notifyRoute: false)
-                                onNavigateBack()
-                            },
-                            onSelectHierarchy: { target in
-                                flushAndCommitDraftIfNeeded(notifyRoute: false)
-                                onJumpToHierarchy(target)
-                            }
-                        )
-                    }
-                } else if let onOpenTreeSheet {
-                    ToolbarItem(placement: .topBarLeading) {
-                        WorkspaceSidebarDrawerButton(action: onOpenTreeSheet)
-                    }
-                }
-                #if targetEnvironment(macCatalyst)
-                if showsBackButton, let breadcrumbTitle {
-                    ToolbarSpacer(.fixed, placement: .topBarLeading)
-                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle.view }
-                        .sharedBackgroundVisibility(.hidden)
-                }
-                #endif
-                if !pageQuickActions.isEmpty, let runQuickAction {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        QuickActionsToolbarControl(
-                            actions: pageQuickActions,
-                            compactStyle: false,
-                            onRun: runQuickAction
-                        )
-                    }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !isDraft && !sync.collaborators.isEmpty {
-                        peopleMenu
-                    }
-                    if let onOpenSearch, !isEditorFocused, !isDraft {
-                        Button(action: onOpenSearch) {
-                            Label("Search", systemImage: "magnifyingglass")
-                        }
-                        .accessibilityIdentifier("open-search-button")
-                    }
-                    if !isDraft && (isEditorFocused || (documentIsContact && isEditing)) {
-                        Button("Done") {
-                            editorFlushHandle.flush?()
-                            if let activePath {
-                                markExplicitSave(for: activePath, force: true)
-                            }
-                            editorFlushHandle.dismissEditing?()
-                            isEditing = false
-                        }
-                        .buttonStyle(.glassProminent)
-                        .tint(Color.spitiAccent)
-                        .accessibilityIdentifier("note-edit-toggle")
-                    }
-                    if let path = activePath {
-                        let shellTarget: PathShellTarget = WorkspacePath.isRoot(path)
-                            ? .root(path: path)
-                            : .note(path: path, hasSavedDocument: hasSavedDocument)
-                        let capabilities = PathActionPolicy.capabilities(for: shellTarget, in: store)
-                        let showsContactEdit = documentIsContact && !isDraft && !isEditing
-                        PathOverflowMenu(
-                            store: store,
-                            target: shellTarget,
-                            capabilities: capabilities,
-                            usesInspectorSidebar: usesInspectorSidebar,
-                            isPropertiesPresented: isPropertiesPresented,
-                            hasViewContributions: showsContactEdit,
-                            onToggleProperties: togglePropertiesInspector,
-                            onTogglePinned: { capturedPath, nextPinned in
-                                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
-                                guard PathActionPolicy.authorize(.pin, for: capturedTarget, in: store) else { return }
-                                performNoteAction {
-                                    try sync.setPinned(nextPinned, path: capturedPath)
-                                }
-                            },
-                            onSetArchived: { capturedPath, archived in
-                                let capturedTarget = PathActionPolicy.target(for: capturedPath, in: store)
-                                guard PathActionPolicy.authorize(.archive, for: capturedTarget, in: store) else { return }
-                                performNoteAction {
-                                    try sync.setArchived(archived, path: capturedPath)
-                                }
-                            },
-                            onOpenArchivedParent: { ancestor in
-                                onNavigate(.file(path: ancestor, autoFocus: false))
-                            },
-                            onOpenSettings: {
-                                showsPageSettings = true
-                            },
-                            onRequestDelete: { capturedPath in
-                                pendingDeletePath = capturedPath
-                            }
-                        ) {
-                            if showsContactEdit {
-                                Button {
-                                    isEditing = true
-                                    focusEditorTrigger += 1
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                .accessibilityIdentifier("note-edit-toggle")
-                            }
-                        }
-                    } else if draft != nil {
-                        let draftCapabilities = PathActionPolicy.capabilities(for: .draft, in: store)
-                        PathOverflowMenu(
-                            store: store,
-                            target: .draft,
-                            capabilities: draftCapabilities,
-                            usesInspectorSidebar: usesInspectorSidebar,
-                            isPropertiesPresented: isPropertiesPresented,
-                            onToggleProperties: togglePropertiesInspector
-                        )
-                    }
-                }
-            }
-        }
+        .modifier(DocumentToolbarModifier(state: toolbarState, actions: toolbarActions))
         .sheet(isPresented: $showsIconEditor) {
             NoteIconEditor(icon: document.icon, onSave: handleIconSave)
         }
@@ -4303,44 +4295,198 @@ struct WorkspaceDocumentScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("save-failure-banner")
     }
+}
 
-    private var peopleMenu: some View {
-        let peers = sync.collaborators
-        let avatarFor: (PeerPresence) -> UIImage? = { peer in
-            guard case .member = peer.presentity else { return nil }
-            let data = store.roster?.avatarData(forPeerEndpoint: peer.endpoint, fallbackName: peer.name)
-            return WorkspaceMedia.avatarImage(for: data)
-        }
-        let labelFor: (PeerPresence) -> String = { peer in
-            switch peer.presentity {
-            case .member:
-                return peer.editing ? "\(peer.name), editing" : peer.name
-            case .external(let system, _, let name):
-                switch peer.activity {
-                case .working(let status):
-                    if let status, !status.isEmpty {
-                        return "@\(name) (\(system)) — \(status)"
+private struct DocumentToolbarCollaborator: Equatable, Identifiable {
+    let endpoint: String
+    let name: String
+    let label: String
+    let isExternal: Bool
+    let avatarByteCount: Int
+
+    var id: String { endpoint }
+}
+
+private struct DocumentToolbarState: Equatable {
+    let isActivePane: Bool
+    let showsBackHierarchyButton: Bool
+    let showsTreeSheetButton: Bool
+    let showsBackButton: Bool
+    let hierarchy: WorkspaceNavigationHierarchy?
+    let pageQuickActions: [ResolvedPathQuickAction]
+    let collaborators: [DocumentToolbarCollaborator]
+    let colorScheme: ColorScheme
+    let showsSearchButton: Bool
+    let showsDoneButton: Bool
+    let overflowTarget: PathShellTarget?
+    let overflowCapabilities: PathCapabilities
+    let isPinned: Bool
+    let isDirectlyArchived: Bool
+    let archivedAncestorPath: String?
+    let usesInspectorSidebar: Bool
+    let isPropertiesPresented: Bool
+    let showsContactEdit: Bool
+
+    static let inactive = DocumentToolbarState(
+        isActivePane: false,
+        showsBackHierarchyButton: false,
+        showsTreeSheetButton: false,
+        showsBackButton: false,
+        hierarchy: nil,
+        pageQuickActions: [],
+        collaborators: [],
+        colorScheme: .light,
+        showsSearchButton: false,
+        showsDoneButton: false,
+        overflowTarget: nil,
+        overflowCapabilities: .none,
+        isPinned: false,
+        isDirectlyArchived: false,
+        archivedAncestorPath: nil,
+        usesInspectorSidebar: false,
+        isPropertiesPresented: false,
+        showsContactEdit: false
+    )
+}
+
+/// Stable reference box updated in-place by `WorkspaceDocumentScreen` so plain body saves
+/// do not pass fresh closures into `DocumentToolbarModifier` and trigger Mac Catalyst
+/// `ToolbarBridge.preferencesDidChange` / `UIBarButtonItem.setMenu:` rebuilds.
+@MainActor
+private final class DocumentToolbarActionsBox {
+    var onBack: () -> Void = {}
+    var onSelectHierarchy: (WorkspaceHierarchyTarget) -> Void = { _ in }
+    var onOpenTreeSheet: (() -> Void)?
+    var onRunQuickAction: ((ResolvedPathQuickAction) -> Void)?
+    var avatarForCollaborator: (String, String) -> UIImage? = { _, _ in nil }
+    var onOpenSearch: (() -> Void)?
+    var onDone: () -> Void = {}
+    var onToggleProperties: () -> Void = {}
+    var onTogglePinned: (String, Bool) -> Void = { _, _ in }
+    var onSetArchived: (String, Bool) -> Void = { _, _ in }
+    var onOpenArchivedParent: (String) -> Void = { _ in }
+    var onOpenSettings: () -> Void = {}
+    var onRequestDelete: (String) -> Void = { _ in }
+    var onStartContactEdit: () -> Void = {}
+}
+
+private struct DocumentToolbarModifier: ViewModifier {
+    let state: DocumentToolbarState
+    let actions: DocumentToolbarActionsBox
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
+    #endif
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if state.isActivePane {
+                if state.showsBackHierarchyButton {
+                    ToolbarItem(placement: .topBarLeading) {
+                        BackHierarchyButton(
+                            hierarchy: state.hierarchy.flatMap { $0.isEmpty ? nil : $0 },
+                            onBack: { actions.onBack() },
+                            onSelectHierarchy: { actions.onSelectHierarchy($0) }
+                        )
                     }
-                    return "@\(name) (\(system)), working"
-                case .editing:
-                    return "@\(name) (\(system)), editing"
-                case .viewing:
-                    return "@\(name) (\(system))"
+                } else if state.showsTreeSheetButton {
+                    ToolbarItem(placement: .topBarLeading) {
+                        WorkspaceSidebarDrawerButton(action: { actions.onOpenTreeSheet?() })
+                    }
+                }
+                #if targetEnvironment(macCatalyst)
+                if state.showsBackButton, let breadcrumbTitle {
+                    ToolbarSpacer(.fixed, placement: .topBarLeading)
+                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle.view }
+                        .sharedBackgroundVisibility(.hidden)
+                }
+                #endif
+                if !state.pageQuickActions.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        QuickActionsToolbarControl(
+                            actions: state.pageQuickActions,
+                            compactStyle: false,
+                            onRun: { actions.onRunQuickAction?($0) }
+                        )
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !state.collaborators.isEmpty {
+                        peopleMenu
+                    }
+                    if state.showsSearchButton {
+                        Button(action: { actions.onOpenSearch?() }) {
+                            Label("Search", systemImage: "magnifyingglass")
+                        }
+                        .accessibilityIdentifier("open-search-button")
+                    }
+                    if state.showsDoneButton {
+                        Button("Done") {
+                            actions.onDone()
+                        }
+                        .buttonStyle(.glassProminent)
+                        .tint(Color.spitiAccent)
+                        .accessibilityIdentifier("note-edit-toggle")
+                    }
+                    if let target = state.overflowTarget {
+                        if case .draft = target {
+                            PathOverflowMenu(
+                                target: target,
+                                capabilities: state.overflowCapabilities,
+                                usesInspectorSidebar: state.usesInspectorSidebar,
+                                isPropertiesPresented: state.isPropertiesPresented,
+                                onToggleProperties: { actions.onToggleProperties() }
+                            )
+                        } else {
+                            PathOverflowMenu(
+                                target: target,
+                                capabilities: state.overflowCapabilities,
+                                isPinned: state.isPinned,
+                                isDirectlyArchived: state.isDirectlyArchived,
+                                archivedAncestorPath: state.archivedAncestorPath,
+                                usesInspectorSidebar: state.usesInspectorSidebar,
+                                isPropertiesPresented: state.isPropertiesPresented,
+                                hasViewContributions: state.showsContactEdit,
+                                onToggleProperties: { actions.onToggleProperties() },
+                                onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
+                                onSetArchived: { path, archived in actions.onSetArchived(path, archived) },
+                                onOpenArchivedParent: { ancestor in actions.onOpenArchivedParent(ancestor) },
+                                onOpenSettings: { actions.onOpenSettings() },
+                                onRequestDelete: { path in actions.onRequestDelete(path) }
+                            ) {
+                                if state.showsContactEdit {
+                                    Button {
+                                        actions.onStartContactEdit()
+                                    } label: {
+                                        Label("Edit", systemImage: "pencil")
+                                    }
+                                    .accessibilityIdentifier("note-edit-toggle")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        let participants = peers.prefix(2).map { (name: $0.name, avatar: avatarFor($0)) }
+    }
+
+    private var peopleMenu: some View {
+        let participants = state.collaborators.prefix(2).map { peer in
+            (
+                name: peer.name,
+                avatar: peer.isExternal ? nil : actions.avatarForCollaborator(peer.endpoint, peer.name)
+            )
+        }
         return Menu {
-            ForEach(peers, id: \.endpoint) { peer in
+            ForEach(state.collaborators) { peer in
                 Label {
-                    Text(labelFor(peer))
+                    Text(peer.label)
                 } icon: {
-                    if case .external = peer.presentity {
+                    if peer.isExternal {
                         Image(systemName: "sparkles")
                     } else {
                         Image(uiImage: CollaboratorColor.swatchImage(
                             for: peer.name,
-                            avatar: avatarFor(peer)
+                            avatar: actions.avatarForCollaborator(peer.endpoint, peer.name)
                         ))
                     }
                 }
@@ -4348,8 +4494,8 @@ struct WorkspaceDocumentScreen: View {
         } label: {
             Image(uiImage: CollaboratorColor.avatarStripImage(
                 participants: participants,
-                overflow: max(0, peers.count - participants.count),
-                colorScheme: colorScheme
+                overflow: max(0, state.collaborators.count - participants.count),
+                colorScheme: state.colorScheme
             ))
         }
         .accessibilityLabel("People in this note")

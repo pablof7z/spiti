@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A single resolved household-member mention within Markdown text.
 struct WorkspaceMentionSpan: Equatable, Hashable, Sendable {
@@ -95,10 +96,28 @@ enum WorkspaceMentions {
     }
 
     /// Precomputed handle lookup table for active, non-hidden household members.
-    struct HandleLookup {
+    struct HandleLookup: Sendable {
         private let exactByLower: [String: HouseholdMember]
         private let normalizedByKey: [String: HouseholdMember]
         private let uniqueFirstWord: [String: HouseholdMember]
+
+        private static let cache = OSAllocatedUnfairLock<(signature: RosterSignature, lookup: HandleLookup)?>(initialState: nil)
+
+        static func cached(for roster: HouseholdRoster?) -> HandleLookup {
+            guard let roster, !roster.choices.isEmpty else {
+                return HandleLookup(roster: nil)
+            }
+            let sig = RosterSignature(roster: roster)
+            if let hit = cache.withLock({ entry -> HandleLookup? in
+                guard let entry, entry.signature == sig else { return nil }
+                return entry.lookup
+            }) {
+                return hit
+            }
+            let built = HandleLookup(roster: roster)
+            cache.withLock { $0 = (sig, built) }
+            return built
+        }
 
         init(roster: HouseholdRoster?) {
             guard let roster else {
@@ -209,7 +228,7 @@ enum WorkspaceMentions {
 
         // 2. Plain-text member @handles (only when a roster with active members is available)
         if let roster, !roster.choices.isEmpty {
-            let lookup = HandleLookup(roster: roster)
+            let lookup = HandleLookup.cached(for: roster)
             let plainExcluded = baseExcluded
                 + structuredRanges
                 + markdownLinkRegex.matches(in: text, range: full).map(\.range)

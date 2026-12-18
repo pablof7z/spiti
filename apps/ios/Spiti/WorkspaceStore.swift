@@ -21,12 +21,20 @@ final class WorkspaceStore: ObservableObject {
     static let defaultAutoHidePropertyKeys: [String] = ["short-description", "description"]
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "WorkspaceStore")
 
-    @Published private(set) var groupID: UUID?
+    @Published private(set) var groupID: UUID? {
+        didSet { cachedResolvedQuickActions.removeAll() }
+    }
     @Published private(set) var groupName: String?
     @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
-    @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:]
-    @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument()
-    @Published private(set) var quickActionsRevisionTick = 0
+    @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:] {
+        didSet { cachedResolvedQuickActions.removeAll() }
+    }
+    @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument() {
+        didSet { cachedResolvedQuickActions.removeAll() }
+    }
+    @Published private(set) var quickActionsRevisionTick = 0 {
+        didSet { cachedResolvedQuickActions.removeAll() }
+    }
     @Published var showHiddenPaths: Bool = false {
         didSet {
             guard oldValue != showHiddenPaths else { return }
@@ -674,17 +682,29 @@ final class WorkspaceStore: ObservableObject {
         return resolvedQuickActions(forScopePath: scope, surface: surface)
     }
 
+    private struct QuickActionsCacheKey: Hashable {
+        let scopePath: String
+        let surface: QuickActionSurface
+    }
+    private var cachedResolvedQuickActions: [QuickActionsCacheKey: [ResolvedPathQuickAction]] = [:]
+
     func resolvedQuickActions(
         forScopePath scopePath: String,
         surface: QuickActionSurface
     ) -> [ResolvedPathQuickAction] {
-        PathQuickActionResolver.resolveActions(
+        let key = QuickActionsCacheKey(scopePath: scopePath, surface: surface)
+        if let cached = cachedResolvedQuickActions[key] {
+            return cached
+        }
+        let resolved = PathQuickActionResolver.resolveActions(
             forScopePath: scopePath,
             surface: surface,
             groupKey: settingsGroupKey,
             local: localSettings,
             shared: sharedPathSettings
         )
+        cachedResolvedQuickActions[key] = resolved
+        return resolved
     }
 
     func definedQuickActions(
@@ -1484,9 +1504,6 @@ final class WorkspaceStore: ObservableObject {
             || cachedIndexAssetTick != assetRevisionTick
             || cachedIndexRosterSignature != currentRosterSignature
             || cachedIndexHiddenSignature != currentHiddenSignature {
-            let groupKey = settingsGroupKey
-            let local = localSettings
-            let shared = sharedPathSettings
             let hasAnyHidden = currentHiddenSignature.hasAnyHiddenPath
             indexBuildCount += 1
             cachedIndex = indexPages.build(
@@ -1496,12 +1513,7 @@ final class WorkspaceStore: ObservableObject {
                 createdAtForPath: { self.createdAtByPath[$0] },
                 roster: roster,
                 isHiddenScope: hasAnyHidden ? { scopePath in
-                    LayeredSettingsResolver.resolveHidden(
-                        groupKey: groupKey,
-                        path: scopePath,
-                        local: local,
-                        shared: shared
-                    ).value
+                    currentHiddenSignature.isHidden(scopePath: scopePath)
                 } : nil,
                 pathCatalog: pathCatalog
             )

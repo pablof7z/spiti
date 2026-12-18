@@ -92,6 +92,7 @@ struct WorkspaceSplitView: View {
     @State private var deleteErrorMessage: String?
     @State private var switchGroupErrorMessage: String?
     @State private var isSwitchingGroup = false
+    @State private var toolbarActions = WorkspaceSplitToolbarActionsBox()
     #if targetEnvironment(macCatalyst)
     @State private var macTopBarHeight: CGFloat = 0
     @State private var macBottomBarHeight: CGFloat = 0
@@ -102,6 +103,11 @@ struct WorkspaceSplitView: View {
     var body: some View {
         let _ = store.revisionTick
         let tree = store.sidebarTree
+        let _ = {
+            toolbarActions.onShowSettings = onShowSettings
+            toolbarActions.onGoBack = onGoBack
+            toolbarActions.onGoForward = onGoForward
+        }()
 
         Group {
             if showsSidebar {
@@ -600,14 +606,7 @@ struct WorkspaceSplitView: View {
                     Label("Manage Groups…", systemImage: "gearshape")
                 }
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: onShowSettings) {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .accessibilityIdentifier("sidebar-settings-button")
-                }
-            }
+            .modifier(SidebarSettingsToolbarModifier(actions: toolbarActions))
         #endif
     }
 
@@ -692,11 +691,12 @@ struct WorkspaceSplitView: View {
         if let draftTitle {
             crumbs.append(MacBreadcrumb(title: draftTitle, open: nil))
         } else if let path {
-            let rawTitle = hierarchy.siblings.first(where: \.isCurrent)?.title
+            let currentSibling = hierarchy.siblings.first(where: \.isCurrent)
+            let rawTitle = currentSibling?.title
                 ?? entry?.title
                 ?? WorkspacePath.displayName(for: path)
             let title = WorkspaceArchiveDisplay.titled(rawTitle, isArchived: entry?.isArchived ?? false)
-            let icon = hierarchy.siblings.first(where: \.isCurrent)?.icon ?? entry?.icon
+            let icon = currentSibling?.icon ?? entry?.icon
             let iconImage = store.noteIconImage(forPath: path, frontmatterIcon: icon)
             crumbs.append(MacBreadcrumb(title: title, icon: icon, iconImage: iconImage) {
                 onOpenPath(path)
@@ -830,8 +830,7 @@ struct WorkspaceSplitView: View {
         DetailHistoryToolbarModifier(
             canGoBack: canGoBack,
             canGoForward: canGoForward,
-            onGoBack: onGoBack,
-            onGoForward: onGoForward
+            actions: toolbarActions
         )
     }
 
@@ -1449,52 +1448,19 @@ struct WorkspaceSplitView: View {
                             }
                         }
                     }
-                    .toolbar {
-                        if canGoBack || canGoForward {
-                            ToolbarItemGroup(placement: .topBarLeading) {
-                                if canGoBack {
-                                    Button {
-                                        onGoBack()
-                                    } label: {
-                                        Label("Back", systemImage: "chevron.backward")
-                                    }
-                                    .accessibilityIdentifier("mac-history-back")
-                                }
-                                if canGoForward {
-                                    Button {
-                                        onGoForward()
-                                    } label: {
-                                        Label("Forward", systemImage: "chevron.forward")
-                                    }
-                                    .accessibilityIdentifier("mac-history-forward")
-                                }
-                            }
-                        }
-
-                        if let activeWebURL = activePane.selection.webURLString.flatMap({ WorkspacePath.browserPaneURL(from: $0) }) {
-                            if canGoBack || canGoForward {
-                                ToolbarSpacer(.fixed, placement: .topBarLeading)
-                            }
-                            ToolbarItem(placement: .topBarLeading) {
-                                macWebLocationBar(
-                                    for: activePane,
-                                    url: activeWebURL,
-                                    controller: controller,
-                                    maxWidth: maxBreadcrumbWidth
-                                )
-                            }
-                            .sharedBackgroundVisibility(.hidden)
-                        } else if let activeCrumbs {
-                            if canGoBack || canGoForward {
-                                ToolbarSpacer(.fixed, placement: .topBarLeading)
-                            }
-                            ToolbarItem(placement: .topBarLeading) {
-                                macBreadcrumbTitle(activeCrumbs, maxWidth: maxBreadcrumbWidth)
-                            }
-                            .sharedBackgroundVisibility(.hidden)
-                        }
-                    }
-                    .modifier(MacRestartToolbarModifier())
+                    .modifier(
+                        MacMultiTabToolbarModifier(
+                            canGoBack: canGoBack,
+                            canGoForward: canGoForward,
+                            leadingToolbar: macMultiTabLeadingToolbarView(
+                                for: activePane,
+                                activeCrumbs: activeCrumbs,
+                                controller: controller,
+                                maxWidth: maxBreadcrumbWidth
+                            ),
+                            actions: toolbarActions
+                        )
+                    )
                 }
             }
         }
@@ -1938,6 +1904,35 @@ struct WorkspaceSplitView: View {
         }
     }
 
+    private func macMultiTabLeadingToolbarView(
+        for activePane: WorkspacePaneState,
+        activeCrumbs: [MacBreadcrumb]?,
+        controller: WorkspaceLayoutController,
+        maxWidth: CGFloat
+    ) -> EquatableToolbarContent? {
+        if let activeWebURL = activePane.selection.webURLString.flatMap({ WorkspacePath.browserPaneURL(from: $0) }) {
+            let identity = "web|\(activePane.id.uuidString)|\(activeWebURL.absoluteString)|\(activePane.webTitle ?? "")|w=\(Int(maxWidth))"
+            return EquatableToolbarContent(
+                identity: identity,
+                view: AnyView(
+                    macWebLocationBar(
+                        for: activePane,
+                        url: activeWebURL,
+                        controller: controller,
+                        maxWidth: maxWidth
+                    )
+                )
+            )
+        }
+        guard let activeCrumbs else { return nil }
+        let targetID = activePane.selection.activeNotePath ?? activePane.id.uuidString
+        let identity = "multitab-crumb|\(targetID)|" + activeCrumbs.map { "\($0.title)|\($0.icon ?? "")" }.joined(separator: "/") + "|w=\(Int(maxWidth))|a=\(store.assetRevisionTick)"
+        return EquatableToolbarContent(
+            identity: identity,
+            view: AnyView(macBreadcrumbTitle(activeCrumbs, maxWidth: maxWidth))
+        )
+    }
+
     private func macLeadingToolbarView(
         for pane: WorkspacePaneState,
         controller: WorkspaceLayoutController,
@@ -2074,12 +2069,77 @@ extension EnvironmentValues {
     @Entry var isActiveWorkspacePane: Bool = true
 }
 
+@MainActor
+private final class WorkspaceSplitToolbarActionsBox {
+    var onShowSettings: () -> Void = {}
+    var onGoBack: () -> Void = {}
+    var onGoForward: () -> Void = {}
+}
+
+private struct SidebarSettingsToolbarModifier: ViewModifier {
+    let actions: WorkspaceSplitToolbarActionsBox
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: { actions.onShowSettings() }) {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .accessibilityIdentifier("sidebar-settings-button")
+            }
+        }
+    }
+}
+
+#if targetEnvironment(macCatalyst)
+private struct MacMultiTabToolbarModifier: ViewModifier {
+    let canGoBack: Bool
+    let canGoForward: Bool
+    let leadingToolbar: EquatableToolbarContent?
+    let actions: WorkspaceSplitToolbarActionsBox
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                if canGoBack || canGoForward {
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        if canGoBack {
+                            Button {
+                                actions.onGoBack()
+                            } label: {
+                                Label("Back", systemImage: "chevron.backward")
+                            }
+                            .accessibilityIdentifier("mac-history-back")
+                        }
+                        if canGoForward {
+                            Button {
+                                actions.onGoForward()
+                            } label: {
+                                Label("Forward", systemImage: "chevron.forward")
+                            }
+                            .accessibilityIdentifier("mac-history-forward")
+                        }
+                    }
+                }
+                if let leadingToolbar {
+                    if canGoBack || canGoForward {
+                        ToolbarSpacer(.fixed, placement: .topBarLeading)
+                    }
+                    ToolbarItem(placement: .topBarLeading) {
+                        leadingToolbar.view
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+            }
+            .modifier(MacRestartToolbarModifier())
+    }
+}
+#endif
+
 private struct DetailHistoryToolbarModifier: ViewModifier {
     let canGoBack: Bool
     let canGoForward: Bool
-    let onGoBack: () -> Void
-    let onGoForward: () -> Void
-
+    let actions: WorkspaceSplitToolbarActionsBox
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
     #endif
@@ -2091,14 +2151,14 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
                 if canGoBack || canGoForward {
                     ToolbarItemGroup(placement: .topBarLeading) {
                         if canGoBack {
-                            Button(action: onGoBack) {
+                            Button(action: { actions.onGoBack() }) {
                                 Label("Back", systemImage: "chevron.backward")
                             }
                             .accessibilityIdentifier("mac-history-back")
                         }
 
                         if canGoForward {
-                            Button(action: onGoForward) {
+                            Button(action: { actions.onGoForward() }) {
                                 Label("Forward", systemImage: "chevron.forward")
                             }
                             .accessibilityIdentifier("mac-history-forward")
