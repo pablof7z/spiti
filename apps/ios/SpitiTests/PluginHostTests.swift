@@ -278,9 +278,18 @@ final class PluginHostTests: XCTestCase {
         )
         XCTAssertTrue(caretActions.contains { $0.title == "Comment Here" })
 
-        // Inspector tab mounts cleanly
+        // Inspector tab and App Settings entry mount cleanly
         let tabs = store.pluginHost.inspectorTabs(for: logicalPath)
         XCTAssertTrue(tabs.contains { $0.id == "pad" && $0.title == "Pad" })
+
+        let padSettings = try XCTUnwrap(
+            store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" && $0.title == "Pad" }),
+            "Pad plugin must expose a Settings entry so users can enable it"
+        )
+        let (window, controller) = hostInWindow(padSettings.content)
+        defer { window.isHidden = true }
+        let hasList = collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView }
+        XCTAssertTrue(hasList, "Pad Settings view must mount a native Form/List")
     }
 
     func testSegmentedPillLayoutManagerSideTableShiftsWithoutMutatingStorage() {

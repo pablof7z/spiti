@@ -10,6 +10,16 @@ public final class PadUIPlugin: SpitiUIPlugin {
 
     public init() {}
 
+    public func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
+        PluginAppSettingsEntry(
+            id: pluginID,
+            title: displayName,
+            systemImage: "text.bubble.fill",
+            badgeTint: .indigo,
+            content: AnyView(PadSettingsView(context: context))
+        )
+    }
+
     public func inspectorTab(
         for logicalPath: String,
         context: any PluginHostContext
@@ -529,6 +539,64 @@ private struct PadInspectorView: View {
             } else {
                 pendingAnchorRange = 0..<0
             }
+        }
+    }
+}
+
+private struct PadSettingsView: View {
+    let context: any PluginHostContext
+    @State private var enabledInGroup: Bool
+    @State private var errorMessage: String?
+
+    @MainActor
+    init(context: any PluginHostContext) {
+        self.context = context
+        self._enabledInGroup = State(initialValue: context.isPluginEnabled("pad"))
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Enable Pad in this Group", isOn: $enabledInGroup)
+                    .accessibilityIdentifier("pad-settings-enable-toggle")
+                    .onChange(of: enabledInGroup) { _, next in
+                        do {
+                            try context.setPluginEnabled("pad", enabled: next)
+                            errorMessage = nil
+                        } catch {
+                            errorMessage = error.localizedDescription
+                            enabledInGroup = context.isPluginEnabled("pad")
+                        }
+                    }
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            } footer: {
+                Text("Adds anchored comment threads to any note in this group. Threads sync via a dedicated sidecar room without altering your note’s Markdown.")
+            }
+
+            Section("How to Use") {
+                LabeledContent("Comment on text") {
+                    Text("Select text → Comment on Selection")
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent("Comment at cursor") {
+                    Text("⌘P → Pad: Comment Here")
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent("Review threads") {
+                    Text("Tap a highlight or open Inspector → Pad")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Pad")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            enabledInGroup = context.isPluginEnabled("pad")
         }
     }
 }
