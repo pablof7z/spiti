@@ -29,6 +29,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   25. no-adhoc-view-path-normalization: do not add normalizedViewPath or ad-hoc .md-appending path normalization; resolve paths through LogicalPathCatalog / WorkspaceStore.notePath(_:).
   26. toolbar-buttons-use-label: toolbar buttons and menus must use `Label("<Title>", systemImage: ...)` instead of bare `Image(systemName:)` so Mac Catalyst's `>>` toolbar overflow menu never renders blank rows.
   27. no-tracked-bytecode: do not commit Python bytecode (`*.pyc` or `__pycache__`).
+  28. no-saved-view-terminology: call them 'View' / 'Views' (ordinary `type: view` notes), never 'Saved View' / 'Saved Views', `SavedQuery*`, or `saved-view-*` across iOS, UI review tests, backend Rust/Swift, DESIGN.md, and repo skills.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -881,6 +882,7 @@ def check_no_saved_view_terminology(root: pathlib.Path) -> list[str]:
         if single.is_file():
             candidates.append(single)
     for rel_dir, glob in (
+        ("apps/ios/SpitiUIReviewTests", "*.swift"),
         ("apps/backend/src", "*.rs"),
         ("apps/backend/search-engine", "*.swift"),
         (".agents/skills", "*.md"),

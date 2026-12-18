@@ -249,6 +249,17 @@ def check_no_legacy_view_debt(errors: list[str]) -> None:
                     errors.append(f"[{rule}] {kt.relative_to(REPO_ROOT)}:{idx}: {guidance}")
 
 
+def check_no_saved_view_terminology(errors: list[str]) -> None:
+    pattern = re.compile(r"(?i)\bsaved[-_ ]?views?\b")
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1):
+            if pattern.search(line):
+                errors.append(
+                    f"[no-saved-view-terminology] {kt.relative_to(REPO_ROOT)}:{idx}: "
+                    "call them 'View' / 'Views' (ordinary type: view notes), never 'Saved View' or 'saved-view-*'"
+                )
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -263,6 +274,7 @@ def main() -> int:
     check_no_deleted_attached_views(errors)
     check_no_frontmatter_filesystem_metadata(errors)
     check_no_legacy_view_debt(errors)
+    check_no_saved_view_terminology(errors)
     check_path_layer_guardrails(errors)
 
     if errors:
