@@ -2881,9 +2881,6 @@ struct WorkspaceDocumentScreen: View {
 
     @Environment(\.workspaceRunQuickAction) private var runQuickAction
     @Environment(\.workspaceConsumeAutoFocus) private var consumeAutoFocus
-    #if targetEnvironment(macCatalyst)
-    @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
-    #endif
 
     @Environment(\.openURL) private var openURL
     #if targetEnvironment(macCatalyst)
@@ -4374,9 +4371,6 @@ private final class DocumentToolbarActionsBox {
 private struct DocumentToolbarModifier: ViewModifier {
     let state: DocumentToolbarState
     let actions: DocumentToolbarActionsBox
-    #if targetEnvironment(macCatalyst)
-    @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
-    #endif
 
     func body(content: Content) -> some View {
         content.toolbar {
@@ -4394,13 +4388,6 @@ private struct DocumentToolbarModifier: ViewModifier {
                         WorkspaceSidebarDrawerButton(action: { actions.onOpenTreeSheet?() })
                     }
                 }
-                #if targetEnvironment(macCatalyst)
-                if state.showsBackButton, let breadcrumbTitle {
-                    ToolbarSpacer(.fixed, placement: .topBarLeading)
-                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle.view }
-                        .sharedBackgroundVisibility(.hidden)
-                }
-                #endif
                 if !state.pageQuickActions.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
                         QuickActionsToolbarControl(
@@ -4429,39 +4416,29 @@ private struct DocumentToolbarModifier: ViewModifier {
                         .accessibilityIdentifier("note-edit-toggle")
                     }
                     if let target = state.overflowTarget {
-                        if case .draft = target {
-                            PathOverflowMenu(
-                                target: target,
-                                capabilities: state.overflowCapabilities,
-                                usesInspectorSidebar: state.usesInspectorSidebar,
-                                isPropertiesPresented: state.isPropertiesPresented,
-                                onToggleProperties: { actions.onToggleProperties() }
-                            )
-                        } else {
-                            PathOverflowMenu(
-                                target: target,
-                                capabilities: state.overflowCapabilities,
-                                isPinned: state.isPinned,
-                                isDirectlyArchived: state.isDirectlyArchived,
-                                archivedAncestorPath: state.archivedAncestorPath,
-                                usesInspectorSidebar: state.usesInspectorSidebar,
-                                isPropertiesPresented: state.isPropertiesPresented,
-                                hasViewContributions: state.showsContactEdit,
-                                onToggleProperties: { actions.onToggleProperties() },
-                                onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
-                                onSetArchived: { path, archived in actions.onSetArchived(path, archived) },
-                                onOpenArchivedParent: { ancestor in actions.onOpenArchivedParent(ancestor) },
-                                onOpenSettings: { actions.onOpenSettings() },
-                                onRequestDelete: { path in actions.onRequestDelete(path) }
-                            ) {
-                                if state.showsContactEdit {
-                                    Button {
-                                        actions.onStartContactEdit()
-                                    } label: {
-                                        Label("Edit", systemImage: "pencil")
-                                    }
-                                    .accessibilityIdentifier("note-edit-toggle")
+                        PathOverflowMenu(
+                            target: target,
+                            capabilities: state.overflowCapabilities,
+                            isPinned: state.isPinned,
+                            isDirectlyArchived: state.isDirectlyArchived,
+                            archivedAncestorPath: state.archivedAncestorPath,
+                            usesInspectorSidebar: state.usesInspectorSidebar,
+                            isPropertiesPresented: state.isPropertiesPresented,
+                            hasViewContributions: state.showsContactEdit,
+                            onToggleProperties: { actions.onToggleProperties() },
+                            onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
+                            onSetArchived: { path, archived in actions.onSetArchived(path, archived) },
+                            onOpenArchivedParent: { ancestor in actions.onOpenArchivedParent(ancestor) },
+                            onOpenSettings: { actions.onOpenSettings() },
+                            onRequestDelete: { path in actions.onRequestDelete(path) }
+                        ) {
+                            if state.showsContactEdit {
+                                Button {
+                                    actions.onStartContactEdit()
+                                } label: {
+                                    Label("Edit", systemImage: "pencil")
                                 }
+                                .accessibilityIdentifier("note-edit-toggle")
                             }
                         }
                     }

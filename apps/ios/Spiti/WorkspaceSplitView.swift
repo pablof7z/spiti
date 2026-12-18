@@ -322,8 +322,7 @@ struct WorkspaceSplitView: View {
                 macDetailContainer(controller: observedController)
             }
         } else {
-            detailPane
-                .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: rootBreadcrumbDestination))
+            detailPane(leadingToolbar: macBreadcrumbView(for: rootBreadcrumbDestination))
         }
         #else
         detailPane
@@ -631,9 +630,7 @@ struct WorkspaceSplitView: View {
     }
 
     private var rootBreadcrumbDestination: WorkspaceDestination? {
-        if case .newDraft(let draft) = selection { return .newDraft(draft) }
-        guard let path = (selection ?? .home).activeNotePath else { return nil }
-        return .file(path: path, autoFocus: false)
+        macBreadcrumbDestination(for: selection ?? .home)
     }
 
     private func buildMacBreadcrumbs(
@@ -705,6 +702,14 @@ struct WorkspaceSplitView: View {
         return crumbs.isEmpty ? nil : crumbs
     }
 
+    private func macBreadcrumbTargetIdentity(for destination: WorkspaceDestination) -> String {
+        switch destination {
+        case .file(let p, _, _): return p
+        case .newDraft(let d): return d.directory
+        case .search: return ""
+        }
+    }
+
     private func macBreadcrumbView(for destination: WorkspaceDestination?) -> EquatableToolbarContent? {
         guard let destination,
               let crumbs = buildMacBreadcrumbs(
@@ -718,17 +723,11 @@ struct WorkspaceSplitView: View {
         else {
             return nil
         }
-        let targetIdentity: String = {
-            switch destination {
-            case .file(let p, _, _): return p
-            case .newDraft(let d): return d.directory
-            case .search: return ""
-            }
-        }()
-        let identity = "crumb|\(targetIdentity)|" + crumbs.map { "\($0.title)|\($0.icon ?? "")" }.joined(separator: "/") + "|w=\(Int(macMaxBreadcrumbWidth))|a=\(store.assetRevisionTick)"
-        return EquatableToolbarContent(
-            identity: identity,
-            view: AnyView(macBreadcrumbTitle(crumbs, maxWidth: macMaxBreadcrumbWidth))
+        return macBreadcrumbToolbarContent(
+            crumbs,
+            paneID: nil,
+            targetIdentity: macBreadcrumbTargetIdentity(for: destination),
+            maxWidth: macMaxBreadcrumbWidth
         )
     }
 
@@ -826,26 +825,43 @@ struct WorkspaceSplitView: View {
     }
     #endif
 
-    private var detailHistoryToolbarModifier: DetailHistoryToolbarModifier {
-        DetailHistoryToolbarModifier(
-            canGoBack: canGoBack,
-            canGoForward: canGoForward,
-            actions: toolbarActions
-        )
+    #if targetEnvironment(macCatalyst)
+    @ViewBuilder
+    private func detailPane(leadingToolbar: EquatableToolbarContent? = nil) -> some View {
+        detailPaneNavigationStack {
+            detailRootContent
+                .modifier(
+                    MacDetailLeadingToolbarModifier(
+                        canGoBack: canGoBack,
+                        canGoForward: canGoForward,
+                        showsLeadingSpacer: canGoBack || canGoForward,
+                        leadingToolbar: leadingToolbar,
+                        actions: toolbarActions
+                    )
+                )
+        }
     }
-
+    #else
     @ViewBuilder
     private var detailPane: some View {
+        detailPaneNavigationStack {
+            detailRootContent
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    private func detailPaneNavigationStack<Root: View>(
+        @ViewBuilder root: () -> Root
+    ) -> some View {
         NavigationStack(path: $detailNavPath) {
             if showsSidebar {
-                detailRootContent
-                    .modifier(detailHistoryToolbarModifier)
+                root()
                     .navigationDestination(for: WorkspaceDestination.self) { destination in
                         detailDestinationRouter(for: destination)
                     }
             } else {
-                detailRootContent
-                    .modifier(detailHistoryToolbarModifier)
+                root()
                     .inspector(isPresented: inspectorPresentedBinding(isActive: detailNavPath.isEmpty)) {
                         propertiesInspectorContent
                     }
@@ -1048,8 +1064,15 @@ struct WorkspaceSplitView: View {
             onOpenPluginSettings: onShowSettings
         )
         #if targetEnvironment(macCatalyst)
-        .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: destination))
-        .modifier(MacRestartToolbarModifier())
+        .modifier(
+            MacDetailLeadingToolbarModifier(
+                canGoBack: false,
+                canGoForward: false,
+                showsLeadingSpacer: true,
+                leadingToolbar: macBreadcrumbView(for: destination),
+                actions: nil
+            )
+        )
         #endif
     }
 
@@ -1335,18 +1358,16 @@ struct WorkspaceSplitView: View {
             )
         }
         let activePane = controller.activePane
-        let activeCrumbs = macBreadcrumbDestination(for: activePane.selection).flatMap {
-            macBreadcrumbs(for: $0, inPane: activePane.id, controller: controller)
-        }
         let maxBreadcrumbWidth = macMaxBreadcrumbWidth
+        let activeLeadingToolbar = macLeadingToolbarView(
+            for: activePane,
+            controller: controller,
+            maxWidth: maxBreadcrumbWidth
+        )
 
         Group {
             if controller.isSingleTabSinglePane {
-                detailPane
-                    .environment(
-                        \.workspaceBreadcrumbTitle,
-                        macLeadingToolbarView(for: activePane, controller: controller, maxWidth: maxBreadcrumbWidth)
-                    )
+                detailPane(leadingToolbar: activeLeadingToolbar)
                     .environment(\.workspaceOpenLinkInSplit) { target, disposition in
                         let fromPath = selection?.activeNotePath ?? WorkspacePath.rootStoragePath
                         handleMacLinkOpen(
@@ -1449,15 +1470,11 @@ struct WorkspaceSplitView: View {
                         }
                     }
                     .modifier(
-                        MacMultiTabToolbarModifier(
+                        MacDetailLeadingToolbarModifier(
                             canGoBack: canGoBack,
                             canGoForward: canGoForward,
-                            leadingToolbar: macMultiTabLeadingToolbarView(
-                                for: activePane,
-                                activeCrumbs: activeCrumbs,
-                                controller: controller,
-                                maxWidth: maxBreadcrumbWidth
-                            ),
+                            showsLeadingSpacer: canGoBack || canGoForward,
+                            leadingToolbar: activeLeadingToolbar,
                             actions: toolbarActions
                         )
                     )
@@ -1531,7 +1548,22 @@ struct WorkspaceSplitView: View {
                 },
                 onOpenPluginSettings: onShowSettings
             )
-            .modifier(MacRestartToolbarModifier())
+            .modifier(
+                MacDetailLeadingToolbarModifier(
+                    canGoBack: false,
+                    canGoForward: false,
+                    showsLeadingSpacer: true,
+                    leadingToolbar: macBreadcrumbs(for: destination, inPane: pane.id, controller: controller).map { crumbs in
+                        macBreadcrumbToolbarContent(
+                            crumbs,
+                            paneID: pane.id,
+                            targetIdentity: macBreadcrumbTargetIdentity(for: destination),
+                            maxWidth: macMaxBreadcrumbWidth
+                        )
+                    },
+                    actions: nil
+                )
+            )
         }
         .id(pane.id)
     }
@@ -1904,32 +1936,38 @@ struct WorkspaceSplitView: View {
         }
     }
 
-    private func macMultiTabLeadingToolbarView(
-        for activePane: WorkspacePaneState,
-        activeCrumbs: [MacBreadcrumb]?,
+    private func macWebLocationToolbarContent(
+        for pane: WorkspacePaneState,
+        url: URL,
         controller: WorkspaceLayoutController,
         maxWidth: CGFloat
-    ) -> EquatableToolbarContent? {
-        if let activeWebURL = activePane.selection.webURLString.flatMap({ WorkspacePath.browserPaneURL(from: $0) }) {
-            let identity = "web|\(activePane.id.uuidString)|\(activeWebURL.absoluteString)|\(activePane.webTitle ?? "")|w=\(Int(maxWidth))"
-            return EquatableToolbarContent(
-                identity: identity,
-                view: AnyView(
-                    macWebLocationBar(
-                        for: activePane,
-                        url: activeWebURL,
-                        controller: controller,
-                        maxWidth: maxWidth
-                    )
-                )
-            )
-        }
-        guard let activeCrumbs else { return nil }
-        let targetID = activePane.selection.activeNotePath ?? activePane.id.uuidString
-        let identity = "multitab-crumb|\(targetID)|" + activeCrumbs.map { "\($0.title)|\($0.icon ?? "")" }.joined(separator: "/") + "|w=\(Int(maxWidth))|a=\(store.assetRevisionTick)"
+    ) -> EquatableToolbarContent {
+        let identity = "web|\(pane.id.uuidString)|\(url.absoluteString)|\(pane.webTitle ?? "")|w=\(Int(maxWidth))"
         return EquatableToolbarContent(
             identity: identity,
-            view: AnyView(macBreadcrumbTitle(activeCrumbs, maxWidth: maxWidth))
+            view: AnyView(
+                macWebLocationBar(
+                    for: pane,
+                    url: url,
+                    controller: controller,
+                    maxWidth: maxWidth
+                )
+            )
+        )
+    }
+
+    private func macBreadcrumbToolbarContent(
+        _ crumbs: [MacBreadcrumb],
+        paneID: UUID?,
+        targetIdentity: String,
+        maxWidth: CGFloat
+    ) -> EquatableToolbarContent {
+        let paneScope = paneID?.uuidString ?? "single"
+        let crumbSummary = crumbs.map { "\($0.title)|\($0.icon ?? "")" }.joined(separator: "/")
+        let identity = "crumb|\(paneScope)|\(targetIdentity)|\(crumbSummary)|w=\(Int(maxWidth))|a=\(store.assetRevisionTick)"
+        return EquatableToolbarContent(
+            identity: identity,
+            view: AnyView(macBreadcrumbTitle(crumbs, maxWidth: maxWidth))
         )
     }
 
@@ -1939,28 +1977,30 @@ struct WorkspaceSplitView: View {
         maxWidth: CGFloat
     ) -> EquatableToolbarContent? {
         if let webURL = pane.selection.webURLString.flatMap({ WorkspacePath.browserPaneURL(from: $0) }) {
-            let identity = "web|\(pane.id.uuidString)|\(webURL.absoluteString)|\(pane.webTitle ?? "")|w=\(Int(maxWidth))"
-            return EquatableToolbarContent(
-                identity: identity,
-                view: AnyView(
-                    macWebLocationBar(
-                        for: pane,
-                        url: webURL,
-                        controller: controller,
-                        maxWidth: maxWidth
-                    )
-                )
+            return macWebLocationToolbarContent(
+                for: pane,
+                url: webURL,
+                controller: controller,
+                maxWidth: maxWidth
             )
         }
-        if let crumbs = macBreadcrumbView(for: rootBreadcrumbDestination) {
-            return crumbs
+        if let destination = macBreadcrumbDestination(for: pane.selection),
+           let crumbs = macBreadcrumbs(for: destination, inPane: pane.id, controller: controller)
+        {
+            return macBreadcrumbToolbarContent(
+                crumbs,
+                paneID: pane.id,
+                targetIdentity: macBreadcrumbTargetIdentity(for: destination),
+                maxWidth: maxWidth
+            )
         }
         guard !showsSidebar else { return nil }
         let title = pane.displayTitle(using: store)
-        let identity = "detached-title|\(title)|w=\(Int(maxWidth))"
-        return EquatableToolbarContent(
-            identity: identity,
-            view: AnyView(macBreadcrumbTitle([MacBreadcrumb(title: title, open: nil)], maxWidth: maxWidth))
+        return macBreadcrumbToolbarContent(
+            [MacBreadcrumb(title: title, open: nil)],
+            paneID: pane.id,
+            targetIdentity: "detached-title",
+            maxWidth: maxWidth
         )
     }
 
@@ -2056,7 +2096,6 @@ struct EquatableToolbarContent: Equatable {
 }
 
 extension EnvironmentValues {
-    @Entry var workspaceBreadcrumbTitle: EquatableToolbarContent? = nil
     @Entry var workspaceWindowSceneID: String? = nil
 }
 #endif
@@ -2092,63 +2131,17 @@ private struct SidebarSettingsToolbarModifier: ViewModifier {
 }
 
 #if targetEnvironment(macCatalyst)
-private struct MacMultiTabToolbarModifier: ViewModifier {
+private struct MacDetailLeadingToolbarModifier: ViewModifier {
     let canGoBack: Bool
     let canGoForward: Bool
+    let showsLeadingSpacer: Bool
     let leadingToolbar: EquatableToolbarContent?
-    let actions: WorkspaceSplitToolbarActionsBox
+    let actions: WorkspaceSplitToolbarActionsBox?
 
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if canGoBack || canGoForward {
-                    ToolbarItemGroup(placement: .topBarLeading) {
-                        if canGoBack {
-                            Button {
-                                actions.onGoBack()
-                            } label: {
-                                Label("Back", systemImage: "chevron.backward")
-                            }
-                            .accessibilityIdentifier("mac-history-back")
-                        }
-                        if canGoForward {
-                            Button {
-                                actions.onGoForward()
-                            } label: {
-                                Label("Forward", systemImage: "chevron.forward")
-                            }
-                            .accessibilityIdentifier("mac-history-forward")
-                        }
-                    }
-                }
-                if let leadingToolbar {
-                    if canGoBack || canGoForward {
-                        ToolbarSpacer(.fixed, placement: .topBarLeading)
-                    }
-                    ToolbarItem(placement: .topBarLeading) {
-                        leadingToolbar.view
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
-            }
-            .modifier(MacRestartToolbarModifier())
-    }
-}
-#endif
-
-private struct DetailHistoryToolbarModifier: ViewModifier {
-    let canGoBack: Bool
-    let canGoForward: Bool
-    let actions: WorkspaceSplitToolbarActionsBox
-    #if targetEnvironment(macCatalyst)
-    @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
-    #endif
-
-    func body(content: Content) -> some View {
-        #if targetEnvironment(macCatalyst)
-        content
-            .toolbar {
-                if canGoBack || canGoForward {
+                if let actions, canGoBack || canGoForward {
                     ToolbarItemGroup(placement: .topBarLeading) {
                         if canGoBack {
                             Button(action: { actions.onGoBack() }) {
@@ -2165,20 +2158,18 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
                         }
                     }
                 }
-                if let breadcrumbTitle {
-                    if canGoBack || canGoForward {
+                if let leadingToolbar {
+                    if showsLeadingSpacer {
                         ToolbarSpacer(.fixed, placement: .topBarLeading)
                     }
-                    ToolbarItem(placement: .topBarLeading) { breadcrumbTitle.view }
+                    ToolbarItem(placement: .topBarLeading) { leadingToolbar.view }
                         .sharedBackgroundVisibility(.hidden)
                 }
             }
             .modifier(MacRestartToolbarModifier())
-        #else
-        content
-        #endif
     }
 }
+#endif
 
 struct WorkspacePropertiesInspectorSyncKey: Equatable {
     let isActivePane: Bool

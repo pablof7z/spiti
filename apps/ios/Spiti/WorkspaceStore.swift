@@ -22,15 +22,24 @@ final class WorkspaceStore: ObservableObject {
     private static let logger = Logger(subsystem: "app.pfer.spiti", category: "WorkspaceStore")
 
     @Published private(set) var groupID: UUID? {
-        didSet { cachedResolvedQuickActions.removeAll() }
+        didSet {
+            cachedResolvedQuickActions.removeAll()
+            cachedHiddenSettingsSignature = nil
+        }
     }
     @Published private(set) var groupName: String?
     @Published private(set) var autoHidePropertyKeys: [String] = WorkspaceStore.defaultAutoHidePropertyKeys
     @Published private(set) var sharedPathSettings: [String: SettingsNode] = [:] {
-        didSet { cachedResolvedQuickActions.removeAll() }
+        didSet {
+            cachedResolvedQuickActions.removeAll()
+            cachedHiddenSettingsSignature = nil
+        }
     }
     @Published private(set) var localSettings: LocalSettingsDocument = LocalSettingsDocument() {
-        didSet { cachedResolvedQuickActions.removeAll() }
+        didSet {
+            cachedResolvedQuickActions.removeAll()
+            cachedHiddenSettingsSignature = nil
+        }
     }
     @Published private(set) var quickActionsRevisionTick = 0 {
         didSet { cachedResolvedQuickActions.removeAll() }
@@ -513,12 +522,19 @@ final class WorkspaceStore: ObservableObject {
         )
     }
 
+    private var cachedHiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature?
+
     var hiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature {
-        LayeredSettingsResolver.HiddenSettingsSignature(
+        if let cachedHiddenSettingsSignature {
+            return cachedHiddenSettingsSignature
+        }
+        let signature = LayeredSettingsResolver.HiddenSettingsSignature(
             groupKey: settingsGroupKey,
             local: localSettings,
             shared: sharedPathSettings
         )
+        cachedHiddenSettingsSignature = signature
+        return signature
     }
 
     var hasAnyHiddenPaths: Bool {
@@ -543,7 +559,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func isHidden(scopePath: String) -> Bool {
-        resolvedHidden(forScopePath: scopePath).value
+        hiddenSettingsSignature.isHidden(scopePath: scopePath)
     }
 
     func isHidden(notePath: String) -> Bool {
@@ -1580,22 +1596,15 @@ final class WorkspaceStore: ObservableObject {
         if cachedLinkMetadataKey == key {
             return cachedLinkMetadata
         }
-        let groupKey = settingsGroupKey
-        let local = localSettings
-        let shared = sharedPathSettings
-        let hasAnyHidden = key.hiddenSignature.hasAnyHiddenPath
+        let hiddenSignature = key.hiddenSignature
+        let hasAnyHidden = hiddenSignature.hasAnyHiddenPath
         cachedLinkMetadata = linkMetadataCache.build(
             paths: paths,
             textForPath: { self.failedDrafts[$0] ?? self.markdown[$0] ?? "" },
             modifiedAtForPath: { self.modifiedAtByPath[$0] ?? .distantPast },
             createdAtForPath: { self.createdAtByPath[$0] },
             isHiddenScope: hasAnyHidden ? { scopePath in
-                LayeredSettingsResolver.resolveHidden(
-                    groupKey: groupKey,
-                    path: scopePath,
-                    local: local,
-                    shared: shared
-                ).value
+                hiddenSignature.isHidden(scopePath: scopePath)
             } : nil,
             pathCatalog: pathCatalog
         )

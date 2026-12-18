@@ -1353,11 +1353,11 @@ enum LayeredSettingsResolver {
         extract: (SettingsNode) -> Value?
     ) -> (shared: [String: Value], personal: [String: Value]) {
         var sValues: [String: Value] = [:]
+        // Populate parent `children[stem]` entries first, then directory-level root entries so
+        // directory-level settings always override parent `children[stem]` (matching `explicitSharedValue`
+        // regardless of Swift Dictionary iteration order).
         for (dirPath, node) in shared {
             let normDir = normalizePath(dirPath)
-            if (includeRoot || normDir != "/"), let value = extract(node) {
-                sValues[normDir.lowercased()] = value
-            }
             for (stem, child) in node.childrenMap {
                 if let value = extract(child) {
                     let childPath = normDir == "/" ? "/\(stem)" : "\(normDir)/\(stem)"
@@ -1366,6 +1366,12 @@ enum LayeredSettingsResolver {
                         sValues[normChild.lowercased()] = value
                     }
                 }
+            }
+        }
+        for (dirPath, node) in shared {
+            let normDir = normalizePath(dirPath)
+            if (includeRoot || normDir != "/"), let value = extract(node) {
+                sValues[normDir.lowercased()] = value
             }
         }
         var pValues: [String: Value] = [:]
@@ -1397,22 +1403,16 @@ enum LayeredSettingsResolver {
         }
 
         /// Fast O(depth) hidden check equivalent to `LayeredSettingsResolver.resolveHidden(...).value`
-        /// using the already-normalized `sharedFlags` table without re-splitting or walking `shared` nodes.
+        /// using the already-normalized `sharedFlags` table and `LayeredSettingsResolver.normalizePath(_:)`.
         func isHidden(scopePath: String) -> Bool {
             guard !sharedFlags.isEmpty else { return false }
-            let lower = scopePath.lowercased()
-            var candidate: Substring = lower[...]
-            while candidate.hasSuffix("/") && candidate.count > 1 {
-                candidate = candidate.dropLast()
-            }
-            guard candidate != "/", !candidate.isEmpty else { return false }
-            while candidate.count > 1 {
-                if let flag = sharedFlags[String(candidate)] {
+            let normalized = LayeredSettingsResolver.normalizePath(scopePath)
+            let chain = LayeredSettingsResolver.ancestors(of: normalized)
+            guard chain.count > 1 else { return false }
+            for index in stride(from: chain.count - 1, through: 1, by: -1) {
+                if let flag = sharedFlags[chain[index].lowercased()] {
                     return flag
                 }
-                guard let slash = candidate.lastIndex(of: "/") else { break }
-                if slash == candidate.startIndex { break }
-                candidate = candidate[..<slash]
             }
             return false
         }

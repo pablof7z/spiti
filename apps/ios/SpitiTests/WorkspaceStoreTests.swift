@@ -1170,4 +1170,67 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(store.isArchived(path: "projects/alpha/child.md"))
         XCTAssertNil(store.archivedAncestorPath(for: "projects/alpha/child.md"))
     }
+
+    @MainActor
+    func testInterrogateHiddenSettingsSignatureMatchesResolverAndLinkMetadataOnParentChildOverride() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-hidden-override-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        // Ensure hasAnyHiddenPaths is true regardless of dictionary order.
+        var alwaysHidden = SettingsNode()
+        alwaysHidden.isHidden = true
+        try store.notes.setPathSettings(path: "/always-hidden", settingsJson: alwaysHidden.jsonString())
+
+        for i in 0..<20 {
+            let parent = "p\(i)"
+            store.edit("\(parent)/secret/README.md", text: "# Secret \(i)\n")
+            var parentNode = SettingsNode()
+            var childHidden = SettingsNode()
+            childHidden.isHidden = true
+            parentNode.setChild(childHidden, named: "secret")
+            try store.notes.setPathSettings(path: "/\(parent)", settingsJson: parentNode.jsonString())
+
+            var dirVisible = SettingsNode()
+            dirVisible.isHidden = false
+            try store.notes.setPathSettings(path: "/\(parent)/secret", settingsJson: dirVisible.jsonString())
+        }
+        try store.reload()
+
+        for i in 0..<20 {
+            let parent = "p\(i)"
+            let notePath = "\(parent)/secret/README.md"
+            let expected = store.isHidden(scopePath: "/\(parent)/secret")
+            XCTAssertFalse(expected)
+            XCTAssertEqual(store.linkMetadataEntry(forPath: notePath)?.isHidden, expected)
+            XCTAssertEqual(
+                store.index.entry(forPath: notePath)?.isHidden,
+                expected,
+                "store.index disagreed with resolveHidden/linkMetadata for \(notePath)"
+            )
+        }
+    }
+
+    func testInterrogateHiddenSettingsSignatureHandlesUnnormalizedScopePaths() {
+        var secretNode = SettingsNode()
+        secretNode.isHidden = true
+        let shared: [String: SettingsNode] = ["/secret": secretNode]
+        let local = LocalSettingsDocument()
+        let sig = LayeredSettingsResolver.HiddenSettingsSignature(
+            groupKey: "g1",
+            local: local,
+            shared: shared
+        )
+        for path in ["secret", " /secret ", "/secret//nested"] {
+            let expected = LayeredSettingsResolver.resolveHidden(
+                groupKey: "g1",
+                path: path,
+                local: local,
+                shared: shared
+            ).value
+            XCTAssertEqual(sig.isHidden(scopePath: path), expected, "Mismatch for \(path)")
+        }
+    }
 }

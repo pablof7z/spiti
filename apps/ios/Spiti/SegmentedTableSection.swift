@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Native editable GFM table widget rendered in-place with borderless inline cell editing.
-struct SegmentedTableSection: View, Equatable {
+struct SegmentedTableSection: View {
     let table: SegmentedTable
     let appearance: AppearanceSettings
     let accentColor: Color
@@ -16,15 +16,6 @@ struct SegmentedTableSection: View, Equatable {
     let onUpdate: (SegmentedTable, Bool) -> Void
     let onDelete: () -> Void
     let onFocusChange: (Bool) -> Void
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.table == rhs.table
-            && lhs.appearance == rhs.appearance
-            && lhs.accentColor == rhs.accentColor
-            && lhs.workspaceRevisionTick == rhs.workspaceRevisionTick
-            && lhs.allowsEditing == rhs.allowsEditing
-            && WorkspaceMentions.RosterSignature(roster: lhs.roster) == WorkspaceMentions.RosterSignature(roster: rhs.roster)
-    }
 
     private struct CellID: Hashable {
         let row: Int // -1 for header, 0+ for body rows

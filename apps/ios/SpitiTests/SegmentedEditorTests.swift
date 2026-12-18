@@ -3299,4 +3299,140 @@ final class SegmentedEditorTests: XCTestCase {
         XCTAssertEqual(unlinked.count, 8)
     }
     #endif
+
+    @MainActor
+    func testInterrogateTableSectionUpdatesCallbacksWhenParentStateChanges() throws {
+        let table = SegmentedTable(
+            alignments: [.left],
+            header: ["Page"],
+            rows: [["[[Alpha]]"]]
+        )
+
+        // Verify live UI updates: warm generation 1, evict MarkdownInlineCellCache (>512 entries),
+        // then update parent generation to 2 without changing workspaceRevisionTick; callbacks must update.
+        final class Driver: ObservableObject {
+            @Published var activeGeneration = 1
+            @Published var evictBatch = 0
+            @Published var showCacheProbe = false
+        }
+        struct Host: View {
+            @ObservedObject var driver: Driver
+            let table: SegmentedTable
+            let onResolve: (Int) -> Void
+
+            var body: some View {
+                let gen = driver.activeGeneration
+                SegmentedTableSection(
+                    table: table,
+                    appearance: .default,
+                    accentColor: .blue,
+                    roster: nil,
+                    workspaceRevisionTick: 0,
+                    allowsEditing: true,
+                    resolveLinkedEntry: { _ in
+                        onResolve(gen)
+                        return nil
+                    },
+                    onOpenLink: { _ in },
+                    onOpenTag: { _ in },
+                    onUpdate: { _, _ in },
+                    onDelete: {},
+                    onFocusChange: { _ in }
+                )
+            }
+        }
+        struct EvictWrapper: View {
+            let batch: Int
+            var body: some View {
+                if batch > 0 {
+                    let evictionTable = SegmentedTable(
+                        alignments: [.left],
+                        header: ["Evict"],
+                        rows: (0..<520).map { ["[[Evict-\(batch)-\($0)]]"] }
+                    )
+                    SegmentedTableSection(
+                        table: evictionTable,
+                        appearance: .default,
+                        accentColor: .blue,
+                        roster: nil,
+                        workspaceRevisionTick: 0,
+                        allowsEditing: false,
+                        resolveLinkedEntry: { _ in nil },
+                        onOpenLink: { _ in },
+                        onOpenTag: { _ in },
+                        onUpdate: { _, _ in },
+                        onDelete: {},
+                        onFocusChange: { _ in }
+                    )
+                }
+            }
+        }
+        struct Container: View {
+            @ObservedObject var driver: Driver
+            let table: SegmentedTable
+            let onResolve: (Int) -> Void
+            let onProbeResolve: () -> Void
+            var body: some View {
+                VStack {
+                    Host(driver: driver, table: table, onResolve: onResolve)
+                    EvictWrapper(batch: driver.evictBatch)
+                    if driver.showCacheProbe {
+                        SegmentedTableSection(
+                            table: table,
+                            appearance: .default,
+                            accentColor: .blue,
+                            roster: nil,
+                            workspaceRevisionTick: 0,
+                            allowsEditing: false,
+                            resolveLinkedEntry: { _ in
+                                onProbeResolve()
+                                return nil
+                            },
+                            onOpenLink: { _ in },
+                            onOpenTag: { _ in },
+                            onUpdate: { _, _ in },
+                            onDelete: {},
+                            onFocusChange: { _ in }
+                        )
+                    }
+                }
+            }
+        }
+
+        let driver = Driver()
+        var resolveGenerations: [Int] = []
+        var probeHits = 0
+        let host = UIHostingController(rootView: Container(
+            driver: driver,
+            table: table,
+            onResolve: { gen in resolveGenerations.append(gen) },
+            onProbeResolve: { probeHits += 1 }
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func pump(_ target: UIViewController, count: Int = 4) {
+            for _ in 0..<count {
+                target.view.setNeedsLayout()
+                target.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+        }
+        pump(host)
+
+        // Evict MarkdownInlineCellCache inside the same window without touching activeGeneration.
+        driver.evictBatch = 1
+        pump(host)
+
+        // Now bump parent callback generation without changing table/tick/appearance/allowsEditing/roster.
+        driver.activeGeneration = 2
+        pump(host)
+
+        XCTAssertTrue(
+            resolveGenerations.contains(2),
+            "Expected SegmentedTableSection to update callbacks to generation 2 after parent state update (observed \(resolveGenerations))"
+        )
+    }
 }

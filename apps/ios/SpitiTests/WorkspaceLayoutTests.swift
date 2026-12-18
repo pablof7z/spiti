@@ -708,5 +708,236 @@ final class WorkspaceLayoutTests: XCTestCase {
         )
         XCTAssertLessThan(measured, 840)
     }
+
+    func testInterrogateMultiTabBreadcrumbTargetsActiveTabAfterTabSwitchToSameNote() throws {
+        let dir = try makeTempDirectory()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("README.md", text: "# Home\n")
+        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects/alpha.md", text: "# Alpha\n")
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+
+        let controller = WorkspaceLayoutController(
+            layoutStore: nil,
+            initialSelection: .note(path: "projects/alpha.md")
+        )
+        let tab1ID = controller.activeTabID
+        let pane1ID = controller.activePaneID
+        controller.createTab(opening: .note(path: "projects/alpha.md"))
+        let tab2ID = controller.activeTabID
+        let pane2ID = controller.activePaneID
+        XCTAssertNotEqual(tab1ID, tab2ID)
+        XCTAssertNotEqual(pane1ID, pane2ID)
+
+        controller.selectTab(id: tab1ID)
+
+        let view = WorkspaceSplitView(
+            store: store,
+            sync: sync,
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            onSwitchGroup: { _ in },
+            selection: .constant(.note(path: "projects/alpha.md")),
+            detailNavPath: .constant([]),
+            pendingAutoFocusPath: .constant(nil),
+            searchQuery: .constant(""),
+            searchSelectedTags: .constant([]),
+            pendingSearchFocus: .constant(false),
+            onShowSettings: {},
+            onShowSearch: { _, _ in },
+            onOpenEntry: { _ in },
+            onCreateNote: { _ in },
+            onSelectHistoryTarget: { _ in },
+            canGoBack: false,
+            canGoForward: false,
+            onGoBack: {},
+            onGoForward: {},
+            layoutController: controller,
+            showsSidebar: true
+        )
+
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func pump(_ count: Int = 5) {
+            for _ in 0..<count {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+
+        pump()
+
+        // Switch to Tab 2 (also open to projects/alpha.md)
+        controller.selectTab(id: tab2ID)
+        pump()
+
+        func collectAccessibility(in object: Any, visited: inout Set<ObjectIdentifier>) -> [NSObject] {
+            guard let nsObj = object as? NSObject else { return [] }
+            let id = ObjectIdentifier(nsObj)
+            guard visited.insert(id).inserted else { return [] }
+            var results: [NSObject] = [nsObj]
+            if let elements = nsObj.accessibilityElements {
+                for el in elements {
+                    results.append(contentsOf: collectAccessibility(in: el, visited: &visited))
+                }
+            }
+            if let view = object as? UIView {
+                for sub in view.subviews {
+                    results.append(contentsOf: collectAccessibility(in: sub, visited: &visited))
+                }
+            }
+            return results
+        }
+
+        var visited = Set<ObjectIdentifier>()
+        let allA11y = collectAccessibility(in: window, visited: &visited)
+        let breadcrumbButton = allA11y.first {
+            $0.accessibilityLabel == "Projects" && $0.accessibilityTraits.contains(.button)
+        }
+        let targetButton = try XCTUnwrap(
+            breadcrumbButton,
+            "Expected Projects breadcrumb button in toolbar, found labels: \(allA11y.compactMap(\.accessibilityLabel))"
+        )
+        XCTAssertTrue(targetButton.accessibilityActivate())
+        pump()
+
+        continueAfterFailure = true
+        XCTAssertEqual(
+            controller.tabs.first(where: { $0.id == tab1ID })?.activePane.selection.activeNotePath,
+            "projects/alpha.md",
+            "Expected inactive Tab 1 to remain on projects/alpha.md"
+        )
+        XCTAssertEqual(
+            controller.tabs.first(where: { $0.id == tab2ID })?.activePane.selection.activeNotePath,
+            "projects/README.md",
+            "Expected active Tab 2 to navigate to parent projects/README.md"
+        )
+    }
+
+    @MainActor
+    func testInterrogateSplitPaneBreadcrumbTargetsActivePaneAfterFocusSwitchToSameNote() throws {
+        let dir = try makeTempDirectory()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("projects/README.md", text: "# Projects\n")
+        store.edit("projects/alpha.md", text: "# Alpha\n")
+
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "projects/alpha.md"))
+        let pane1ID = controller.activePaneID
+        XCTAssertTrue(
+            controller.splitActivePane(
+                axis: .vertical,
+                opening: .note(path: "projects/alpha.md"),
+                availableSize: CGSize(width: 1200, height: 800)
+            )
+        )
+        let pane2ID = controller.activePaneID
+        XCTAssertNotEqual(pane1ID, pane2ID)
+
+        controller.focusPane(id: pane1ID)
+
+        let view = WorkspaceSplitView(
+            store: store,
+            sync: sync,
+            joinedGroups: [],
+            activeGroupLocation: .legacyRoot,
+            onSwitchGroup: { _ in },
+            selection: .constant(.note(path: "projects/alpha.md")),
+            detailNavPath: .constant([]),
+            pendingAutoFocusPath: .constant(nil),
+            searchQuery: .constant(""),
+            searchSelectedTags: .constant([]),
+            pendingSearchFocus: .constant(false),
+            onShowSettings: {},
+            onShowSearch: { _, _ in },
+            onOpenEntry: { _ in },
+            onCreateNote: { _ in },
+            onSelectHistoryTarget: { _ in },
+            canGoBack: false,
+            canGoForward: false,
+            onGoBack: {},
+            onGoForward: {},
+            layoutController: controller,
+            showsSidebar: true
+        )
+
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func pump(_ count: Int = 5) {
+            for _ in 0..<count {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+
+        pump()
+
+        // Switch focus to pane 2 (also showing projects/alpha.md)
+        controller.focusPane(id: pane2ID)
+        XCTAssertEqual(controller.activePaneID, pane2ID)
+        pump()
+
+        func collectAccessibility(in object: Any, visited: inout Set<ObjectIdentifier>) -> [NSObject] {
+            guard let nsObj = object as? NSObject else { return [] }
+            let id = ObjectIdentifier(nsObj)
+            guard visited.insert(id).inserted else { return [] }
+            var results: [NSObject] = [nsObj]
+            if let elements = nsObj.accessibilityElements {
+                for el in elements {
+                    results.append(contentsOf: collectAccessibility(in: el, visited: &visited))
+                }
+            }
+            if let view = object as? UIView {
+                for sub in view.subviews {
+                    results.append(contentsOf: collectAccessibility(in: sub, visited: &visited))
+                }
+            }
+            return results
+        }
+
+        func findNavigationBars(in view: UIView) -> [UINavigationBar] {
+            var bars: [UINavigationBar] = []
+            if let bar = view as? UINavigationBar {
+                bars.append(bar)
+            }
+            for sub in view.subviews {
+                bars.append(contentsOf: findNavigationBars(in: sub))
+            }
+            return bars
+        }
+
+        var visited = Set<ObjectIdentifier>()
+        let navBarA11y = findNavigationBars(in: window).flatMap {
+            collectAccessibility(in: $0, visited: &visited)
+        }
+        let targetButton = try XCTUnwrap(
+            navBarA11y.first { $0.accessibilityLabel == "Projects" && $0.accessibilityTraits.contains(.button) },
+            "Expected Projects breadcrumb button in toolbar UINavigationBar"
+        )
+        XCTAssertTrue(targetButton.accessibilityActivate())
+        pump()
+
+        continueAfterFailure = true
+        XCTAssertEqual(
+            controller.activeTab.root.pane(id: pane1ID)?.selection.activeNotePath,
+            "projects/alpha.md",
+            "Expected unfocused Pane 1 to remain on projects/alpha.md"
+        )
+        XCTAssertEqual(
+            controller.activeTab.root.pane(id: pane2ID)?.selection.activeNotePath,
+            "projects/README.md",
+            "Expected focused Pane 2 to navigate to parent projects/README.md"
+        )
+    }
     #endif
 }
