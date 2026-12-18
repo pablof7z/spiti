@@ -629,7 +629,7 @@ impl LocalNotes {
         let plugin = self
             .plugin_registry()
             .get(&plugin_id)
-            .ok_or_else(|| FfiPluginError::NotFound { message: plugin_id })?;
+            .ok_or_else(|| FfiPluginError::NotFound { detail: plugin_id })?;
         plugin.update_local_config(&config_json)?;
         Ok(())
     }
