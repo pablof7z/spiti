@@ -2391,7 +2391,6 @@ struct WorkspaceDocumentScreen: View {
     @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
     @State private var localPropertiesOpen = false
     @Environment(WorkspacePropertiesInspectorController.self) private var workspaceInspectorController: WorkspacePropertiesInspectorController?
-    private let initialAutoExpandProperties: Bool
     @State private var showsIconEditor = false
     @State private var showsPageSettings = false
     @State private var confirmsDelete = false
@@ -2482,30 +2481,9 @@ struct WorkspaceDocumentScreen: View {
             && !(path.map { store.exists($0) || store.didFailSave($0) } ?? false)
         let resolvedInitialPath = isUnwrittenSubNote ? nil : path
         let initialDraftSource = pendingSubNote?.initialBody ?? draft?.initialMarkdown ?? ""
-        let initialAutoExpandProperties: Bool = {
-            guard autoFocus else { return false }
-            let probePath: String
-            let doc: NoteDocument
-            if let resolvedInitialPath, store.exists(resolvedInitialPath) {
-                probePath = resolvedInitialPath
-                doc = NoteDocument(store.text(for: resolvedInitialPath))
-            } else if let draft {
-                probePath = draft.explicitPath ?? (draft.directory.isEmpty ? "__draft__.md" : "\(draft.directory)/__draft__.md")
-                doc = NoteDocument(draft.initialMarkdown)
-            } else {
-                return false
-            }
-            guard !doc.isView else { return false }
-            let allowed = store.allowedPropertyValues(forNotePath: probePath, noteType: doc.noteType)
-            guard !allowed.isEmpty else { return false }
-            return doc.customProperties.contains { prop in
-                allowed[prop.id] != nil && prop.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-        }()
         _activePath = State(initialValue: resolvedInitialPath)
         _draftSource = State(initialValue: initialDraftSource)
         _isEditing = State(initialValue: effectiveAutoFocus || path == nil || isUnwrittenSubNote)
-        self.initialAutoExpandProperties = initialAutoExpandProperties
     }
 
     private var usesInspectorSidebar: Bool {
@@ -2813,29 +2791,10 @@ struct WorkspaceDocumentScreen: View {
         }()
         let nextIsView = nextDocument?.isView ?? false
         let nextIsEditing = !nextIsView && (autoFocus || initialPath == nil || isUnwrittenSubNote)
-        let shouldAutoExpandProperties: Bool = {
-            guard autoFocus, !nextIsView, let nextDocument else { return false }
-            let probePath: String
-            if let nextActivePath {
-                probePath = nextActivePath
-            } else if let draft {
-                probePath = draft.explicitPath ?? (draft.directory.isEmpty ? "__draft__.md" : "\(draft.directory)/__draft__.md")
-            } else {
-                return false
-            }
-            let allowed = store.allowedPropertyValues(forNotePath: probePath, noteType: nextDocument.noteType)
-            guard !allowed.isEmpty else { return false }
-            return nextDocument.customProperties.contains { prop in
-                allowed[prop.id] != nil && prop.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-        }()
 
         activePath = nextActivePath
         draftSource = nextDraftSource
         isEditing = nextIsEditing
-        if shouldAutoExpandProperties && usesInspectorSidebar {
-            setPropertiesPresented(true)
-        }
         hasEditedSinceLastExplicitSave = false
         if let nextActivePath, isActivePane, !nextIsView {
             sync.showNote(nextActivePath, editing: false)
@@ -2921,8 +2880,7 @@ struct WorkspaceDocumentScreen: View {
             path: effectivePath,
             source: document.propertiesSource,
             icon: document.icon,
-            isContact: documentIsContact,
-            noteType: document.noteType
+            isContact: documentIsContact
         )
         let publishInspectorTarget: () -> Void = {
             guard let workspaceInspectorController else { return }
@@ -2936,7 +2894,6 @@ struct WorkspaceDocumentScreen: View {
                         allowsArchiving: !WorkspacePath.isRoot(effectivePath),
                         pageIcon: document.icon,
                         pageIconImage: pageIconImage,
-                        noteType: document.noteType,
                         onSaveIcon: handleIconSave,
                         onChange: handlePropertyChange
                     )
@@ -3207,10 +3164,6 @@ struct WorkspaceDocumentScreen: View {
                 pageIcon: document.icon,
                 pageIconImage: pageIconImage,
                 workspacePropertyKeys: store.index.allPropertyKeys,
-                allowedPropertyValues: store.allowedPropertyValues(
-                    forNotePath: effectivePath,
-                    noteType: document.noteType
-                ),
                 readOnlyMetadataFields: store.readOnlyMetadataFields(for: effectivePath),
                 isSheetPresentation: true,
                 onSaveIcon: handleIconSave,
@@ -3326,9 +3279,6 @@ struct WorkspaceDocumentScreen: View {
                 if isDraft { commitDraftIfReady(force: true) }
             }
             reconcileUnlinkedDescendants()
-            if initialAutoExpandProperties && usesInspectorSidebar {
-                setPropertiesPresented(true)
-            }
             if let activePath {
                 scheduleBeginViewing(path: activePath)
                 if isActivePane {

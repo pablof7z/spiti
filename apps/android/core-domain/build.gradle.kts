@@ -9,7 +9,6 @@ kotlin {
 
 dependencies {
     implementation(libs.kotlinx.serialization.json)
-    implementation("org.yaml:snakeyaml:2.5")
     implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(libs.junit4)

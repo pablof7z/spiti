@@ -270,10 +270,6 @@ struct WorkspaceSplitView: View {
                         pageIcon: target.pageIcon,
                         pageIconImage: target.pageIconImage,
                         workspacePropertyKeys: store.index.allPropertyKeys,
-                        allowedPropertyValues: store.allowedPropertyValues(
-                            forNotePath: target.path,
-                            noteType: target.noteType
-                        ),
                         readOnlyMetadataFields: store.readOnlyMetadataFields(for: target.path),
                         isSheetPresentation: false,
                         onSaveIcon: target.onSaveIcon,
@@ -2245,7 +2241,6 @@ struct WorkspacePropertiesInspectorSyncKey: Equatable {
     let source: String
     let icon: String?
     let isContact: Bool
-    let noteType: String?
 }
 
 @MainActor
@@ -2259,7 +2254,6 @@ final class WorkspacePropertiesInspectorController {
         let allowsArchiving: Bool
         let pageIcon: String?
         let pageIconImage: UIImage?
-        let noteType: String?
         let onSaveIcon: (String?) throws -> Void
         let onChange: (NotePropertiesView.Change) throws -> Void
     }

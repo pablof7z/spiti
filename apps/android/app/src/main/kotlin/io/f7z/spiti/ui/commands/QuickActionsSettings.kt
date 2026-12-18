@@ -114,8 +114,6 @@ private fun QuickActionEditor(
     var remove by remember { mutableStateOf(false) }
     val valid = draft.name.isNotBlank() &&
         PathQuickActions.targetDirectory(draft.targetPath, anchor) != null &&
-        (draft.templatePath.isNullOrBlank() ||
-            PathQuickActions.templateCandidates(draft.templatePath.orEmpty(), anchor, anchor).isNotEmpty()) &&
         draft.properties.all { PathQuickActions.supportsProperty(it.key) } &&
         draft.properties.map { it.normalizedKey }.distinct().size == draft.properties.size
 
@@ -151,8 +149,7 @@ private fun QuickActionEditor(
                 }
                 QuickActionField(draft.targetPath, "Destination folder") { draft = draft.copy(targetPath = it) }
                 QuickActionField(draft.defaultTitle.orEmpty(), "Default title") { draft = draft.copy(defaultTitle = it) }
-                QuickActionField(draft.templatePath.orEmpty(), "Template note path") { draft = draft.copy(templatePath = it) }
-                QuickActionField(draft.bodyTemplate.orEmpty(), "Markdown template", singleLine = false) {
+                QuickActionField(draft.bodyTemplate.orEmpty(), "Default body", singleLine = false) {
                     draft = draft.copy(bodyTemplate = it)
                 }
                 draft.properties.forEachIndexed { index, property ->
@@ -161,9 +158,6 @@ private fun QuickActionEditor(
                     }
                     QuickActionField(property.key, "Property") { update(property.copy(key = it)) }
                     QuickActionField(property.defaultValue.orEmpty(), "Default value") { update(property.copy(defaultValue = it)) }
-                    QuickActionField(property.allowedValues.joinToString(","), "Allowed choices") {
-                        update(property.copy(allowedValues = it.split(',')))
-                    }
                     TextButton(onClick = {
                         draft = draft.copy(properties = draft.properties.filterIndexed { i, _ -> i != index })
                     }) { Text("Remove property") }
@@ -182,12 +176,10 @@ private fun QuickActionEditor(
                         name = draft.name.trim(),
                         targetPath = draft.targetPath.trim(),
                         defaultTitle = draft.defaultTitle?.trim()?.takeIf(String::isNotEmpty),
-                        templatePath = draft.templatePath?.trim()?.takeIf(String::isNotEmpty),
                         properties = draft.properties.map {
                             it.copy(
                                 key = it.key.trim(),
                                 defaultValue = it.defaultValue?.trim()?.takeIf(String::isNotEmpty),
-                                allowedValues = PathQuickActions.choices(it.allowedValues),
                             )
                         },
                     ))

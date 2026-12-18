@@ -8,7 +8,6 @@ import io.f7z.spiti.domain.views.LocalSettingsDocument
 import io.f7z.spiti.domain.views.PathQuickAction
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionProperty
-import io.f7z.spiti.domain.views.QuickActionScope
 import io.f7z.spiti.domain.views.QuickActionSurface
 import io.f7z.spiti.domain.views.SettingsNode
 import org.junit.Assert.*
@@ -22,7 +21,7 @@ class PathQuickActionsTest {
         val node = requireNotNull(SettingsNode.fromJson("""
             {"unknown":true,"children":{"Projects":{"quick_actions":{"new-bug":{
                 "name":"New Bug","scope":"children","target_path":"bugs","default_title":"Bug in {{parent}}",
-                "properties":[{"key":"status","allowed_values":["Open","Closed"]}],"open_in_edit_mode":false,"future_field":true
+                "properties":[{"key":"status","value":"Open"}],"open_in_edit_mode":false,"future_field":true
             }}}}}
         """.trimIndent()))
         val shared = mapOf("/" to node)
@@ -54,78 +53,55 @@ class PathQuickActionsTest {
     }
 
     @Test
-    fun targetsAreBoundedAndTemplatesPreferWorkspaceRelativePaths() {
+    fun targetsAreBoundedAndRejectTraversal() {
         assertNull(PathQuickActions.targetDirectory("../escape", "/projects/spiti"))
         assertNull(PathQuickActions.targetDirectory("bad\\directory", "/projects/spiti"))
         assertNull(PathQuickActions.targetDirectory("private/NUL", "/projects/spiti"))
         assertEquals("shared/bugs", PathQuickActions.targetDirectory("/shared//./bugs", "/projects/spiti"))
-        assertEquals(
-            listOf("templates/bug.md", "projects/spiti/templates/bug.md", "projects/templates/bug.md"),
-            PathQuickActions.templateCandidates("templates/bug.md", "/projects", "/projects/spiti"),
-        )
-        assertEquals(emptyList<String>(), PathQuickActions.templateCandidates("../bug.md", "/", "/"))
     }
 
     @Test
-    fun renderExpandsCurrentContextAndRejectsPrivilegedTemplateFields() {
+    fun renderExpandsCurrentContextAndRejectsPrivilegedFields() {
         val action = PathQuickAction(
             name = "New Bug",
             defaultTitle = "{{parent}}: {{date}}",
-            bodyTemplate = "Inline fallback",
+            bodyTemplate = "Report by {{user}}.\n",
             properties = listOf(
-                QuickActionProperty("status", "Open", listOf("Open", "Closed")),
+                QuickActionProperty("type", "bug"),
+                QuickActionProperty("status", "Open"),
                 QuickActionProperty("archived", "true"),
+                QuickActionProperty("empty-key", null),
             ),
         )
-        val template = "---\ntype: bug\narchived: true\nstatus: Pending\nlong: |\n  paragraph\n---\n# Old title\n\nReport by {{user}}.\n"
-        val result = PathQuickActions.render(action, template, PathQuickActions.RenderContext(
+        val result = PathQuickActions.render(action, PathQuickActions.RenderContext(
             "Spiti", "spiti", "Ada", null, Instant.parse("2026-12-16T00:01:00Z"), ZoneId.of("America/New_York"),
         ))
         val doc = NoteDocument(result.markdown)
         assertEquals("Spiti: 2026-12-15", doc.title)
         assertEquals("bug", doc.noteType)
         assertEquals("Open", doc.propertyValue("status"))
+        assertNull(doc.propertyValue("empty-key"))
         assertNull(doc.propertyValue("created_at"))
         assertNull(doc.propertyValue("Created by"))
         assertFalse(doc.isArchived)
         assertTrue(doc.body.contains("Report by Ada."))
-        assertFalse(doc.body.contains("Inline fallback"))
     }
 
     @Test
-    fun editableTemplatesPreserveScalarsAndApplyTypedOverrides() {
-        val template = "---\nType: meeting\nreply: \"yes\"\ndate-range: 2026-12-16 to 2026-12-17\n---\n# Meeting\n"
+    fun renderAppliesTypedDateProperty() {
         val action = PathQuickAction(
             name = "New Meeting",
             properties = listOf(
-                QuickActionProperty("type", allowedValues = listOf("meeting", "report")),
+                QuickActionProperty("type", "meeting"),
                 QuickActionProperty("date", "{{datetime}}"),
             ),
         )
-        val result = PathQuickActions.render(action, template, PathQuickActions.RenderContext(
+        val result = PathQuickActions.render(action, PathQuickActions.RenderContext(
             "Spiti", "spiti", "Ada", null, Instant.parse("2026-12-16T12:00:00Z"), ZoneId.of("UTC"),
         ))
         val doc = NoteDocument(result.markdown)
-        assertEquals("", doc.propertyValue("type"))
-        assertEquals("yes", doc.propertyValue("reply"))
+        assertEquals("meeting", doc.noteType)
         assertEquals("2026-12-16", doc.calendarDateString)
-        assertEquals("2026-12-16 to 2026-12-17", doc.dateRangeString)
-    }
-
-    @Test
-    fun nonAncestorAbsoluteTargetCanDefineAChoiceForItsNoteType() {
-        val item = PathQuickAction(
-            "Bug", "new-bug", scope = QuickActionScope.CHILDREN, targetPath = "/bugs",
-            properties = listOf(
-                QuickActionProperty("type", "bug"), QuickActionProperty("Status", allowedValues = listOf("Open", "open", "Closed")),
-            ),
-        )
-        val shared = mapOf("/projects" to PathQuickActions.withActions(SettingsNode(), listOf(item)))
-        assertEquals(listOf("Open", "Closed"), PathQuickActions.allowedPropertyValues(
-            "bugs/one.md", "bug", "group", LocalSettingsDocument(), shared,
-        )["status"])
-        assertTrue(PathQuickActions.allowedPropertyValues("bugs/one.md", "task", "group", LocalSettingsDocument(), shared).isEmpty())
-        assertTrue(PathQuickActions.allowedPropertyValues("bugs2/one.md", "bug", "group", LocalSettingsDocument(), shared).isEmpty())
     }
 
     @Test

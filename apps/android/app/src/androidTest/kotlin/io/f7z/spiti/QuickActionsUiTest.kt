@@ -87,7 +87,7 @@ class QuickActionsUiTest {
             targetPath = "/tasks",
             defaultTitle = "Task for {{parent}}",
             bodyTemplate = "Recorded by {{user}}.",
-            properties = listOf(QuickActionProperty("status", "Open", listOf("Open", "Closed"))),
+            properties = listOf(QuickActionProperty("status", "Open")),
         )
         compose.runOnIdle {
             val current = store.uiState.value.sharedPathSettings["/"] ?: SettingsNode()

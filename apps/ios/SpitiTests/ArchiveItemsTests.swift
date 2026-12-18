@@ -378,7 +378,6 @@ final class ArchiveItemsTests: XCTestCase {
             allowsArchiving: true,
             pageIcon: nil,
             pageIconImage: nil,
-            noteType: nil,
             onSaveIcon: { _ in },
             onChange: { _ in }
         ))
@@ -393,7 +392,6 @@ final class ArchiveItemsTests: XCTestCase {
             allowsArchiving: true,
             pageIcon: nil,
             pageIconImage: nil,
-            noteType: nil,
             onSaveIcon: { _ in },
             onChange: { _ in }
         ))

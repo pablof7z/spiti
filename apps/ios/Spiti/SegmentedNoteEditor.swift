@@ -243,10 +243,6 @@ struct SegmentedNoteEditor: View {
                                 isReadOnly: !allowsEditing,
                                 allowsArchiving: !WorkspacePath.isRoot(path),
                                 workspacePropertyKeys: workspacePropertyKeys,
-                                allowedPropertyValues: store.allowedPropertyValues(
-                                    forNotePath: path,
-                                    noteType: NoteDocument(propertiesSource).noteType
-                                ),
                                 onChange: onPropertyChange,
                                 onHide: onHideProperties
                             )

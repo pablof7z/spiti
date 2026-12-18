@@ -80,7 +80,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.f7z.spiti.domain.markdown.FrontmatterProperty
 import io.f7z.spiti.domain.markdown.MemberReference
-import io.f7z.spiti.ui.commands.LocalQuickActionPropertyChoices
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.WorkspaceDateRange
 import io.f7z.spiti.domain.workspace.HouseholdMember
@@ -1531,9 +1530,6 @@ private fun CustomPropertyRow(
         }
     }
 
-    val choices = LocalQuickActionPropertyChoices.current[property.id].orEmpty()
-    var showChoices by remember(property.id) { mutableStateOf(false) }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1553,20 +1549,6 @@ private fun CustomPropertyRow(
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
-        } else if (choices.isNotEmpty()) {
-            Box(modifier = Modifier.weight(1f)) {
-                TextButton(onClick = { showChoices = true }, modifier = Modifier.testTag("property-choices-${property.id}")) {
-                    Text(property.value.ifBlank { "Choose value" })
-                }
-                DropdownMenu(expanded = showChoices, onDismissRequest = { showChoices = false }) {
-                    for (choice in choices) {
-                        DropdownMenuItem(text = { Text(choice) }, onClick = {
-                            showChoices = false
-                            onSave(property.key, choice)
-                        })
-                    }
-                }
-            }
         } else {
             OutlinedTextField(
                 value = draftValue,

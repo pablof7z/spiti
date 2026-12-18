@@ -1,13 +1,10 @@
 package io.f7z.spiti.ui.commands
 
-import androidx.compose.runtime.staticCompositionLocalOf
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.ResolvedQuickAction
 import io.f7z.spiti.state.NewNoteDraft
 import io.f7z.spiti.state.WorkspaceUiState
-
-val LocalQuickActionPropertyChoices = staticCompositionLocalOf<Map<String, List<String>>> { emptyMap() }
 
 fun prepareQuickActionDraft(
     state: WorkspaceUiState,
@@ -25,11 +22,8 @@ fun prepareQuickActionDraft(
             markdownAt(path)?.let(::NoteDocument)?.title?.takeIf(String::isNotBlank)
         } ?: anchorSlug
     }
-    val template = resolved.action.templatePath?.let {
-        PathQuickActions.templateCandidates(it, resolved.definedAt, resolved.anchor).firstNotNullOfOrNull(::markdownAt)
-    }
     val rendered = PathQuickActions.render(
-        resolved.action, template, PathQuickActions.RenderContext(
+        resolved.action, PathQuickActions.RenderContext(
             anchorTitle, anchorSlug, state.resolvedDisplayName, state.roster,
         ),
     )

@@ -595,39 +595,10 @@ final class WorkspaceStore: ObservableObject {
         quickActionsRevisionTick += 1
     }
 
-    func allowedPropertyValues(
-        forNotePath notePath: String,
-        noteType: String?
-    ) -> [String: [String]] {
-        PathQuickActionResolver.resolveAllowedPropertyValues(
-            forNotePath: notePath,
-            noteType: noteType,
-            groupKey: settingsGroupKey,
-            local: localSettings,
-            shared: sharedPathSettings,
-            pathCatalog: pathCatalog
-        )
-    }
-
     func prepareQuickActionDraft(
         _ resolved: ResolvedPathQuickAction,
         initialTitle: String? = nil
     ) -> NewNoteDraft {
-        let templateMarkdown: String? = {
-            guard let rawTemplate = resolved.action.templatePath else { return nil }
-            let candidates = PathQuickActionResolver.candidateTemplatePaths(
-                templatePath: rawTemplate,
-                definedAtScopePath: resolved.definedAtScopePath,
-                anchorScopePath: resolved.anchorScopePath
-            )
-            for candidate in candidates {
-                if let matched = notePath(candidate), exists(matched) {
-                    return text(for: matched)
-                }
-            }
-            return nil
-        }()
-
         let anchorDir = PathQuickActionResolver.resolveTargetDirectory(
             targetPath: "",
             anchorScopePath: resolved.anchorScopePath
@@ -654,7 +625,6 @@ final class WorkspaceStore: ObservableObject {
         )
         let rendered = PathQuickActionResolver.renderNote(
             resolved: resolved,
-            templateMarkdown: templateMarkdown,
             context: context,
             titleOverride: initialTitle
         )

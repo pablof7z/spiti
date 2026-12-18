@@ -82,7 +82,6 @@ import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
 import io.f7z.spiti.ui.agent.AgentSessionsScreen
-import io.f7z.spiti.ui.commands.LocalQuickActionPropertyChoices
 import io.f7z.spiti.ui.commands.QuickActionsSettings
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandPalette
@@ -368,7 +367,6 @@ private fun ShellMainContent(
     val shortcutLabel = if (isWide) WorkspaceHotkeys.paletteLabel(LocalContext.current) else null
     val draftDestination = state.destination as? WorkspaceDestination.Draft
     val activeNotePath = state.destination.activeNotePath
-    val propertyPath = activeNotePath ?: draftDestination?.draft?.previewPath
     val persistedMarkdown = activeNotePath?.let { state.notesMap[it] }
         ?: draftDestination?.draft?.initialMarkdown.orEmpty()
     val parsedDoc = remember(persistedMarkdown) { NoteDocument(persistedMarkdown) }
@@ -378,11 +376,6 @@ private fun ShellMainContent(
     val pageActions = remember(scopePath, groupId, state.localSettings, state.sharedPathSettings, state.canMutateGroupSettings) {
         if (groupId == null || !state.canMutateGroupSettings) emptyList() else PathQuickActions.resolve(
             scopePath, QuickActionSurface.PAGE, groupId, state.localSettings, state.sharedPathSettings,
-        )
-    }
-    val propertyChoices = remember(propertyPath, parsedDoc.noteType, groupId, state.localSettings, state.sharedPathSettings) {
-        if (propertyPath == null || groupId == null) emptyMap() else PathQuickActions.allowedPropertyValues(
-            propertyPath, parsedDoc.noteType, groupId, state.localSettings, state.sharedPathSettings,
         )
     }
     var actionsExpanded by remember(groupId, activeNotePath) { mutableStateOf(false) }
@@ -745,7 +738,6 @@ private fun ShellMainContent(
                             { path -> store.setArchived(path, archived = true) }
                         } else null
                         CompositionLocalProvider(
-                            LocalQuickActionPropertyChoices provides propertyChoices,
                             LocalLinkRowArchive provides archiveLinkedNote,
                             LocalResolveEmbedAsset provides store::resolveEmbedAsset,
                         ) {
@@ -879,24 +871,22 @@ private fun ShellMainContent(
     }
 
     if (showPropertiesSheet && activeNotePath != null) {
-        CompositionLocalProvider(LocalQuickActionPropertyChoices provides propertyChoices) {
-            NotePropertiesSheet(
-                document = parsedDoc,
-                roster = state.roster,
-                isReadOnly = !state.canMutateGroupSettings,
-                workspacePropertyKeys = state.index.allPropertyKeys,
-                onPropertyChange = { change ->
-                    if (state.canMutateGroupSettings) {
-                        val updated = change.applyTo(persistedMarkdown)
-                        if (updated != persistedMarkdown) {
-                            store.saveNote(activeNotePath, updated)
-                        }
+        NotePropertiesSheet(
+            document = parsedDoc,
+            roster = state.roster,
+            isReadOnly = !state.canMutateGroupSettings,
+            workspacePropertyKeys = state.index.allPropertyKeys,
+            onPropertyChange = { change ->
+                if (state.canMutateGroupSettings) {
+                    val updated = change.applyTo(persistedMarkdown)
+                    if (updated != persistedMarkdown) {
+                        store.saveNote(activeNotePath, updated)
                     }
-                },
-                onDismiss = { showPropertiesSheet = false },
-                readOnlyMetadataFields = state.readOnlyMetadataFields(activeNotePath),
-            )
-        }
+                }
+            },
+            onDismiss = { showPropertiesSheet = false },
+            readOnlyMetadataFields = state.readOnlyMetadataFields(activeNotePath),
+        )
     }
 
     if (showDeleteConfirm && activeNotePath != null) {

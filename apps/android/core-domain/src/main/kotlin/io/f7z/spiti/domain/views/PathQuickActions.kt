@@ -11,9 +11,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
-import org.yaml.snakeyaml.LoaderOptions
-import org.yaml.snakeyaml.Yaml
-import org.yaml.snakeyaml.constructor.SafeConstructor
 import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
@@ -38,7 +35,6 @@ enum class QuickActionOpenMode {
 data class QuickActionProperty(
     val key: String,
     @SerialName("value") val defaultValue: String? = null,
-    @SerialName("allowed_values") val allowedValues: List<String> = emptyList(),
 ) {
     val normalizedKey: String get() = NoteDocument.normalizedKey(key)
 }
@@ -50,7 +46,6 @@ data class PathQuickAction(
     val icon: String = "plus.circle",
     val scope: QuickActionScope = QuickActionScope.THIS_PATH,
     @SerialName("target_path") val targetPath: String = "",
-    @SerialName("template_path") val templatePath: String? = null,
     @SerialName("body_template") val bodyTemplate: String? = null,
     @SerialName("default_title") val defaultTitle: String? = null,
     @SerialName("open_mode") val openMode: QuickActionOpenMode = QuickActionOpenMode.SPLIT_RIGHT,
@@ -88,9 +83,6 @@ object PathQuickActions {
         NoteDocument.normalizedKey(key).let { it.isNotEmpty() && it !in systemProperties } &&
             key.none { it.isISOControl() || it == '\u2028' || it == '\u2029' }
 
-    fun choices(raw: List<String>): List<String> =
-        raw.map(String::trim).filter(String::isNotEmpty).distinctBy { it.lowercase(Locale.ROOT) }
-
     fun fromNode(node: SettingsNode): List<PathQuickAction>? {
         val records = when (val value = node.raw[KEY]) {
             is JsonObject -> value.entries.sortedBy { it.key }.map { (id, field) -> id to field }
@@ -109,7 +101,7 @@ object PathQuickActions {
                 order = if (id.isEmpty() && action.order == 0) index else action.order,
                 properties = action.properties
                     .filter { supportsProperty(it.key) }
-                    .map { it.copy(key = it.key.trim(), allowedValues = choices(it.allowedValues)) }
+                    .map { it.copy(key = it.key.trim()) }
                     .distinctBy { it.normalizedKey },
             )
         }.sortedWith(ordering)
@@ -251,66 +243,6 @@ object PathQuickActions {
         return WorkspacePath.normalize(combined)?.let(WorkspacePath::parentDirectory)
     }
 
-    fun templateCandidates(template: String, definedAt: String, anchor: String): List<String> {
-        val relative = cleanPath(template) ?: return emptyList()
-        if (relative.isEmpty()) return emptyList()
-        val candidates = mutableListOf(relative)
-        if (!template.trimStart().startsWith('/')) {
-            for (scope in listOf(anchor, definedAt)) {
-                targetDirectory("", scope)?.takeIf(String::isNotEmpty)?.let { candidates.add("$it/$relative") }
-            }
-        }
-        return candidates.mapNotNull(WorkspacePath::normalize).distinctBy { it.lowercase(Locale.ROOT) }
-    }
-
-    fun allowedPropertyValues(
-        notePath: String,
-        noteType: String?,
-        groupId: String,
-        local: LocalSettingsDocument,
-        shared: Map<String, SettingsNode>,
-    ): Map<String, List<String>> {
-        val noteDirectory = WorkspacePath.parentDirectory(notePath).lowercase(Locale.ROOT)
-        val chain = LayeredSettingsResolver.ancestors(LayeredSettingsResolver.scopePath(notePath))
-        val extra = buildSet {
-            for ((path, node) in shared) {
-                val scope = LayeredSettingsResolver.normalizePath(path)
-                add(scope)
-                for (child in node.childrenMap.keys) add(LayeredSettingsResolver.normalizePath("$scope/$child"))
-            }
-            local.groupPaths[groupId]?.keys?.mapTo(this, LayeredSettingsResolver::normalizePath)
-        }.filter { candidate -> chain.none { it.equals(candidate, ignoreCase = true) } }
-            .sortedWith(compareByDescending<String> { it.count { ch -> ch == '/' } }.thenBy { it.lowercase(Locale.ROOT) })
-
-        return buildMap {
-            for (scope in chain.asReversed() + extra) {
-                val index = chain.indexOf(scope)
-                for ((action, _) in actionsAt(scope, groupId, local, shared)) {
-                    val declaredType = action.properties.firstOrNull { it.normalizedKey == "type" }?.defaultValue
-                    if (!noteType.isNullOrBlank() && !declaredType.isNullOrBlank() &&
-                        !declaredType.equals(noteType, ignoreCase = true)
-                    ) continue
-                    val anchors = if (index < 0) {
-                        if (action.targetPath.trimStart().startsWith('/')) listOf(scope) else emptyList()
-                    } else when (action.scope) {
-                        QuickActionScope.THIS_PATH -> listOf(scope)
-                        QuickActionScope.CHILDREN -> listOfNotNull(chain.getOrNull(index + 1))
-                        QuickActionScope.DESCENDANTS -> chain.drop(index)
-                    }
-                    val relevant = anchors.any { anchor ->
-                        val target = targetDirectory(action.targetPath, anchor)?.lowercase(Locale.ROOT)
-                        target != null && (target.isEmpty() || noteDirectory == target || noteDirectory.startsWith("$target/"))
-                    }
-                    if (relevant) {
-                        action.properties.filter { it.allowedValues.isNotEmpty() }.forEach { property ->
-                            putIfAbsent(property.normalizedKey, property.allowedValues)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     data class RenderContext(
         val anchorTitle: String,
         val anchorSlug: String,
@@ -327,7 +259,6 @@ object PathQuickActions {
 
     fun render(
         action: PathQuickAction,
-        templateMarkdown: String?,
         context: RenderContext,
     ): RenderedNote {
         val tokens = mapOf(
@@ -338,8 +269,7 @@ object PathQuickActions {
             "user" to context.displayName,
         )
         fun substitute(text: String): String = placeholder.replace(text) { tokens.getValue(it.groupValues[1]) }
-        val (body, templateProperties) = readTemplate(templateMarkdown)
-        val templateBody = substitute(body ?: action.bodyTemplate.orEmpty()).replace("\r\n", "\n")
+        val templateBody = substitute(action.bodyTemplate.orEmpty()).replace("\r\n", "\n")
         val heading = leadingTitle.find(templateBody)
         val title = action.defaultTitle?.let(::substitute)?.trim()?.takeIf(String::isNotEmpty)
             ?: heading?.groupValues?.get(1)?.trim().orEmpty()
@@ -347,53 +277,16 @@ object PathQuickActions {
         val rest = (if (heading == null) templateBody else templateBody.substring(heading.range.last + 1)).trimStart('\n')
         val assembled = if (rest.isBlank()) "# $singleLineTitle\n" else "# $singleLineTitle\n\n${rest.trimEnd('\n')}\n"
         var markdown = assembled
-        for (property in templateProperties + action.properties) {
+        for (property in action.properties) {
             if (!supportsProperty(property.key)) continue
             val value = property.defaultValue?.let(::substitute).orEmpty()
-            if (value.isEmpty() && property.allowedValues.isEmpty()) continue
+            if (value.isEmpty()) continue
             markdown = setProperty(NoteDocument(markdown), property, value, context.roster)
         }
         val slug = WorkspacePath.slugify(singleLineTitle).ifEmpty {
             WorkspacePath.slugify(action.name.replace(Regex("""^(?i:new|add|create)\s+"""), "")).ifEmpty { "note" }
         }
         return RenderedNote(slug, markdown)
-    }
-
-    private fun readTemplate(markdown: String?): Pair<String?, List<QuickActionProperty>> {
-        if (markdown == null) return null to emptyList()
-        val doc = NoteDocument(markdown)
-        if (doc.canEditProperties) {
-            val properties = buildList {
-                doc.noteType?.let { add(QuickActionProperty("type", it)) }
-                doc.propertyValue("icon")?.let { add(QuickActionProperty("icon", it)) }
-                doc.dueDateString?.let { add(QuickActionProperty("due", it)) }
-                doc.calendarDateString?.let { add(QuickActionProperty("date", it)) }
-                doc.dateRangeString?.let { add(QuickActionProperty("date-range", it)) }
-                doc.assignedTo?.let { add(QuickActionProperty("assigned to", it)) }
-                doc.customProperties.filter { it.id != "type" }.forEach {
-                    add(QuickActionProperty(it.key, it.value))
-                }
-            }
-            return doc.body to properties
-        }
-        val lines = markdown.replace("\r\n", "\n").split('\n')
-        if (lines.firstOrNull()?.trim() != "---") return doc.body to emptyList()
-        val end = lines.indices.drop(1).firstOrNull { lines[it].trim() in setOf("---", "...") }
-            ?: return doc.body to emptyList()
-        val yaml = lines.subList(1, end).joinToString("\n")
-        val properties = runCatching {
-            Yaml(SafeConstructor(LoaderOptions())).load<Map<Any?, Any?>>(yaml)
-        }.getOrNull().orEmpty().mapNotNull { (rawKey, rawValue) ->
-            val key = rawKey as? String ?: return@mapNotNull null
-            val value = when (rawValue) {
-                is String -> rawValue.takeUnless { '\n' in it || '\r' in it }
-                is Boolean, is Number -> rawValue.toString()
-                is java.util.Date -> rawValue.toInstant().toString().substringBefore('T')
-                else -> null
-            } ?: return@mapNotNull null
-            QuickActionProperty(key, value)
-        }
-        return lines.drop(end + 1).joinToString("\n") to properties
     }
 
     private fun setProperty(
@@ -403,11 +296,7 @@ object PathQuickActions {
         roster: HouseholdRoster?,
     ): String = runCatching {
         when (property.normalizedKey) {
-            "type" -> if (value.isEmpty()) {
-                doc.settingProperty("type", "", doc.customProperties.firstOrNull { it.id == "type" }?.key)
-            } else {
-                doc.settingType(value)
-            }
+            "type" -> if (value.isEmpty()) doc.source else doc.settingType(value)
             "icon" -> if (value.isEmpty()) doc.source else doc.settingRawIconProperty(value)
             "assigned to" -> {
                 val member = roster?.let { available ->
