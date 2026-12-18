@@ -101,12 +101,13 @@ struct SegmentedLinkListSection: View {
                 displayed.append(item)
                 continue
             }
-            let lowerPath = resolved.path.lowercased()
-            let staysVisible = (activeLower == lowerPath)
-                || (recentOpens[lowerPath].map { $0 >= recentCutoff } ?? false)
-                || unseenLower.contains(lowerPath)
-                || resolved.updatedAt >= recentCutoff
-            if staysVisible {
+            if store.entryOrDescendantIsActive(
+                resolved,
+                recentCutoff: recentCutoff,
+                activeLowerPath: activeLower,
+                recentOpens: recentOpens,
+                unseenLower: unseenLower
+            ) {
                 displayed.append(item)
             } else {
                 collapsedCount += 1

@@ -248,21 +248,45 @@ final class WorkspaceSyncCoordinator: ObservableObject {
     }
 
     func setSharedPathFolderSort(_ sort: FolderSortSetting, for target: SettingsPathTarget) throws {
-        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderSort(
+        if isLinked && !canRenameGroup {
+            throw WorkspaceError.ApprovalRequired
+        }
+        let updates = LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(
             sort,
             target: target,
             shared: store.sharedPathSettings
         )
-        try commitSharedPathSettingsUpdate(update)
+        for update in updates {
+            try store.notes.setPathSettings(
+                path: update.directoryPath,
+                settingsJson: update.node?.jsonString()
+            )
+        }
+        try store.reload()
+        if isLinked {
+            store.notes.nudgeSync()
+        }
     }
 
     func setSharedPathFolderCollapseWindow(_ window: FolderCollapseWindow, for target: SettingsPathTarget) throws {
-        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderCollapseWindow(
+        if isLinked && !canRenameGroup {
+            throw WorkspaceError.ApprovalRequired
+        }
+        let updates = LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderCollapseWindow(
             window,
             target: target,
             shared: store.sharedPathSettings
         )
-        try commitSharedPathSettingsUpdate(update)
+        for update in updates {
+            try store.notes.setPathSettings(
+                path: update.directoryPath,
+                settingsJson: update.node?.jsonString()
+            )
+        }
+        try store.reload()
+        if isLinked {
+            store.notes.nudgeSync()
+        }
     }
 
     func setSharedPathQuickActions(_ actions: [PathQuickAction], for target: SettingsPathTarget) throws {

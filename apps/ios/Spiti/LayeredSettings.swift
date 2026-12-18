@@ -1669,6 +1669,15 @@ enum LayeredSettingsResolver {
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
     ) -> (directoryPath: String, node: SettingsNode?) {
+        updatedSharedDirectoryNodesForFolderSort(sort, target: target, shared: shared).first
+            ?? (normalizePath(target.scopePath), nil)
+    }
+
+    static func updatedSharedDirectoryNodesForFolderSort(
+        _ sort: FolderSortSetting,
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> [(directoryPath: String, node: SettingsNode?)] {
         let normalized = normalizePath(target.scopePath)
         let shouldPrune = (sort == .default)
 
@@ -1679,13 +1688,26 @@ enum LayeredSettingsResolver {
             let dirPath = existingDirKey ?? normalized
             var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
             node.folderSort = shouldPrune ? nil : sort
-            return (dirPath, node.isEmpty ? nil : node)
+            var updates: [(directoryPath: String, node: SettingsNode?)] = [(dirPath, node.isEmpty ? nil : node)]
+
+            // Also clear any stale parent `children[stem]` override so resetting to default
+            // cannot fall back to an older file-backed child entry.
+            if let (parentDir, stem) = parentAndStem(of: normalized),
+               let existingParentKey = shared.keys.first(where: { normalizePath($0).lowercased() == parentDir.lowercased() }),
+               var parentNode = shared[existingParentKey],
+               var childNode = parentNode.child(named: stem),
+               childNode.folderSort != nil {
+                childNode.folderSort = nil
+                parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
+                updates.append((existingParentKey, parentNode.isEmpty ? nil : parentNode))
+            }
+            return updates
         }
 
         guard let (parentDir, stem) = parentAndStem(of: normalized) else {
             var node = shared["/"] ?? SettingsNode()
             node.folderSort = shouldPrune ? nil : sort
-            return ("/", node.isEmpty ? nil : node)
+            return [("/", node.isEmpty ? nil : node)]
         }
         let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
         let dirPath = existingParentKey ?? parentDir
@@ -1693,17 +1715,19 @@ enum LayeredSettingsResolver {
         var childNode = parentNode.child(named: stem) ?? SettingsNode()
         childNode.folderSort = shouldPrune ? nil : sort
         parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
-        return (dirPath, parentNode.isEmpty ? nil : parentNode)
+        return [(dirPath, parentNode.isEmpty ? nil : parentNode)]
     }
 
     static func setPersonalPathFolderSort(
         _ sort: FolderSortSetting,
         groupKey: String,
         path: String,
-        local: inout LocalSettingsDocument
+        local: inout LocalSettingsDocument,
+        shared: [String: SettingsNode] = [:]
     ) {
         let normalized = normalizePath(path)
-        let shouldPrune = (sort == .default)
+        let sharedValue = explicitSharedValue(keyPath: \.folderSort, at: normalized, in: shared) ?? .default
+        let shouldPrune = (sort == sharedValue)
         var groupMap = local.groupPaths[groupKey] ?? [:]
         let targetKey = normalized.lowercased()
         let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
@@ -1751,6 +1775,15 @@ enum LayeredSettingsResolver {
         target: SettingsPathTarget,
         shared: [String: SettingsNode]
     ) -> (directoryPath: String, node: SettingsNode?) {
+        updatedSharedDirectoryNodesForFolderCollapseWindow(window, target: target, shared: shared).first
+            ?? (normalizePath(target.scopePath), nil)
+    }
+
+    static func updatedSharedDirectoryNodesForFolderCollapseWindow(
+        _ window: FolderCollapseWindow,
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> [(directoryPath: String, node: SettingsNode?)] {
         let normalized = normalizePath(target.scopePath)
         let shouldPrune = (window == .default)
 
@@ -1761,13 +1794,24 @@ enum LayeredSettingsResolver {
             let dirPath = existingDirKey ?? normalized
             var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
             node.folderCollapseWindow = shouldPrune ? nil : window
-            return (dirPath, node.isEmpty ? nil : node)
+            var updates: [(directoryPath: String, node: SettingsNode?)] = [(dirPath, node.isEmpty ? nil : node)]
+
+            if let (parentDir, stem) = parentAndStem(of: normalized),
+               let existingParentKey = shared.keys.first(where: { normalizePath($0).lowercased() == parentDir.lowercased() }),
+               var parentNode = shared[existingParentKey],
+               var childNode = parentNode.child(named: stem),
+               childNode.folderCollapseWindow != nil {
+                childNode.folderCollapseWindow = nil
+                parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
+                updates.append((existingParentKey, parentNode.isEmpty ? nil : parentNode))
+            }
+            return updates
         }
 
         guard let (parentDir, stem) = parentAndStem(of: normalized) else {
             var node = shared["/"] ?? SettingsNode()
             node.folderCollapseWindow = shouldPrune ? nil : window
-            return ("/", node.isEmpty ? nil : node)
+            return [("/", node.isEmpty ? nil : node)]
         }
         let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
         let dirPath = existingParentKey ?? parentDir
@@ -1775,17 +1819,19 @@ enum LayeredSettingsResolver {
         var childNode = parentNode.child(named: stem) ?? SettingsNode()
         childNode.folderCollapseWindow = shouldPrune ? nil : window
         parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
-        return (dirPath, parentNode.isEmpty ? nil : parentNode)
+        return [(dirPath, parentNode.isEmpty ? nil : parentNode)]
     }
 
     static func setPersonalPathFolderCollapseWindow(
         _ window: FolderCollapseWindow,
         groupKey: String,
         path: String,
-        local: inout LocalSettingsDocument
+        local: inout LocalSettingsDocument,
+        shared: [String: SettingsNode] = [:]
     ) {
         let normalized = normalizePath(path)
-        let shouldPrune = (window == .default)
+        let sharedValue = explicitSharedValue(keyPath: \.folderCollapseWindow, at: normalized, in: shared) ?? .default
+        let shouldPrune = (window == sharedValue)
         var groupMap = local.groupPaths[groupKey] ?? [:]
         let targetKey = normalized.lowercased()
         let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }

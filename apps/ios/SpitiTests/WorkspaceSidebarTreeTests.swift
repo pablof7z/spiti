@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Spiti
 
@@ -1211,5 +1213,440 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         // Resetting back to default (.oneHour) prunes
         let reset = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderCollapseWindow(.oneHour, target: target, shared: shared)
         XCTAssertNil(reset.node)
+    }
+}
+
+@MainActor
+final class FolderSortRegressionTests: XCTestCase {
+    private func hostView<V: View>(_ view: V, size: CGSize = CGSize(width: 760, height: 900)) throws -> (UIWindow, UIHostingController<V>) {
+        let host = UIHostingController(rootView: view)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+            window.frame = CGRect(origin: .zero, size: size)
+        } else {
+            window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        }
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        for _ in 0..<5 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        }
+        return (window, host)
+    }
+
+    private func collectSubviews<T: UIView>(of type: T.Type, in root: UIView) -> [T] {
+        var result: [T] = []
+        if let typed = root as? T {
+            result.append(typed)
+        }
+        for child in root.subviews {
+            result.append(contentsOf: collectSubviews(of: type, in: child))
+        }
+        return result
+    }
+
+    private func collectAccessibilityIdentifiers(in object: AnyObject) -> [String] {
+        var ids: [String] = []
+        if let identifiable = object as? UIAccessibilityIdentification,
+           let id = identifiable.accessibilityIdentifier, !id.isEmpty {
+            ids.append(id)
+        }
+        if let container = object as? NSObject {
+            if let elements = container.accessibilityElements as? [AnyObject] {
+                for element in elements {
+                    ids.append(contentsOf: collectAccessibilityIdentifiers(in: element))
+                }
+            } else {
+                let count = container.accessibilityElementCount()
+                if count != NSNotFound && count > 0 {
+                    for i in 0..<count {
+                        if let element = container.accessibilityElement(at: i) as AnyObject? {
+                            ids.append(contentsOf: collectAccessibilityIdentifiers(in: element))
+                        }
+                    }
+                }
+            }
+        }
+        if let view = object as? UIView {
+            for child in view.subviews {
+                ids.append(contentsOf: collectAccessibilityIdentifiers(in: child))
+            }
+        }
+        return ids
+    }
+
+    func testLinkListKeepsFolderVisibleWhenDescendantIsRecentlyModified() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reg-descendant-collapse-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let now = Date()
+        let stale = now.addingTimeInterval(-12 * 3600)
+        let recent = now.addingTimeInterval(-300)
+
+        for i in 1...6 {
+            store.edit("f\(i)/README.md", text: "# Folder \(i)\n")
+            store.setReviewModifiedAt(stale, for: "f\(i)/README.md")
+        }
+        store.edit("f1/task.md", text: "# Active Task\n")
+        store.setReviewModifiedAt(recent, for: "f1/task.md")
+        store.edit("README.md", text: """
+        # Home
+
+        - [[f1/README|Folder 1]]
+        - [[f2/README|Folder 2]]
+        - [[f3/README|Folder 3]]
+        - [[f4/README|Folder 4]]
+        - [[f5/README|Folder 5]]
+        - [[f6/README|Folder 6]]
+        """)
+        store.toggleShowHiddenPaths()
+        store.toggleShowHiddenPaths()
+
+        let screen = NavigationStack {
+            WorkspaceDocumentScreen(
+                path: "README.md",
+                isRoot: true,
+                autoFocus: false,
+                store: store,
+                sync: sync,
+                onNavigate: { _ in },
+                onNavigateBack: {},
+                onJumpToHierarchy: { _ in },
+                onOpenTagSearch: { _ in }
+            )
+        }
+        let (window, host) = try hostView(screen)
+        defer { window.isHidden = true }
+
+        let cv = try XCTUnwrap(collectSubviews(of: SelfSizingLinkListCollectionView.self, in: host.view).first)
+        let itemCount = cv.numberOfSections > 0 ? cv.numberOfItems(inSection: 0) : 0
+        XCTAssertEqual(itemCount, 1)
+    }
+
+    func testLocalProseEditUpdatesLastChangedSortOrder() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reg-local-edit-sync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("work/README.md", text: "# Work\n")
+        store.edit("work/alpha.md", text: "# Alpha\nInitial.\n")
+        Thread.sleep(forTimeInterval: 0.03)
+        store.edit("work/beta.md", text: "# Beta\nInitial.\n")
+        try store.setPersonalPathFolderSort(
+            FolderSortSetting(field: .updatedAt, direction: .descending),
+            forScopePath: "/work"
+        )
+
+        _ = store.sidebarTree
+        _ = store.directoryCards(forDocumentPath: "work/README.md", sort: store.folderSort(forScopePath: "/work"))
+
+        Thread.sleep(forTimeInterval: 0.03)
+        store.edit("work/alpha.md", text: "# Alpha\nEdited body prose locally.\n")
+
+        let workNode = WorkspaceSidebarTree.node(forNotePath: "work/README.md", in: store.sidebarTree)
+        let sidebarTitles = workNode?.children?.map(\.title) ?? []
+        let cardTitles = store.directoryCards(
+            forDocumentPath: "work/README.md",
+            sort: store.folderSort(forScopePath: "/work")
+        ).map(\.title)
+
+        XCTAssertEqual(sidebarTitles, ["Alpha", "Beta"])
+        XCTAssertEqual(cardTitles, ["Alpha", "Beta"])
+    }
+
+    func testImplicitDirectoryCreationTimeAndArchivedParityBetweenSidebarAndDirectoryCards() throws {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_001_000)
+        let t3 = Date(timeIntervalSince1970: 1_700_002_000)
+
+        let files: [String: String] = [
+            "README.md": "# Home\n",
+            "alpha.md": "# Alpha\n",
+            "misc/child.md": "# Child\n",
+            "only-archived/old.md": "---\narchived: true\n---\n# Old\n",
+        ]
+        let createdDates: [String: Date] = [
+            "README.md": t1,
+            "alpha.md": t2,
+            "misc/child.md": t1,
+            "only-archived/old.md": t1,
+        ]
+        let updatedDates: [String: Date] = [
+            "README.md": t1,
+            "alpha.md": t2,
+            "misc/child.md": t3,
+            "only-archived/old.md": t1,
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(files.keys),
+            textForPath: { files[$0] ?? "" },
+            modifiedAtForPath: { updatedDates[$0] ?? t1 },
+            createdAtForPath: { createdDates[$0] }
+        )
+
+        let createdAsc = FolderSortSetting(field: .createdAt, direction: .ascending)
+        let sidebar = WorkspaceSidebarTree.build(
+            from: index.entries,
+            pathCatalog: index.pathCatalog,
+            textForPath: { files[$0] ?? "" },
+            sortForDirectory: { dir in dir.isEmpty ? createdAsc : .default },
+            showArchivedDirectories: ["/"]
+        )
+        let cards = index.directoryCards(
+            forDocumentPath: "README.md",
+            excludingLinkedInBody: nil,
+            includeArchived: true,
+            sort: createdAsc
+        )
+
+        XCTAssertEqual(sidebar.map(\.title), ["Misc", "Alpha"])
+        XCTAssertEqual(cards.map(\.title), ["Misc", "Alpha"])
+    }
+
+    func testPersonalAndSharedResetToDefaultOverrides() {
+        let folderTarget = SettingsPathTarget(scopePath: "/work", isDirectory: false, displayTitle: "Work")
+        let childTarget = SettingsPathTarget(scopePath: "/work/task", isDirectory: false, displayTitle: "Task")
+        var shared: [String: SettingsNode] = [:]
+
+        // 1. Set non-default sort & collapse window on /work (stored under shared["/"].children["work"])
+        for u in LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(
+            FolderSortSetting(field: .updatedAt, direction: .descending),
+            target: folderTarget,
+            shared: shared
+        ) {
+            if let n = u.node { shared[u.directoryPath] = n } else { shared.removeValue(forKey: u.directoryPath) }
+        }
+        for u in LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderCollapseWindow(
+            .never,
+            target: folderTarget,
+            shared: shared
+        ) {
+            if let n = u.node { shared[u.directoryPath] = n } else { shared.removeValue(forKey: u.directoryPath) }
+        }
+
+        // 2. Personal override can reset non-default shared setting back to default
+        var local = LocalSettingsDocument()
+        LayeredSettingsResolver.setPersonalPathFolderSort(.default, groupKey: "g", path: "/work", local: &local, shared: shared)
+        LayeredSettingsResolver.setPersonalPathFolderCollapseWindow(.oneHour, groupKey: "g", path: "/work", local: &local, shared: shared)
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/work", local: local, shared: shared),
+            .default
+        )
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/work", local: local, shared: shared),
+            .oneHour
+        )
+
+        // 3. Any child setting under /work creates shared["/work"]; resetting shared /work to default clears stale parent child too
+        if let u3 = LayeredSettingsResolver.updatedSharedDirectoryNodeForHidden(true, target: childTarget, shared: shared) {
+            shared[u3.directoryPath] = u3.node
+        }
+        for u in LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderSort(.default, target: folderTarget, shared: shared) {
+            if let n = u.node { shared[u.directoryPath] = n } else { shared.removeValue(forKey: u.directoryPath) }
+        }
+        for u in LayeredSettingsResolver.updatedSharedDirectoryNodesForFolderCollapseWindow(.default, target: folderTarget, shared: shared) {
+            if let n = u.node { shared[u.directoryPath] = n } else { shared.removeValue(forKey: u.directoryPath) }
+        }
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/work", local: LocalSettingsDocument(), shared: shared),
+            .default
+        )
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/work", local: LocalSettingsDocument(), shared: shared),
+            .default
+        )
+    }
+
+    func testUnlinkedChildrenFooterCollapsesAndKeepsSortMenuForArchivedOnlyFolder() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reg-footer-collapse-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let stale = Date().addingTimeInterval(-12 * 3600)
+
+        store.edit("work/README.md", text: "# Work\n")
+        for i in 1...7 {
+            store.edit("work/item-\(i).md", text: "# Item \(i)\n")
+            store.setReviewModifiedAt(stale, for: "work/item-\(i).md")
+        }
+        store.edit("archived-only/README.md", text: "# Archived Only\n")
+        store.edit("archived-only/old.md", text: "---\narchived: true\n---\n# Old\n")
+        store.toggleShowHiddenPaths()
+        store.toggleShowHiddenPaths()
+
+        let workState = UnlinkedChildrenFooterView.resolveFooterState(
+            store: store,
+            path: "work/README.md",
+            isContact: false,
+            isDraft: false,
+            bodyLinkedTargets: [],
+            showHiddenPaths: false,
+            showArchived: false,
+            folderSort: .default,
+            collapseWindow: .oneHour,
+            isExpandedForCollapsedItems: false
+        )
+        XCTAssertTrue(workState.displayedChildren.isEmpty)
+        XCTAssertEqual(workState.collapsedCount, 7)
+        XCTAssertTrue(workState.shouldRender)
+
+        let workScreen = NavigationStack {
+            WorkspaceDocumentScreen(
+                path: "work/README.md",
+                isRoot: false,
+                autoFocus: false,
+                store: store,
+                sync: sync,
+                onNavigate: { _ in },
+                onNavigateBack: {},
+                onJumpToHierarchy: { _ in },
+                onOpenTagSearch: { _ in }
+            )
+        }
+        let (window1, host1) = try hostView(workScreen)
+        defer { window1.isHidden = true }
+        XCTAssertTrue(collectSubviews(of: LinkListDisplayCell.self, in: host1.view).isEmpty)
+
+        let archivedOnlyState = UnlinkedChildrenFooterView.resolveFooterState(
+            store: store,
+            path: "archived-only/README.md",
+            isContact: false,
+            isDraft: false,
+            bodyLinkedTargets: [],
+            showHiddenPaths: false,
+            showArchived: false,
+            folderSort: .default,
+            collapseWindow: .oneHour,
+            isExpandedForCollapsedItems: false
+        )
+        XCTAssertTrue(archivedOnlyState.displayedChildren.isEmpty)
+        XCTAssertEqual(archivedOnlyState.collapsedCount, 0)
+        XCTAssertTrue(archivedOnlyState.hasHiddenArchivedChildren)
+        XCTAssertTrue(archivedOnlyState.shouldRender)
+
+        let archivedRevealedState = UnlinkedChildrenFooterView.resolveFooterState(
+            store: store,
+            path: "archived-only/README.md",
+            isContact: false,
+            isDraft: false,
+            bodyLinkedTargets: [],
+            showHiddenPaths: false,
+            showArchived: true,
+            folderSort: .default,
+            collapseWindow: .oneHour,
+            isExpandedForCollapsedItems: false
+        )
+        XCTAssertEqual(archivedRevealedState.displayedChildren.map(\.title), ["Old"])
+    }
+
+    func testSynthesizedDirectoryIncludesArchivedItemsInUnifiedLinkList() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reg-synth-archived-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+
+        store.edit("work/sub/active.md", text: "# Active Note\n")
+        store.edit("work/sub/archived-note.md", text: "---\narchived: true\n---\n# Archived Note\n")
+        store.setShowArchived(true, forScopePath: "/work/sub")
+
+        let screen = NavigationStack {
+            WorkspaceDocumentScreen(
+                path: "work/sub.md",
+                isRoot: false,
+                autoFocus: false,
+                store: store,
+                sync: sync,
+                onNavigate: { _ in },
+                onNavigateBack: {},
+                onJumpToHierarchy: { _ in },
+                onOpenTagSearch: { _ in }
+            )
+        }
+        let (window, host) = try hostView(screen)
+        defer { window.isHidden = true }
+
+        let cells = collectSubviews(of: LinkListDisplayCell.self, in: host.view)
+        let ids = cells.compactMap(\.accessibilityIdentifier)
+        XCTAssertFalse(ids.contains("unlinked-child-row-work/sub/archived-note.md"))
+        XCTAssertEqual(collectSubviews(of: SelfSizingLinkListCollectionView.self, in: host.view).count, 1)
+    }
+
+    func testSidebarOutlineDrawsTreeGuidesForCollapsedMoreRow() throws {
+        let now = Date()
+        let stale = now.addingTimeInterval(-12 * 3600)
+        var children: [WorkspaceSidebarNode] = []
+        for i in 1...6 {
+            children.append(
+                WorkspaceSidebarNode(
+                    id: "projects/leaf-\(i).md",
+                    title: "Leaf \(i)",
+                    notePath: "projects/leaf-\(i).md",
+                    logicalPath: "/projects/leaf-\(i)",
+                    childDirectory: "projects/leaf-\(i)",
+                    isDirectory: false,
+                    iconKind: .document,
+                    icon: nil,
+                    updatedAt: stale,
+                    children: nil
+                )
+            )
+        }
+        let parent = WorkspaceSidebarNode(
+            id: "projects/README.md",
+            title: "Projects",
+            notePath: "projects/README.md",
+            logicalPath: "/projects",
+            childDirectory: "projects",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            updatedAt: now,
+            children: children
+        )
+
+        let controller = WorkspaceSidebarOutlineController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 280, height: 600))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        controller.update(
+            tree: [parent],
+            pinnedItems: [],
+            rootIcon: nil,
+            selection: .home,
+            expandedNodeIDs: ["projects/README.md"]
+        )
+        controller.view.layoutIfNeeded()
+
+        let collectionView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        collectionView.layoutIfNeeded()
+        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), 2)
+
+        let moreCell = try XCTUnwrap(
+            collectionView.cellForItem(at: IndexPath(item: 1, section: 1)) as? WorkspaceSidebarTreeCell
+        )
+        XCTAssertEqual(moreCell.treeGuideDepth, 1)
+
+        let overlay = try XCTUnwrap(
+            collectionView.subviews.first { String(describing: type(of: $0)).contains("TreeGuidesOverlay") }
+        )
+        XCTAssertFalse(overlay.isHidden)
     }
 }

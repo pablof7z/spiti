@@ -603,7 +603,8 @@ final class WorkspaceStore: ObservableObject {
             sort,
             groupKey: settingsGroupKey,
             path: scopePath,
-            local: &next
+            local: &next,
+            shared: sharedPathSettings
         )
         try localSettingsStore.save(next)
         localSettings = next
@@ -633,7 +634,8 @@ final class WorkspaceStore: ObservableObject {
             window,
             groupKey: settingsGroupKey,
             path: scopePath,
-            local: &next
+            local: &next,
+            shared: sharedPathSettings
         )
         try localSettingsStore.save(next)
         localSettings = next
@@ -641,6 +643,42 @@ final class WorkspaceStore: ObservableObject {
         sidebarRevisionTick += 1
         linkMetadataTick += 1
         directoryTopologyRevision += 1
+    }
+
+    /// Returns `true` when `entry` itself or any visible descendant under its companion directory
+    /// is currently open, recently opened, unread, or modified at/after `recentCutoff`.
+    /// Keeps folder link lists and the passive unlinked-children footer in sync with `WorkspaceSidebarTree`.
+    func entryOrDescendantIsActive(
+        _ entry: WorkspaceEntrySummary,
+        recentCutoff: Date,
+        activeLowerPath: String?,
+        recentOpens: [String: Date],
+        unseenLower: Set<String>
+    ) -> Bool {
+        let lowerPath = entry.path.lowercased()
+        if activeLowerPath == lowerPath
+            || (recentOpens[lowerPath].map { $0 >= recentCutoff } ?? false)
+            || unseenLower.contains(lowerPath)
+            || entry.updatedAt >= recentCutoff {
+            return true
+        }
+        let dir = pathCatalog.companionDirectory(forStorage: entry.path)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !dir.isEmpty else { return false }
+        let prefix = "/\(dir.lowercased())/"
+        for candidate in linkMetadata.entries {
+            guard !candidate.isArchived, (showHiddenPaths || !candidate.isHidden), !candidate.isContact else { continue }
+            let candidateLogical = pathCatalog.logicalPath(forStorage: candidate.path).lowercased()
+            guard candidateLogical.hasPrefix(prefix) else { continue }
+            let candidateLower = candidate.path.lowercased()
+            if activeLowerPath == candidateLower
+                || (recentOpens[candidateLower].map { $0 >= recentCutoff } ?? false)
+                || unseenLower.contains(candidateLower)
+                || candidate.updatedAt >= recentCutoff {
+                return true
+            }
+        }
+        return false
     }
 
     func isShowingArchived(forScopePath scopePath: String) -> Bool {
@@ -2389,6 +2427,13 @@ final class WorkspaceStore: ObservableObject {
             failedDrafts.removeValue(forKey: path)
             failedLinkSaves.removeValue(forKey: path)
             if !pendingPaths.contains(path) { pendingPaths.insert(path) }
+            if !sidebarChanged {
+                let writtenScope = LayeredSettingsResolver.scopePath(forNotePath: path, in: pathCatalog)
+                let ancestors = LayeredSettingsResolver.ancestors(of: writtenScope).dropLast()
+                if ancestors.contains(where: { folderSort(forScopePath: $0).field == .updatedAt }) {
+                    sidebarChanged = true
+                }
+            }
         }
         if paths.count != markdown.count {
             paths = markdown.keys.sorted()

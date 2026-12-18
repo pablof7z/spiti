@@ -720,7 +720,7 @@ struct WorkspaceIndex {
         let linkedLowerLogicalPaths = Set(linkedPaths.map { pathCatalog.logicalPath(forStorage: $0).lowercased() })
 
         var results: [WorkspaceEntrySummary] = []
-        var implicitSubdirs: [String: (segment: String, updatedAt: Date, allHidden: Bool)] = [:]
+        var implicitSubdirs: [String: (segment: String, createdAt: Date?, updatedAt: Date, allHidden: Bool)] = [:]
 
         for entry in entries {
             guard includeArchived || !entry.isArchived else { continue }
@@ -746,17 +746,28 @@ struct WorkspaceIndex {
                 }
                 results.append(entry)
             } else {
+                // Archived descendants inside an implicit subdirectory belong to that subdirectory,
+                // matching WorkspaceSidebarTree.build (which only reveals direct archived children).
+                guard !entry.isArchived else { continue }
                 let segment = logicalParts[dirParts.count]
                 let lowerSegment = segment.lowercased()
                 if let existing = implicitSubdirs[lowerSegment] {
+                    let earliestCreated: Date? = switch (existing.createdAt, entry.createdAt) {
+                    case let (a?, b?): min(a, b)
+                    case let (a?, nil): a
+                    case let (nil, b?): b
+                    case (nil, nil): nil
+                    }
                     implicitSubdirs[lowerSegment] = (
                         segment: existing.segment,
+                        createdAt: earliestCreated,
                         updatedAt: max(existing.updatedAt, entry.updatedAt),
                         allHidden: existing.allHidden && entry.isHidden
                     )
                 } else {
                     implicitSubdirs[lowerSegment] = (
                         segment: segment,
+                        createdAt: entry.createdAt,
                         updatedAt: entry.updatedAt,
                         allHidden: entry.isHidden
                     )
@@ -789,6 +800,7 @@ struct WorkspaceIndex {
                     directoryLabel: dir.isEmpty ? nil : dir,
                     icon: nil,
                     isPinned: false,
+                    createdAt: info.createdAt,
                     isHidden: info.allHidden
                 )
             )

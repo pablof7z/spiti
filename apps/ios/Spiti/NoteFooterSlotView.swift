@@ -16,9 +16,11 @@ struct NoteFooterSlotView: View, Equatable {
     let showHiddenPaths: Bool
     let showArchived: Bool
     let folderSort: FolderSortSetting
+    var collapseWindow: FolderCollapseWindow = .default
     let appearance: AppearanceSettings
     let onOpenPage: (String) -> Void
     var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
+    var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
     #if DEBUG
     var onDebugEvaluateBody: (() -> Void)? = nil
@@ -36,6 +38,7 @@ struct NoteFooterSlotView: View, Equatable {
             && lhs.showHiddenPaths == rhs.showHiddenPaths
             && lhs.showArchived == rhs.showArchived
             && lhs.folderSort == rhs.folderSort
+            && lhs.collapseWindow == rhs.collapseWindow
             && lhs.appearance == rhs.appearance
     }
 
@@ -55,9 +58,11 @@ struct NoteFooterSlotView: View, Equatable {
             showHiddenPaths: showHiddenPaths,
             showArchived: showArchived,
             folderSort: folderSort,
+            collapseWindow: collapseWindow,
             appearance: appearance,
             onOpenPage: onOpenPage,
             onChangeFolderSort: onChangeFolderSort,
+            onChangeCollapseWindow: onChangeCollapseWindow,
             onToggleShowArchived: onToggleShowArchived
         )
         .equatable()
@@ -78,9 +83,11 @@ struct UnlinkedChildrenFooterView: View, Equatable {
     let showHiddenPaths: Bool
     let showArchived: Bool
     let folderSort: FolderSortSetting
+    var collapseWindow: FolderCollapseWindow = .default
     let appearance: AppearanceSettings
     let onOpenPage: (String) -> Void
     var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
+    var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
     #if DEBUG
     var onDebugEvaluateBody: (() -> Void)? = nil
@@ -90,6 +97,7 @@ struct UnlinkedChildrenFooterView: View, Equatable {
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var isExpandedForCollapsedItems = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         ObjectIdentifier(lhs.store) == ObjectIdentifier(rhs.store)
@@ -103,26 +111,111 @@ struct UnlinkedChildrenFooterView: View, Equatable {
             && lhs.showHiddenPaths == rhs.showHiddenPaths
             && lhs.showArchived == rhs.showArchived
             && lhs.folderSort == rhs.folderSort
+            && lhs.collapseWindow == rhs.collapseWindow
             && lhs.appearance == rhs.appearance
+    }
+
+    struct FooterState {
+        let displayedChildren: [WorkspaceEntrySummary]
+        let collapsedCount: Int
+        let hasHiddenArchivedChildren: Bool
+
+        var shouldRender: Bool {
+            !displayedChildren.isEmpty || collapsedCount > 0 || hasHiddenArchivedChildren
+        }
+    }
+
+    static func resolveFooterState(
+        store: WorkspaceStore,
+        path: String,
+        isContact: Bool,
+        isDraft: Bool,
+        bodyLinkedTargets: Set<String>,
+        showHiddenPaths: Bool,
+        showArchived: Bool,
+        folderSort: FolderSortSetting,
+        collapseWindow: FolderCollapseWindow,
+        isExpandedForCollapsedItems: Bool,
+        now: Date = Date()
+    ) -> FooterState {
+        guard !isContact, !isDraft else {
+            return FooterState(displayedChildren: [], collapsedCount: 0, hasHiddenArchivedChildren: false)
+        }
+        let children = store.directoryCards(
+            forDocumentPath: path,
+            excludingLinkedStoragePaths: bodyLinkedTargets,
+            includeHidden: showHiddenPaths,
+            includeArchived: showArchived,
+            sort: folderSort
+        )
+        let hasHiddenArchivedChildren: Bool = {
+            guard children.isEmpty, !showArchived else { return false }
+            return store.directoryCards(
+                forDocumentPath: path,
+                excludingLinkedStoragePaths: bodyLinkedTargets,
+                includeHidden: showHiddenPaths,
+                includeArchived: true,
+                sort: folderSort
+            ).contains(where: \.isArchived)
+        }()
+        guard !isExpandedForCollapsedItems,
+              children.count > WorkspaceSidebarTree.siblingCollapseThreshold,
+              let interval = collapseWindow.timeInterval else {
+            return FooterState(
+                displayedChildren: children,
+                collapsedCount: 0,
+                hasHiddenArchivedChildren: hasHiddenArchivedChildren
+            )
+        }
+        let recentCutoff = now.addingTimeInterval(-interval)
+        let activeLower = store.activeVisiblePath?.lowercased()
+        let recentOpens = store.recentlyOpenedNoteDates()
+        let unseenLower = Set(store.activeUnseenPaths.map { $0.lowercased() })
+
+        var displayed: [WorkspaceEntrySummary] = []
+        displayed.reserveCapacity(children.count)
+        var collapsedCount = 0
+        for entry in children {
+            if store.entryOrDescendantIsActive(
+                entry,
+                recentCutoff: recentCutoff,
+                activeLowerPath: activeLower,
+                recentOpens: recentOpens,
+                unseenLower: unseenLower
+            ) {
+                displayed.append(entry)
+            } else {
+                collapsedCount += 1
+            }
+        }
+        return FooterState(
+            displayedChildren: displayed,
+            collapsedCount: collapsedCount,
+            hasHiddenArchivedChildren: hasHiddenArchivedChildren
+        )
     }
 
     var body: some View {
         #if DEBUG
         let _ = onDebugEvaluateBody?()
         #endif
-        let children: [WorkspaceEntrySummary] = {
-            guard !isContact, !isDraft else { return [] }
-            return store.directoryCards(
-                forDocumentPath: path,
-                excludingLinkedStoragePaths: bodyLinkedTargets,
-                includeHidden: showHiddenPaths,
-                includeArchived: showArchived,
-                sort: folderSort
-            )
-        }()
+        let state = Self.resolveFooterState(
+            store: store,
+            path: path,
+            isContact: isContact,
+            isDraft: isDraft,
+            bodyLinkedTargets: bodyLinkedTargets,
+            showHiddenPaths: showHiddenPaths,
+            showArchived: showArchived,
+            folderSort: folderSort,
+            collapseWindow: collapseWindow,
+            isExpandedForCollapsedItems: isExpandedForCollapsedItems
+        )
 
-        if !children.isEmpty {
-            let hasAnyIcon = children.contains {
+        if state.shouldRender {
+            let displayedChildren = state.displayedChildren
+            let collapsedCount = state.collapsedCount
+            let hasAnyIcon = displayedChildren.contains {
                 store.hasNoteIcon(forPath: $0.path, frontmatterIcon: $0.icon)
             }
 
@@ -139,8 +232,10 @@ struct UnlinkedChildrenFooterView: View, Equatable {
                     if let onChangeFolderSort, let onToggleShowArchived {
                         FolderSortMenuButton(
                             sort: folderSort,
+                            collapseWindow: collapseWindow,
                             showArchived: showArchived,
                             onSelectSort: onChangeFolderSort,
+                            onSelectCollapseWindow: onChangeCollapseWindow,
                             onToggleShowArchived: onToggleShowArchived
                         )
                     }
@@ -149,21 +244,49 @@ struct UnlinkedChildrenFooterView: View, Equatable {
                 .padding(.top, 12)
                 .padding(.bottom, 2)
 
-                NativeUnlinkedChildrenCollectionView(
-                    store: store,
-                    parentPath: path,
-                    entries: children,
-                    appearance: appearance,
-                    hasAnyIcon: hasAnyIcon,
-                    linkMetadataTick: linkMetadataTick,
-                    directoryTopologyRevision: directoryTopologyRevision,
-                    assetRevisionTick: assetRevisionTick,
-                    isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
-                    onOpenPage: onOpenPage,
-                    openLinkInSplit: macOpenLinkInSplit
-                )
+                if !displayedChildren.isEmpty {
+                    NativeUnlinkedChildrenCollectionView(
+                        store: store,
+                        parentPath: path,
+                        entries: displayedChildren,
+                        appearance: appearance,
+                        hasAnyIcon: hasAnyIcon,
+                        linkMetadataTick: linkMetadataTick,
+                        directoryTopologyRevision: directoryTopologyRevision,
+                        assetRevisionTick: assetRevisionTick,
+                        isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+                        onOpenPage: onOpenPage,
+                        openLinkInSplit: macOpenLinkInSplit
+                    )
+                }
+
+                if collapsedCount > 0 {
+                    Button {
+                        isExpandedForCollapsedItems = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "ellipsis")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: hasAnyIcon ? 24 : nil, alignment: .center)
+                            Text("\(collapsedCount) more")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show \(collapsedCount) more items")
+                    .accessibilityIdentifier("unlinked-children-collapsed-more-button")
+                }
             }
             .accessibilityIdentifier("unlinked-children-footer")
+            .onChange(of: path) { _, _ in
+                isExpandedForCollapsedItems = false
+            }
         }
     }
 

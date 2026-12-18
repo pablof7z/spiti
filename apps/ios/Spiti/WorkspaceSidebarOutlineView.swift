@@ -1623,6 +1623,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         #endif
     }
 
+    private func treeGuideDepth(for itemID: RowID) -> Int? {
+        switch itemID {
+        case .note(let nodeID):
+            return depthByNodeID[nodeID] ?? 0
+        case .collapsedLeaves(let parentKey, _):
+            return (depthByNodeID[parentKey] ?? -1) + 1
+        case .home, .search, .pinned, .pinnedDropPlaceholder:
+            return nil
+        }
+    }
+
     private func updateTreeGuidesOverlay() {
         guard isViewLoaded, let dataSource else { return }
         treeGuidesOverlay.frame = collectionView.bounds
@@ -1656,7 +1667,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
         for indexPath in visibleNotesIndexPaths {
             guard let itemID = dataSource.itemIdentifier(for: indexPath),
-                  case .note(let nodeID) = itemID,
+                  let depth = treeGuideDepth(for: itemID),
                   let cell = collectionView.cellForItem(at: indexPath) else {
                 continue
             }
@@ -1664,7 +1675,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             if referenceCellFrame == nil {
                 referenceCellFrame = frame
             }
-            let depth = depthByNodeID[nodeID] ?? 0
             let isDropTarget = (highlightedDropRowID == itemID)
             let isSelected = cell.isSelected && !isDropTarget
             rows.append(SidebarTreeGuideRow(itemIndex: indexPath.item, depth: depth, frame: frame, isSelected: isSelected))
@@ -1685,19 +1695,19 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let previousDepth: Int = {
             guard firstItem > 0,
                   let prevItem = dataSource.itemIdentifier(for: IndexPath(item: firstItem - 1, section: notesSectionIndex)),
-                  case .note(let prevID) = prevItem else {
+                  let depth = treeGuideDepth(for: prevItem) else {
                 return 0
             }
-            return depthByNodeID[prevID] ?? 0
+            return depth
         }()
 
         let nextDepth: Int = {
             guard lastItem + 1 < totalNotesCount,
                   let nextItem = dataSource.itemIdentifier(for: IndexPath(item: lastItem + 1, section: notesSectionIndex)),
-                  case .note(let nextID) = nextItem else {
+                  let depth = treeGuideDepth(for: nextItem) else {
                 return 0
             }
-            return depthByNodeID[nextID] ?? 0
+            return depth
         }()
 
         let segments = SidebarTreeGuideGeometry.computeSegments(
@@ -2087,10 +2097,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
             listCell.backgroundConfiguration = bg
             let currentDepth: Int = {
-                if case .note(let id) = itemID {
+                switch itemID {
+                case .note(let id):
                     return self.depthByNodeID[id] ?? depth
+                case .collapsedLeaves(let parentKey, _):
+                    return (self.depthByNodeID[parentKey] ?? -1) + 1
+                case .home, .search, .pinned, .pinnedDropPlaceholder:
+                    return 0
                 }
-                return 0
             }()
             listCell.setTreeGuideDepth(currentDepth)
 

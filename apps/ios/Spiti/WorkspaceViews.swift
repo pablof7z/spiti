@@ -3445,6 +3445,7 @@ struct WorkspaceDocumentScreen: View {
             return store.directoryCards(
                 forDocumentPath: activePath,
                 includeHidden: store.showHiddenPaths,
+                includeArchived: store.isShowingArchived(forNotePath: activePath),
                 sort: store.folderSort(forNotePath: activePath)
             )
         }()

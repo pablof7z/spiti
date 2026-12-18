@@ -902,6 +902,7 @@ struct SegmentedNoteEditor: View {
                             showHiddenPaths: store.showHiddenPaths,
                             showArchived: showArchived,
                             folderSort: folderSort,
+                            collapseWindow: collapseWindow,
                             appearance: appearance,
                             onOpenPage: { targetPath in
                                 session.flushPendingPersist()
@@ -912,6 +913,7 @@ struct SegmentedNoteEditor: View {
                                 }
                             },
                             onChangeFolderSort: onChangeFolderSort,
+                            onChangeCollapseWindow: onChangeCollapseWindow,
                             onToggleShowArchived: onToggleShowArchived
                         )
                         .equatable()
