@@ -321,6 +321,7 @@ struct WorkspaceIndex {
         private var pages: [String: Page] = [:]
         private var calendar: Calendar?
         private var rosterSignature: WorkspaceMentions.RosterSignature?
+        private(set) var pageBuildCount = 0
 
         mutating func build(
             paths: [String],
@@ -351,6 +352,7 @@ struct WorkspaceIndex {
                    cached.summary.createdAt == createdAt {
                     page = cached
                 } else {
+                    pageBuildCount += 1
                     page = Page(
                         path: path,
                         source: source,
@@ -439,6 +441,42 @@ struct WorkspaceIndex {
         }
     }
 
+    static func archivedCompanionDirs(
+        fromDirectlyArchivedPaths paths: [String],
+        pathCatalog: LogicalPathCatalog
+    ) -> [String: String] {
+        var archivedDirsByLowerPrefix: [String: String] = [:]
+        for path in paths {
+            let companionDir = pathCatalog.companionDirectory(forStorage: path)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !companionDir.isEmpty else { continue }
+            let key = companionDir.lowercased()
+            if archivedDirsByLowerPrefix[key] == nil {
+                archivedDirsByLowerPrefix[key] = path
+            }
+        }
+        return archivedDirsByLowerPrefix
+    }
+
+    static func archivedAncestorPath(
+        for path: String,
+        archivedDirsByLowerPrefix: [String: String]
+    ) -> String? {
+        guard !archivedDirsByLowerPrefix.isEmpty else { return nil }
+        let parentDir = WorkspacePath.parentDirectory(of: path)
+        guard !parentDir.isEmpty else { return nil }
+        let segments = parentDir.split(separator: "/").map(String.init)
+        var running = ""
+        for segment in segments {
+            running = running.isEmpty ? segment : "\(running)/\(segment)"
+            if let ancestorPath = archivedDirsByLowerPrefix[running.lowercased()],
+               ancestorPath.caseInsensitiveCompare(path) != .orderedSame {
+                return ancestorPath
+            }
+        }
+        return nil
+    }
+
     private static func assemble(
         _ pages: [Page],
         isHiddenScope: ((String) -> Bool)? = nil,
@@ -446,16 +484,10 @@ struct WorkspaceIndex {
     ) -> WorkspaceIndex {
         let pathCatalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: pages.map(\.summary.path))
         // Pass 1: collect companion directories of all directly archived non-root notes.
-        var archivedDirsByLowerPrefix: [String: String] = [:]
-        for page in pages where page.summary.isDirectlyArchived {
-            let companionDir = pathCatalog.companionDirectory(forStorage: page.summary.path)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !companionDir.isEmpty else { continue }
-            let key = companionDir.lowercased()
-            if archivedDirsByLowerPrefix[key] == nil {
-                archivedDirsByLowerPrefix[key] = page.summary.path
-            }
-        }
+        let archivedDirsByLowerPrefix = archivedCompanionDirs(
+            fromDirectlyArchivedPaths: pages.compactMap { $0.summary.isDirectlyArchived ? $0.summary.path : nil },
+            pathCatalog: pathCatalog
+        )
 
         // Pass 2: resolve outermost archived ancestor per entry and build derived aggregates.
         var resolvedEntries: [WorkspaceEntrySummary] = []
@@ -471,21 +503,10 @@ struct WorkspaceIndex {
 
         for page in pages {
             var summary = page.summary
-            if !archivedDirsByLowerPrefix.isEmpty {
-                let parentDir = WorkspacePath.parentDirectory(of: summary.path)
-                if !parentDir.isEmpty {
-                    let segments = parentDir.split(separator: "/").map(String.init)
-                    var running = ""
-                    for segment in segments {
-                        running = running.isEmpty ? segment : "\(running)/\(segment)"
-                        if let ancestorPath = archivedDirsByLowerPrefix[running.lowercased()],
-                           ancestorPath.caseInsensitiveCompare(summary.path) != .orderedSame {
-                            summary.archivedAncestorPath = ancestorPath
-                            break
-                        }
-                    }
-                }
-            }
+            summary.archivedAncestorPath = archivedAncestorPath(
+                for: summary.path,
+                archivedDirsByLowerPrefix: archivedDirsByLowerPrefix
+            )
             if let isHiddenScope {
                 let scopePath = LayeredSettingsResolver.scopePath(forNotePath: summary.path, in: pathCatalog)
                 summary.isHidden = isHiddenScope(scopePath)
@@ -649,13 +670,50 @@ struct WorkspaceIndex {
         includeArchived: Bool = false,
         sort: FolderSortSetting? = nil
     ) -> [WorkspaceEntrySummary] {
-        guard !isContact(path: documentPath) else { return [] }
-        let dir = pathCatalog.companionDirectory(forStorage: documentPath)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let dirParts = dir.isEmpty ? [] : dir.split(separator: "/").map(String.init)
         let linkedPaths: Set<String> = body.map {
             MarkdownBlocks.extractLinkedWorkspacePaths(from: $0, sourcePath: documentPath, catalog: pathCatalog)
         } ?? []
+        return Self.directoryCards(
+            entries: entries,
+            isDocumentContact: isContact(path: documentPath),
+            pathCatalog: pathCatalog,
+            forDocumentPath: documentPath,
+            excludingLinkedStoragePaths: linkedPaths,
+            includeHidden: includeHidden,
+            includeArchived: includeArchived,
+            sort: sort
+        )
+    }
+
+    static func linkedNote(
+        _ target: String?,
+        from path: String,
+        pathCatalog: LogicalPathCatalog,
+        entryForLowerPath: (String) -> WorkspaceEntrySummary?
+    ) -> WorkspaceEntrySummary? {
+        guard let target,
+              let resolved = pathCatalog.resolveNoteLink(target, from: path),
+              let note = entryForLowerPath(resolved.lowercased()),
+              note.path != path else {
+            return nil
+        }
+        return note
+    }
+
+    static func directoryCards(
+        entries: [WorkspaceEntrySummary],
+        isDocumentContact: Bool,
+        pathCatalog: LogicalPathCatalog,
+        forDocumentPath documentPath: String,
+        excludingLinkedStoragePaths linkedPaths: Set<String> = [],
+        includeHidden: Bool = false,
+        includeArchived: Bool = false,
+        sort: FolderSortSetting? = nil
+    ) -> [WorkspaceEntrySummary] {
+        guard !isDocumentContact else { return [] }
+        let dir = pathCatalog.companionDirectory(forStorage: documentPath)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let dirParts = dir.isEmpty ? [] : dir.split(separator: "/").map(String.init)
         let linkedLowerStoragePaths = Set(linkedPaths.map { $0.lowercased() })
         let linkedLowerLogicalPaths = Set(linkedPaths.map { pathCatalog.logicalPath(forStorage: $0).lowercased() })
 
@@ -734,17 +792,39 @@ struct WorkspaceIndex {
             )
         }
 
+        return sortDirectoryCards(results, sort: sort)
+    }
+
+    static func sortDirectoryCards(
+        _ cards: [WorkspaceEntrySummary],
+        sort: FolderSortSetting?
+    ) -> [WorkspaceEntrySummary] {
         if let sort {
-            return results.sorted { lhs, rhs in
+            return cards.sorted { lhs, rhs in
                 sort.isOrderedBefore(
                     FolderSortKey(title: lhs.title, createdAt: lhs.createdAt, updatedAt: lhs.updatedAt, tieBreaker: lhs.path),
                     FolderSortKey(title: rhs.title, createdAt: rhs.createdAt, updatedAt: rhs.updatedAt, tieBreaker: rhs.path)
                 )
             }
         }
-        return results.sorted { lhs, rhs in
+        return cards.sorted { lhs, rhs in
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
             return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+    }
+
+    static func filterDirectoryCards(
+        _ unfilteredCards: [WorkspaceEntrySummary],
+        excludingLinkedStoragePaths linkedPaths: Set<String>,
+        pathCatalog: LogicalPathCatalog
+    ) -> [WorkspaceEntrySummary] {
+        guard !linkedPaths.isEmpty, !unfilteredCards.isEmpty else { return unfilteredCards }
+        let linkedLowerStoragePaths = Set(linkedPaths.map { $0.lowercased() })
+        let linkedLowerLogicalPaths = Set(linkedPaths.map { pathCatalog.logicalPath(forStorage: $0).lowercased() })
+        return unfilteredCards.filter { entry in
+            let entryLogical = pathCatalog.logicalPath(forStorage: entry.path).lowercased()
+            return !linkedLowerStoragePaths.contains(entry.path.lowercased())
+                && !linkedLowerLogicalPaths.contains(entryLogical)
         }
     }
 
@@ -930,5 +1010,176 @@ struct TypoQuery {
 
     private static func fold(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    }
+}
+
+/// Lightweight metadata index for link lists, inline links, breadcrumbs, tabs, and the
+/// unlinked-children footer. Keyed on `linkMetadataTick` and `directoryTopologyRevision`
+/// (never invalidated by plain-prose `revisionTick`), and never runs `NoteSummary`'s
+/// 26-regex preview pass or todo/calendar extractors.
+struct WorkspaceLinkMetadataIndex {
+    let entries: [WorkspaceEntrySummary]
+    let entriesByLowerPath: [String: WorkspaceEntrySummary]
+    let allPropertyKeys: [String]
+    let pathCatalog: LogicalPathCatalog
+
+    static let empty = WorkspaceLinkMetadataIndex(
+        entries: [],
+        entriesByLowerPath: [:],
+        allPropertyKeys: [],
+        pathCatalog: .empty
+    )
+
+    func entry(forPath path: String) -> WorkspaceEntrySummary? {
+        entriesByLowerPath[path.lowercased()]
+    }
+
+    func isContact(path: String) -> Bool {
+        entry(forPath: path)?.isContact ?? false
+    }
+
+    func linkedNote(_ target: String?, from path: String) -> WorkspaceEntrySummary? {
+        WorkspaceIndex.linkedNote(
+            target,
+            from: path,
+            pathCatalog: pathCatalog,
+            entryForLowerPath: { entriesByLowerPath[$0] }
+        )
+    }
+
+    var contacts: [WorkspaceEntrySummary] {
+        entries
+            .filter { $0.isContact && !$0.isArchived && !$0.isHidden }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    struct Cache {
+        private struct CachedMetadata {
+            let source: String
+            let title: String
+            let icon: String?
+            let isContact: Bool
+            let isView: Bool
+            let isPinned: Bool
+            let isDirectlyArchived: Bool
+            let shortDescription: String?
+            let description: String?
+            let statusProperty: String?
+            let customPropertyKeys: [(id: String, key: String)]
+        }
+
+        private var cachedByPath: [String: CachedMetadata] = [:]
+
+        mutating func build(
+            paths: [String],
+            textForPath: (String) -> String,
+            modifiedAtForPath: (String) -> Date,
+            createdAtForPath: (String) -> Date?,
+            isHiddenScope: ((String) -> Bool)?,
+            pathCatalog: LogicalPathCatalog
+        ) -> WorkspaceLinkMetadataIndex {
+            var nextCache: [String: CachedMetadata] = [:]
+            nextCache.reserveCapacity(paths.count)
+
+            var rawSummaries: [WorkspaceEntrySummary] = []
+            rawSummaries.reserveCapacity(paths.count)
+            var directlyArchivedPaths: [String] = []
+            var propertyKeysByID: [String: String] = [:]
+
+            for path in paths {
+                let source = textForPath(path)
+                let meta: CachedMetadata
+                if let cached = cachedByPath[path], cached.source == source {
+                    meta = cached
+                } else {
+                    let document = NoteDocument(source)
+                    let title = NoteSummary.explicitTitle(from: document.body) ?? WorkspacePath.displayName(for: path)
+                    let descriptions = document.linkedDescriptions
+                    meta = CachedMetadata(
+                        source: source,
+                        title: title,
+                        icon: document.icon,
+                        isContact: document.isContact,
+                        isView: document.isView,
+                        isPinned: document.isPinned,
+                        isDirectlyArchived: document.isArchived && !WorkspacePath.isRoot(path),
+                        shortDescription: descriptions.short,
+                        description: descriptions.long,
+                        statusProperty: document.propertyValue(forKey: "status"),
+                        customPropertyKeys: document.customProperties.map { (id: $0.id, key: $0.key) }
+                    )
+                }
+                nextCache[path] = meta
+
+                if meta.isDirectlyArchived {
+                    directlyArchivedPaths.append(path)
+                }
+                for prop in meta.customPropertyKeys where propertyKeysByID[prop.id] == nil {
+                    propertyKeysByID[prop.id] = prop.key
+                }
+
+                let dir = WorkspacePath.parentDirectory(of: path)
+                var summary = WorkspaceEntrySummary(
+                    path: path,
+                    title: meta.title,
+                    preview: nil,
+                    updatedAt: modifiedAtForPath(path),
+                    dueDateString: nil,
+                    dueDate: nil,
+                    tags: [],
+                    isContact: meta.isContact,
+                    isView: meta.isView,
+                    phone: nil,
+                    email: nil,
+                    role: nil,
+                    directoryLabel: dir.isEmpty ? nil : dir,
+                    icon: meta.icon,
+                    isPinned: meta.isPinned
+                )
+                summary.shortDescription = meta.shortDescription
+                summary.description = meta.description
+                summary.createdAt = createdAtForPath(path)
+                if let status = meta.statusProperty {
+                    summary.frontmatterProperties = ["status": status]
+                }
+                summary.isDirectlyArchived = meta.isDirectlyArchived
+                rawSummaries.append(summary)
+            }
+
+            cachedByPath = nextCache
+
+            let archivedDirsByLowerPrefix = WorkspaceIndex.archivedCompanionDirs(
+                fromDirectlyArchivedPaths: directlyArchivedPaths,
+                pathCatalog: pathCatalog
+            )
+
+            var resolvedEntries: [WorkspaceEntrySummary] = []
+            resolvedEntries.reserveCapacity(rawSummaries.count)
+            for var summary in rawSummaries {
+                summary.archivedAncestorPath = WorkspaceIndex.archivedAncestorPath(
+                    for: summary.path,
+                    archivedDirsByLowerPrefix: archivedDirsByLowerPrefix
+                )
+                if let isHiddenScope {
+                    let scopePath = LayeredSettingsResolver.scopePath(forNotePath: summary.path, in: pathCatalog)
+                    summary.isHidden = isHiddenScope(scopePath)
+                }
+                resolvedEntries.append(summary)
+            }
+
+            let byLowerPath = Dictionary(
+                resolvedEntries.map { ($0.path.lowercased(), $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let allPropertyKeys = propertyKeysByID.values.sorted {
+                $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+            }
+            return WorkspaceLinkMetadataIndex(
+                entries: resolvedEntries,
+                entriesByLowerPath: byLowerPath,
+                allPropertyKeys: allPropertyKeys,
+                pathCatalog: pathCatalog
+            )
+        }
     }
 }

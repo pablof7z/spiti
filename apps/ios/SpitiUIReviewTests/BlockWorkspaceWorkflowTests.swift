@@ -1920,11 +1920,12 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sidebar-showcase"
         app.launch()
 
-        // Open Something else from reconciled list link in Notes root, then create sibling Child 2 beside Child 1
+        // Open Something else from passive unlinked-children footer in Notes root (README is not auto-mutated),
+        // then create sibling Child 2 beside Child 1
         openNotesTab(app)
-        let somethingLink = app.links["Something else"].firstMatch
-        XCTAssertTrue(somethingLink.waitForExistence(timeout: 8), app.debugDescription)
-        somethingLink.tap()
+        let somethingRow = app.cells["unlinked-child-row-something-else.md"].firstMatch
+        XCTAssertTrue(scrollToFind(somethingRow, in: app, maxSwipes: 3), app.debugDescription)
+        somethingRow.tap()
 
         XCTAssertEqual(app.buttons["nav-back-button"].label, "Back")
         let addSubNote = app.buttons["new-note-button"]
@@ -2579,10 +2580,14 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertFalse(app.buttons["directory-card-family.md"].exists)
         XCTAssertFalse(app.buttons["directory-card-move-to-platy-gialos.md"].exists)
         XCTAssertTrue(app.links["Deliveries and errands"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.links["Family"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.links["Move to Platy Gialos"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.links["Family"].exists, "Unlinked descendants must not auto-mutate parent README Markdown")
+        XCTAssertFalse(app.links["Move to Platy Gialos"].exists, "Unlinked descendants must not auto-mutate parent README Markdown")
+        let familyRow = app.cells["unlinked-child-row-family.md"].firstMatch
+        let moveRow = app.cells["unlinked-child-row-move-to-platy-gialos.md"].firstMatch
+        XCTAssertTrue(scrollToFind(familyRow, in: app, maxSwipes: 3), app.debugDescription)
+        XCTAssertTrue(scrollToFind(moveRow, in: app, maxSwipes: 3), app.debugDescription)
 
-        capture("Unlinked descendants reconciled into README bullet list", in: app)
+        capture("Unlinked descendants shown in passive README footer without mutating Markdown", in: app)
         try audit(app)
 
         // Verify Search recent rows also show clean previews without raw markdown syntax

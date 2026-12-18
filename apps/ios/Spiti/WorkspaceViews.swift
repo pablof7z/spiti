@@ -2814,7 +2814,6 @@ struct WorkspaceDocumentScreen: View {
     @State private var editorFlushHandle = EditorFlushHandle()
     @State private var hasEditedSinceLastExplicitSave = false
     @State private var isEditing: Bool
-    @State private var reconciledUnlinkedPath: String?
     @State private var viewVisibilityToken = UUID()
     @State private var flushRegistrationToken = UUID()
     @State private var inspectorRegistrationToken = UUID()
@@ -2957,9 +2956,8 @@ struct WorkspaceDocumentScreen: View {
               existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return existing
         }
-        let descendants = store.index.directoryCards(
+        let descendants = store.directoryCards(
             forDocumentPath: path,
-            excludingLinkedInBody: nil,
             includeHidden: store.showHiddenPaths,
             sort: store.folderSort(forNotePath: path)
         )
@@ -3078,7 +3076,7 @@ struct WorkspaceDocumentScreen: View {
             if !summary.isUntitled {
                 return (summary.title, false)
             }
-            let fallback = store.index.entry(forPath: scope.rootPath)?.title
+            let fallback = store.linkMetadataEntry(forPath: scope.rootPath)?.title
                 ?? WorkspacePath.displayName(for: scope.rootPath)
             return (fallback, false)
         }
@@ -3218,7 +3216,7 @@ struct WorkspaceDocumentScreen: View {
                 allowsArchiving: !WorkspacePath.isRoot(effectivePath),
                 pageIcon: document.icon,
                 pageIconImage: pageIconImage,
-                workspacePropertyKeys: store.index.allPropertyKeys,
+                workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
                 readOnlyMetadataFields: store.readOnlyMetadataFields(for: effectivePath),
                 isSheetPresentation: true,
                 onSaveIcon: handleIconSave,
@@ -3328,7 +3326,6 @@ struct WorkspaceDocumentScreen: View {
         showsIconEditor = false
         showsPageSettings = false
         pendingDeletePath = nil
-        reconciledUnlinkedPath = nil
 
         let isUnwrittenSubNote = pendingSubNote != nil
             && !(initialPath.map { store.exists($0) || store.didFailSave($0) } ?? false)
@@ -3387,9 +3384,8 @@ struct WorkspaceDocumentScreen: View {
                   !documentIsContact else {
                 return []
             }
-            return store.index.directoryCards(
+            return store.directoryCards(
                 forDocumentPath: activePath,
-                excludingLinkedInBody: nil,
                 includeHidden: store.showHiddenPaths,
                 sort: store.folderSort(forNotePath: activePath)
             )
@@ -3471,7 +3467,7 @@ struct WorkspaceDocumentScreen: View {
                     let isDirect = store.isDirectlyArchived(path: path)
                     let ancestorPath = store.archivedAncestorPath(for: path)
                     let ancestorTitle = ancestorPath.map {
-                        store.index.entry(forPath: $0)?.title ?? WorkspacePath.displayName(for: $0)
+                        store.linkMetadataEntry(forPath: $0)?.title ?? WorkspacePath.displayName(for: $0)
                     }
                     ArchivedNoteStatusBar(
                         isDirectlyArchived: isDirect,
@@ -3532,7 +3528,10 @@ struct WorkspaceDocumentScreen: View {
                     let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
                         forPath: activePath,
                         draftDirectory: draftDirectory,
-                        in: store.index,
+                        isContact: documentIsContact,
+                        contacts: store.linkMetadataContacts,
+                        pathCatalog: store.pathCatalog,
+                        entriesForFallback: store.linkMetadata.entries,
                         sidebarTree: store.sidebarTree
                     )
                     ToolbarItem(placement: .topBarLeading) {
@@ -3723,7 +3722,6 @@ struct WorkspaceDocumentScreen: View {
                 editorFlushHandle.flush?()
                 if isDraft { commitDraftIfReady(force: true) }
             }
-            reconcileUnlinkedDescendants()
             if let activePath {
                 scheduleBeginViewing(path: activePath)
                 if isActivePane {
@@ -3763,7 +3761,6 @@ struct WorkspaceDocumentScreen: View {
                 cancelPendingBeginViewing()
                 store.endViewing(token: viewVisibilityToken)
             }
-            reconcileUnlinkedDescendants(for: newPath)
         }
         .onChange(of: autoFocus) { _, shouldFocus in
             if shouldFocus {
@@ -3776,7 +3773,6 @@ struct WorkspaceDocumentScreen: View {
             onUnregisterFlush?(flushRegistrationToken)
             cancelPendingBeginViewing()
             store.endViewing(token: viewVisibilityToken)
-            reconciledUnlinkedPath = nil
             isEditing = false
             pendingDraftSaveTask?.cancel()
             if isDraft { commitDraftIfReady(force: true) }
@@ -3844,7 +3840,7 @@ struct WorkspaceDocumentScreen: View {
             showsProperties: showsInlineProperties,
             canShowProperties: supportsProperties && document.isContact,
             propertiesSource: document.propertiesSource,
-            workspacePropertyKeys: showsInlineProperties ? store.index.allPropertyKeys : [],
+            workspacePropertyKeys: showsInlineProperties ? store.linkMetadataAllPropertyKeys : [],
             autoHiddenPropertyKeys: store.autoHidePropertyKeys,
             appearance: store.resolvedAppearance(forNotePath: activePath ?? effectivePath).effective,
             roster: store.roster,
@@ -3853,6 +3849,7 @@ struct WorkspaceDocumentScreen: View {
             pageIconImage: store.noteIconImage(forPath: effectivePath, frontmatterIcon: document.icon),
             showsDocumentTitle: showsDocumentTitle,
             isArchived: isArchivedNote,
+            isDraft: isDraft,
             onTapIcon: {
                 showsIconEditor = true
             },
@@ -3902,7 +3899,7 @@ struct WorkspaceDocumentScreen: View {
             showArchived: store.isShowingArchived(forNotePath: effectivePath),
             onChangeFolderSort: { newSort in
                 performNoteAction {
-                    let noteTitle = store.index.entry(forPath: effectivePath)?.title
+                    let noteTitle = store.linkMetadataEntry(forPath: effectivePath)?.title
                         ?? WorkspacePath.displayName(for: effectivePath)
                     let target = LayeredSettingsResolver.target(
                         forNotePath: effectivePath,
@@ -3919,7 +3916,7 @@ struct WorkspaceDocumentScreen: View {
             },
             onChangeCollapseWindow: { newWindow in
                 performNoteAction {
-                    let noteTitle = store.index.entry(forPath: effectivePath)?.title
+                    let noteTitle = store.linkMetadataEntry(forPath: effectivePath)?.title
                         ?? WorkspacePath.displayName(for: effectivePath)
                     let target = LayeredSettingsResolver.target(
                         forNotePath: effectivePath,
@@ -3992,33 +3989,6 @@ struct WorkspaceDocumentScreen: View {
                 }
             }
         )
-    }
-
-    private func reconcileUnlinkedDescendants(for path: String? = nil) {
-        let targetPath = path ?? activePath
-        guard let targetPath,
-              reconciledUnlinkedPath != targetPath,
-              store.exists(targetPath),
-              !store.didFailSave(targetPath) else {
-            return
-        }
-        let doc = NoteDocument(store.text(for: targetPath))
-        guard !doc.isContact else { return }
-
-        reconciledUnlinkedPath = targetPath
-        let unlinked = store.index.directoryCards(
-            forDocumentPath: targetPath,
-            excludingLinkedInBody: doc.body,
-            sort: store.folderSort(forNotePath: targetPath)
-        )
-        guard !unlinked.isEmpty else { return }
-
-        let links = unlinked.map { NoteMarkdown.directoryLinkItem(from: targetPath, entry: $0) }
-        let result = NoteMarkdown.appendItems(links, toLastListIn: doc.body)
-        let updatedSource = doc.replacingBody(with: result.markdown)
-        if updatedSource != store.text(for: targetPath) {
-            store.edit(targetPath, text: updatedSource)
-        }
     }
 
     private func pageSettings(for path: String, title: String) -> some View {
@@ -4227,9 +4197,8 @@ struct WorkspaceDocumentScreen: View {
             }
         case .note(let resolved):
             let exists = store.exists(resolved)
-            let isSynthesizedDirectory = !exists && !store.index.directoryCards(
+            let isSynthesizedDirectory = !exists && !store.directoryCards(
                 forDocumentPath: resolved,
-                excludingLinkedInBody: nil,
                 includeHidden: store.showHiddenPaths
             ).isEmpty
             onNavigate(.file(path: resolved, autoFocus: !exists && !isSynthesizedDirectory))

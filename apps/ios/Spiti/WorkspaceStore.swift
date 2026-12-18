@@ -12,6 +12,7 @@ final class WorkspaceStore: ObservableObject {
     private(set) var todosRevisionTick = 0
     private(set) var viewsDefinitionRevisionTick = 0
     private(set) var linkMetadataTick = 0
+    private(set) var directoryTopologyRevision = 0
     private(set) var pinnedViewSummariesTick = 0
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
@@ -32,6 +33,8 @@ final class WorkspaceStore: ObservableObject {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
             viewsDefinitionRevisionTick += 1
+            linkMetadataTick += 1
+            directoryTopologyRevision += 1
             pinnedViewSummariesTick += 1
             revisionTick += 1
         }
@@ -116,7 +119,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private var folderIconAssetByDirectory: [String: String] = [:]
-    private var cachedNoteIconsIndexTick = -1
+    private var cachedNoteIconsLinkTick = -1
+    private var cachedNoteIconsTopologyTick = -1
     private var cachedNoteIconsAssetTick = -1
     private var cachedNoteIconsByLowerPath: [String: ResolvedNoteIcon] = [:]
     private var cachedNoteIconSourceByLowerPath: [String: String?] = [:]
@@ -128,6 +132,30 @@ final class WorkspaceStore: ObservableObject {
     private var cachedIndexRosterSignature: WorkspaceMentions.RosterSignature?
     private var cachedIndexHiddenSignature: LayeredSettingsResolver.HiddenSettingsSignature?
     private var cachedIndex = WorkspaceIndex(entries: [], allTags: [], contactTags: [])
+    private(set) var indexBuildCount = 0
+    var indexPageBuildCount: Int { indexPages.pageBuildCount }
+
+    private struct LinkMetadataCacheKey: Equatable {
+        let linkMetadataTick: Int
+        let directoryTopologyRevision: Int
+        let assetRevisionTick: Int
+        let showHiddenPaths: Bool
+        let hiddenSignature: LayeredSettingsResolver.HiddenSettingsSignature
+    }
+
+    private struct DirectoryCardsCacheKey: Hashable {
+        let documentLowerPath: String
+        let includeHidden: Bool
+        let includeArchived: Bool
+        let sort: FolderSortSetting?
+    }
+
+    private var linkMetadataCache = WorkspaceLinkMetadataIndex.Cache()
+    private var cachedLinkMetadataKey: LinkMetadataCacheKey?
+    private var cachedLinkMetadata = WorkspaceLinkMetadataIndex.empty
+    private var cachedDirectoryCardsKey: LinkMetadataCacheKey?
+    private var cachedDirectoryCards: [DirectoryCardsCacheKey: [WorkspaceEntrySummary]] = [:]
+    private var checklistPreviewCache: [String: (source: String, preview: String?)] = [:]
     private struct ViewSidebarSummariesCacheKey: Equatable {
         let revisionTick: Int
         let pinnedViews: [WorkspaceView]
@@ -465,6 +493,14 @@ final class WorkspaceStore: ObservableObject {
 
     // MARK: - Hidden Paths
 
+    var folderSortAndCollapseSignature: LayeredSettingsResolver.FolderSortAndCollapseSignature {
+        LayeredSettingsResolver.FolderSortAndCollapseSignature(
+            groupKey: settingsGroupKey,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
     var hiddenSettingsSignature: LayeredSettingsResolver.HiddenSettingsSignature {
         LayeredSettingsResolver.HiddenSettingsSignature(
             groupKey: settingsGroupKey,
@@ -499,7 +535,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func isHidden(notePath: String) -> Bool {
-        if let entry = index.entry(forPath: notePath) {
+        if let entry = linkMetadataEntry(forPath: notePath) {
             return entry.isHidden
         }
         let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
@@ -522,6 +558,8 @@ final class WorkspaceStore: ObservableObject {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
             viewsDefinitionRevisionTick += 1
+            linkMetadataTick += 1
+            directoryTopologyRevision += 1
             pinnedViewSummariesTick += 1
             revisionTick += 1
         }
@@ -560,6 +598,7 @@ final class WorkspaceStore: ObservableObject {
         quickActionsRevisionTick += 1
         sidebarRevisionTick += 1
         linkMetadataTick += 1
+        directoryTopologyRevision += 1
     }
 
     func folderCollapseWindow(forScopePath scopePath: String) -> FolderCollapseWindow {
@@ -589,6 +628,7 @@ final class WorkspaceStore: ObservableObject {
         quickActionsRevisionTick += 1
         sidebarRevisionTick += 1
         linkMetadataTick += 1
+        directoryTopologyRevision += 1
     }
 
     func isShowingArchived(forScopePath scopePath: String) -> Bool {
@@ -612,6 +652,7 @@ final class WorkspaceStore: ObservableObject {
         if changed {
             sidebarRevisionTick += 1
             linkMetadataTick += 1
+            directoryTopologyRevision += 1
         }
     }
 
@@ -1028,6 +1069,7 @@ final class WorkspaceStore: ObservableObject {
         if groupName != snapshot.groupName { groupName = snapshot.groupName }
         if autoHidePropertyKeys != snapshot.hiddenProperties { autoHidePropertyKeys = snapshot.hiddenProperties }
         let previousHiddenSig = hiddenSettingsSignature
+        let previousSortCollapseSig = folderSortAndCollapseSignature
         var pathSettingsChanged = false
         if sharedPathSettings != snapshot.decodedPathSettings {
             sharedPathSettings = snapshot.decodedPathSettings
@@ -1041,16 +1083,22 @@ final class WorkspaceStore: ObservableObject {
             pathSettingsChanged = true
         }
         let hiddenSettingsChanged = (hiddenSettingsSignature != previousHiddenSig)
+        let sortCollapseSettingsChanged = (folderSortAndCollapseSignature != previousSortCollapseSig)
         let changed = (previous != files)
         updateFiles(files, createdAt: createdDates, modifiedAt: dates)
         if hiddenSettingsChanged {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
+            linkMetadataTick += 1
+            directoryTopologyRevision += 1
             pinnedViewSummariesTick += 1
             revisionTick += 1
         } else if pathSettingsChanged {
             sidebarRevisionTick += 1
             linkMetadataTick += 1
+            if sortCollapseSettingsChanged {
+                directoryTopologyRevision += 1
+            }
         }
         if changed {
             didReloadFromRemote?(previous, files)
@@ -1312,18 +1360,21 @@ final class WorkspaceStore: ObservableObject {
 
     private func updateFiles(_ files: [String: String], createdAt: [String: Date], modifiedAt: [String: Date]) {
         if markdown != files || createdAtByPath != createdAt || modifiedAtByPath != modifiedAt {
-            var sidebarChanged = (paths.count != files.count || paths.contains(where: { files[$0] == nil }))
+            let pathsChanged = (paths.count != files.count || paths.contains(where: { files[$0] == nil }))
+            var sidebarChanged = pathsChanged
+            var topologyChanged = pathsChanged
             for cachedPath in Array(sidebarSignatureByPath.keys) where files[cachedPath] == nil {
                 sidebarSignatureByPath.removeValue(forKey: cachedPath)
             }
             for (path, newText) in files {
                 guard let oldText = markdown[path] else {
                     sidebarChanged = true
+                    topologyChanged = true
                     sidebarSignatureByPath.removeValue(forKey: path)
                     continue
                 }
                 if oldText != newText {
-                    if !sidebarChanged {
+                    if !sidebarChanged || !topologyChanged {
                         let oldSig = sidebarSignatureByPath[path]
                             ?? WorkspaceSidebarTree.sidebarSignature(
                                 forPath: path,
@@ -1339,6 +1390,10 @@ final class WorkspaceStore: ObservableObject {
                         if oldSig != newSig {
                             sidebarChanged = true
                         }
+                        if oldSig.isDirectlyArchived != newSig.isDirectlyArchived
+                            || oldSig.isContact != newSig.isContact {
+                            topologyChanged = true
+                        }
                     } else {
                         sidebarSignatureByPath.removeValue(forKey: path)
                     }
@@ -1347,11 +1402,14 @@ final class WorkspaceStore: ObservableObject {
             markdown = files
             createdAtByPath = createdAt
             modifiedAtByPath = modifiedAt
-            if paths.count != files.count || paths.contains(where: { files[$0] == nil }) {
+            if pathsChanged {
                 paths = files.keys.sorted()
             }
             if sidebarChanged {
                 sidebarRevisionTick += 1
+            }
+            if topologyChanged {
+                directoryTopologyRevision += 1
             }
             todosRevisionTick += 1
             viewsDefinitionRevisionTick += 1
@@ -1397,6 +1455,7 @@ final class WorkspaceStore: ObservableObject {
             let local = localSettings
             let shared = sharedPathSettings
             let hasAnyHidden = currentHiddenSignature.hasAnyHiddenPath
+            indexBuildCount += 1
             cachedIndex = indexPages.build(
                 paths: paths,
                 textForPath: { self.failedDrafts[$0] ?? self.markdown[$0] ?? "" },
@@ -1421,13 +1480,163 @@ final class WorkspaceStore: ObservableObject {
         return cachedIndex
     }
 
+    private var currentLinkMetadataCacheKey: LinkMetadataCacheKey {
+        LinkMetadataCacheKey(
+            linkMetadataTick: linkMetadataTick,
+            directoryTopologyRevision: directoryTopologyRevision,
+            assetRevisionTick: assetRevisionTick,
+            showHiddenPaths: showHiddenPaths,
+            hiddenSignature: hiddenSettingsSignature
+        )
+    }
+
+    /// Lightweight link/directory metadata index keyed on `linkMetadataTick` and
+    /// `directoryTopologyRevision` (NEVER invalidated by plain-prose `revisionTick`).
+    var linkMetadata: WorkspaceLinkMetadataIndex {
+        let key = currentLinkMetadataCacheKey
+        if cachedLinkMetadataKey == key {
+            return cachedLinkMetadata
+        }
+        let groupKey = settingsGroupKey
+        let local = localSettings
+        let shared = sharedPathSettings
+        let hasAnyHidden = key.hiddenSignature.hasAnyHiddenPath
+        cachedLinkMetadata = linkMetadataCache.build(
+            paths: paths,
+            textForPath: { self.failedDrafts[$0] ?? self.markdown[$0] ?? "" },
+            modifiedAtForPath: { self.modifiedAtByPath[$0] ?? .distantPast },
+            createdAtForPath: { self.createdAtByPath[$0] },
+            isHiddenScope: hasAnyHidden ? { scopePath in
+                LayeredSettingsResolver.resolveHidden(
+                    groupKey: groupKey,
+                    path: scopePath,
+                    local: local,
+                    shared: shared
+                ).value
+            } : nil,
+            pathCatalog: pathCatalog
+        )
+        cachedLinkMetadataKey = key
+        return cachedLinkMetadata
+    }
+
+    func linkMetadataEntry(forPath path: String) -> WorkspaceEntrySummary? {
+        linkMetadata.entry(forPath: path)
+    }
+
+    func linkedNoteSummary(_ target: String?, from sourcePath: String) -> WorkspaceEntrySummary? {
+        linkMetadata.linkedNote(target, from: sourcePath)
+    }
+
+    var linkMetadataContacts: [WorkspaceEntrySummary] {
+        linkMetadata.contacts
+    }
+
+    var linkMetadataAllPropertyKeys: [String] {
+        linkMetadata.allPropertyKeys
+    }
+
+    func directoryCards(
+        forDocumentPath documentPath: String,
+        excludingLinkedStoragePaths linkedPaths: Set<String> = [],
+        includeHidden: Bool = false,
+        includeArchived: Bool = false,
+        sort: FolderSortSetting? = nil
+    ) -> [WorkspaceEntrySummary] {
+        let cacheKey = currentLinkMetadataCacheKey
+        if cachedDirectoryCardsKey != cacheKey {
+            cachedDirectoryCards.removeAll(keepingCapacity: true)
+            cachedDirectoryCardsKey = cacheKey
+        }
+        let entryKey = DirectoryCardsCacheKey(
+            documentLowerPath: documentPath.lowercased(),
+            includeHidden: includeHidden,
+            includeArchived: includeArchived,
+            sort: sort
+        )
+        let meta = linkMetadata
+        let unfiltered: [WorkspaceEntrySummary]
+        if let cached = cachedDirectoryCards[entryKey] {
+            unfiltered = cached
+        } else {
+            unfiltered = WorkspaceIndex.directoryCards(
+                entries: meta.entries,
+                isDocumentContact: meta.isContact(path: documentPath),
+                pathCatalog: meta.pathCatalog,
+                forDocumentPath: documentPath,
+                excludingLinkedStoragePaths: [],
+                includeHidden: includeHidden,
+                includeArchived: includeArchived,
+                sort: sort
+            )
+            cachedDirectoryCards[entryKey] = unfiltered
+        }
+        return WorkspaceIndex.filterDirectoryCards(
+            unfiltered,
+            excludingLinkedStoragePaths: linkedPaths,
+            pathCatalog: meta.pathCatalog
+        )
+    }
+
+    func matchingLinkCandidates(
+        query rawQuery: String,
+        excludingPath parentPath: String,
+        limit: Int = 8,
+        allowEmptyQuery: Bool = false
+    ) -> [WorkspaceEntrySummary] {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !WorkspacePath.isExternalURL(query) else { return [] }
+        let candidates = linkMetadata.entries.filter {
+            $0.path != parentPath
+                && !$0.isView
+                && !$0.isArchived
+                && (showHiddenPaths || !$0.isHidden)
+        }
+        if query.isEmpty {
+            guard allowEmptyQuery else { return [] }
+            return Array(candidates.sorted { $0.updatedAt > $1.updatedAt }.prefix(limit))
+        }
+        return Array(
+            candidates
+                .filter {
+                    $0.title.localizedCaseInsensitiveContains(query)
+                        || $0.path.localizedCaseInsensitiveContains(query)
+                }
+                .prefix(limit)
+        )
+    }
+
+    func checklistPreview(forPath rawPath: String) -> String? {
+        guard let path = notePath(rawPath) else { return nil }
+        let source = text(for: path)
+        if let cached = checklistPreviewCache[path], cached.source == source {
+            return cached.preview
+        }
+        let document = NoteDocument(source)
+        let blocks = MarkdownBlocks.parse(document.body)
+        let previewBody = blocks.filter { !$0.isChecklist }.map(\.rawText).joined(separator: "\n")
+        let explicitTitle: String?
+        if let first = blocks.first(where: { !$0.rawText.trimmingCharacters(in: .whitespaces).isEmpty }),
+           case .heading(_, let isImplicit) = first.kind, !isImplicit {
+            explicitTitle = NoteSummary.explicitTitle(from: document.body)
+        } else {
+            explicitTitle = nil
+        }
+        let preview = WorkspaceIndex.twoLinePreview(from: previewBody, omittingTitle: explicitTitle)
+        if checklistPreviewCache.count >= 256 {
+            checklistPreviewCache.removeAll(keepingCapacity: true)
+        }
+        checklistPreviewCache[path] = (source: source, preview: preview)
+        return preview
+    }
+
     var sidebarTree: [WorkspaceSidebarNode] {
         if cachedSidebarTick != sidebarRevisionTick {
             let includeHidden = showHiddenPaths
             let hasAnyHidden = hasAnyHiddenPaths
             let showArchivedDirs = showArchivedFolderPaths
             let baseTree = WorkspaceSidebarTree.build(
-                from: index.entries,
+                from: linkMetadata.entries,
                 pathCatalog: pathCatalog,
                 textForPath: { self.text(for: $0) },
                 includeHidden: includeHidden,
@@ -1594,15 +1803,17 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func ensureNoteIconIndex() {
-        let currentIndex = index
-        if cachedNoteIconsIndexTick == cachedIndexTick && cachedNoteIconsAssetTick == assetRevisionTick {
+        let currentMeta = linkMetadata
+        if cachedNoteIconsLinkTick == linkMetadataTick
+            && cachedNoteIconsTopologyTick == directoryTopologyRevision
+            && cachedNoteIconsAssetTick == assetRevisionTick {
             return
         }
         var icons: [String: ResolvedNoteIcon] = [:]
         var sources: [String: String?] = [:]
-        icons.reserveCapacity(currentIndex.entries.count)
-        sources.reserveCapacity(currentIndex.entries.count)
-        for entry in currentIndex.entries {
+        icons.reserveCapacity(currentMeta.entries.count)
+        sources.reserveCapacity(currentMeta.entries.count)
+        for entry in currentMeta.entries {
             let key = entry.path.lowercased()
             sources[key] = entry.icon
             if let resolved = computeResolvedNoteIcon(forPath: entry.path, frontmatterIcon: entry.icon) {
@@ -1611,7 +1822,8 @@ final class WorkspaceStore: ObservableObject {
         }
         cachedNoteIconsByLowerPath = icons
         cachedNoteIconSourceByLowerPath = sources
-        cachedNoteIconsIndexTick = cachedIndexTick
+        cachedNoteIconsLinkTick = linkMetadataTick
+        cachedNoteIconsTopologyTick = directoryTopologyRevision
         cachedNoteIconsAssetTick = assetRevisionTick
     }
 
@@ -1955,6 +2167,7 @@ final class WorkspaceStore: ObservableObject {
             viewsDefinitionRevisionTick += 1
         }
         linkMetadataTick += 1
+        directoryTopologyRevision += 1
         pinnedViewSummariesTick += 1
         revisionTick += 1
         didSave?()
@@ -1967,6 +2180,14 @@ final class WorkspaceStore: ObservableObject {
 
     private func didFail(_ error: Error, path: String, draft: String) {
         let previousText = failedDrafts[path] ?? markdown[path]
+        let oldSig = previousText.map {
+            sidebarSignatureByPath[path]
+                ?? WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: $0, pathCatalog: pathCatalog)
+        }
+        let newSig = WorkspaceSidebarTree.sidebarSignature(forPath: path, markdown: draft, pathCatalog: pathCatalog)
+        let topologyChanged = (oldSig == nil)
+            || oldSig?.isDirectlyArchived != newSig.isDirectlyArchived
+            || oldSig?.isContact != newSig.isContact
         failedDrafts[path] = draft
         sidebarSignatureByPath.removeValue(forKey: path)
         sidebarRevisionTick += 1
@@ -1975,6 +2196,9 @@ final class WorkspaceStore: ObservableObject {
             viewsDefinitionRevisionTick += 1
         }
         linkMetadataTick += 1
+        if topologyChanged {
+            directoryTopologyRevision += 1
+        }
         pinnedViewSummariesTick += 1
         revisionTick += 1
     }
@@ -1985,6 +2209,7 @@ final class WorkspaceStore: ObservableObject {
         // reloads do not see spurious sub-millisecond timestamp diffs.
         let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 * 1000.0) / 1000.0)
         var sidebarChanged = false
+        var topologyChanged = false
         var frontmatterChanged = false
         var todosChanged = false
         var viewsMetadataChanged = false
@@ -2013,6 +2238,16 @@ final class WorkspaceStore: ObservableObject {
             if !sidebarChanged {
                 if oldSig == nil || oldSig != newSig {
                     sidebarChanged = true
+                }
+            }
+            if !topologyChanged {
+                if let oldSig {
+                    if oldSig.isDirectlyArchived != newSig.isDirectlyArchived
+                        || oldSig.isContact != newSig.isContact {
+                        topologyChanged = true
+                    }
+                } else {
+                    topologyChanged = true
                 }
             }
             if !todosChanged {
@@ -2108,9 +2343,13 @@ final class WorkspaceStore: ObservableObject {
         if paths.count != markdown.count {
             paths = markdown.keys.sorted()
             sidebarChanged = true
+            topologyChanged = true
         }
         if sidebarChanged {
             sidebarRevisionTick += 1
+        }
+        if topologyChanged {
+            directoryTopologyRevision += 1
         }
         if sidebarChanged || frontmatterChanged {
             linkMetadataTick += 1
@@ -2534,11 +2773,11 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func isViewNote(_ path: String) -> Bool {
-        index.isView(path: path)
+        linkMetadataEntry(forPath: path)?.isView ?? false
     }
 
     var allViews: [WorkspaceView] {
-        index.entries
+        linkMetadata.entries
             .filter(\.isView)
             .compactMap { view(at: $0.path) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -2591,7 +2830,7 @@ final class WorkspaceStore: ObservableObject {
 
     var rootNoteIcon: String? {
         if cachedRootNoteIconTick != sidebarRevisionTick {
-            cachedRootNoteIcon = index.iconsByPath[WorkspacePath.rootStoragePath.lowercased()]
+            cachedRootNoteIcon = linkMetadataEntry(forPath: WorkspacePath.rootStoragePath)?.icon
             cachedRootNoteIconTick = sidebarRevisionTick
         }
         return cachedRootNoteIcon
@@ -2601,7 +2840,7 @@ final class WorkspaceStore: ObservableObject {
         let currentPinned = pinnedPaths
         if cachedPinnedEntriesTick != sidebarRevisionTick || cachedPinnedEntriesPaths != currentPinned {
             cachedPinnedEntries = currentPinned.compactMap { path in
-                guard let entry = index.entry(forPath: path), !entry.isArchived else { return nil }
+                guard let entry = linkMetadataEntry(forPath: path), !entry.isArchived else { return nil }
                 return entry
             }
             cachedPinnedEntriesTick = sidebarRevisionTick
@@ -2650,15 +2889,15 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func isDirectlyArchived(path: String) -> Bool {
-        index.entry(forPath: path)?.isDirectlyArchived ?? false
+        linkMetadataEntry(forPath: path)?.isDirectlyArchived ?? false
     }
 
     func isArchived(path: String) -> Bool {
-        index.entry(forPath: path)?.isArchived ?? false
+        linkMetadataEntry(forPath: path)?.isArchived ?? false
     }
 
     func archivedAncestorPath(for path: String) -> String? {
-        index.entry(forPath: path)?.archivedAncestorPath
+        linkMetadataEntry(forPath: path)?.archivedAncestorPath
     }
 
     func canArchive(path rawPath: String) -> Bool {

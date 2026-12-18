@@ -220,4 +220,44 @@ final class DirectoryPathsRuntimeHierarchyTests: XCTestCase {
         let tree = WorkspaceSidebarTree.build(from: store.index.entries, textForPath: { store.text(for: $0) })
         XCTAssertNil(WorkspaceSidebarTree.node(forNotePath: "projects/spiti/Product.md", in: tree))
     }
+
+    func testContentLessDirectoryRendersWithoutMutatingDiskOrDuplicatingInFooter() throws {
+        let scratchDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: scratchDir) }
+
+        let store = try WorkspaceStore(rootDirectory: scratchDir)
+        store.edit("projects/spiti.md", text: "# Spiti+\n")
+        store.edit("projects/spiti/Product/Docs/CLI.md", text: "# CLI\nCommand docs.\n")
+
+        var saveCount = 0
+        store.didSave = { saveCount += 1 }
+        let productPath = "projects/spiti/Product.md"
+        XCTAssertFalse(store.exists(productPath))
+
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let screen = NavigationStack {
+            WorkspaceDocumentScreen(
+                path: productPath,
+                isRoot: false,
+                autoFocus: false,
+                store: store,
+                sync: sync,
+                onNavigate: { _ in },
+                onNavigateBack: {},
+                onJumpToHierarchy: { _ in },
+                onOpenTagSearch: { _ in }
+            )
+        }
+        let (window, _) = try hostView(screen)
+        defer { window.isHidden = true }
+
+        XCTAssertEqual(saveCount, 0, "Opening a content-less directory must not write a backing .md file")
+        XCTAssertFalse(store.exists(productPath))
+
+        let cells = collectSubviews(of: LinkListDisplayCell.self, in: window)
+        let rowIDs = cells.compactMap(\.accessibilityIdentifier)
+        // Synthesized body links Docs in the single link-list block, so the passive footer does not duplicate it.
+        XCTAssertEqual(rowIDs.count, 1)
+        XCTAssertFalse(rowIDs.contains("unlinked-child-row-projects/spiti/Product/Docs.md"))
+    }
 }

@@ -2,6 +2,52 @@ import UIKit
 
 /// Shared pure-UIKit self-sizing collection view for link lists (both read-only and editable).
 final class SelfSizingLinkListCollectionView: UICollectionView {
+    static func separatorConfiguration(
+        base: UIListSeparatorConfiguration,
+        isLastRow: Bool,
+        showsBottomSeparatorOnLastRow: Bool,
+        hasAnyIcon: Bool,
+        isAccessibilitySize: Bool
+    ) -> UIListSeparatorConfiguration {
+        var config = base
+        let iconSize = LinkListDisplayCell.iconPointSize(isAccessibilitySize: isAccessibilitySize)
+        let leading: CGFloat = hasAnyIcon ? (20 + iconSize + LinkListDisplayCell.imageToTextPadding) : 20
+        config.topSeparatorVisibility = .hidden
+        config.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: 0)
+        if isLastRow && !showsBottomSeparatorOnLastRow {
+            config.bottomSeparatorVisibility = .hidden
+        } else {
+            config.bottomSeparatorVisibility = .visible
+        }
+        return config
+    }
+
+    static func makePlainListLayout(
+        itemSeparatorHandler: @escaping (IndexPath, UIListSeparatorConfiguration) -> UIListSeparatorConfiguration,
+        leadingSwipeActions: UICollectionLayoutListConfiguration.SwipeActionsConfigurationProvider? = nil,
+        trailingSwipeActions: UICollectionLayoutListConfiguration.SwipeActionsConfigurationProvider? = nil
+    ) -> UICollectionViewCompositionalLayout {
+        var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
+        listConfig.backgroundColor = .clear
+        listConfig.showsSeparators = true
+        listConfig.headerTopPadding = 0
+        listConfig.leadingSwipeActionsConfigurationProvider = leadingSwipeActions
+        listConfig.trailingSwipeActionsConfigurationProvider = trailingSwipeActions
+        listConfig.itemSeparatorHandler = itemSeparatorHandler
+        return UICollectionViewCompositionalLayout.list(using: listConfig)
+    }
+
+    static func makeConfigured(layout: UICollectionViewLayout) -> SelfSizingLinkListCollectionView {
+        let collectionView = SelfSizingLinkListCollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.backgroundColor = .clear
+        collectionView.isScrollEnabled = false
+        collectionView.alwaysBounceVertical = false
+        collectionView.showsVerticalScrollIndicator = false
+        collectionView.showsHorizontalScrollIndicator = false
+        collectionView.allowsSelection = true
+        return collectionView
+    }
+
     private var pendingIntrinsicInvalidation = false
     private(set) var lastMeasuredHeight: CGFloat = 0
     private var lastInvalidatedHeight: CGFloat?
@@ -109,6 +155,43 @@ struct LinkListDisplayRow {
     let listHasAnyIcon: Bool
     let missingIconBehavior: MissingIconBehavior
     let accessibilityIdentifier: String
+
+    static func emojiIcon(from rawIcon: String?) -> String? {
+        guard let raw = rawIcon?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              WorkspacePath.attachmentKind(for: raw) != .image else {
+            return nil
+        }
+        return raw
+    }
+
+    @MainActor
+    static func forEntry(
+        _ entry: WorkspaceEntrySummary?,
+        title: String,
+        iconImage: UIImage?,
+        isExternal: Bool,
+        listHasAnyIcon: Bool,
+        missingIconBehavior: MissingIconBehavior = .systemSymbol,
+        accessibilityIdentifier: String
+    ) -> LinkListDisplayRow {
+        let emoji = iconImage == nil ? emojiIcon(from: entry?.icon) : nil
+        let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
+        let subtitle = descriptions.short ?? descriptions.long
+        let statusBadge = entry?.statusProperty ?? (entry?.isArchived == true ? "Archived" : nil)
+        return LinkListDisplayRow(
+            title: title,
+            subtitle: subtitle,
+            emojiIcon: emoji,
+            iconImage: iconImage,
+            statusBadge: statusBadge,
+            isExternal: isExternal,
+            isArchived: entry?.isArchived == true,
+            listHasAnyIcon: listHasAnyIcon,
+            missingIconBehavior: missingIconBehavior,
+            accessibilityIdentifier: accessibilityIdentifier
+        )
+    }
 }
 
 /// Shared pure-UIKit cell powering both read-only (`NativeMarkdownLinkListView`)

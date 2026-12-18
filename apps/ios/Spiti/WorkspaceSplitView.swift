@@ -266,7 +266,7 @@ struct WorkspaceSplitView: View {
                         allowsArchiving: target.allowsArchiving,
                         pageIcon: target.pageIcon,
                         pageIconImage: target.pageIconImage,
-                        workspacePropertyKeys: store.index.allPropertyKeys,
+                        workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
                         readOnlyMetadataFields: store.readOnlyMetadataFields(for: target.path),
                         isSheetPresentation: false,
                         onSaveIcon: target.onSaveIcon,
@@ -640,14 +640,19 @@ struct WorkspaceSplitView: View {
             return nil
         }
 
-        let index = store.index
+        let _ = store.linkMetadataTick
+        let _ = store.directoryTopologyRevision
         let _ = store.assetRevisionTick
         var crumbs: [MacBreadcrumb] = []
 
+        let entry = path.flatMap { store.linkMetadataEntry(forPath: $0) }
         let hierarchy = WorkspaceSidebarTree.navigationHierarchy(
             forPath: path,
             draftDirectory: draftDirectory,
-            in: index,
+            isContact: entry?.isContact ?? false,
+            contacts: store.linkMetadataContacts,
+            pathCatalog: store.pathCatalog,
+            entriesForFallback: store.linkMetadata.entries,
             sidebarTree: store.sidebarTree
         )
         crumbs += hierarchy.parents.map { parent in
@@ -664,7 +669,6 @@ struct WorkspaceSplitView: View {
         if let draftTitle {
             crumbs.append(MacBreadcrumb(title: draftTitle, open: nil))
         } else if let path {
-            let entry = index.entry(forPath: path)
             let rawTitle = hierarchy.siblings.first(where: \.isCurrent)?.title
                 ?? entry?.title
                 ?? WorkspacePath.displayName(for: path)
@@ -1299,7 +1303,7 @@ struct WorkspaceSplitView: View {
         switch selection {
         case .home:
             let path = WorkspacePath.rootStoragePath
-            let rawIcon = store.index.entry(forPath: path)?.icon
+            let rawIcon = store.linkMetadataEntry(forPath: path)?.icon
             let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
             let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
             return ("house", emoji, img, rawIcon)
@@ -1309,7 +1313,7 @@ struct WorkspaceSplitView: View {
             if let view = store.view(at: path) {
                 return (view.systemIcon, view.emojiIcon, nil, view.icon)
             }
-            let rawIcon = store.index.entry(forPath: path)?.icon
+            let rawIcon = store.linkMetadataEntry(forPath: path)?.icon
             let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
             let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
             return ("doc.text", emoji, img, rawIcon)

@@ -1345,42 +1345,83 @@ enum LayeredSettingsResolver {
         var id: String { scopePath }
     }
 
+    fileprivate static func collectNodeValues<Value>(
+        groupKey: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode],
+        includeRoot: Bool,
+        extract: (SettingsNode) -> Value?
+    ) -> (shared: [String: Value], personal: [String: Value]) {
+        var sValues: [String: Value] = [:]
+        for (dirPath, node) in shared {
+            let normDir = normalizePath(dirPath)
+            if (includeRoot || normDir != "/"), let value = extract(node) {
+                sValues[normDir.lowercased()] = value
+            }
+            for (stem, child) in node.childrenMap {
+                if let value = extract(child) {
+                    let childPath = normDir == "/" ? "/\(stem)" : "\(normDir)/\(stem)"
+                    let normChild = normalizePath(childPath)
+                    if includeRoot || normChild != "/" {
+                        sValues[normChild.lowercased()] = value
+                    }
+                }
+            }
+        }
+        var pValues: [String: Value] = [:]
+        if let personalMap = local.groupPaths[groupKey] {
+            for (path, node) in personalMap {
+                let norm = normalizePath(path)
+                if (includeRoot || norm != "/"), let value = extract(node) {
+                    pValues[norm.lowercased()] = value
+                }
+            }
+        }
+        return (sValues, pValues)
+    }
+
     struct HiddenSettingsSignature: Equatable, Sendable {
         let sharedFlags: [String: Bool]
         let personalFlags: [String: Bool]
 
         init(groupKey: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) {
-            var sFlags: [String: Bool] = [:]
-            for (dirPath, node) in shared {
-                let normDir = LayeredSettingsResolver.normalizePath(dirPath)
-                if normDir != "/", let flag = node.isHidden {
-                    sFlags[normDir.lowercased()] = flag
-                }
-                for (stem, child) in node.childrenMap {
-                    if let flag = child.isHidden {
-                        let childPath = normDir == "/" ? "/\(stem)" : "\(normDir)/\(stem)"
-                        let normChild = LayeredSettingsResolver.normalizePath(childPath)
-                        if normChild != "/" {
-                            sFlags[normChild.lowercased()] = flag
-                        }
-                    }
-                }
-            }
-            var pFlags: [String: Bool] = [:]
-            if let personalMap = local.groupPaths[groupKey] {
-                for (path, node) in personalMap {
-                    let norm = LayeredSettingsResolver.normalizePath(path)
-                    if norm != "/", let flag = node.isHidden {
-                        pFlags[norm.lowercased()] = flag
-                    }
-                }
-            }
-            self.sharedFlags = sFlags
-            self.personalFlags = pFlags
+            let collected = LayeredSettingsResolver.collectNodeValues(
+                groupKey: groupKey,
+                local: local,
+                shared: shared,
+                includeRoot: false,
+                extract: \.isHidden
+            )
+            self.sharedFlags = collected.shared
+            self.personalFlags = collected.personal
         }
 
         var hasAnyHiddenPath: Bool {
             sharedFlags.values.contains(true) || personalFlags.values.contains(true)
+        }
+    }
+
+    struct FolderSortAndCollapseSignature: Equatable, Sendable {
+        struct Entry: Equatable, Sendable {
+            let sort: FolderSortSetting?
+            let collapse: FolderCollapseWindow?
+        }
+
+        let sharedEntries: [String: Entry]
+        let personalEntries: [String: Entry]
+
+        init(groupKey: String, local: LocalSettingsDocument, shared: [String: SettingsNode]) {
+            let collected = LayeredSettingsResolver.collectNodeValues(
+                groupKey: groupKey,
+                local: local,
+                shared: shared,
+                includeRoot: true
+            ) { node -> Entry? in
+                guard node.folderSort != nil || node.folderCollapseWindow != nil else { return nil }
+                return Entry(sort: node.folderSort, collapse: node.folderCollapseWindow)
+            }
+            self.sharedEntries = collected.shared
+            self.personalEntries = collected.personal
         }
     }
 

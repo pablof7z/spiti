@@ -311,9 +311,12 @@ struct WorkspaceTodoOutline {
 
 extension WorkspaceIndex {
     func checklistLinkedNote(_ target: String?, from path: String) -> WorkspaceEntrySummary? {
-        guard let target, let resolved = pathCatalog.resolveNoteLink(target, from: path),
-              let note = entry(forPath: resolved), note.path != path else { return nil }
-        return note
+        WorkspaceIndex.linkedNote(
+            target,
+            from: path,
+            pathCatalog: pathCatalog,
+            entryForLowerPath: { entry(forPath: $0) }
+        )
     }
 
     static func checklistPreview(for note: WorkspaceEntrySummary?, itemTitle: String) -> String? {

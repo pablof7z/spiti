@@ -207,6 +207,26 @@ enum WorkspaceNavigator {
         openWebLink(url, disposition)
         return true
     }
+
+    static func workspaceNoteContextActions(
+        target: String,
+        openLinkInSplit: @escaping (String, OpenDisposition) -> Void
+    ) -> [UIMenuElement] {
+        [
+            UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                openLinkInSplit(target, .split(.right))
+            },
+            UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
+                openLinkInSplit(target, .split(.down))
+            },
+            UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
+                openLinkInSplit(target, .newTab)
+            },
+            UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
+                openLinkInSplit(target, .newWindow)
+            },
+        ]
+    }
 }
 
 extension EnvironmentValues {

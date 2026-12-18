@@ -115,6 +115,11 @@ final class SegmentedEditorSession {
     var parsed = SegmentedDocument(title: "", hasLeadingTitle: true, blocks: [])
     var persistedBody = ""
     var persistedDocument = SegmentedDocument(title: "", hasLeadingTitle: false, blocks: [])
+    /// Lowercased workspace storage paths linked inside `persistedBody`.
+    /// Populated on `loadFromBody` and updated on `persist` / `applyUndoStep`
+    /// only when the edit diff touches link syntax (`[`, `]`, `.md`, or inside an existing link span).
+    var bodyLinkedTargets: Set<String> = []
+    @ObservationIgnored private(set) var bodyLinkedTargetsRecomputeCount = 0
 
     var focusedItemID: UUID? {
         didSet {
@@ -241,6 +246,75 @@ final class SegmentedEditorSession {
             : SegmentedDocumentCodec.parse(text)
         persistedBody = text
         persistedDocument = parsed
+        refreshBodyLinkedTargets(for: text)
+    }
+
+    func refreshBodyLinkedTargets() {
+        refreshBodyLinkedTargets(for: persistedBody)
+    }
+
+    private func refreshBodyLinkedTargets(for body: String) {
+        bodyLinkedTargetsRecomputeCount += 1
+        let catalog = store?.pathCatalog ?? .empty
+        let extracted = MarkdownBlocks.extractLinkedWorkspacePaths(
+            from: body,
+            sourcePath: path,
+            catalog: catalog
+        )
+        let next = Set(extracted.map { $0.lowercased() })
+        if bodyLinkedTargets != next {
+            bodyLinkedTargets = next
+        }
+    }
+
+    private static func containsLinkDelimiter(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        if text.contains("[") || text.contains("]") {
+            return true
+        }
+        return text.range(of: ".md", options: .caseInsensitive) != nil
+    }
+
+    private static func isOffsetInsideLinkSyntax(_ offset: Int, inLine line: String) -> Bool {
+        guard line.contains("[") || line.range(of: ".md", options: .caseInsensitive) != nil else {
+            return false
+        }
+        let ns = line as NSString
+        var i = min(offset, ns.length) - 1
+        while i >= 0 {
+            let ch = ns.character(at: i)
+            if ch == 0x28 /* ( */ {
+                if i > 0 && ns.character(at: i - 1) == 0x5D /* ] */ {
+                    return true
+                }
+            } else if ch == 0x29 /* ) */ {
+                return false
+            } else if ch == 0x5B /* [ */ {
+                return true
+            } else if ch == 0x5D /* ] */ {
+                return false
+            }
+            i -= 1
+        }
+        return false
+    }
+
+    private static func diffTouchesLinkDelimiters(
+        oldBody: String,
+        diff: SourceDifference
+    ) -> Bool {
+        let oldNS = oldBody as NSString
+        let replacedText = diff.range.length > 0 && NSMaxRange(diff.range) <= oldNS.length
+            ? oldNS.substring(with: diff.range)
+            : ""
+        if containsLinkDelimiter(replacedText) || containsLinkDelimiter(diff.replacement) {
+            return true
+        }
+        let safeLoc = max(0, min(diff.range.location, oldNS.length))
+        let lineRange = oldNS.lineRange(for: NSRange(location: safeLoc, length: 0))
+        let lineText = oldNS.substring(with: lineRange)
+        let localOffset = max(0, min(safeLoc - lineRange.location, (lineText as NSString).length))
+        return isOffsetInsideLinkSyntax(localOffset, inLine: lineText)
     }
 
     func updateProseSelection(blockID: UUID, selection: NSRange) {
@@ -428,6 +502,10 @@ final class SegmentedEditorSession {
         persistedBody = restoredBody
         parsed = SegmentedDocumentCodec.parse(restoredBody, preservingIDsFrom: parsed.blocks)
         persistedDocument = parsed
+        let undoDiff = SourceDifference(from: currentBody, to: restoredBody)
+        if Self.diffTouchesLinkDelimiters(oldBody: currentBody, diff: undoDiff) {
+            refreshBodyLinkedTargets(for: restoredBody)
+        }
         restoreSelection(selectionToRestore)
     }
 
@@ -499,6 +577,10 @@ final class SegmentedEditorSession {
 
         persistedBody = updated
         persistedDocument = SegmentedDocumentCodec.parse(updated, preservingIDsFrom: parsed.blocks)
+        let editDiff = SourceDifference(from: oldBody, to: updated)
+        if Self.diffTouchesLinkDelimiters(oldBody: oldBody, diff: editDiff) {
+            refreshBodyLinkedTargets(for: updated)
+        }
         recordUndo(
             from: oldBody,
             to: updated,
@@ -711,7 +793,7 @@ final class SegmentedEditorSession {
 
     func displayTitle(for item: SegmentedChecklistItem) -> String {
         if let target = item.linkTarget,
-           let linked = store?.index.checklistLinkedNote(target, from: path) {
+           let linked = store?.linkedNoteSummary(target, from: path) {
             return linked.title
         }
         return item.title
@@ -728,9 +810,13 @@ final class SegmentedEditorSession {
     }
 
     func notePreview(for item: SegmentedChecklistItem) -> String? {
-        guard let target = item.linkTarget else { return nil }
-        let linked = store?.index.checklistLinkedNote(target, from: path)
-        return WorkspaceIndex.checklistPreview(for: linked, itemTitle: displayTitle(for: item))
+        guard let target = item.linkTarget,
+              let linked = store?.linkedNoteSummary(target, from: path) else { return nil }
+        var enriched = linked
+        if enriched.checklistPreview == nil {
+            enriched.checklistPreview = store?.checklistPreview(forPath: linked.path)
+        }
+        return WorkspaceIndex.checklistPreview(for: enriched, itemTitle: displayTitle(for: item))
     }
 
     func createCompanionPage(title: String, initialNote: String?, dueISODate: String?) -> String? {
@@ -1195,7 +1281,7 @@ final class SegmentedEditorSession {
     func visibleLinkListItems(in items: [SegmentedLinkListItem]) -> [SegmentedLinkListItem] {
         guard let store else { return items }
         return items.filter { item in
-            guard let resolved = store.index.checklistLinkedNote(item.target, from: path) else {
+            guard let resolved = store.linkedNoteSummary(item.target, from: path) else {
                 return true
             }
             return !resolved.isArchived

@@ -27,7 +27,7 @@ struct SegmentedCardsSection: View {
                         appearance: appearance,
                         accentColor: accentColor,
                         resolveLinkedEntry: { target in
-                            store.index.checklistLinkedNote(target, from: parentPath)
+                            store.linkedNoteSummary(target, from: parentPath)
                         },
                         resolveEntryIconImage: { entry in
                             store.noteIconImage(forPath: entry.path, frontmatterIcon: entry.icon)
@@ -270,16 +270,12 @@ private struct CardLinkPickerSheet: View {
     @State private var searchQuery = ""
 
     private var matchingEntries: [WorkspaceEntrySummary] {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let candidates = store.index.entries.filter {
-            $0.path != parentPath && !$0.isView && !$0.isArchived && (store.showHiddenPaths || !$0.isHidden)
-        }
-        if query.isEmpty {
-            return Array(candidates.sorted { $0.updatedAt > $1.updatedAt }.prefix(25))
-        }
-        return Array(candidates.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query)
-        }.prefix(25))
+        store.matchingLinkCandidates(
+            query: searchQuery,
+            excludingPath: parentPath,
+            limit: 25,
+            allowEmptyQuery: true
+        )
     }
 
     var body: some View {

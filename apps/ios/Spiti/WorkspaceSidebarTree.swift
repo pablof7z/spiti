@@ -778,11 +778,33 @@ enum WorkspaceSidebarTree {
         textForPath: ((String) -> String)? = nil,
         sidebarTree: @autoclosure () -> [WorkspaceSidebarNode]? = nil
     ) -> WorkspaceNavigationHierarchy {
+        navigationHierarchy(
+            forPath: activePath,
+            draftDirectory: draftDirectory,
+            isContact: activePath.map { index.isContact(path: $0) } ?? false,
+            contacts: index.contacts,
+            pathCatalog: index.pathCatalog,
+            entriesForFallback: index.entries,
+            textForPath: textForPath,
+            sidebarTree: sidebarTree()
+        )
+    }
+
+    static func navigationHierarchy(
+        forPath activePath: String?,
+        draftDirectory: String?,
+        isContact: Bool,
+        contacts: @autoclosure () -> [WorkspaceEntrySummary],
+        pathCatalog: LogicalPathCatalog,
+        entriesForFallback: @autoclosure () -> [WorkspaceEntrySummary] = [],
+        textForPath: ((String) -> String)? = nil,
+        sidebarTree: @autoclosure () -> [WorkspaceSidebarNode]? = nil
+    ) -> WorkspaceNavigationHierarchy {
         if let activePath {
             if WorkspacePath.isRoot(activePath) {
                 return WorkspaceNavigationHierarchy(parents: [], siblings: [])
             }
-            if index.isContact(path: activePath) {
+            if isContact {
                 let parent = WorkspaceHierarchyItem(
                     target: .contactsRoot,
                     title: "Contacts",
@@ -790,7 +812,7 @@ enum WorkspaceSidebarTree {
                     icon: nil,
                     isCurrent: false
                 )
-                let siblings = index.contacts.map { contact in
+                let siblings = contacts().map { contact in
                     WorkspaceHierarchyItem(
                         target: .note(path: contact.path),
                         title: contact.title,
@@ -803,7 +825,7 @@ enum WorkspaceSidebarTree {
             }
         }
 
-        let tree = sidebarTree() ?? build(from: index.entries, textForPath: textForPath)
+        let tree = sidebarTree() ?? build(from: entriesForFallback(), textForPath: textForPath)
 
         func makeItem(_ node: WorkspaceSidebarNode, currentPath: String?) -> WorkspaceHierarchyItem {
             WorkspaceHierarchyItem(
@@ -824,7 +846,7 @@ enum WorkspaceSidebarTree {
 
         let fallbackDirectory: String
         if let activePath {
-            fallbackDirectory = WorkspacePath.parentContainerDirectory(for: activePath, in: index.pathCatalog)
+            fallbackDirectory = WorkspacePath.parentContainerDirectory(for: activePath, in: pathCatalog)
         } else {
             fallbackDirectory = draftDirectory ?? ""
         }

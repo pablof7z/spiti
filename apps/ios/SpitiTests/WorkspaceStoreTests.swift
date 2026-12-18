@@ -992,4 +992,123 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(store.hasNoteIcon(forPath: "projects/plain.md", frontmatterIcon: "  assets/missing.png  "))
         XCTAssertNil(store.noteIconImage(forPath: "projects/plain.md", frontmatterIcon: "  assets/missing.png  "))
     }
+
+    func testDirectoryTopologyRevisionAndLinkMetadataProseTypingHotPathIsolation() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-topology-rev-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = try WorkspaceStore(rootDirectory: root)
+        store.edit("README.md", text: "# Home\nIntro prose.\n")
+        store.edit("projects/spiti/README.md", text: "---\nicon: 🏠\n---\n# Spiti\nNotes body.\n")
+        store.edit("projects/spiti/alpha.md", text: "# Alpha\n")
+        store.edit("projects/spiti/beta.md", text: "# Beta\n")
+
+        let baseTopology = store.directoryTopologyRevision
+        let baseLinkMeta = store.linkMetadataTick
+        let baseRev = store.revisionTick
+        let baseIndexBuilds = store.indexBuildCount
+        let basePageBuilds = store.indexPageBuildCount
+
+        // Link, directory, icon, archive, hidden, and property-key queries must stay off `store.index`.
+        _ = store.noteIconImage(forPath: "projects/spiti/README.md", frontmatterIcon: "🏠")
+        _ = store.hasNoteIcon(forPath: "projects/spiti/README.md", frontmatterIcon: "🏠")
+        XCTAssertFalse(store.isHidden(notePath: "projects/spiti/alpha.md"))
+        XCTAssertFalse(store.isViewNote("projects/spiti/README.md"))
+        _ = store.allViews
+        XCTAssertFalse(store.isArchived(path: "projects/spiti/alpha.md"))
+        XCTAssertNil(store.archivedAncestorPath(for: "projects/spiti/alpha.md"))
+        XCTAssertEqual(store.linkedNoteSummary("alpha.md", from: "projects/spiti/README.md")?.path, "projects/spiti/alpha.md")
+        XCTAssertEqual(
+            store.directoryCards(forDocumentPath: "projects/spiti/README.md").map(\.path),
+            ["projects/spiti/beta.md", "projects/spiti/alpha.md"]
+        )
+        XCTAssertEqual(store.matchingLinkCandidates(query: "Alpha", excludingPath: "README.md").map(\.path), ["projects/spiti/alpha.md"])
+        _ = store.linkMetadataAllPropertyKeys
+
+        XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
+        XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
+
+        // Plain-prose edits bump revisionTick ONLY — never directoryTopologyRevision, linkMetadataTick, or store.index.
+        store.edit("projects/spiti/README.md", text: "---\nicon: 🏠\n---\n# Spiti\nTyping word one.\n")
+        store.edit("projects/spiti/README.md", text: "---\nicon: 🏠\n---\n# Spiti\nTyping word one and word two.\n")
+        XCTAssertGreaterThan(store.revisionTick, baseRev)
+        XCTAssertEqual(store.directoryTopologyRevision, baseTopology)
+        XCTAssertEqual(store.linkMetadataTick, baseLinkMeta)
+
+        // Repeating link/directory/icon lookups after debounced prose edits triggers 0 index rebuilds.
+        XCTAssertEqual(store.linkedNoteSummary("alpha.md", from: "projects/spiti/README.md")?.path, "projects/spiti/alpha.md")
+        XCTAssertEqual(store.directoryCards(forDocumentPath: "projects/spiti/README.md").count, 2)
+        XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
+        XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
+
+        // Editing title or icon updates linkMetadataTick (and resolved metadata) WITHOUT bumping directoryTopologyRevision.
+        store.edit("projects/spiti/alpha.md", text: "---\nicon: ✨\n---\n# Alpha Renamed\n")
+        XCTAssertGreaterThan(store.linkMetadataTick, baseLinkMeta)
+        XCTAssertEqual(store.directoryTopologyRevision, baseTopology)
+        XCTAssertEqual(store.linkedNoteSummary("alpha.md", from: "projects/spiti/README.md")?.title, "Alpha Renamed")
+        XCTAssertEqual(store.linkedNoteSummary("alpha.md", from: "projects/spiti/README.md")?.icon, "✨")
+        XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
+        XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
+
+        // Path addition bumps directoryTopologyRevision.
+        var lastTopology = store.directoryTopologyRevision
+        store.edit("projects/spiti/gamma.md", text: "# Gamma\n")
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+        lastTopology = store.directoryTopologyRevision
+
+        // isContact change bumps directoryTopologyRevision.
+        store.edit("projects/spiti/gamma.md", text: "---\ntype: contact\n---\n# Gamma\n")
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+        lastTopology = store.directoryTopologyRevision
+
+        // Archive / unarchive change bumps directoryTopologyRevision.
+        store.edit("projects/spiti/gamma.md", text: "---\ntype: contact\narchived: true\n---\n# Gamma\n")
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+        lastTopology = store.directoryTopologyRevision
+        store.edit("projects/spiti/gamma.md", text: "---\ntype: contact\n---\n# Gamma\n")
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+        lastTopology = store.directoryTopologyRevision
+
+        // showHiddenPaths, per-path hidden, folder sort, folder collapse window, showArchived all bump directoryTopologyRevision.
+        store.toggleShowHiddenPaths()
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+        lastTopology = store.directoryTopologyRevision
+
+        try store.setPersonalPathHidden(true, forScopePath: "/projects/spiti/beta")
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+        lastTopology = store.directoryTopologyRevision
+
+        try store.setPersonalPathFolderSort(
+            FolderSortSetting(field: .createdAt, direction: .ascending),
+            forScopePath: "/projects/spiti"
+        )
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+        lastTopology = store.directoryTopologyRevision
+
+        try store.setPersonalPathFolderCollapseWindow(.oneWeek, forScopePath: "/projects/spiti")
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+        lastTopology = store.directoryTopologyRevision
+
+        store.setShowArchived(true, forScopePath: "/projects/spiti")
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+        lastTopology = store.directoryTopologyRevision
+
+        // Move (regular note in sidebarTree) and softDelete bump directoryTopologyRevision.
+        store.edit("projects/spiti/movable.md", text: "# Movable\n")
+        lastTopology = store.directoryTopologyRevision
+        if let movableNode = WorkspaceSidebarTree.node(forNotePath: "projects/spiti/movable.md", in: store.sidebarTree) {
+            XCTAssertNotNil(store.moveNode(movableNode, toDirectory: "archive"))
+            XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+            lastTopology = store.directoryTopologyRevision
+        } else {
+            XCTFail("Expected movable node in sidebarTree")
+        }
+
+        try store.softDelete("projects/spiti/alpha.md")
+        XCTAssertGreaterThan(store.directoryTopologyRevision, lastTopology)
+
+        XCTAssertEqual(store.indexBuildCount, baseIndexBuilds)
+        XCTAssertEqual(store.indexPageBuildCount, basePageBuilds)
+    }
 }

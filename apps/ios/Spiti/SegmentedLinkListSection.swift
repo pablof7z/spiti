@@ -46,37 +46,11 @@ struct SegmentedLinkListSection: View {
     @State private var isExpandedForCollapsedItems = false
 
     private func computeVisibleItems() -> [SegmentedLinkListItem] {
-        var visible: [SegmentedLinkListItem] = items.filter { item in
-            guard let resolved = store.index.checklistLinkedNote(item.target, from: parentPath) else {
+        let visible: [SegmentedLinkListItem] = items.filter { item in
+            guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
                 return true
             }
             return showArchived || !resolved.isArchived
-        }
-
-        if showArchived && showsFolderSortControls {
-            let existingPaths = Set(visible.compactMap {
-                store.index.checklistLinkedNote($0.target, from: parentPath)?.path.lowercased()
-            })
-            let archivedChildren = store.index.directoryCards(
-                forDocumentPath: parentPath,
-                excludingLinkedInBody: nil,
-                includeHidden: store.showHiddenPaths,
-                includeArchived: true,
-                sort: folderSort
-            ).filter { $0.isArchived && !existingPaths.contains($0.path.lowercased()) }
-
-            for entry in archivedChildren {
-                let target = WorkspacePath.relativeLink(from: parentPath, to: entry.path)
-                visible.append(
-                    SegmentedLinkListItem(
-                        id: Self.stableUUID(for: "archived::\(entry.path.lowercased())"),
-                        target: target,
-                        label: entry.title,
-                        alias: nil,
-                        usesWikilink: false
-                    )
-                )
-            }
         }
 
         guard showsFolderSortControls else {
@@ -84,8 +58,8 @@ struct SegmentedLinkListSection: View {
         }
 
         return visible.sorted { lhs, rhs in
-            let lhsResolved = store.index.checklistLinkedNote(lhs.target, from: parentPath)
-            let rhsResolved = store.index.checklistLinkedNote(rhs.target, from: parentPath)
+            let lhsResolved = store.linkedNoteSummary(lhs.target, from: parentPath)
+            let rhsResolved = store.linkedNoteSummary(rhs.target, from: parentPath)
             let lhsKey = FolderSortKey(
                 title: displayTitle(for: lhs, resolved: lhsResolved),
                 createdAt: lhsResolved?.createdAt,
@@ -123,7 +97,7 @@ struct SegmentedLinkListSection: View {
         var collapsedCount = 0
 
         for item in sortedItems {
-            guard let resolved = store.index.checklistLinkedNote(item.target, from: parentPath) else {
+            guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
                 displayed.append(item)
                 continue
             }
@@ -141,35 +115,9 @@ struct SegmentedLinkListSection: View {
         return (displayed, collapsedCount)
     }
 
-    private static func stableUUID(for key: String) -> UUID {
-        var hash1: UInt64 = 14695981039346656037
-        var hash2: UInt64 = 1099511628211
-        for byte in key.utf8 {
-            hash1 ^= UInt64(byte)
-            hash1 &*= 1099511628211
-            hash2 &*= 14695981039346656037
-            hash2 ^= UInt64(byte)
-        }
-        var bytes = [UInt8](repeating: 0, count: 16)
-        withUnsafeBytes(of: hash1.bigEndian) { buf in
-            for i in 0..<8 { bytes[i] = buf[i] }
-        }
-        withUnsafeBytes(of: hash2.bigEndian) { buf in
-            for i in 0..<8 { bytes[8 + i] = buf[i] }
-        }
-        bytes[6] = (bytes[6] & 0x0F) | 0x50
-        bytes[8] = (bytes[8] & 0x3F) | 0x80
-        return UUID(uuid: (
-            bytes[0], bytes[1], bytes[2], bytes[3],
-            bytes[4], bytes[5], bytes[6], bytes[7],
-            bytes[8], bytes[9], bytes[10], bytes[11],
-            bytes[12], bytes[13], bytes[14], bytes[15]
-        ))
-    }
-
     private func computeHasAnyIcon(for visibleItems: [SegmentedLinkListItem]) -> Bool {
         visibleItems.contains { item in
-            guard let resolved = store.index.checklistLinkedNote(item.target, from: parentPath) else {
+            guard let resolved = store.linkedNoteSummary(item.target, from: parentPath) else {
                 return false
             }
             return store.hasNoteIcon(forPath: resolved.path, frontmatterIcon: resolved.icon)
@@ -177,14 +125,7 @@ struct SegmentedLinkListSection: View {
     }
 
     private func matchingNotes(for rawQuery: String) -> [WorkspaceEntrySummary] {
-        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, !WorkspacePath.isExternalURL(query) else { return [] }
-        let candidates = store.index.entries.filter {
-            $0.path != parentPath && !$0.isView && !$0.isArchived && (store.showHiddenPaths || !$0.isHidden)
-        }
-        return Array(candidates.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query)
-        }.prefix(8))
+        store.matchingLinkCandidates(query: rawQuery, excludingPath: parentPath)
     }
 
     private func displayTitle(for item: SegmentedLinkListItem, resolved: WorkspaceEntrySummary?) -> String {
@@ -359,10 +300,10 @@ struct SegmentedLinkListSection: View {
         switch request.target {
         case .item(let itemID):
             if let item = controller.visibleItems.first(where: { $0.id == itemID }) {
-                let resolved = store.index.checklistLinkedNote(item.target, from: parentPath)
+                let resolved = store.linkedNoteSummary(item.target, from: parentPath)
                 controller.beginInlineEdit(for: item, currentTitle: displayTitle(for: item, resolved: resolved), tapPoint: nil)
             } else if let first = controller.visibleItems.first {
-                let resolved = store.index.checklistLinkedNote(first.target, from: parentPath)
+                let resolved = store.linkedNoteSummary(first.target, from: parentPath)
                 controller.beginInlineEdit(for: first, currentTitle: displayTitle(for: first, resolved: resolved), tapPoint: nil)
             } else {
                 controller.beginComposingNew()
@@ -571,14 +512,7 @@ final class SegmentedLinkListController {
 
     func matchingNotes(for rawQuery: String) -> [WorkspaceEntrySummary] {
         guard let store else { return [] }
-        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, !WorkspacePath.isExternalURL(query) else { return [] }
-        let candidates = store.index.entries.filter {
-            $0.path != parentPath && !$0.isView && !$0.isArchived && (store.showHiddenPaths || !$0.isHidden)
-        }
-        return Array(candidates.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query)
-        }.prefix(8))
+        return store.matchingLinkCandidates(query: rawQuery, excludingPath: parentPath)
     }
 
     func displayTitle(for item: SegmentedLinkListItem, resolved: WorkspaceEntrySummary?) -> String {
@@ -611,7 +545,7 @@ final class SegmentedLinkListController {
         editTitleDraft = item.usesWikilink ? (item.alias ?? currentTitle) : item.label
         editTargetDraft = item.target
         let isExternal = WorkspacePath.isExternalURL(item.target)
-        let resolved = isExternal ? nil : store?.index.checklistLinkedNote(item.target, from: parentPath)
+        let resolved = isExternal ? nil : store?.linkedNoteSummary(item.target, from: parentPath)
         if let resolved, let store {
             let doc = NoteDocument(store.text(for: resolved.path))
             if doc.canEditProperties {
@@ -771,7 +705,7 @@ final class SegmentedLinkListController {
         let trimmedTitle = editTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedTarget.isEmpty {
             let isExternal = WorkspacePath.isExternalURL(trimmedTarget)
-            let resolved = store?.index.checklistLinkedNote(trimmedTarget, from: parentPath)
+            let resolved = store?.linkedNoteSummary(trimmedTarget, from: parentPath)
             let defaultTitle = resolved?.title ?? WorkspacePath.displayName(for: trimmedTarget)
             let usesWikilink = isExternal ? false : original.usesWikilink
             let updated = SegmentedLinkListItem(
@@ -809,7 +743,7 @@ final class SegmentedLinkListController {
         guard let idx = visibleItems.firstIndex(where: { $0.id == itemID }) else { return }
         if idx > 0 {
             let prev = visibleItems[idx - 1]
-            let resolved = store?.index.checklistLinkedNote(prev.target, from: parentPath)
+            let resolved = store?.linkedNoteSummary(prev.target, from: parentPath)
             beginInlineEdit(for: prev, currentTitle: displayTitle(for: prev, resolved: resolved), tapPoint: nil)
         } else {
             focusTransitionGeneration += 1
@@ -824,7 +758,7 @@ final class SegmentedLinkListController {
         guard let idx = visibleItems.firstIndex(where: { $0.id == itemID }) else { return }
         if idx + 1 < visibleItems.count {
             let next = visibleItems[idx + 1]
-            let resolved = store?.index.checklistLinkedNote(next.target, from: parentPath)
+            let resolved = store?.linkedNoteSummary(next.target, from: parentPath)
             beginInlineEdit(for: next, currentTitle: displayTitle(for: next, resolved: resolved), tapPoint: nil)
         } else {
             beginComposingNew()
@@ -845,7 +779,7 @@ final class SegmentedLinkListController {
             commitNewItemDraft(keepComposing: false)
         }
         if let last = visibleItems.last {
-            let resolved = store?.index.checklistLinkedNote(last.target, from: parentPath)
+            let resolved = store?.linkedNoteSummary(last.target, from: parentPath)
             beginInlineEdit(for: last, currentTitle: displayTitle(for: last, resolved: resolved), tapPoint: nil)
         } else {
             focusTransitionGeneration += 1
@@ -1007,39 +941,24 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> SelfSizingLinkListCollectionView {
-        var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
-        listConfig.backgroundColor = .clear
-        listConfig.showsSeparators = true
-        listConfig.headerTopPadding = 0
-        listConfig.leadingSwipeActionsConfigurationProvider = { [weak coordinator = context.coordinator] indexPath in
-            coordinator?.leadingSwipeActions(at: indexPath)
-        }
-        listConfig.trailingSwipeActionsConfigurationProvider = { [weak coordinator = context.coordinator] indexPath in
-            coordinator?.trailingSwipeActions(at: indexPath)
-        }
-        listConfig.itemSeparatorHandler = { [weak coordinator = context.coordinator] indexPath, sectionSeparatorConfiguration in
-            var config = sectionSeparatorConfiguration
-            let iconSize = LinkListDisplayCell.iconPointSize(isAccessibilitySize: coordinator?.isAccessibilitySize == true)
-            let leading: CGFloat = (coordinator?.hasAnyIcon == true) ? (20 + iconSize + LinkListDisplayCell.imageToTextPadding) : 20
-            config.topSeparatorVisibility = .hidden
-            config.bottomSeparatorInsets = NSDirectionalEdgeInsets(top: 0, leading: leading, bottom: 0, trailing: 0)
-            let isLast = indexPath.item == (coordinator?.visibleItems.count ?? 0) - 1
-            if isLast && coordinator?.showsBottomSeparatorOnLastRow != true {
-                config.bottomSeparatorVisibility = .hidden
-            } else {
-                config.bottomSeparatorVisibility = .visible
+        let layout = SelfSizingLinkListCollectionView.makePlainListLayout(
+            itemSeparatorHandler: { [weak coordinator = context.coordinator] indexPath, sectionSeparatorConfiguration in
+                SelfSizingLinkListCollectionView.separatorConfiguration(
+                    base: sectionSeparatorConfiguration,
+                    isLastRow: indexPath.item == (coordinator?.visibleItems.count ?? 0) - 1,
+                    showsBottomSeparatorOnLastRow: coordinator?.showsBottomSeparatorOnLastRow == true,
+                    hasAnyIcon: coordinator?.hasAnyIcon == true,
+                    isAccessibilitySize: coordinator?.isAccessibilitySize == true
+                )
+            },
+            leadingSwipeActions: { [weak coordinator = context.coordinator] indexPath in
+                coordinator?.leadingSwipeActions(at: indexPath)
+            },
+            trailingSwipeActions: { [weak coordinator = context.coordinator] indexPath in
+                coordinator?.trailingSwipeActions(at: indexPath)
             }
-            return config
-        }
-
-        let layout = UICollectionViewCompositionalLayout.list(using: listConfig)
-        let collectionView = SelfSizingLinkListCollectionView(frame: .zero, collectionViewLayout: layout)
-        collectionView.backgroundColor = .clear
-        collectionView.isScrollEnabled = false
-        collectionView.alwaysBounceVertical = false
-        collectionView.showsVerticalScrollIndicator = false
-        collectionView.showsHorizontalScrollIndicator = false
-        collectionView.allowsSelection = true
+        )
+        let collectionView = SelfSizingLinkListCollectionView.makeConfigured(layout: layout)
         collectionView.delegate = context.coordinator
         collectionView.dragDelegate = context.coordinator
         collectionView.dropDelegate = context.coordinator
@@ -1148,31 +1067,13 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 guard let self,
                       let item = self.visibleItems.first(where: { $0.id == itemID }) else { return }
                 let store = self.controller.store
-                let resolved = store?.index.checklistLinkedNote(item.target, from: self.controller.parentPath)
+                let resolved = store?.linkedNoteSummary(item.target, from: self.controller.parentPath)
                 let iconImage = resolved.flatMap { store?.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
-                let emojiIcon: String? = {
-                    guard iconImage == nil,
-                          let raw = resolved?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !raw.isEmpty,
-                          WorkspacePath.attachmentKind(for: raw) != .image else {
-                        return nil
-                    }
-                    return raw
-                }()
-                let title = self.controller.displayTitle(for: item, resolved: resolved)
-                let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
-                let subtitle = descriptions.short ?? descriptions.long
-                let statusBadge = resolved?.statusProperty ?? (resolved?.isArchived == true ? "Archived" : nil)
-                let isExternal = WorkspacePath.isExternalURL(item.target)
-
-                let row = LinkListDisplayRow(
-                    title: title,
-                    subtitle: subtitle,
-                    emojiIcon: emojiIcon,
+                let row = LinkListDisplayRow.forEntry(
+                    resolved,
+                    title: self.controller.displayTitle(for: item, resolved: resolved),
                     iconImage: iconImage,
-                    statusBadge: statusBadge,
-                    isExternal: isExternal,
-                    isArchived: resolved?.isArchived == true,
+                    isExternal: WorkspacePath.isExternalURL(item.target),
                     listHasAnyIcon: self.hasAnyIcon,
                     missingIconBehavior: .systemSymbol,
                     accessibilityIdentifier: "link-list-row-\(item.id.uuidString)"
@@ -1317,7 +1218,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                   controller.editingItemID != itemID,
                   let item = visibleItems.first(where: { $0.id == itemID }) else { return }
             if allowsEditing && (controller.isNoteActivelyEditing || controller.isListFocused) {
-                let resolved = controller.store?.index.checklistLinkedNote(item.target, from: controller.parentPath)
+                let resolved = controller.store?.linkedNoteSummary(item.target, from: controller.parentPath)
                 let title = controller.displayTitle(for: item, resolved: resolved)
                 controller.beginInlineEdit(for: item, currentTitle: title, tapPoint: nil)
             } else {
@@ -1332,7 +1233,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                   let itemID = dataSource?.itemIdentifier(for: indexPath),
                   controller.editingItemID != itemID,
                   let item = visibleItems.first(where: { $0.id == itemID }) else { return nil }
-            let resolved = controller.store?.index.checklistLinkedNote(item.target, from: controller.parentPath)
+            let resolved = controller.store?.linkedNoteSummary(item.target, from: controller.parentPath)
             let title = controller.displayTitle(for: item, resolved: resolved)
             let editAction = UIContextualAction(style: .normal, title: "Edit") { [weak self] _, _, complete in
                 complete(true)
@@ -1371,7 +1272,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                   controller.editingItemID != itemID,
                   let index = visibleItems.firstIndex(where: { $0.id == itemID }) else { return nil }
             let item = visibleItems[index]
-            let resolved = controller.store?.index.checklistLinkedNote(item.target, from: controller.parentPath)
+            let resolved = controller.store?.linkedNoteSummary(item.target, from: controller.parentPath)
             let title = controller.displayTitle(for: item, resolved: resolved)
             let isExternal = WorkspacePath.isExternalURL(item.target)
             let totalVisible = visibleItems.count
@@ -1400,18 +1301,10 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                         openWebLink(url, .externalApp)
                     })
                 } else if !isExternal, let openLinkInSplit = self.controller.openLinkInSplit {
-                    openActions.append(UIAction(title: "Open in Split Right", image: UIImage(systemName: "rectangle.split.2x1")) { _ in
-                        openLinkInSplit(item.target, .split(.right))
-                    })
-                    openActions.append(UIAction(title: "Open in Split Below", image: UIImage(systemName: "rectangle.split.1x2")) { _ in
-                        openLinkInSplit(item.target, .split(.down))
-                    })
-                    openActions.append(UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.rectangle.on.rectangle")) { _ in
-                        openLinkInSplit(item.target, .newTab)
-                    })
-                    openActions.append(UIAction(title: "Open in New Window", image: UIImage(systemName: "macwindow.badge.plus")) { _ in
-                        openLinkInSplit(item.target, .newWindow)
-                    })
+                    openActions.append(contentsOf: WorkspaceNavigator.workspaceNoteContextActions(
+                        target: item.target,
+                        openLinkInSplit: openLinkInSplit
+                    ))
                 }
                 #endif
                 sections.append(UIMenu(options: .displayInline, children: openActions))
@@ -1551,17 +1444,9 @@ private struct SegmentedLinkListEditCellView: View {
 
     var body: some View {
         let store = controller.store
-        let resolved = store?.index.checklistLinkedNote(item.target, from: controller.parentPath)
+        let resolved = store?.linkedNoteSummary(item.target, from: controller.parentPath)
         let iconImage = resolved.flatMap { store?.noteIconImage(forPath: $0.path, frontmatterIcon: $0.icon) }
-        let emojiIcon: String? = {
-            guard iconImage == nil,
-                  let raw = resolved?.icon?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty,
-                  WorkspacePath.attachmentKind(for: raw) != .image else {
-                return nil
-            }
-            return raw
-        }()
+        let emojiIcon = iconImage == nil ? LinkListDisplayRow.emojiIcon(from: resolved?.icon) : nil
         let statusBadge = resolved?.statusProperty
         let isExternal = WorkspacePath.isExternalURL(item.target)
 

@@ -34,6 +34,7 @@ struct SegmentedNoteEditor: View {
     var pageIconImage: UIImage? = nil
     var showsDocumentTitle: Bool = true
     var isArchived: Bool = false
+    var isDraft: Bool = false
 
     let onTapIcon: () -> Void
     let onShowProperties: () -> Void
@@ -146,6 +147,8 @@ struct SegmentedNoteEditor: View {
             session.allowsEditing = allowsEditing
             if isInitialLoad || !promotedFromDraft {
                 session.loadFromBody(bodyText, preserveBlockIDs: !isPathSwitch || promotedFromDraft)
+            } else {
+                session.refreshBodyLinkedTargets()
             }
         }
         flushHandle?.flush = { [weak session] in
@@ -288,7 +291,7 @@ struct SegmentedNoteEditor: View {
                                     requestFocusToken: session.proseFocusTokens[blockID] ?? 0,
                                     workspaceRevisionTick: store.linkMetadataTick,
                                     resolveLinkedEntry: { target in
-                                        store.index.checklistLinkedNote(target, from: path)
+                                        store.linkedNoteSummary(target, from: path)
                                     },
                                     onFocusChanged: { focused in
                                         if focused {
@@ -385,9 +388,8 @@ struct SegmentedNoteEditor: View {
                             case .linkList(let blockID, let items):
                                 let isFolderLinkList = onChangeFolderSort != nil && (
                                     items.contains(where: { !WorkspacePath.isExternalURL($0.target) })
-                                        || !store.index.directoryCards(
+                                        || !store.directoryCards(
                                             forDocumentPath: path,
-                                            excludingLinkedInBody: nil,
                                             includeHidden: store.showHiddenPaths,
                                             includeArchived: true
                                         ).isEmpty
@@ -480,7 +482,7 @@ struct SegmentedNoteEditor: View {
                                     workspaceRevisionTick: store.linkMetadataTick,
                                     allowsEditing: allowsEditing,
                                     resolveLinkedEntry: { target in
-                                        store.index.checklistLinkedNote(target, from: path)
+                                        store.linkedNoteSummary(target, from: path)
                                     },
                                     onOpenLink: { target in
                                         onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
@@ -887,6 +889,32 @@ struct SegmentedNoteEditor: View {
                             imageDropIndicator
                         }
 
+                        NoteFooterSlotView(
+                            store: store,
+                            path: path,
+                            isContact: isContact,
+                            isDraft: isDraft,
+                            bodyLinkedTargets: session.bodyLinkedTargets,
+                            directoryTopologyRevision: store.directoryTopologyRevision,
+                            linkMetadataTick: store.linkMetadataTick,
+                            assetRevisionTick: store.assetRevisionTick,
+                            showHiddenPaths: store.showHiddenPaths,
+                            showArchived: showArchived,
+                            folderSort: folderSort,
+                            appearance: appearance,
+                            onOpenPage: { targetPath in
+                                session.flushPendingPersist()
+                                if let onOpenWorkspacePage {
+                                    onOpenWorkspacePage(targetPath)
+                                } else {
+                                    onOpenLinkedTarget(WorkspacePath.relativeLink(from: path, to: targetPath), false)
+                                }
+                            },
+                            onChangeFolderSort: onChangeFolderSort,
+                            onToggleShowArchived: onToggleShowArchived
+                        )
+                        .equatable()
+
                         // Full-screen tappable empty canvas below content so tapping anywhere opens/focuses editor
                         Spacer(minLength: 0)
                             .frame(maxWidth: .infinity, minHeight: max(360, geo.size.height * 0.65))
@@ -946,6 +974,9 @@ struct SegmentedNoteEditor: View {
                     }
                     if session.persistedBody != bodyText {
                         session.loadFromBody(bodyText, preserveBlockIDs: promotedFromDraft)
+                    } else {
+                        session.path = newPath
+                        session.refreshBodyLinkedTargets()
                     }
                 }
                 .onChange(of: focusEditorTrigger) { _, _ in
@@ -1041,6 +1072,9 @@ struct SegmentedNoteEditor: View {
             if session.persistedBody != newValue {
                 session.loadFromBody(newValue)
             }
+        }
+        .onChange(of: store.directoryTopologyRevision) { _, _ in
+            session.refreshBodyLinkedTargets()
         }
         .onChange(of: focusTitleTrigger) { _, newVal in
             guard newVal != lastFocusTitleTrigger, allowsEditing else { return }

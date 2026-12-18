@@ -22,6 +22,7 @@
 		117D919F0D11FFFC2A688D94 /* WorkspacePathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D47F9621C399B843FD6E5D33 /* WorkspacePathTests.swift */; };
 		11E737AD399D8D0F8F787767 /* WorkspaceSidebarDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57FB9560DF8E63813C10B735 /* WorkspaceSidebarDrawerView.swift */; };
 		11FDBD769C1CA4F39904BEFF /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = FB4724FEE78E22030243E13F /* PrivacyInfo.xcprivacy */; };
+		13A0090DEDF325BBAB9CD498 /* NoteFooterSlotView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF8B47A9C4E79A8BA0A37E66 /* NoteFooterSlotView.swift */; };
 		14C624E56CC99DF366DCA24B /* InviteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBC3E3CC8981A1040FA60017 /* InviteViews.swift */; };
 		152A78290E0333F9303A0B96 /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = 99BEE0AAC9495E55830F8CEB /* Yams */; };
 		1B2FAEB26DC25BA810BED0DA /* LauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60DE0B8B58E7A0740537CB5 /* LauncherTests.swift */; };
@@ -386,6 +387,7 @@
 		FB4724FEE78E22030243E13F /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FBC3E3CC8981A1040FA60017 /* InviteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteViews.swift; sourceTree = "<group>"; };
 		FE00C591680360CBFB4110BD /* WorkspacePath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspacePath.swift; sourceTree = "<group>"; };
+		FF8B47A9C4E79A8BA0A37E66 /* NoteFooterSlotView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteFooterSlotView.swift; sourceTree = "<group>"; };
 		FFF5FB2255F6F33CC20B7A23 /* MarkdownBlockRendererTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlockRendererTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -465,6 +467,7 @@
 				76AB33EA58D81704C11A74C0 /* NoteChangesModel.swift */,
 				0306C6018E12BA4F3CDF98BE /* NoteChangesView.swift */,
 				28AF4B8BA98B0B5D07EF3768 /* NoteDocument.swift */,
+				FF8B47A9C4E79A8BA0A37E66 /* NoteFooterSlotView.swift */,
 				9EE4C2EA495605EA0157E9E2 /* NoteMarkdown.swift */,
 				02DA3FF0D701EC584D6D19F0 /* NotePropertiesView.swift */,
 				DBC052167F6B097193B1C056 /* NotesCardGridView.swift */,
@@ -907,6 +910,7 @@
 				8B71D45ECFF34FE959C3E0A4 /* NoteChangesModel.swift in Sources */,
 				4708184C2E12DBCF1DE60005 /* NoteChangesView.swift in Sources */,
 				374FDCF0D3146BAAFEA48022 /* NoteDocument.swift in Sources */,
+				13A0090DEDF325BBAB9CD498 /* NoteFooterSlotView.swift in Sources */,
 				2683D2DC8BC3F32E13479AC7 /* NoteMarkdown.swift in Sources */,
 				23387480221673B4343E379C /* NotePropertiesView.swift in Sources */,
 				E6FCC1829B84222D80237924 /* NoteSummary.swift in Sources */,
