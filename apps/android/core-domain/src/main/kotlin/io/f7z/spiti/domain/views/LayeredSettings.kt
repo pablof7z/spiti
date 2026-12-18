@@ -881,7 +881,7 @@ object LayeredSettingsResolver {
         path = normalizePath(targetPath),
         local = local,
         shared = shared,
-    ).effective
+    ).value
 
     fun resolveFolderCollapseWindow(
         targetPath: String,
@@ -895,7 +895,7 @@ object LayeredSettingsResolver {
         path = normalizePath(targetPath),
         local = local,
         shared = shared,
-    ).effective
+    ).value
 
     fun rootSharedNode(shared: Map<String, SettingsNode>): Pair<String, SettingsNode> {
         val existingKey = shared.keys.firstOrNull { normalizePath(it) == "/" }
