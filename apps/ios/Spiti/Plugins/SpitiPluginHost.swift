@@ -196,12 +196,21 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         enabledUIPlugins.flatMap { $0.mentionEntities(query: query, context: self) }
     }
 
-    func launcherCommands() -> [PluginLauncherCommand] {
+    struct HostPluginLauncherCommand: Sendable {
+        let pluginID: String
+        let command: PluginLauncherCommand
+
+        var canonicalCommandID: String {
+            CommandID.plugin(pluginID: pluginID, commandID: command.id)
+        }
+    }
+
+    func launcherCommands() -> [HostPluginLauncherCommand] {
         enabledUIPlugins.flatMap { plugin in
             let prefix = "\(plugin.displayName): "
             return plugin.launcherCommands(context: self).map { cmd in
                 let prefixedTitle = cmd.title.hasPrefix(prefix) ? cmd.title : "\(prefix)\(cmd.title)"
-                return PluginLauncherCommand(
+                let wrapped = PluginLauncherCommand(
                     id: cmd.id,
                     title: prefixedTitle,
                     subtitle: cmd.subtitle,
@@ -209,6 +218,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                     acceptsPathInput: cmd.acceptsPathInput,
                     perform: cmd.perform
                 )
+                return HostPluginLauncherCommand(pluginID: plugin.pluginID, command: wrapped)
             }
         }
     }

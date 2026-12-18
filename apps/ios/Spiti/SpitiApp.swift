@@ -82,8 +82,11 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
         super.buildMenu(with: builder)
         guard builder.system == .main else { return }
         let closeMenuItem: UIMenuElement = MainActor.assumeIsolated {
-            let hotkeys = HotkeysStore.shared
-            if !hotkeys.isRecording, let binding = hotkeys.binding(for: .close) {
+            let isLauncherOpen = WorkspaceCommandRouter.shared.menuCapabilities.isLauncherOpen
+            if let binding = KeymapStore.shared.activeBinding(
+                for: .command(id: CommandID.close),
+                isLauncherOpen: isLauncherOpen
+            ) {
                 return UIKeyCommand(
                     title: "Close",
                     action: #selector(handleCloseCommand),
@@ -102,11 +105,7 @@ final class SpitiMacAppDelegate: UIResponder, UIApplicationDelegate {
 
     @objc private func handleCloseCommand() {
         MainActor.assumeIsolated {
-            if let closePaneOrTab = MacWorkspaceCommandRouter.shared.actions?.closePaneOrTab {
-                closePaneOrTab()
-            } else {
-                SpitiCommands.closeActiveMacWindow()
-            }
+            WorkspaceCommandRouter.shared.dispatch(.command(id: CommandID.close))
         }
     }
 }
@@ -343,20 +342,23 @@ struct SpitiApp: App {
             )
         }
         .commands {
+            let _ = {
+                #if targetEnvironment(macCatalyst)
+                WorkspaceCommandRouter.shared.setAppHandler(AppCommandHandler(
+                    canOpenSettings: { canOpenSettings },
+                    openSettings: { openSettingsWindow() },
+                    openNewWindow: { openWindow(id: "workspace") }
+                ))
+                #else
+                WorkspaceCommandRouter.shared.setAppHandler(AppCommandHandler(
+                    canOpenSettings: { false },
+                    openSettings: {},
+                    openNewWindow: { openWindow(id: "workspace") }
+                ))
+                #endif
+            }()
             SpitiCommands(
-                openSettings: canOpenSettings ? { openSettingsWindow() } : nil,
-                createNewNote: canOpenSettings ? {
-                    #if targetEnvironment(macCatalyst)
-                    if let actions = MacWorkspaceCommandRouter.shared.actions {
-                        actions.newNote()
-                    }
-                    #else
-                    NotificationCenter.default.post(name: .spitiCreateNewNote, object: nil)
-                    #endif
-                } : nil,
-                openNewWindow: {
-                    openWindow(id: "workspace")
-                },
+                canOpenSettings: canOpenSettings,
                 joinedGroups: pool.groupRegistry.sortedGroups,
                 openGroupInNewWindow: { entry in
                     openWindow(id: "workspace", value: entry.location)
@@ -581,7 +583,7 @@ private struct WorkspaceWindowHost: View {
                     configureMacWindow(hostedScene)
                 }
                 if let windowSceneID {
-                    MacWorkspaceCommandRouter.shared.markActive(sceneID: windowSceneID)
+                    WorkspaceCommandRouter.shared.markActive(sceneID: windowSceneID)
                 }
             }
             #endif
@@ -1106,7 +1108,7 @@ private struct DetachedWorkspaceWindowHost: View {
                     configureMacWindow(hostedScene)
                 }
                 if let windowSceneID {
-                    MacWorkspaceCommandRouter.shared.markActive(sceneID: windowSceneID)
+                    WorkspaceCommandRouter.shared.markActive(sceneID: windowSceneID)
                 }
             }
             pool.setWindowActive(windowID, isActive: newPhase == .active)

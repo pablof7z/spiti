@@ -1147,7 +1147,7 @@ final class WorkspaceStore: ObservableObject {
     func beginViewing(token: UUID, path: String) {
         visibleNoteStack.removeAll { $0.token == token }
         visibleNoteStack.append((token: token, path: path))
-        launcherHistory.recordUse(key: .notePath(path))
+        launcherHistory.recordUse(target: LauncherRanker.pathTarget(forStoragePath: path, pathCatalog: pathCatalog))
         if isAppActive {
             markNoteSeen(path: path)
         }
@@ -1155,9 +1155,10 @@ final class WorkspaceStore: ObservableObject {
 
     func recentlyOpenedNoteDates() -> [String: Date] {
         var result: [String: Date] = [:]
-        for (key, entry) in launcherHistory.allEntries() {
-            if case .note(let path) = key {
-                let lower = path.lowercased()
+        for (target, entry) in launcherHistory.allEntries() {
+            if case .path(let logicalPath) = target,
+               let storagePath = pathCatalog.resolveStoragePath(forLogical: logicalPath.rawValue) {
+                let lower = storagePath.lowercased()
                 if let existing = result[lower] {
                     if entry.lastUsedAt > existing { result[lower] = entry.lastUsedAt }
                 } else {

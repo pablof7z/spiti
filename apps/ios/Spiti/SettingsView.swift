@@ -196,7 +196,7 @@ struct SettingsView: View {
         case .appearance:
             AppearanceSettingsView(store: store, sync: sync)
         case .hotkeys:
-            HotkeysSettingsView(hotkeys: .shared)
+            HotkeysSettingsView(keymap: .shared)
         case .groups:
             GroupsListView(
                 store: store,
@@ -334,7 +334,7 @@ struct SettingsView: View {
 
                     if DevicePlatform.supportsHotkeysUI {
                         NavigationLink {
-                            HotkeysSettingsView(hotkeys: .shared)
+                            HotkeysSettingsView(keymap: .shared)
                         } label: {
                             HStack(spacing: 12) {
                                 SettingsIconBadge(systemImage: "keyboard", color: .indigo)

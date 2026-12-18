@@ -2,22 +2,19 @@ import SwiftUI
 import UIKit
 
 struct HotkeysSettingsView: View {
-    @ObservedObject var hotkeys: HotkeysStore
+    @ObservedObject var keymap: KeymapStore
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ObservedObject private var commandRouter = WorkspaceCommandRouter.shared
     @State private var searchText = ""
-    @State private var recordingAction: HotkeyAction? = nil
+    @State private var recordingTarget: CommandTarget? = nil
+    @State private var recordingTitle: String = ""
     @State private var recordingHint: String? = nil
     @State private var numberedTabsExpanded = false
-    @State private var pendingConflict: PendingHotkeyConflict? = nil
+    @State private var pendingConflict: HotkeyConflictPrompt? = nil
     @State private var confirmingResetAll = false
-
-    private struct PendingHotkeyConflict: Identifiable {
-        let id = UUID()
-        let action: HotkeyAction
-        let binding: HotkeyBinding
-        let conflictingAction: HotkeyAction
-    }
+    @State private var renamingPreset: LauncherPreset? = nil
+    @State private var renameDraft: String = ""
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -27,53 +24,117 @@ struct HotkeysSettingsView: View {
         !trimmedQuery.isEmpty
     }
 
-    private var visibleCategories: [HotkeyCategory] {
-        hotkeys.availableCategories.filter { category in
-            !filteredPrimaryActions(in: category).isEmpty ||
-            (category == .tabs && !filteredNumberedTabActions().isEmpty)
+    private var filteredPresets: [LauncherPreset] {
+        guard isSearching else { return keymap.presets }
+        let query = trimmedQuery
+        return keymap.presets.filter { preset in
+            if preset.title.localizedCaseInsensitiveContains(query) { return true }
+            if preset.spec.tab.title.localizedCaseInsensitiveContains(query) { return true }
+            if preset.spec.query.localizedCaseInsensitiveContains(query) { return true }
+            if let scope = preset.spec.scopePath?.rawValue, scope.localizedCaseInsensitiveContains(query) { return true }
+            if let binding = keymap.binding(for: .launcherPreset(id: preset.id)) {
+                if binding.displayString.localizedCaseInsensitiveContains(query) { return true }
+                if binding.accessibilityLabel.localizedCaseInsensitiveContains(query) { return true }
+            }
+            return false
         }
     }
 
-    private func matchesSearch(_ action: HotkeyAction) -> Bool {
+    private var nonPresetCustomEntries: [CustomShortcutEntry] {
+        keymap.customShortcutEntries.filter { entry in
+            if case .launcherPreset = entry.target { return false }
+            return true
+        }
+    }
+
+    private var filteredCustomEntries: [CustomShortcutEntry] {
+        guard isSearching else { return nonPresetCustomEntries }
+        let query = trimmedQuery
+        return nonPresetCustomEntries.filter { entry in
+            let info = resolvedInfo(for: entry.target)
+            if info.title.localizedCaseInsensitiveContains(query) { return true }
+            if let subtitle = info.subtitle, subtitle.localizedCaseInsensitiveContains(query) { return true }
+            if entry.binding.displayString.localizedCaseInsensitiveContains(query) { return true }
+            if entry.binding.accessibilityLabel.localizedCaseInsensitiveContains(query) { return true }
+            return false
+        }
+    }
+
+    private var visibleCategories: [HotkeyCategory] {
+        keymap.availableCategories.filter { category in
+            !filteredPrimaryBuiltIns(in: category).isEmpty ||
+            (category == .tabs && !filteredNumberedTabBuiltIns().isEmpty)
+        }
+    }
+
+    private func matchesSearch(_ def: BuiltInCommandDefinition) -> Bool {
         guard isSearching else { return true }
         let query = trimmedQuery
-        if action.title.localizedCaseInsensitiveContains(query) { return true }
-        if let subtitle = action.subtitle, subtitle.localizedCaseInsensitiveContains(query) { return true }
-        if action.category.title.localizedCaseInsensitiveContains(query) { return true }
-        if let binding = hotkeys.binding(for: action) {
+        if def.title.localizedCaseInsensitiveContains(query) { return true }
+        if let subtitle = def.subtitle, subtitle.localizedCaseInsensitiveContains(query) { return true }
+        if def.category.title.localizedCaseInsensitiveContains(query) { return true }
+        if let binding = keymap.binding(for: def.target) {
             if binding.displayString.localizedCaseInsensitiveContains(query) { return true }
             if binding.accessibilityLabel.localizedCaseInsensitiveContains(query) { return true }
         }
         return false
     }
 
-    private func filteredPrimaryActions(in category: HotkeyCategory) -> [HotkeyAction] {
-        hotkeys.primaryActions(in: category).filter(matchesSearch)
+    private func filteredPrimaryBuiltIns(in category: HotkeyCategory) -> [BuiltInCommandDefinition] {
+        keymap.primaryBuiltIns(in: category).filter(matchesSearch)
     }
 
-    private func filteredNumberedTabActions() -> [HotkeyAction] {
-        guard hotkeys.availableCategories.contains(.tabs) else { return [] }
-        return HotkeyAction.numberedTabActions.filter(matchesSearch)
+    private func filteredNumberedTabBuiltIns() -> [BuiltInCommandDefinition] {
+        guard keymap.availableCategories.contains(.tabs) else { return [] }
+        return keymap.numberedTabBuiltIns.filter(matchesSearch)
+    }
+
+    private func resolvedInfo(for target: CommandTarget) -> ResolvedCommandTargetInfo {
+        if let catalog = commandRouter.activeCatalog {
+            return catalog.resolveInfo(for: target)
+        }
+        return ResolvedCommandTargetInfo(
+            title: keymap.title(for: target),
+            subtitle: nil,
+            systemImage: "command",
+            isStale: false
+        )
     }
 
     var body: some View {
         List {
+            if !filteredPresets.isEmpty {
+                Section("Saved Launcher Commands") {
+                    ForEach(filteredPresets) { preset in
+                        presetRow(for: preset)
+                    }
+                }
+            }
+
+            if !filteredCustomEntries.isEmpty {
+                Section("Custom Shortcuts") {
+                    ForEach(filteredCustomEntries) { entry in
+                        customShortcutRow(for: entry)
+                    }
+                }
+            }
+
             ForEach(visibleCategories) { category in
                 Section(category.title) {
-                    ForEach(filteredPrimaryActions(in: category)) { action in
-                        hotkeyRow(for: action)
+                    ForEach(filteredPrimaryBuiltIns(in: category)) { def in
+                        builtInRow(for: def)
                     }
 
                     if category == .tabs {
-                        let tabActions = filteredNumberedTabActions()
+                        let tabDefs = filteredNumberedTabBuiltIns()
                         if isSearching {
-                            ForEach(tabActions) { action in
-                                hotkeyRow(for: action)
+                            ForEach(tabDefs) { def in
+                                builtInRow(for: def)
                             }
-                        } else if !tabActions.isEmpty {
+                        } else if !tabDefs.isEmpty {
                             DisclosureGroup(isExpanded: $numberedTabsExpanded) {
-                                ForEach(tabActions) { action in
-                                    hotkeyRow(for: action)
+                                ForEach(tabDefs) { def in
+                                    builtInRow(for: def)
                                 }
                             } label: {
                                 numberedTabsHeader
@@ -86,19 +147,19 @@ struct HotkeysSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .overlay {
-            if visibleCategories.isEmpty && isSearching {
+            if visibleCategories.isEmpty && filteredCustomEntries.isEmpty && filteredPresets.isEmpty && isSearching {
                 ContentUnavailableView.search(text: trimmedQuery)
             }
         }
         .background {
-            if let activeAction = recordingAction {
+            if let activeTarget = recordingTarget {
                 HotkeyCaptureView(
                     isActive: true,
                     onCapture: { result in
-                        handleCapture(result, for: activeAction)
+                        handleCapture(result, for: activeTarget)
                     },
                     onResign: {
-                        if recordingAction == activeAction {
+                        if recordingTarget == activeTarget {
                             stopRecording()
                         }
                     }
@@ -118,16 +179,13 @@ struct HotkeysSettingsView: View {
                     stopRecording()
                     confirmingResetAll = true
                 }
-                .disabled(!hotkeys.hasCustomizations)
+                .disabled(!keymap.hasCustomizations)
                 .accessibilityIdentifier("hotkeys-reset-all-button")
             }
         }
-        .alert(
-            "Reset All Hotkeys?",
-            isPresented: $confirmingResetAll
-        ) {
+        .alert("Reset All Hotkeys?", isPresented: $confirmingResetAll) {
             Button("Reset All", role: .destructive) {
-                hotkeys.resetAll()
+                keymap.resetAll()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -141,18 +199,42 @@ struct HotkeysSettingsView: View {
             ),
             presenting: pendingConflict
         ) { conflict in
-            Button("Replace", role: .destructive) {
-                hotkeys.replaceBinding(conflict.binding, for: conflict.action)
-                pendingConflict = nil
+            if conflict.conflict.canReplace {
+                Button("Replace", role: .destructive) {
+                    keymap.replaceBinding(conflict.binding, for: conflict.target, title: conflict.targetTitle)
+                    pendingConflict = nil
+                }
             }
             Button("Cancel", role: .cancel) {
                 pendingConflict = nil
             }
         } message: { conflict in
-            Text("\(conflict.binding.displayString) is currently assigned to \(conflict.conflictingAction.title). Replacing it will clear the shortcut from \(conflict.conflictingAction.title).")
+            Text(conflict.message)
         }
-        .onChange(of: recordingAction) { _, newValue in
-            hotkeys.isRecording = (newValue != nil)
+        .alert(
+            "Rename Launcher Command",
+            isPresented: Binding(
+                get: { renamingPreset != nil },
+                set: { if !$0 { renamingPreset = nil } }
+            )
+        ) {
+            TextField("Command name", text: $renameDraft)
+            Button("Save") {
+                if var preset = renamingPreset {
+                    let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        preset.title = trimmed
+                        keymap.savePreset(preset)
+                    }
+                }
+                renamingPreset = nil
+            }
+            Button("Cancel", role: .cancel) {
+                renamingPreset = nil
+            }
+        }
+        .onChange(of: recordingTarget) { _, newValue in
+            keymap.isRecording = (newValue != nil)
         }
         .onDisappear {
             stopRecording()
@@ -164,37 +246,145 @@ struct HotkeysSettingsView: View {
             Text("Switch to Tab 1–9")
                 .foregroundStyle(.primary)
             Spacer(minLength: 8)
-            Text(hotkeys.hasCustomizedNumberedTabs() ? "Customized" : "⌘1 – ⌘9")
+            Text(keymap.hasCustomizedNumberedTabs() ? "Customized" : "⌘1 – ⌘9")
                 .font(.footnote.monospaced())
-                .foregroundStyle(hotkeys.hasCustomizedNumberedTabs() ? Color.accentColor : HighContrastTint.secondaryText)
+                .foregroundStyle(keymap.hasCustomizedNumberedTabs() ? Color.accentColor : HighContrastTint.secondaryText)
+        }
+    }
+
+    // MARK: - Rows
+
+    @ViewBuilder
+    private func presetRow(for preset: LauncherPreset) -> some View {
+        let target = CommandTarget.launcherPreset(id: preset.id)
+        let isRecordingThis = (recordingTarget == target)
+        let binding = keymap.binding(for: target)
+
+        hotkeyRowContainer(
+            title: preset.title,
+            subtitle: preset.spec.summarySubtitle,
+            isStale: false,
+            isCustomized: binding != nil,
+            isRecording: isRecordingThis,
+            binding: binding,
+            canResetToDefault: false,
+            accessibilityID: "hotkey-preset-\(preset.id.uuidString.lowercased())",
+            onReset: {},
+            onToggleRecord: {
+                if isRecordingThis { stopRecording() } else { startRecording(for: target, title: preset.title) }
+            }
+        )
+        .contextMenu {
+            Button {
+                startRecording(for: target, title: preset.title)
+            } label: {
+                Label("Record Shortcut", systemImage: "keyboard")
+            }
+
+            Button {
+                renameDraft = preset.title
+                renamingPreset = preset
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+
+            if binding != nil {
+                Button(role: .destructive) {
+                    if isRecordingThis { stopRecording() }
+                    keymap.setBinding(nil, for: target)
+                } label: {
+                    Label("Clear Shortcut", systemImage: "xmark.circle")
+                }
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                if isRecordingThis { stopRecording() }
+                keymap.deletePreset(id: preset.id)
+            } label: {
+                Label("Delete Command", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                if isRecordingThis { stopRecording() }
+                keymap.deletePreset(id: preset.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
         }
     }
 
     @ViewBuilder
-    private func hotkeyRow(for action: HotkeyAction) -> some View {
-        let isRecordingThis = (recordingAction == action)
-        let binding = hotkeys.binding(for: action)
-        let isCustomized = hotkeys.isCustomized(action)
+    private func customShortcutRow(for entry: CustomShortcutEntry) -> some View {
+        let info = resolvedInfo(for: entry.target)
+        let isRecordingThis = (recordingTarget == entry.target)
 
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    rowTitle(for: action, isRecording: isRecordingThis, isCustomized: isCustomized)
-                    rowControls(for: action, binding: binding, isRecording: isRecordingThis, isCustomized: isCustomized)
-                }
-                .padding(.vertical, 4)
-            } else {
-                HStack(spacing: 12) {
-                    rowTitle(for: action, isRecording: isRecordingThis, isCustomized: isCustomized)
-                    Spacer(minLength: 8)
-                    rowControls(for: action, binding: binding, isRecording: isRecordingThis, isCustomized: isCustomized)
-                }
-                .padding(.vertical, 2)
+        hotkeyRowContainer(
+            title: info.title,
+            subtitle: info.subtitle,
+            isStale: info.isStale,
+            isCustomized: true,
+            isRecording: isRecordingThis,
+            binding: entry.binding,
+            canResetToDefault: false,
+            accessibilityID: "hotkey-custom-\(entry.target.storageID)",
+            onReset: {},
+            onToggleRecord: {
+                if isRecordingThis { stopRecording() } else { startRecording(for: entry.target, title: info.title) }
             }
-        }
+        )
         .contextMenu {
             Button {
-                startRecording(for: action)
+                startRecording(for: entry.target, title: info.title)
+            } label: {
+                Label("Record Shortcut", systemImage: "keyboard")
+            }
+
+            Button(role: .destructive) {
+                if isRecordingThis { stopRecording() }
+                keymap.setBinding(nil, for: entry.target)
+            } label: {
+                Label(info.isStale ? "Remove Stale Shortcut" : "Clear Shortcut", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                if isRecordingThis { stopRecording() }
+                keymap.setBinding(nil, for: entry.target)
+            } label: {
+                Label(info.isStale ? "Remove" : "Clear", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func builtInRow(for def: BuiltInCommandDefinition) -> some View {
+        let target = def.target
+        let isRecordingThis = (recordingTarget == target)
+        let binding = keymap.binding(for: target)
+        let isCustomized = keymap.isCustomized(target)
+
+        hotkeyRowContainer(
+            title: def.title,
+            subtitle: def.subtitle,
+            isStale: false,
+            isCustomized: isCustomized,
+            isRecording: isRecordingThis,
+            binding: binding,
+            canResetToDefault: isCustomized,
+            accessibilityID: "hotkey-row-\(def.id)",
+            onReset: {
+                keymap.reset(target)
+            },
+            onToggleRecord: {
+                if isRecordingThis { stopRecording() } else { startRecording(for: target, title: def.title) }
+            }
+        )
+        .contextMenu {
+            Button {
+                startRecording(for: target, title: def.title)
             } label: {
                 Label("Record Shortcut", systemImage: "keyboard")
             }
@@ -202,7 +392,7 @@ struct HotkeysSettingsView: View {
             if binding != nil {
                 Button(role: .destructive) {
                     if isRecordingThis { stopRecording() }
-                    hotkeys.setBinding(nil, for: action)
+                    keymap.setBinding(nil, for: target)
                 } label: {
                     Label("Clear Shortcut", systemImage: "xmark.circle")
                 }
@@ -211,21 +401,84 @@ struct HotkeysSettingsView: View {
             if isCustomized {
                 Button {
                     if isRecordingThis { stopRecording() }
-                    hotkeys.reset(action)
+                    keymap.reset(target)
                 } label: {
                     Label("Reset to Default", systemImage: "arrow.counterclockwise")
                 }
             }
         }
-        .accessibilityIdentifier("hotkey-row-\(action.rawValue)")
     }
 
-    private func rowTitle(for action: HotkeyAction, isRecording: Bool, isCustomized: Bool) -> some View {
+    @ViewBuilder
+    private func hotkeyRowContainer(
+        title: String,
+        subtitle: String?,
+        isStale: Bool,
+        isCustomized: Bool,
+        isRecording: Bool,
+        binding: HotkeyBinding?,
+        canResetToDefault: Bool,
+        accessibilityID: String,
+        onReset: @escaping () -> Void,
+        onToggleRecord: @escaping () -> Void
+    ) -> some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    rowTitle(title: title, subtitle: subtitle, isStale: isStale, isRecording: isRecording, isCustomized: isCustomized)
+                    rowControls(
+                        title: title,
+                        binding: binding,
+                        isRecording: isRecording,
+                        canResetToDefault: canResetToDefault,
+                        accessibilityID: accessibilityID,
+                        onReset: onReset,
+                        onToggleRecord: onToggleRecord
+                    )
+                }
+                .padding(.vertical, 4)
+            } else {
+                HStack(spacing: 12) {
+                    rowTitle(title: title, subtitle: subtitle, isStale: isStale, isRecording: isRecording, isCustomized: isCustomized)
+                    Spacer(minLength: 8)
+                    rowControls(
+                        title: title,
+                        binding: binding,
+                        isRecording: isRecording,
+                        canResetToDefault: canResetToDefault,
+                        accessibilityID: accessibilityID,
+                        onReset: onReset,
+                        onToggleRecord: onToggleRecord
+                    )
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .accessibilityIdentifier(accessibilityID)
+    }
+
+    private func rowTitle(
+        title: String,
+        subtitle: String?,
+        isStale: Bool,
+        isRecording: Bool,
+        isCustomized: Bool
+    ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Text(action.title)
-                    .foregroundStyle(.primary)
-                if isCustomized && !isRecording {
+                Text(title)
+                    .foregroundStyle(isStale ? .secondary : .primary)
+                if isStale {
+                    Text("Not found")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(Color.orange.opacity(0.14))
+                        )
+                } else if isCustomized && !isRecording {
                     Circle()
                         .fill(Color.accentColor)
                         .frame(width: 6, height: 6)
@@ -237,7 +490,7 @@ struct HotkeysSettingsView: View {
                 Text(hint)
                     .font(.caption)
                     .foregroundStyle(Color.orange)
-            } else if let subtitle = action.subtitle {
+            } else if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(HighContrastTint.secondaryText)
@@ -246,16 +499,17 @@ struct HotkeysSettingsView: View {
     }
 
     private func rowControls(
-        for action: HotkeyAction,
+        title: String,
         binding: HotkeyBinding?,
         isRecording: Bool,
-        isCustomized: Bool
+        canResetToDefault: Bool,
+        accessibilityID: String,
+        onReset: @escaping () -> Void,
+        onToggleRecord: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 6) {
-            if isCustomized && !isRecording {
-                Button {
-                    hotkeys.reset(action)
-                } label: {
+            if canResetToDefault && !isRecording {
+                Button(action: onReset) {
                     Image(systemName: "arrow.counterclockwise")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(HighContrastTint.secondaryText)
@@ -264,17 +518,10 @@ struct HotkeysSettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Reset to default")
-                .accessibilityLabel("Reset \(action.title) to default")
-                .accessibilityIdentifier("hotkey-reset-\(action.rawValue)")
+                .accessibilityLabel("Reset \(title) to default")
             }
 
-            Button {
-                if isRecording {
-                    stopRecording()
-                } else {
-                    startRecording(for: action)
-                }
-            } label: {
+            Button(action: onToggleRecord) {
                 HStack(spacing: 5) {
                     if isRecording {
                         Text("Type shortcut…")
@@ -313,7 +560,7 @@ struct HotkeysSettingsView: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(action.title)
+            .accessibilityLabel(title)
             .accessibilityValue(
                 isRecording
                     ? "Recording shortcut"
@@ -324,128 +571,44 @@ struct HotkeysSettingsView: View {
                     ? "Press a key combination, Delete to clear, or Escape to cancel"
                     : "Activate to record a new keyboard shortcut"
             )
-            .accessibilityIdentifier("hotkey-recorder-\(action.rawValue)")
+            .accessibilityIdentifier("\(accessibilityID)-recorder")
         }
     }
 
-    private func startRecording(for action: HotkeyAction) {
+    private func startRecording(for target: CommandTarget, title: String) {
         recordingHint = nil
-        recordingAction = action
+        recordingTitle = title
+        recordingTarget = target
     }
 
     private func stopRecording() {
         recordingHint = nil
-        recordingAction = nil
-        hotkeys.isRecording = false
+        recordingTarget = nil
+        keymap.isRecording = false
     }
 
-    private func handleCapture(_ result: HotkeyCaptureResult, for action: HotkeyAction) {
+    private func handleCapture(_ result: HotkeyCaptureResult, for target: CommandTarget) {
         switch result {
         case .cancel:
             stopRecording()
         case .clear:
-            hotkeys.setBinding(nil, for: action)
+            keymap.setBinding(nil, for: target)
             stopRecording()
         case .missingModifier:
             recordingHint = "Include ⌘, ⌥, or ⌃"
         case .captured(let binding):
+            let capturedTitle = recordingTitle
             stopRecording()
-            if let conflict = hotkeys.conflictingAction(for: binding, excluding: action) {
-                pendingConflict = PendingHotkeyConflict(
-                    action: action,
+            if let conflict = keymap.conflict(for: binding, assigningTo: target) {
+                pendingConflict = HotkeyConflictPrompt(
+                    target: target,
+                    targetTitle: capturedTitle,
                     binding: binding,
-                    conflictingAction: conflict
+                    conflict: conflict
                 )
             } else {
-                hotkeys.setBinding(binding, for: action)
+                keymap.setBinding(binding, for: target, title: capturedTitle)
             }
-        }
-    }
-}
-
-private enum HotkeyCaptureResult {
-    case captured(HotkeyBinding)
-    case clear
-    case cancel
-    case missingModifier
-}
-
-private struct HotkeyCaptureView: UIViewRepresentable {
-    let isActive: Bool
-    let onCapture: (HotkeyCaptureResult) -> Void
-    let onResign: () -> Void
-
-    func makeUIView(context: Context) -> CaptureResponderView {
-        let view = CaptureResponderView()
-        view.onCapture = onCapture
-        view.onResign = onResign
-        return view
-    }
-
-    func updateUIView(_ uiView: CaptureResponderView, context: Context) {
-        uiView.onCapture = onCapture
-        uiView.onResign = onResign
-        if isActive, uiView.window != nil, !uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                uiView.becomeFirstResponder()
-            }
-        } else if !isActive, uiView.isFirstResponder {
-            uiView.resignFirstResponder()
-        }
-    }
-
-    final class CaptureResponderView: UIView {
-        var onCapture: ((HotkeyCaptureResult) -> Void)?
-        var onResign: (() -> Void)?
-
-        override var canBecomeFirstResponder: Bool { true }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window != nil {
-                DispatchQueue.main.async { [weak self] in
-                    self?.becomeFirstResponder()
-                }
-            }
-        }
-
-        override func resignFirstResponder() -> Bool {
-            let resigned = super.resignFirstResponder()
-            if resigned {
-                onResign?()
-            }
-            return resigned
-        }
-
-        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            for press in presses {
-                guard let key = press.key else { continue }
-                let modifiers = HotkeyModifiers(uiFlags: key.modifierFlags)
-
-                if key.keyCode == .keyboardEscape {
-                    onCapture?(.cancel)
-                    return
-                }
-
-                if (key.keyCode == .keyboardDeleteOrBackspace || key.keyCode == .keyboardDeleteForward) && modifiers.isEmpty {
-                    onCapture?(.clear)
-                    return
-                }
-
-                guard let hotkeyKey = HotkeyKey.from(uiKey: key) else {
-                    // Ignore bare modifier keys while the user is holding them down.
-                    continue
-                }
-
-                let candidate = HotkeyBinding(key: hotkeyKey, modifiers: modifiers)
-                if candidate.isValidForAssignment {
-                    onCapture?(.captured(candidate))
-                } else {
-                    onCapture?(.missingModifier)
-                }
-                return
-            }
-            super.pressesBegan(presses, with: event)
         }
     }
 }

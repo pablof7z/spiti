@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Launcher Tabs & Persistent Keys
 
-enum LauncherTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
+enum LauncherTab: Int, CaseIterable, Codable, Identifiable, Hashable, Sendable {
     case pinned = 1
     case recent = 2
     case commands = 3
@@ -42,70 +42,6 @@ enum LauncherTab: Int, CaseIterable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// Stable, Codable identity for any pinnable or MRU-tracked item in the unified launcher.
-enum LauncherItemKey: Codable, Hashable, Sendable {
-    case note(path: String)
-    case folder(directory: String)
-    case command(id: String)
-    case scopedCommand(id: String, scopeDirectory: String)
-    case quickAction(definedAtScopePath: String, actionID: String, anchorScopePath: String)
-
-    static func notePath(_ rawPath: String) -> LauncherItemKey {
-        .note(path: rawPath.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-    }
-
-    static func folderDirectory(_ rawDirectory: String) -> LauncherItemKey {
-        let dir = rawDirectory
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
-        return .folder(directory: dir)
-    }
-
-    static func globalCommand(id: String) -> LauncherItemKey {
-        .command(id: id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-    }
-
-    static func boundCommand(id: String, scopeDirectory: String) -> LauncherItemKey {
-        let dir = scopeDirectory
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
-        return .scopedCommand(
-            id: id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            scopeDirectory: dir
-        )
-    }
-
-    static func quickAction(resolved: ResolvedPathQuickAction) -> LauncherItemKey {
-        .quickAction(
-            definedAtScopePath: LayeredSettingsResolver.normalizePath(resolved.definedAtScopePath).lowercased(),
-            actionID: resolved.action.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            anchorScopePath: LayeredSettingsResolver.normalizePath(resolved.anchorScopePath).lowercased()
-        )
-    }
-
-    var isNote: Bool {
-        if case .note = self { return true }
-        return false
-    }
-
-    var storageID: String {
-        switch self {
-        case .note(let path):
-            return "note:\(path)"
-        case .folder(let directory):
-            return "folder:\(directory)"
-        case .command(let id):
-            return "cmd:\(id)"
-        case .scopedCommand(let id, let scopeDirectory):
-            return "scoped-cmd:\(id)@\(scopeDirectory)"
-        case .quickAction(let definedAt, let actionID, let anchor):
-            return "qa:\(definedAt)::\(actionID)@\(anchor)"
-        }
-    }
-}
-
 // MARK: - Launcher Pin Store & Unified History Store
 
 final class LauncherPinStore {
@@ -114,53 +50,47 @@ final class LauncherPinStore {
 
     init(namespace: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.storageKey = "spiti.launcherPins.v1.\(namespace)"
+        self.storageKey = "spiti.launcherPins.v2.\(namespace)"
     }
 
-    func pinnedKeys() -> [LauncherItemKey] {
+    func pinnedTargets() -> [CommandTarget] {
         guard let data = defaults.data(forKey: storageKey),
-              let decoded = try? JSONDecoder().decode([LauncherItemKey].self, from: data) else {
+              let decoded = try? JSONDecoder().decode([CommandTarget].self, from: data) else {
             return []
         }
         return decoded
     }
 
-    func pinnedKeySet() -> Set<LauncherItemKey> {
-        Set(pinnedKeys())
+    func pinnedTargetSet() -> Set<CommandTarget> {
+        Set(pinnedTargets())
     }
 
-    func isPinned(_ key: LauncherItemKey) -> Bool {
-        pinnedKeySet().contains(key)
-    }
-
-    @discardableResult
-    func togglePin(_ key: LauncherItemKey) -> Bool {
-        togglePin(primaryKey: key, aliasKeys: [])
+    func isPinned(_ target: CommandTarget) -> Bool {
+        pinnedTargetSet().contains(target)
     }
 
     @discardableResult
-    func togglePin(primaryKey: LauncherItemKey, aliasKeys: [LauncherItemKey]) -> Bool {
-        var keys = pinnedKeys()
-        let matching = Set([primaryKey] + aliasKeys)
-        if keys.contains(where: { matching.contains($0) }) {
-            keys.removeAll(where: { matching.contains($0) })
-            save(keys)
+    func togglePin(_ target: CommandTarget) -> Bool {
+        var targets = pinnedTargets()
+        if targets.contains(target) {
+            targets.removeAll(where: { $0 == target })
+            save(targets)
             return false
         } else {
-            keys.insert(primaryKey, at: 0)
-            save(keys)
+            targets.insert(target, at: 0)
+            save(targets)
             return true
         }
     }
 
-    private func save(_ keys: [LauncherItemKey]) {
-        guard let data = try? JSONEncoder().encode(keys) else { return }
+    private func save(_ targets: [CommandTarget]) {
+        guard let data = try? JSONEncoder().encode(targets) else { return }
         defaults.set(data, forKey: storageKey)
     }
 }
 
 struct LauncherHistoryEntry: Codable, Equatable, Sendable {
-    let key: LauncherItemKey
+    let target: CommandTarget
     var useCount: Int
     var lastUsedAt: Date
 
@@ -171,7 +101,7 @@ struct LauncherHistoryEntry: Codable, Equatable, Sendable {
         if lhs.useCount != rhs.useCount {
             return lhs.useCount > rhs.useCount
         }
-        return lhs.key.storageID < rhs.key.storageID
+        return lhs.target.storageID < rhs.target.storageID
     }
 }
 
@@ -183,32 +113,32 @@ final class LauncherHistoryStore {
 
     init(namespace: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.storageKey = "spiti.launcherHistory.v1.\(namespace)"
+        self.storageKey = "spiti.launcherHistory.v2.\(namespace)"
     }
 
-    func allEntries() -> [LauncherItemKey: LauncherHistoryEntry] {
+    func allEntries() -> [CommandTarget: LauncherHistoryEntry] {
         guard let data = defaults.data(forKey: storageKey),
               let decoded = try? JSONDecoder().decode([LauncherHistoryEntry].self, from: data) else {
             return [:]
         }
-        var map: [LauncherItemKey: LauncherHistoryEntry] = [:]
+        var map: [CommandTarget: LauncherHistoryEntry] = [:]
         map.reserveCapacity(decoded.count)
         for entry in decoded {
-            map[entry.key] = entry
+            map[entry.target] = entry
         }
         return map
     }
 
-    func recordUse(key: LauncherItemKey, at date: Date = Date()) {
+    func recordUse(target: CommandTarget, at date: Date = Date()) {
         var entries = allEntries()
-        var current = entries[key] ?? LauncherHistoryEntry(key: key, useCount: 0, lastUsedAt: date)
+        var current = entries[target] ?? LauncherHistoryEntry(target: target, useCount: 0, lastUsedAt: date)
         current.useCount += 1
         current.lastUsedAt = max(current.lastUsedAt, date)
-        entries[key] = current
+        entries[target] = current
         save(entries)
     }
 
-    private func save(_ entries: [LauncherItemKey: LauncherHistoryEntry]) {
+    private func save(_ entries: [CommandTarget: LauncherHistoryEntry]) {
         let sorted = entries.values.sorted(by: LauncherHistoryEntry.isMoreRecent)
         let capped = Array(sorted.prefix(Self.maxEntries))
         guard let data = try? JSONEncoder().encode(capped) else { return }
@@ -377,11 +307,7 @@ enum QuickOpenPathFormatting {
     /// no trailing slash, guaranteed leading `/` (root is `"/"`).
     /// Never strips `.md` — literal `.md` logical paths like `/projects/workout.md` stay intact.
     static func normalizedFilterPath(_ raw: String) -> String {
-        let trimmed = raw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
-        return trimmed.isEmpty ? "/" : "/\(trimmed)"
+        CanonicalLogicalPath(raw).rawValue
     }
 
     /// Normalizes a logical path or query for case-preserving fuzzy matching:
@@ -554,14 +480,13 @@ enum LauncherCommandCategory: String, CaseIterable, Hashable, Sendable {
 
 struct LauncherCommandDescriptor: Equatable, Hashable {
     let id: String
-    let pinKey: LauncherItemKey
+    let target: CommandTarget
     let title: String
     /// Plain-language description only — NEVER a raw slash file path.
     let subtitle: String?
     let category: LauncherCommandCategory
     let systemImage: String
     let keywords: [String]
-    let hotkeyAction: HotkeyAction?
     let acceptsTypedTitle: Bool
     let isDestructive: Bool
     let boundTarget: LauncherBoundTarget?
@@ -569,26 +494,24 @@ struct LauncherCommandDescriptor: Equatable, Hashable {
 
     init(
         id: String,
-        pinKey: LauncherItemKey? = nil,
+        target: CommandTarget? = nil,
         title: String,
         subtitle: String? = nil,
         category: LauncherCommandCategory,
         systemImage: String,
         keywords: [String] = [],
-        hotkeyAction: HotkeyAction? = nil,
         acceptsTypedTitle: Bool = false,
         isDestructive: Bool = false,
         boundTarget: LauncherBoundTarget? = nil,
         footerVerb: String = "run"
     ) {
         self.id = id
-        self.pinKey = pinKey ?? .globalCommand(id: id)
+        self.target = target ?? .globalCommand(id)
         self.title = title
         self.subtitle = subtitle
         self.category = category
         self.systemImage = systemImage
         self.keywords = keywords
-        self.hotkeyAction = hotkeyAction
         self.acceptsTypedTitle = acceptsTypedTitle
         self.isDestructive = isDestructive
         self.boundTarget = boundTarget
@@ -600,7 +523,7 @@ struct LauncherCommand {
     let descriptor: LauncherCommandDescriptor
     let perform: @MainActor (_ typedTitle: String?) -> Void
 
-    var pinKey: LauncherItemKey { descriptor.pinKey }
+    var target: CommandTarget { descriptor.target }
 }
 
 struct LauncherItem: Identifiable, Equatable {
@@ -612,6 +535,7 @@ struct LauncherItem: Identifiable, Equatable {
     }
 
     let kind: Kind
+    let target: CommandTarget?
     let breadcrumbs: [QuickOpenBreadcrumb]
     let matchedTitleIndices: Set<Int>
     let isLauncherPinned: Bool
@@ -619,12 +543,27 @@ struct LauncherItem: Identifiable, Equatable {
 
     init(
         kind: Kind,
+        target: CommandTarget? = nil,
         breadcrumbs: [QuickOpenBreadcrumb] = [],
         matchedTitleIndices: Set<Int> = [],
         isLauncherPinned: Bool = false,
         isHidden: Bool = false
     ) {
         self.kind = kind
+        if let target {
+            self.target = target
+        } else {
+            switch kind {
+            case .note(let path, _, _):
+                self.target = .path(CanonicalLogicalPath(LogicalPathCatalog.empty.logicalPath(forStorage: path)))
+            case .folder(let path):
+                self.target = .path(CanonicalLogicalPath(path))
+            case .create:
+                self.target = nil
+            case .command(let descriptor, _):
+                self.target = descriptor.target
+            }
+        }
         self.breadcrumbs = breadcrumbs
         self.matchedTitleIndices = matchedTitleIndices
         self.isLauncherPinned = isLauncherPinned
@@ -641,22 +580,9 @@ struct LauncherItem: Identifiable, Equatable {
             return "create:\(path)"
         case .command(let descriptor, let typedTitle):
             if let typedTitle, !typedTitle.isEmpty {
-                return "cmd:\(descriptor.pinKey.storageID):\(typedTitle)"
+                return "cmd:\(descriptor.target.storageID):\(typedTitle)"
             }
-            return "cmd:\(descriptor.pinKey.storageID)"
-        }
-    }
-
-    var pinKey: LauncherItemKey? {
-        switch kind {
-        case .note(let path, _, _):
-            return .notePath(path)
-        case .folder(let path):
-            return .folderDirectory(path)
-        case .create:
-            return nil
-        case .command(let descriptor, _):
-            return descriptor.pinKey
+            return "cmd:\(descriptor.target.storageID)"
         }
     }
 
@@ -779,10 +705,10 @@ enum LauncherRanker {
         return (false, trimmed)
     }
 
-    /// Excludes view-open commands (whose `pinKey` is `.note`) when paths are also shown,
+    /// Excludes view-open commands (whose `target` is `.path`) when paths are also shown,
     /// preventing duplicate rows alongside the view's own note entry.
     static func nonViewCommands(from commands: [LauncherCommandDescriptor]) -> [LauncherCommandDescriptor] {
-        commands.filter { !$0.pinKey.isNote }
+        commands.filter { !$0.target.isPath }
     }
 
     /// Strips the leading active-scope breadcrumb prefix from an item's breadcrumbs
@@ -827,24 +753,40 @@ enum LauncherRanker {
         return trimmed
     }
 
-    /// Returns all pin keys that identify a note (its direct note key plus its companion folder key,
-    /// in case the folder was pinned before gaining a README/owning note).
-    static func pinKeys(
-        forNotePath path: String,
+    /// Canonical `CommandTarget` for a storage path via `LogicalPathCatalog`.
+    static func pathTarget(
+        forStoragePath path: String,
         pathCatalog: LogicalPathCatalog
-    ) -> [LauncherItemKey] {
-        let noteKey = LauncherItemKey.notePath(path)
-        let companionDir = pathCatalog.companionDirectory(forStorage: path)
-        guard !companionDir.isEmpty else { return [noteKey] }
-        return [noteKey, .folderDirectory(companionDir)]
+    ) -> CommandTarget {
+        .path(CanonicalLogicalPath(pathCatalog.logicalPath(forStorage: path)))
     }
 
     static func isPinnedNote(
         path: String,
-        in pinnedSet: Set<LauncherItemKey>,
+        in pinnedSet: Set<CommandTarget>,
         pathCatalog: LogicalPathCatalog
     ) -> Bool {
-        pinKeys(forNotePath: path, pathCatalog: pathCatalog).contains(where: { pinnedSet.contains($0) })
+        pinnedSet.contains(pathTarget(forStoragePath: path, pathCatalog: pathCatalog))
+    }
+
+    static func scope(
+        forLogicalPath scopePath: CanonicalLogicalPath?,
+        entries: [WorkspaceEntrySummary],
+        pathCatalog existingPathCatalog: LogicalPathCatalog? = nil
+    ) -> LauncherScope? {
+        guard let scopePath, !scopePath.isRoot else { return nil }
+        let catalog = existingPathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let canonicalDir = canonicalDirectoryPath(
+            for: scopePath.relativeDirectoryPath,
+            entries: entries,
+            pathCatalog: catalog
+        )
+        guard !canonicalDir.isEmpty else { return nil }
+        let readmeByDir = makeReadmeDirectoryMap(from: entries, catalog: catalog)
+        return LauncherScope(
+            directoryPath: canonicalDir,
+            breadcrumbs: makeBreadcrumbs(forDirectory: canonicalDir, readmeByDir: readmeByDir)
+        )
     }
 
     /// Resolves a human-readable `LauncherBoundTarget` for a workspace directory or note path.
@@ -912,20 +854,20 @@ enum LauncherRanker {
         let visibleEntries: [WorkspaceEntrySummary]
         let pathCatalog: LogicalPathCatalog
         let readmeByDir: [String: WorkspaceEntrySummary]
-        let history: [LauncherItemKey: LauncherHistoryEntry]
-        let pinnedSet: Set<LauncherItemKey>
+        let history: [CommandTarget: LauncherHistoryEntry]
+        let pinnedSet: Set<CommandTarget>
         let globalCommands: [LauncherCommandDescriptor]
         let scopedCommands: [LauncherCommandDescriptor]
-        let resolvedKeyCommands: [LauncherItemKey: LauncherCommandDescriptor]
+        let resolvedKeyCommands: [CommandTarget: LauncherCommandDescriptor]
         let activeFolder: String
         let includeHidden: Bool
         let isHiddenFolder: ((String) -> Bool)?
         let limit: Int
 
-        func commandLookup() -> [LauncherItemKey: LauncherCommandDescriptor] {
+        func commandLookup() -> [CommandTarget: LauncherCommandDescriptor] {
             var map = resolvedKeyCommands
-            for cmd in globalCommands where map[cmd.pinKey] == nil {
-                map[cmd.pinKey] = cmd
+            for cmd in globalCommands where map[cmd.target] == nil {
+                map[cmd.target] = cmd
             }
             return map
         }
@@ -935,11 +877,11 @@ enum LauncherRanker {
         tab: LauncherTab,
         query rawQuery: String,
         entries: [WorkspaceEntrySummary],
-        pinnedKeys: [LauncherItemKey] = [],
-        history: [LauncherItemKey: LauncherHistoryEntry] = [:],
+        pinnedTargets: [CommandTarget] = [],
+        history: [CommandTarget: LauncherHistoryEntry] = [:],
         globalCommands: [LauncherCommandDescriptor] = [],
         scopedCommands: [LauncherCommandDescriptor] = [],
-        resolvedKeyCommands: [LauncherItemKey: LauncherCommandDescriptor] = [:],
+        resolvedKeyCommands: [CommandTarget: LauncherCommandDescriptor] = [:],
         activeFolder: String? = nil,
         scopeDirectory: String? = nil,
         limit: Int = 50,
@@ -958,7 +900,7 @@ enum LauncherRanker {
             pathCatalog: pathCatalog,
             readmeByDir: makeReadmeDirectoryMap(from: entries, catalog: pathCatalog),
             history: history,
-            pinnedSet: Set(pinnedKeys),
+            pinnedSet: Set(pinnedTargets),
             globalCommands: globalCommands,
             scopedCommands: scopedCommands,
             resolvedKeyCommands: resolvedKeyCommands,
@@ -985,7 +927,7 @@ enum LauncherRanker {
         // At root: dispatch by active LauncherTab.
         switch tab {
         case .pinned:
-            return rankPinned(query: query, pinnedKeys: pinnedKeys, context: context)
+            return rankPinned(query: query, pinnedTargets: pinnedTargets, context: context)
 
         case .recent:
             if query.isEmpty {
@@ -1034,13 +976,11 @@ enum LauncherRanker {
             forDirectory: WorkspacePath.parentDirectory(of: entry.path),
             readmeByDir: context.readmeByDir
         )
-        let isPinned = isPinnedOverride ?? isPinnedNote(
-            path: entry.path,
-            in: context.pinnedSet,
-            pathCatalog: context.pathCatalog
-        )
+        let target = pathTarget(forStoragePath: entry.path, pathCatalog: context.pathCatalog)
+        let isPinned = isPinnedOverride ?? context.pinnedSet.contains(target)
         return LauncherItem(
             kind: .note(path: entry.path, title: entry.title, icon: entry.icon),
+            target: target,
             breadcrumbs: resolvedBreadcrumbs,
             matchedTitleIndices: matchedTitleIndices,
             isLauncherPinned: isPinned,
@@ -1048,68 +988,59 @@ enum LauncherRanker {
         )
     }
 
-    private static func resolveKey(
-        _ key: LauncherItemKey,
+    private static func resolveTarget(
+        _ target: CommandTarget,
         context: RankContext,
-        commandLookup: [LauncherItemKey: LauncherCommandDescriptor]
+        commandLookup: [CommandTarget: LauncherCommandDescriptor]
     ) -> LauncherItem? {
-        switch key {
-        case .note(let lowerPath):
-            guard let entry = context.visibleEntries.first(where: { $0.path.lowercased() == lowerPath }) else {
-                return nil
+        switch target {
+        case .path(let canonicalPath):
+            let logical = canonicalPath.rawValue
+            if let storagePath = context.pathCatalog.resolveStoragePath(forLogical: logical),
+               let entry = context.visibleEntries.first(where: { $0.path.caseInsensitiveCompare(storagePath) == .orderedSame }) {
+                return makeNoteItem(for: entry, context: context)
             }
-            return makeNoteItem(for: entry, context: context)
-
-        case .folder(let lowerDir):
+            let lowerDir = canonicalPath.relativeDirectoryPath
             guard !lowerDir.isEmpty else { return nil }
-            // If the folder gained an owning note/README, resolve to that note cleanly.
-            if let ownerPath = context.pathCatalog.resolveStoragePath(forLogical: "/\(lowerDir)"),
-               let entry = context.visibleEntries.first(where: { $0.path.caseInsensitiveCompare(ownerPath) == .orderedSame }) {
-                let noteKey = LauncherItemKey.notePath(entry.path)
-                return makeNoteItem(
-                    for: entry,
-                    context: context,
-                    isPinnedOverride: context.pinnedSet.contains(key) || context.pinnedSet.contains(noteKey)
-                )
-            }
             let prefix = lowerDir + "/"
             guard let sampleEntry = context.allEntries.first(where: { $0.path.lowercased().hasPrefix(prefix) }) else {
                 return nil
             }
             let folderHidden = context.isHiddenFolder?(lowerDir) ?? false
             if !context.includeHidden && folderHidden { return nil }
-            // Preserve original casing from workspace paths.
             let casedDir = String(sampleEntry.path.prefix(lowerDir.count))
             let parentDir = WorkspacePath.parentDirectory(of: casedDir)
             return LauncherItem(
                 kind: .folder(path: casedDir + "/"),
+                target: target,
                 breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir),
-                isLauncherPinned: context.pinnedSet.contains(key),
+                isLauncherPinned: context.pinnedSet.contains(target),
                 isHidden: folderHidden
             )
 
-        case .command, .scopedCommand, .quickAction:
-            guard let descriptor = commandLookup[key] else { return nil }
+        case .command, .scopedCommand, .quickAction, .launcherPreset:
+            guard let descriptor = commandLookup[target] else { return nil }
             return LauncherItem(
                 kind: .command(descriptor: descriptor, typedTitle: nil),
+                target: target,
                 breadcrumbs: [],
-                isLauncherPinned: context.pinnedSet.contains(key),
+                isLauncherPinned: context.pinnedSet.contains(target),
                 isHidden: false
             )
         }
     }
 
     private static func resolveUniqueItems(
-        for keys: [LauncherItemKey],
+        for targets: [CommandTarget],
         context: RankContext,
         limit: Int? = nil
     ) -> [LauncherItem] {
         let commandLookup = context.commandLookup()
         var items: [LauncherItem] = []
         var seenIDs = Set<String>()
-        for key in keys {
+        for target in targets {
             if let limit, items.count >= limit { break }
-            guard let item = resolveKey(key, context: context, commandLookup: commandLookup) else { continue }
+            guard let item = resolveTarget(target, context: context, commandLookup: commandLookup) else { continue }
             if seenIDs.insert(item.id).inserted {
                 items.append(item)
             }
@@ -1121,11 +1052,11 @@ enum LauncherRanker {
 
     private static func rankPinned(
         query: String,
-        pinnedKeys: [LauncherItemKey],
+        pinnedTargets: [CommandTarget],
         context: RankContext
     ) -> [LauncherItem] {
-        guard !pinnedKeys.isEmpty else { return [] }
-        let resolvedItems = resolveUniqueItems(for: pinnedKeys, context: context)
+        guard !pinnedTargets.isEmpty else { return [] }
+        let resolvedItems = resolveUniqueItems(for: pinnedTargets, context: context)
 
         if query.isEmpty {
             return Array(resolvedItems.prefix(context.limit))
@@ -1137,6 +1068,7 @@ enum LauncherRanker {
             guard let match = scorePinnedItem(item, query: query, tokens: tokens) else { continue }
             let highlighted = LauncherItem(
                 kind: item.kind,
+                target: item.target,
                 breadcrumbs: item.breadcrumbs,
                 matchedTitleIndices: match.titleIndices,
                 isLauncherPinned: item.isLauncherPinned,
@@ -1193,7 +1125,7 @@ enum LauncherRanker {
     private static func rankRecentEmptyQuery(context: RankContext) -> [LauncherItem] {
         let sortedKeys = context.history.values
             .sorted(by: LauncherHistoryEntry.isMoreRecent)
-            .map(\.key)
+            .map(\.target)
         var results = resolveUniqueItems(for: sortedKeys, context: context, limit: context.limit)
         var seenIDs = Set(results.map(\.id))
 
@@ -1229,7 +1161,7 @@ enum LauncherRanker {
             var recentItems: [(date: Date, cmd: LauncherCommandDescriptor)] = []
             var restItems: [LauncherCommandDescriptor] = []
             for cmd in commands {
-                if let hist = context.history[cmd.pinKey] {
+                if let hist = context.history[cmd.target] {
                     recentItems.append((hist.lastUsedAt, cmd))
                 } else {
                     restItems.append(cmd)
@@ -1240,7 +1172,8 @@ enum LauncherRanker {
             return ordered.prefix(context.limit).map { cmd in
                 LauncherItem(
                     kind: .command(descriptor: cmd, typedTitle: nil),
-                    isLauncherPinned: context.pinnedSet.contains(cmd.pinKey)
+                    target: cmd.target,
+                    isLauncherPinned: context.pinnedSet.contains(cmd.target)
                 )
             }
         }
@@ -1254,15 +1187,16 @@ enum LauncherRanker {
             guard let eval = evaluateCommand(descriptor: cmd, query: query, tokens: tokens) else {
                 continue
             }
-            let recencyBoost = context.history[cmd.pinKey] != nil ? 16 : 0
-            let pinBoost = context.pinnedSet.contains(cmd.pinKey) ? 12 : 0
+            let recencyBoost = context.history[cmd.target] != nil ? 16 : 0
+            let pinBoost = context.pinnedSet.contains(cmd.target) ? 12 : 0
             matchedIDs.insert(cmd.id)
             scored.append((
                 index: index,
                 item: LauncherItem(
                     kind: .command(descriptor: cmd, typedTitle: nil),
+                    target: cmd.target,
                     matchedTitleIndices: eval.titleIndices,
-                    isLauncherPinned: context.pinnedSet.contains(cmd.pinKey)
+                    isLauncherPinned: context.pinnedSet.contains(cmd.target)
                 ),
                 score: eval.score + recencyBoost + pinBoost
             ))
@@ -1279,7 +1213,8 @@ enum LauncherRanker {
                 guard results.count < context.limit else { break }
                 results.append(LauncherItem(
                     kind: .command(descriptor: cmd, typedTitle: query),
-                    isLauncherPinned: context.pinnedSet.contains(cmd.pinKey)
+                    target: cmd.target,
+                    isLauncherPinned: context.pinnedSet.contains(cmd.target)
                 ))
             }
         }
@@ -1295,8 +1230,8 @@ enum LauncherRanker {
         context: RankContext
     ) -> [LauncherItem] {
         let sorted = entries.sorted { lhs, rhs in
-            let lKey = LauncherItemKey.notePath(lhs.path)
-            let rKey = LauncherItemKey.notePath(rhs.path)
+            let lKey = pathTarget(forStoragePath: lhs.path, pathCatalog: context.pathCatalog)
+            let rKey = pathTarget(forStoragePath: rhs.path, pathCatalog: context.pathCatalog)
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
             let lh = context.history[lKey]
             let rh = context.history[rKey]
@@ -1341,11 +1276,12 @@ enum LauncherRanker {
                 results.append(makeNoteItem(for: ownerEntry, context: context, breadcrumbs: scopeBreadcrumbs))
             } else {
                 let folderPath = scopeDirectory + "/"
-                let key = LauncherItemKey.folderDirectory(scopeDirectory)
+                let target = CommandTarget.logicalPath(scopeDirectory)
                 results.append(LauncherItem(
                     kind: .folder(path: folderPath),
+                    target: target,
                     breadcrumbs: scopeBreadcrumbs,
-                    isLauncherPinned: context.pinnedSet.contains(key)
+                    isLauncherPinned: context.pinnedSet.contains(target)
                 ))
             }
 
@@ -1364,8 +1300,9 @@ enum LauncherRanker {
                 guard results.count < context.limit else { break }
                 results.append(LauncherItem(
                     kind: .command(descriptor: cmd, typedTitle: nil),
+                    target: cmd.target,
                     breadcrumbs: scopeBreadcrumbs,
-                    isLauncherPinned: context.pinnedSet.contains(cmd.pinKey)
+                    isLauncherPinned: context.pinnedSet.contains(cmd.target)
                 ))
             }
 
@@ -1506,10 +1443,10 @@ enum LauncherRanker {
                 return []
             }()
 
-            let key = LauncherItemKey.notePath(entry.path)
-            let hist = context.history[key]
+            let target = pathTarget(forStoragePath: entry.path, pathCatalog: context.pathCatalog)
+            let hist = context.history[target]
             let inActive = !activeFolder.isEmpty && parentDir.lowercased() == activeFolder
-            let isPinnedInLauncher = isPinnedNote(path: entry.path, in: context.pinnedSet, pathCatalog: context.pathCatalog)
+            let isPinnedInLauncher = context.pinnedSet.contains(target)
             let item = makeNoteItem(
                 for: entry,
                 context: context,
@@ -1591,21 +1528,22 @@ enum LauncherRanker {
                 }
                 return []
             }()
-            let key = LauncherItemKey.folderDirectory(folderDir)
-            let hist = context.history[key]
+            let target = CommandTarget.logicalPath(folderDir)
+            let hist = context.history[target]
             let parentDir = WorkspacePath.parentDirectory(of: folderDir)
             let item = LauncherItem(
                 kind: .folder(path: folder),
+                target: target,
                 breadcrumbs: makeBreadcrumbs(forDirectory: parentDir, readmeByDir: context.readmeByDir),
                 matchedTitleIndices: folderTitleIndices,
-                isLauncherPinned: context.pinnedSet.contains(key),
+                isLauncherPinned: context.pinnedSet.contains(target),
                 isHidden: folderHidden
             )
             scored.append(ScoredCandidate(
                 item: item,
                 tier: tier,
                 fuzzyScore: score,
-                isPinned: context.pinnedSet.contains(key),
+                isPinned: context.pinnedSet.contains(target),
                 openCount: hist?.useCount ?? 0,
                 lastOpenedAt: hist?.lastUsedAt ?? .distantPast,
                 isInActiveFolder: false,
@@ -1643,18 +1581,19 @@ enum LauncherRanker {
                 }
 
                 matchedCommandIDs.insert(cmd.id)
-                let hist = context.history[cmd.pinKey]
+                let hist = context.history[cmd.target]
                 let item = LauncherItem(
                     kind: .command(descriptor: cmd, typedTitle: nil),
+                    target: cmd.target,
                     breadcrumbs: scopeBreadcrumbs,
                     matchedTitleIndices: eval.titleIndices,
-                    isLauncherPinned: context.pinnedSet.contains(cmd.pinKey)
+                    isLauncherPinned: context.pinnedSet.contains(cmd.target)
                 )
                 scored.append(ScoredCandidate(
                     item: item,
                     tier: tier,
                     fuzzyScore: score,
-                    isPinned: context.pinnedSet.contains(cmd.pinKey),
+                    isPinned: context.pinnedSet.contains(cmd.target),
                     openCount: hist?.useCount ?? 0,
                     lastOpenedAt: hist?.lastUsedAt ?? .distantPast,
                     isInActiveFolder: false,
@@ -1699,8 +1638,9 @@ enum LauncherRanker {
                 for action in creationActions {
                     creationGroup.append(LauncherItem(
                         kind: .command(descriptor: action, typedTitle: typedTitle.isEmpty ? nil : typedTitle),
+                        target: action.target,
                         breadcrumbs: createBreadcrumbs,
-                        isLauncherPinned: context.pinnedSet.contains(action.pinKey)
+                        isLauncherPinned: context.pinnedSet.contains(action.target)
                     ))
                 }
             }

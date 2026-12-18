@@ -9,6 +9,7 @@ struct FloatingPaletteOverlay<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var keymap = KeymapStore.shared
 
     var body: some View {
         GeometryReader { proxy in
@@ -27,13 +28,15 @@ struct FloatingPaletteOverlay<Content: View>: View {
                     .accessibilityLabel("Dismiss")
                     .accessibilityAddTraits(.isButton)
 
-                Button("Dismiss", role: .cancel, action: onDismiss)
-                    .keyboardShortcut(.cancelAction)
-                    .labelsHidden()
-                    .frame(width: 0, height: 0)
-                    .opacity(0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                if !keymap.isRecording {
+                    Button("Dismiss", role: .cancel, action: onDismiss)
+                        .keyboardShortcut(.cancelAction)
+                        .labelsHidden()
+                        .frame(width: 0, height: 0)
+                        .opacity(0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
 
                 content()
                     .frame(width: cardWidth, height: cardHeight)
@@ -62,6 +65,7 @@ struct FloatingPaletteOverlay<Content: View>: View {
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
         .onKeyPress(.escape) {
+            guard !keymap.isRecording else { return .ignored }
             onDismiss()
             return .handled
         }

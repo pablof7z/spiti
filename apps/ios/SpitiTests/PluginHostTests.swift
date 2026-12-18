@@ -189,8 +189,8 @@ final class PluginHostTests: XCTestCase {
         )
 
         let commands = store.pluginHost.launcherCommands()
-        XCTAssertTrue(commands.contains { $0.title == "Mosaico: Mount Mosaico View" && $0.acceptsPathInput })
-        XCTAssertTrue(commands.contains { $0.title == "Mosaico: Open Channels" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Mount Mosaico View" && $0.command.acceptsPathInput })
+        XCTAssertTrue(commands.contains { $0.pluginID == "mosaico" && $0.command.title == "Mosaico: Open Channels" })
         XCTAssertTrue(store.pluginHost.pathExists("/projects/spiti/mosaico"))
         XCTAssertFalse(store.pluginHost.pathExists("/projects/spiti/brand-new-mount"))
     }

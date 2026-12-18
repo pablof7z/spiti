@@ -14,7 +14,8 @@ struct CalendarView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
-    @ObservedObject private var hotkeys = HotkeysStore.shared
+    @ObservedObject private var keymap = KeymapStore.shared
+    @ObservedObject private var commandRouter = WorkspaceCommandRouter.shared
 
     @State private var selectedDate = Calendar.current.startOfDay(for: Date())
     @State private var todayRequest = 0
@@ -45,7 +46,12 @@ struct CalendarView: View {
                         jumpToDate(Date(), calendar: calendar)
                         todayRequest += 1
                     }
-                    .hotkeyShortcut(hotkeys.activeShortcut(for: .calendarToday))
+                    .hotkeyShortcut(
+                        keymap.activeShortcut(
+                            forCommandID: CommandID.calendarToday,
+                            isLauncherOpen: commandRouter.menuCapabilities.isLauncherOpen
+                        )
+                    )
                     .accessibilityIdentifier("calendar-today-button")
                 }
             }

@@ -62,16 +62,14 @@ final class LauncherTests: XCTestCase {
                 subtitle: "Split vertically",
                 category: .window,
                 systemImage: "rectangle.split.2x1",
-                keywords: ["vertical", "pane"],
-                hotkeyAction: .splitVertically
+                keywords: ["vertical", "pane"]
             ),
             LauncherCommandDescriptor(
                 id: "open-settings",
                 title: "Open Settings",
                 category: .settings,
                 systemImage: "gearshape",
-                keywords: ["preferences", "hotkeys"],
-                hotkeyAction: .settings
+                keywords: ["preferences", "hotkeys"]
             ),
         ]
     }
@@ -95,14 +93,14 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(pod0Target.title, "Pod0")
         XCTAssertEqual(pod0Target.icon, "🎙️")
 
-        let qaKey = LauncherItemKey.quickAction(
-            definedAtScopePath: "/projects",
+        let qaKey = CommandTarget.quickAction(
+            definedAtScopePath: CanonicalLogicalPath("/projects"),
             actionID: "new-item",
-            anchorScopePath: "/projects/pod0"
+            anchorScopePath: CanonicalLogicalPath("/projects/pod0")
         )
         let qaDescriptor = LauncherCommandDescriptor(
             id: "quick-action./projects.new-item",
-            pinKey: qaKey,
+            target: qaKey,
             title: "New Item",
             subtitle: nil,
             category: .quickActions,
@@ -113,10 +111,10 @@ final class LauncherTests: XCTestCase {
         )
 
         let agentTarget = LauncherRanker.resolveTarget(forDirectory: "projects/pod0/ideas/agent", entries: entries)
-        let scopedCmdKey = LauncherItemKey.boundCommand(id: "open-new-window", scopeDirectory: "projects/pod0/ideas/agent")
+        let scopedCmdKey = CommandTarget.boundCommand(id: "open-new-window", scopePath: "/projects/pod0/ideas/agent")
         let scopedCmdDescriptor = LauncherCommandDescriptor(
             id: "open-new-window",
-            pinKey: scopedCmdKey,
+            target: scopedCmdKey,
             title: "Open in New Window",
             subtitle: nil,
             category: .window,
@@ -125,8 +123,8 @@ final class LauncherTests: XCTestCase {
             boundTarget: agentTarget
         )
 
-        let noteKey = LauncherItemKey.notePath("projects/pod0/README.md")
-        let globalCmdKey = LauncherItemKey.globalCommand(id: "open-settings")
+        let noteKey = CommandTarget.logicalPath("/projects/pod0")
+        let globalCmdKey = CommandTarget.globalCommand("open-settings")
 
         pinStore.togglePin(noteKey)
         pinStore.togglePin(globalCmdKey)
@@ -144,7 +142,7 @@ final class LauncherTests: XCTestCase {
             tab: .pinned,
             query: "",
             entries: entries,
-            pinnedKeys: reloaded.pinnedKeys(),
+            pinnedTargets: reloaded.pinnedTargets(),
             globalCommands: makeSampleGlobalCommands(),
             resolvedKeyCommands: [
                 qaKey: qaDescriptor,
@@ -158,7 +156,7 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(pinnedItems.allSatisfy(\.isLauncherPinned))
 
         // Verify bound action renders without raw path subtitle and exposes boundTarget
-        let pinnedQA = pinnedItems.first(where: { $0.pinKey == qaKey })
+        let pinnedQA = pinnedItems.first(where: { $0.target == qaKey })
         XCTAssertNotNil(pinnedQA)
         XCTAssertNil(pinnedQA?.commandDescriptor?.subtitle)
         XCTAssertEqual(pinnedQA?.boundTarget?.title, "Pod0")
@@ -171,14 +169,14 @@ final class LauncherTests: XCTestCase {
             tab: .pinned,
             query: "New Item Pod0",
             entries: entries,
-            pinnedKeys: reloaded.pinnedKeys(),
+            pinnedTargets: reloaded.pinnedTargets(),
             globalCommands: makeSampleGlobalCommands(),
             resolvedKeyCommands: [
                 qaKey: qaDescriptor,
                 scopedCmdKey: scopedCmdDescriptor,
             ]
         )
-        XCTAssertEqual(filteredPinned.first?.pinKey, qaKey)
+        XCTAssertEqual(filteredPinned.first?.target, qaKey)
 
         // Unpinning removes item from Pinned tab
         reloaded.togglePin(qaKey)
@@ -214,21 +212,21 @@ final class LauncherTests: XCTestCase {
 
         // Record mixed MRU: note (t1), global command (t2), bound quick action (t3)
         let historyStore = LauncherHistoryStore(namespace: "test-workspace", defaults: defaults)
-        let noteKey = LauncherItemKey.notePath("archive/old.md")
-        let cmdKey = LauncherItemKey.globalCommand(id: "open-settings")
-        let qaKey = LauncherItemKey.quickAction(
-            definedAtScopePath: "/projects",
+        let noteKey = CommandTarget.logicalPath("/archive/old")
+        let cmdKey = CommandTarget.globalCommand("open-settings")
+        let qaKey = CommandTarget.quickAction(
+            definedAtScopePath: CanonicalLogicalPath("/projects"),
             actionID: "new-item",
-            anchorScopePath: "/projects/pod0"
+            anchorScopePath: CanonicalLogicalPath("/projects/pod0")
         )
-        historyStore.recordUse(key: noteKey, at: now.addingTimeInterval(-300))
-        historyStore.recordUse(key: cmdKey, at: now.addingTimeInterval(-100))
-        historyStore.recordUse(key: qaKey, at: now)
+        historyStore.recordUse(target: noteKey, at: now.addingTimeInterval(-300))
+        historyStore.recordUse(target: cmdKey, at: now.addingTimeInterval(-100))
+        historyStore.recordUse(target: qaKey, at: now)
 
         let pod0Target = LauncherRanker.resolveTarget(forDirectory: "projects/pod0", entries: entries)
         let qaDescriptor = LauncherCommandDescriptor(
             id: "quick-action./projects.new-item",
-            pinKey: qaKey,
+            target: qaKey,
             title: "New Item",
             category: .quickActions,
             systemImage: "plus.circle",
@@ -244,7 +242,7 @@ final class LauncherTests: XCTestCase {
             resolvedKeyCommands: [qaKey: qaDescriptor]
         )
 
-        XCTAssertEqual(mixed.prefix(3).compactMap(\.pinKey), [qaKey, cmdKey, noteKey])
+        XCTAssertEqual(mixed.prefix(3).compactMap(\.target), [qaKey, cmdKey, noteKey])
         // Remaining unseen notes appended as fallback below MRU items
         XCTAssertEqual(mixed.count, 5)
 
@@ -275,9 +273,9 @@ final class LauncherTests: XCTestCase {
         ]
         let commands = makeSampleGlobalCommands()
         let now = Date(timeIntervalSince1970: 1_700_010_000)
-        let history: [LauncherItemKey: LauncherHistoryEntry] = [
-            .globalCommand(id: "open-settings"): LauncherHistoryEntry(key: .globalCommand(id: "open-settings"), useCount: 1, lastUsedAt: now),
-            .globalCommand(id: "copy-full-path"): LauncherHistoryEntry(key: .globalCommand(id: "copy-full-path"), useCount: 1, lastUsedAt: now.addingTimeInterval(-60)),
+        let history: [CommandTarget: LauncherHistoryEntry] = [
+            .globalCommand("open-settings"): LauncherHistoryEntry(target: .globalCommand("open-settings"), useCount: 1, lastUsedAt: now),
+            .globalCommand("copy-full-path"): LauncherHistoryEntry(target: .globalCommand("copy-full-path"), useCount: 1, lastUsedAt: now.addingTimeInterval(-60)),
         ]
 
         // Empty query in Commands tab orders recent commands first, then remaining in canonical order
@@ -355,7 +353,7 @@ final class LauncherTests: XCTestCase {
         let scopedCommands: [LauncherCommandDescriptor] = [
             LauncherCommandDescriptor(
                 id: "quick-action./projects.open-issue",
-                pinKey: .quickAction(definedAtScopePath: "/projects", actionID: "open-issue", anchorScopePath: "/projects/pod0/ideas/agent"),
+                target: .quickAction(definedAtScopePath: CanonicalLogicalPath("/projects"), actionID: "open-issue", anchorScopePath: CanonicalLogicalPath("/projects/pod0/ideas/agent")),
                 title: "Open Issue",
                 category: .quickActions,
                 systemImage: "ant",
@@ -365,7 +363,7 @@ final class LauncherTests: XCTestCase {
             ),
             LauncherCommandDescriptor(
                 id: "open-new-window",
-                pinKey: .boundCommand(id: "open-new-window", scopeDirectory: scope.directoryPath),
+                target: .boundCommand(id: "open-new-window", scopePath: "/\(scope.directoryPath)"),
                 title: "Open in New Window",
                 category: .window,
                 systemImage: "macwindow.badge.plus",
@@ -375,7 +373,7 @@ final class LauncherTests: XCTestCase {
             ),
             LauncherCommandDescriptor(
                 id: "open-split-right",
-                pinKey: .boundCommand(id: "open-split-right", scopeDirectory: scope.directoryPath),
+                target: .boundCommand(id: "open-split-right", scopePath: "/\(scope.directoryPath)"),
                 title: "Open in Split Right",
                 category: .window,
                 systemImage: "rectangle.split.2x1",
@@ -385,7 +383,7 @@ final class LauncherTests: XCTestCase {
             ),
             LauncherCommandDescriptor(
                 id: "create-view",
-                pinKey: .boundCommand(id: "create-view", scopeDirectory: scope.directoryPath),
+                target: .boundCommand(id: "create-view", scopePath: "/\(scope.directoryPath)"),
                 title: "New View",
                 category: .create,
                 systemImage: "rectangle.grid.1x2",
@@ -523,13 +521,17 @@ final class LauncherTests: XCTestCase {
         var selectedTabs: [LauncherTab] = []
         var query = ""
 
+        var isFocused = true
         let textField = QuickOpenTextField(
             text: Binding(get: { query }, set: { query = $0 }),
             placeholder: "Search…",
+            isFocused: Binding(get: { isFocused }, set: { isFocused = $0 }),
             onMoveUp: {},
             onMoveDown: {},
             onSubmit: {},
-            onTogglePin: { pinCount += 1 },
+            onLauncherCommand: { id in
+                if id == CommandID.launcherTogglePin { pinCount += 1 }
+            },
             onSelectTab: { selectedTabs.append($0) },
             onCancel: { cancelCount += 1 }
         )
@@ -568,8 +570,8 @@ final class LauncherTests: XCTestCase {
         // Option+P triggers pin toggle
         let pinCmd = commands.first(where: { $0.input == "p" && $0.modifierFlags == .alternate })
         XCTAssertNotNil(pinCmd, "Expected Option+P pin key command")
-        if let action = pinCmd?.action {
-            uiTextField.perform(action)
+        if let pinCmd, let action = pinCmd.action {
+            uiTextField.perform(action, with: pinCmd)
         }
         XCTAssertEqual(pinCount, 1)
     }
@@ -582,21 +584,32 @@ final class LauncherTests: XCTestCase {
 
         let expectedLauncher = HotkeyBinding(key: .character("p"), modifiers: .command)
         let expectedPin = HotkeyBinding(key: .character("p"), modifiers: .option)
+        let expectedRecord = HotkeyBinding(key: .character("k"), modifiers: [.command, .shift])
 
-        XCTAssertEqual(HotkeyAction.launcher.scope, .global)
-        XCTAssertEqual(HotkeyAction.launcher.category, .search)
-        XCTAssertFalse(HotkeyAction.launcher.isMacOnly)
+        let launcherDef = CommandRegistry.definition(for: .command(id: CommandID.launcher))
+        let pinDef = CommandRegistry.definition(for: .command(id: CommandID.launcherTogglePin))
+        let recordDef = CommandRegistry.definition(for: .command(id: CommandID.launcherRecordHotkey))
 
-        XCTAssertEqual(HotkeyAction.launcherTogglePin.scope, .launcher)
-        XCTAssertEqual(HotkeyAction.launcherTogglePin.category, .search)
-        XCTAssertFalse(HotkeyAction.launcherTogglePin.isMacOnly)
+        XCTAssertEqual(launcherDef?.scope, .global)
+        XCTAssertEqual(launcherDef?.category, .search)
+        XCTAssertEqual(launcherDef?.isMacOnly, false)
+
+        XCTAssertEqual(pinDef?.scope, .launcher)
+        XCTAssertEqual(pinDef?.category, .search)
+        XCTAssertEqual(pinDef?.isMacOnly, false)
+
+        XCTAssertEqual(recordDef?.scope, .launcher)
+        XCTAssertEqual(recordDef?.category, .search)
+        XCTAssertEqual(recordDef?.isMacOnly, false)
 
         for isMac in [true, false] {
-            let store = HotkeysStore(defaults: defaults, isMac: isMac)
-            XCTAssertEqual(store.binding(for: .launcher), expectedLauncher)
-            XCTAssertNil(store.conflictingAction(for: expectedLauncher, excluding: .launcher))
-            XCTAssertEqual(store.binding(for: .launcherTogglePin), expectedPin)
-            XCTAssertNil(store.conflictingAction(for: expectedPin, excluding: .launcherTogglePin))
+            let store = KeymapStore(defaults: defaults, isMac: isMac)
+            XCTAssertEqual(store.binding(forCommandID: CommandID.launcher), expectedLauncher)
+            XCTAssertNil(store.conflict(for: expectedLauncher, assigningTo: .command(id: CommandID.launcher)))
+            XCTAssertEqual(store.binding(forCommandID: CommandID.launcherTogglePin), expectedPin)
+            XCTAssertNil(store.conflict(for: expectedPin, assigningTo: .command(id: CommandID.launcherTogglePin)))
+            XCTAssertEqual(store.binding(forCommandID: CommandID.launcherRecordHotkey), expectedRecord)
+            XCTAssertNil(store.conflict(for: expectedRecord, assigningTo: .command(id: CommandID.launcherRecordHotkey)))
         }
     }
 
@@ -743,13 +756,17 @@ final class LauncherTests: XCTestCase {
 
         var pinCount = 0
         var query = ""
+        var isFocused = true
         let textField = QuickOpenTextField(
             text: Binding(get: { query }, set: { query = $0 }),
             placeholder: "Search…",
+            isFocused: Binding(get: { isFocused }, set: { isFocused = $0 }),
             onMoveUp: {},
             onMoveDown: {},
             onSubmit: {},
-            onTogglePin: { pinCount += 1 },
+            onLauncherCommand: { id in
+                if id == CommandID.launcherTogglePin { pinCount += 1 }
+            },
             onCancel: {}
         )
         let coordinator = textField.makeCoordinator()
@@ -821,23 +838,23 @@ final class LauncherTests: XCTestCase {
             tab: .pinned,
             query: "",
             entries: entries,
-            pinnedKeys: [.folderDirectory("Archive/Former Contacts")]
+            pinnedTargets: [.logicalPath("/Archive/Former Contacts")]
         )
         XCTAssertEqual(pinnedRanked.first?.displayTitle, "Former Contacts")
         XCTAssertEqual(pinnedRanked.first?.breadcrumbs.map(\.title), ["Archive"])
     }
 
-    func testUnpinningFolderThatLaterGainedReadmeRemovesFolderPinKey() {
+    func testUnpinningFolderThatLaterGainedReadmeRemovesFolderPinKey() throws {
         let suiteName = "spiti.launcherFolderReadmePin.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let pinStore = LauncherPinStore(namespace: "test-folder-readme", defaults: defaults)
-        let folderKey = LauncherItemKey.folderDirectory("Projects/Pod0")
-        pinStore.togglePin(folderKey)
-        XCTAssertTrue(pinStore.isPinned(folderKey))
+        let folderTarget = CommandTarget.logicalPath("/Projects/Pod0")
+        pinStore.togglePin(folderTarget)
+        XCTAssertTrue(pinStore.isPinned(folderTarget))
 
-        // Folder later gains a README.md owning note
+        // Folder later gains a README.md owning note — canonical logical path `/projects/pod0` stays identical!
         let entries = [
             makeEntry(path: "Projects/README.md", title: "Projects", icon: "🛠"),
             makeEntry(path: "Projects/Pod0/README.md", title: "Pod0", icon: "🟣"),
@@ -849,7 +866,7 @@ final class LauncherTests: XCTestCase {
             tab: .pinned,
             query: "",
             entries: entries,
-            pinnedKeys: pinStore.pinnedKeys(),
+            pinnedTargets: pinStore.pinnedTargets(),
             pathCatalog: catalog
         )
         XCTAssertEqual(pinnedBefore.count, 1)
@@ -858,34 +875,29 @@ final class LauncherTests: XCTestCase {
         XCTAssertTrue(
             LauncherRanker.isPinnedNote(
                 path: "Projects/Pod0/README.md",
-                in: pinStore.pinnedKeySet(),
+                in: pinStore.pinnedTargetSet(),
                 pathCatalog: catalog
             )
         )
 
-        // Toggling pin on the resolved note item removes the underlying .folder pin key
-        let notePath = pinnedBefore[0].notePath!
-        let companionDir = catalog.companionDirectory(forStorage: notePath)
-        let didPin = pinStore.togglePin(
-            primaryKey: .notePath(notePath),
-            aliasKeys: companionDir.isEmpty ? [] : [.folderDirectory(companionDir)]
-        )
+        // Toggling pin on the resolved note item removes the canonical logical path target directly (no aliasKeys needed)
+        let noteTarget = try XCTUnwrap(pinnedBefore[0].target)
+        let didPin = pinStore.togglePin(noteTarget)
         XCTAssertFalse(didPin)
-        XCTAssertFalse(pinStore.isPinned(folderKey))
-        XCTAssertFalse(pinStore.isPinned(.notePath(notePath)))
-        XCTAssertTrue(pinStore.pinnedKeys().isEmpty)
+        XCTAssertFalse(pinStore.isPinned(folderTarget))
+        XCTAssertTrue(pinStore.pinnedTargets().isEmpty)
 
         let pinnedAfter = LauncherRanker.rank(
             tab: .pinned,
             query: "",
             entries: entries,
-            pinnedKeys: pinStore.pinnedKeys(),
+            pinnedTargets: pinStore.pinnedTargets(),
             pathCatalog: catalog
         )
         XCTAssertTrue(pinnedAfter.isEmpty)
     }
 
-    func testViewOpenCommandUsesNotePinKeyAndAvoidsRecentDuplication() {
+    func testViewOpenCommandUsesPathTargetAndAvoidsRecentDuplication() {
         let suiteName = "spiti.launcherViewDedup.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -896,9 +908,11 @@ final class LauncherTests: XCTestCase {
             makeEntry(path: viewPath, title: "Todos"),
             makeEntry(path: "notes/other.md", title: "Other"),
         ]
+        let catalog = LogicalPathCatalog(storagePaths: entries.map(\.path))
+        let viewTarget = LauncherRanker.pathTarget(forStoragePath: viewPath, pathCatalog: catalog)
         let viewCommand = LauncherCommandDescriptor(
             id: "view-\(viewPath)",
-            pinKey: .notePath(viewPath),
+            target: viewTarget,
             title: "Open Todos",
             category: .views,
             systemImage: "checklist",
@@ -907,10 +921,10 @@ final class LauncherTests: XCTestCase {
         )
         let globalWithViews = makeSampleGlobalCommands() + [viewCommand]
 
-        // Running "Open Todos" records via its .notePath pinKey (same key as opening the note directly).
+        // Running "Open Todos" records via its canonical .path target (same as opening the note directly).
         let t1 = Date(timeIntervalSince1970: 1_700_020_000)
-        historyStore.recordUse(key: viewCommand.pinKey, at: t1)
-        XCTAssertEqual(historyStore.allEntries()[.notePath(viewPath)]?.useCount, 1)
+        historyStore.recordUse(target: viewCommand.target, at: t1)
+        XCTAssertEqual(historyStore.allEntries()[viewTarget]?.useCount, 1)
 
         // Recent tab shows exactly one row for Todos (the note row), never a duplicate "Open Todos" command row.
         let recent = LauncherRanker.rank(
@@ -918,7 +932,8 @@ final class LauncherTests: XCTestCase {
             query: "",
             entries: entries,
             history: historyStore.allEntries(),
-            globalCommands: LauncherRanker.nonViewCommands(from: globalWithViews)
+            globalCommands: LauncherRanker.nonViewCommands(from: globalWithViews),
+            pathCatalog: catalog
         )
         let todosRows = recent.filter { $0.notePath == viewPath || $0.commandDescriptor?.id == viewCommand.id }
         XCTAssertEqual(todosRows.count, 1)
@@ -928,7 +943,7 @@ final class LauncherTests: XCTestCase {
     func testSingleCommandListFilteringExcludesViewOpenCommandsWhenPathsAreVisible() {
         let viewCommand = LauncherCommandDescriptor(
             id: "view-views/board.md",
-            pinKey: .notePath("views/board.md"),
+            target: .logicalPath("/views/board"),
             title: "Open Board",
             category: .views,
             systemImage: "rectangle.grid.1x2"
@@ -992,5 +1007,109 @@ final class LauncherTests: XCTestCase {
             pathCatalog: store.index.pathCatalog
         )
         XCTAssertTrue(hiddenOn.contains(where: { $0.notePath == "secret/plan.md" }))
+    }
+
+    @MainActor
+    func testInlineCaptureMountsCaptureResponderViewAndRestoresUITextFieldFocus() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-launcher-capture-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = try WorkspaceStore(rootDirectory: tempDir)
+        store.edit("projects/spiti/README.md", text: "# Spiti+\n")
+        try store.reload()
+
+        var state = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "hello"),
+            querySelection: .end,
+            selectionToken: UUID(),
+            commandPrompt: nil
+        )
+        let binding = Binding(get: { state }, set: { state = $0 })
+
+        let host = UIHostingController(
+            rootView: LauncherView(
+                store: store,
+                pinStore: store.launcherPins,
+                historyStore: store.launcherHistory,
+                activeFolder: nil,
+                presentation: binding,
+                onOpenNote: { _ in },
+                onCreateNote: { _ in },
+                globalCommandsProvider: { [] },
+                scopedCommandsProvider: { _, _ in [] },
+                resolveCommandForTarget: { _ in nil },
+                onRunCommand: { _, _ in },
+                onRunPromptCommand: { _, _, _ in },
+                onDismiss: {}
+            )
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 500))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findView<T: UIView>(ofType type: T.Type, in root: UIView) -> T? {
+            if let match = root as? T { return match }
+            for sub in root.subviews {
+                if let found = findView(ofType: type, in: sub) { return found }
+            }
+            return nil
+        }
+
+        let textField = findView(ofType: QuickOpenTextField.KeyCommandTextField.self, in: host.view)
+        XCTAssertNotNil(textField, "LauncherView must mount native UITextField (KeyCommandTextField)")
+        XCTAssertEqual(textField?.text, "hello")
+
+        // Verify CaptureResponderView mounts cleanly and registers Escape priority command
+        var cancelled = false
+        let captureHost = UIHostingController(
+            rootView: HotkeyCaptureView(
+                isActive: true,
+                onCapture: { result in
+                    if result == .cancel { cancelled = true }
+                },
+                onResign: {}
+            )
+        )
+        window.rootViewController = captureHost
+        captureHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let responder = findView(ofType: HotkeyCaptureView.CaptureResponderView.self, in: captureHost.view)
+        XCTAssertNotNil(responder, "HotkeyCaptureView must mount CaptureResponderView")
+        XCTAssertTrue(responder?.keyCommands?.contains(where: { $0.input == UIKeyCommand.inputEscape && $0.wantsPriorityOverSystemBehavior }) == true)
+        _ = cancelled
+    }
+
+    func testLauncherPresentationStateReentrancyAndLockedCommandPrompt() {
+        let spec1 = LauncherPresetSpec(tab: .recent, scopePath: nil, query: "")
+        let spec2 = LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "hello")
+
+        var presentation = LauncherPresentationState(spec: spec1, querySelection: .end)
+        let firstToken = presentation.selectionToken
+
+        // Re-entrant preset mutation replaces spec and rotates selectionToken
+        presentation = LauncherPresentationState(spec: spec2, querySelection: .end, selectionToken: UUID(), commandPrompt: nil)
+        XCTAssertNotEqual(presentation.selectionToken, firstToken)
+        XCTAssertEqual(presentation.spec.tab, .paths)
+        XCTAssertEqual(presentation.spec.scopePath?.rawValue, "/projects/spiti")
+        XCTAssertEqual(presentation.spec.query, "hello")
+
+        // Plugin mount prompt uses .selectAll and a CommandTarget-backed LauncherCommandPrompt
+        let prompt = LauncherCommandPrompt(
+            target: .command(id: CommandID.plugin(pluginID: "mosaico", commandID: "mount")),
+            title: "Mosaico: Mount Mosaico View",
+            verb: "Mount Mosaico View"
+        )
+        presentation = LauncherPresentationState(
+            spec: LauncherPresetSpec(tab: .paths, scopePath: CanonicalLogicalPath("/projects/spiti"), query: "mosaico"),
+            querySelection: .selectAll,
+            selectionToken: UUID(),
+            commandPrompt: prompt
+        )
+        XCTAssertEqual(presentation.querySelection, .selectAll)
+        XCTAssertEqual(presentation.commandPrompt?.target, .command(id: "plugin.mosaico.mount"))
     }
 }

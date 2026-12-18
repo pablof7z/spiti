@@ -6,52 +6,96 @@ struct LauncherView: View {
     let pinStore: LauncherPinStore
     let historyStore: LauncherHistoryStore
     let activeFolder: String?
+    @Binding var presentation: LauncherPresentationState
     let onOpenNote: (String) -> Void
     let onCreateNote: (String) -> Void
     let globalCommandsProvider: () -> [LauncherCommand]
     let scopedCommandsProvider: (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand]
-    let resolveCommandForKey: (_ key: LauncherItemKey) -> LauncherCommand?
+    let resolveCommandForTarget: (_ target: CommandTarget) -> LauncherCommand?
     let onRunCommand: (LauncherCommand, _ typedTitle: String?) -> Void
+    let onRunPromptCommand: (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void
     let onDismiss: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @ObservedObject private var hotkeys = HotkeysStore.shared
-    @State private var selectedTab: LauncherTab = .recent
-    @State private var query = ""
-    @State private var scope: LauncherScope?
+    @ObservedObject private var keymap = KeymapStore.shared
     @State private var selectedItemID: String?
-    @State private var pinnedKeysSnapshot: [LauncherItemKey]
-    @State private var historySnapshot: [LauncherItemKey: LauncherHistoryEntry]
-    @State private var executableCommands: [LauncherItemKey: LauncherCommand] = [:]
+    @State private var pinnedTargetsSnapshot: [CommandTarget]
+    @State private var historySnapshot: [CommandTarget: LauncherHistoryEntry]
+    @State private var executableCommands: [CommandTarget: LauncherCommand] = [:]
     @State private var rankedItemsByTab: [LauncherTab: [LauncherItem]] = [:]
+
+    // Inline hotkey capture & conflict state
+    @State private var recordingTarget: CommandTarget?
+    @State private var recordingTitle: String = ""
+    @State private var recordingHint: String?
+    @State private var pendingConflict: HotkeyConflictPrompt?
+    @State private var isSearchFocused: Bool = true
+
+    // Save current launcher view as meta-command preset
+    @State private var showingSavePresetAlert: Bool = false
+    @State private var presetNameDraft: String = ""
 
     init(
         store: WorkspaceStore,
         pinStore: LauncherPinStore,
         historyStore: LauncherHistoryStore,
         activeFolder: String?,
+        presentation: Binding<LauncherPresentationState>,
         onOpenNote: @escaping (String) -> Void,
         onCreateNote: @escaping (String) -> Void,
         globalCommandsProvider: @escaping () -> [LauncherCommand],
         scopedCommandsProvider: @escaping (_ scopeDirectory: String, _ scopeNotePath: String?) -> [LauncherCommand],
-        resolveCommandForKey: @escaping (_ key: LauncherItemKey) -> LauncherCommand?,
+        resolveCommandForTarget: @escaping (_ target: CommandTarget) -> LauncherCommand?,
         onRunCommand: @escaping (LauncherCommand, _ typedTitle: String?) -> Void,
+        onRunPromptCommand: @escaping (LauncherCommandPrompt, _ scopePath: CanonicalLogicalPath?, _ query: String) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.store = store
         self.pinStore = pinStore
         self.historyStore = historyStore
         self.activeFolder = activeFolder
+        self._presentation = presentation
         self.onOpenNote = onOpenNote
         self.onCreateNote = onCreateNote
         self.globalCommandsProvider = globalCommandsProvider
         self.scopedCommandsProvider = scopedCommandsProvider
-        self.resolveCommandForKey = resolveCommandForKey
+        self.resolveCommandForTarget = resolveCommandForTarget
         self.onRunCommand = onRunCommand
+        self.onRunPromptCommand = onRunPromptCommand
         self.onDismiss = onDismiss
 
-        _pinnedKeysSnapshot = State(initialValue: pinStore.pinnedKeys())
+        _pinnedTargetsSnapshot = State(initialValue: pinStore.pinnedTargets())
         _historySnapshot = State(initialValue: historyStore.allEntries())
+    }
+
+    private var selectedTab: LauncherTab {
+        presentation.spec.tab
+    }
+
+    private var query: String {
+        presentation.spec.query
+    }
+
+    private var queryBinding: Binding<String> {
+        Binding(
+            get: { presentation.spec.query },
+            set: { presentation.spec.query = $0 }
+        )
+    }
+
+    private var tabBinding: Binding<LauncherTab> {
+        Binding(
+            get: { presentation.spec.tab },
+            set: { selectTab($0) }
+        )
+    }
+
+    private var activeScope: LauncherScope? {
+        LauncherRanker.scope(
+            forLogicalPath: presentation.spec.scopePath,
+            entries: store.index.entries.filter { !$0.isArchived },
+            pathCatalog: store.pathCatalog
+        )
     }
 
     private var showsKeyboardHints: Bool {
@@ -71,7 +115,10 @@ struct LauncherView: View {
     }
 
     private var searchPlaceholder: String {
-        if let scope {
+        if let prompt = presentation.commandPrompt {
+            return "Type path for \(prompt.title)…"
+        }
+        if let scope = activeScope {
             let target = scope.breadcrumbs.last?.title ?? ""
             return "Search or run in \(target)…"
         }
@@ -95,27 +142,55 @@ struct LauncherView: View {
             }
             Divider()
             resultsContainer(activeItemID: activeItem?.id)
-            if showsKeyboardHints {
+            if showsKeyboardHints || pendingConflict != nil {
                 Divider()
                 targetFooter(activeItem: activeItem)
             }
         }
         .background(Color(uiColor: .systemBackground))
-        .onAppear {
-            refreshTabs(resetSelection: true)
-        }
-        .onChange(of: query) { _, _ in
-            refreshTabs(resetSelection: true)
-        }
-        .onChange(of: scope) { _, _ in
-            refreshTabs(resetSelection: true)
-        }
-        .onChange(of: selectedTab) { _, _ in
-            if isCompactSwipePagerActive {
-                selectedItemID = activeRankedItems.first?.id
-            } else {
-                refreshTabs(resetSelection: true)
+        .background {
+            if let activeTarget = recordingTarget {
+                HotkeyCaptureView(
+                    isActive: true,
+                    onCapture: { result in
+                        handleCapture(result, for: activeTarget)
+                    },
+                    onResign: {
+                        if recordingTarget == activeTarget {
+                            stopRecording()
+                        }
+                    }
+                )
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
+        }
+        .alert("Save Launcher Command", isPresented: $showingSavePresetAlert) {
+            TextField("Command name", text: $presetNameDraft)
+            Button("Save") {
+                commitSavePreset()
+            }
+            Button("Cancel", role: .cancel) {
+                isSearchFocused = true
+            }
+        } message: {
+            Text("Creates a reusable command that opens the Launcher in this exact tab, scope, and search query.")
+        }
+        .onAppear {
+            isSearchFocused = true
+            refreshTabs(resetSelection: true)
+        }
+        .onDisappear {
+            stopRecording(restoreFocus: false)
+        }
+        .onChange(of: presentation.spec) { _, _ in
+            refreshTabs(resetSelection: true)
+        }
+        .onChange(of: presentation.selectionToken) { _, _ in
+            isSearchFocused = true
+            refreshTabs(resetSelection: true)
         }
         .onChange(of: store.showHiddenPaths) { _, _ in
             refreshTabs(resetSelection: false)
@@ -123,12 +198,17 @@ struct LauncherView: View {
         .onChange(of: store.revisionTick) { _, _ in
             refreshTabs(resetSelection: false)
         }
+        .onChange(of: keymap.presets) { _, _ in
+            refreshTabs(resetSelection: false)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launcher-modal")
     }
 
     private var isRootTabsActive: Bool {
-        scope == nil && !LauncherRanker.parseCommandPrefix(query).isCommandMode
+        presentation.commandPrompt == nil
+            && activeScope == nil
+            && !LauncherRanker.parseCommandPrefix(query).isCommandMode
     }
 
     private var isCompactSwipePagerActive: Bool {
@@ -139,38 +219,53 @@ struct LauncherView: View {
 
     private func refreshTabs(resetSelection: Bool) {
         let activeEntries = store.index.entries.filter { !$0.isArchived }
-        let globalWithViews = globalCommandsProvider()
+        let savePresetCommand = LauncherCommand(
+            descriptor: LauncherCommandDescriptor(
+                id: CommandID.launcherSavePreset,
+                target: .command(id: CommandID.launcherSavePreset),
+                title: "Save Current Launcher View as Command…",
+                subtitle: "Create a bindable meta-command for this tab, scope, and query",
+                category: .navigation,
+                systemImage: "bookmark.circle",
+                keywords: ["preset", "meta", "save", "launcher", "command", "hotkey"],
+                footerVerb: "save"
+            )
+        ) { _ in
+            beginSavePreset()
+        }
 
+        let globalWithViews = globalCommandsProvider() + [savePresetCommand]
+
+        let scope = activeScope
         let scopedCmds: [LauncherCommand]
         if let scopeDir = scope?.directoryPath {
             let notePath = store.pathCatalog.resolveStoragePath(forLogical: "/\(scopeDir)")
-            scopedCmds = scopedCommandsProvider(scopeDir, notePath)
+            scopedCmds = scopedCommandsProvider(scopeDir, notePath) + [savePresetCommand]
         } else {
             scopedCmds = []
         }
 
-        // Build a single executable command lookup table for global, scoped, and pinned/recent keys.
-        var commandsByKey: [LauncherItemKey: LauncherCommand] = [:]
+        var commandsByTarget: [CommandTarget: LauncherCommand] = [:]
         for cmd in globalWithViews {
-            commandsByKey[cmd.pinKey] = cmd
+            commandsByTarget[cmd.target] = cmd
         }
         for cmd in scopedCmds {
-            commandsByKey[cmd.pinKey] = cmd
+            commandsByTarget[cmd.target] = cmd
         }
-        let allTrackedKeys = Set(pinnedKeysSnapshot).union(historySnapshot.keys)
-        for key in allTrackedKeys where commandsByKey[key] == nil {
-            switch key {
-            case .scopedCommand, .quickAction:
-                if let resolved = resolveCommandForKey(key) {
-                    commandsByKey[key] = resolved
+        let allTrackedTargets = Set(pinnedTargetsSnapshot).union(historySnapshot.keys)
+        for target in allTrackedTargets where commandsByTarget[target] == nil {
+            switch target {
+            case .scopedCommand, .quickAction, .launcherPreset:
+                if let resolved = resolveCommandForTarget(target) {
+                    commandsByTarget[target] = resolved
                 }
-            case .command, .note, .folder:
+            case .command, .path:
                 break
             }
         }
-        executableCommands = commandsByKey
+        executableCommands = commandsByTarget
 
-        let keyDescriptors = commandsByKey.mapValues(\.descriptor)
+        let targetDescriptors = commandsByTarget.mapValues(\.descriptor)
         let globalDescriptorsWithViews = globalWithViews.map(\.descriptor)
         let globalDescriptorsWithoutViews = LauncherRanker.nonViewCommands(from: globalDescriptorsWithViews)
         let scopedDescriptors = scopedCmds.map(\.descriptor)
@@ -187,11 +282,11 @@ struct LauncherView: View {
                 tab: tab,
                 query: query,
                 entries: activeEntries,
-                pinnedKeys: pinnedKeysSnapshot,
+                pinnedTargets: pinnedTargetsSnapshot,
                 history: historySnapshot,
                 globalCommands: globalsForTab,
                 scopedCommands: scopedDescriptors,
-                resolvedKeyCommands: keyDescriptors,
+                resolvedKeyCommands: targetDescriptors,
                 activeFolder: activeFolder,
                 scopeDirectory: scope?.directoryPath,
                 limit: 50,
@@ -216,19 +311,47 @@ struct LauncherView: View {
 
     private var searchHeader: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
+            Image(systemName: presentation.commandPrompt == nil ? "magnifyingglass" : "command")
                 .foregroundStyle(.secondary)
                 .font(.system(size: 16, weight: .medium))
                 .accessibilityHidden(true)
 
-            if let scope {
+            if let prompt = presentation.commandPrompt {
+                HStack(spacing: 4) {
+                    Text(prompt.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+                    Button {
+                        presentation.commandPrompt = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Exit \(prompt.title) prompt")
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.12))
+                )
+                .layoutPriority(0)
+            }
+
+            if let scope = activeScope {
                 scopeBreadcrumbPrefix(scope)
                     .layoutPriority(0)
             }
 
             QuickOpenTextField(
-                text: $query,
+                text: queryBinding,
                 placeholder: searchPlaceholder,
+                isFocused: $isSearchFocused,
+                querySelection: presentation.querySelection,
+                selectionToken: presentation.selectionToken,
                 accessibilityIdentifier: "launcher-input",
                 accessibilityLabel: "Search notes, commands, or actions",
                 onMoveUp: { moveSelection(by: -1) },
@@ -237,7 +360,9 @@ struct LauncherView: View {
                 onBackspaceWhenEmpty: { popScopeLevel() },
                 onSubmit: { submitSelectedItem() },
                 onShiftSubmit: { submitTypedCreateIfPossible() },
-                onTogglePin: { togglePinOnSelectedItem() },
+                onLauncherCommand: { commandID in
+                    handleLauncherScopedCommand(commandID)
+                },
                 onSelectTab: { tab in
                     selectTab(tab)
                 },
@@ -249,7 +374,7 @@ struct LauncherView: View {
 
             if !query.isEmpty {
                 Button {
-                    query = ""
+                    presentation.spec.query = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
@@ -309,7 +434,11 @@ struct LauncherView: View {
                         .accessibilityHidden(true)
                 }
                 Button {
-                    scope = activeScope.truncated(to: index)
+                    if let truncated = activeScope.truncated(to: index) {
+                        presentation.spec.scopePath = CanonicalLogicalPath("/\(truncated.directoryPath)")
+                    } else {
+                        presentation.spec.scopePath = nil
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         if let icon = resolved[index].icon {
@@ -339,12 +468,51 @@ struct LauncherView: View {
         .accessibilityIdentifier("launcher-scope-breadcrumbs")
     }
 
-    // MARK: - Results Container (Mac/iPad single list vs iPhone native TabView swipe pager)
+    // MARK: - Results Container
 
     @ViewBuilder
     private func resultsContainer(activeItemID: String?) -> some View {
-        if isCompactSwipePagerActive {
-            TabView(selection: $selectedTab) {
+        if let prompt = presentation.commandPrompt {
+            let resolvedPath = CanonicalLogicalPath.resolvedPromptPath(
+                scopePath: presentation.spec.scopePath,
+                input: query
+            )
+            let displayTarget = resolvedPath?.rawValue ?? "/"
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    submitPromptCommand(prompt)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.turn.down.left")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(prompt.verb) at \(displayTarget)")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("Press Return to run \(prompt.title) on this path.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color(.secondarySystemFill))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("launcher-locked-prompt-row")
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if isCompactSwipePagerActive {
+            TabView(selection: tabBinding) {
                 ForEach(LauncherTab.allCases) { pageTab in
                     resultsList(
                         tab: pageTab,
@@ -373,15 +541,18 @@ struct LauncherView: View {
                             .padding(.vertical, 32)
                     } else {
                         ForEach(items) { item in
+                            let isRecordingItem = (recordingTarget != nil && item.target == recordingTarget)
                             LauncherRowView(
                                 item: item,
                                 icon: resolvedIcon(for: item),
                                 boundTargetIcon: resolvedTargetIcon(for: item.boundTarget),
                                 breadcrumbs: resolvedBreadcrumbs(for: item),
-                                isScoped: scope != nil,
+                                isScoped: activeScope != nil,
                                 showsKeyboardHints: showsKeyboardHints,
-                                shortcutText: showsKeyboardHints ? item.commandDescriptor?.hotkeyAction.flatMap { hotkeys.displayString(for: $0) } : nil,
-                                shortcutAccessibilityLabel: showsKeyboardHints ? item.commandDescriptor?.hotkeyAction.flatMap { hotkeys.binding(for: $0)?.accessibilityLabel } : nil,
+                                shortcutText: showsKeyboardHints ? item.target.flatMap { keymap.displayString(for: $0) } : nil,
+                                shortcutAccessibilityLabel: showsKeyboardHints ? item.target.flatMap { keymap.binding(for: $0)?.accessibilityLabel } : nil,
+                                isRecordingHotkey: isRecordingItem,
+                                recordingHint: isRecordingItem ? recordingHint : nil,
                                 isSelected: showsKeyboardHints && item.id == activeItemID,
                                 onSelect: {
                                     selectedItemID = item.id
@@ -389,6 +560,14 @@ struct LauncherView: View {
                                 },
                                 onTogglePin: {
                                     togglePin(for: item)
+                                },
+                                onStartRecordHotkey: {
+                                    startRecording(for: item)
+                                },
+                                onClearHotkey: {
+                                    if let target = item.target {
+                                        keymap.setBinding(nil, for: target)
+                                    }
                                 }
                             )
                             .id(item.id)
@@ -414,7 +593,7 @@ struct LauncherView: View {
         case .pinned:
             let descriptionText: String = {
                 if showsKeyboardHints {
-                    if let pinHint = hotkeys.displayString(for: .launcherTogglePin) {
+                    if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
                         return "Press \(pinHint) on any note, command, or action to pin it here."
                     }
                     return "Click the pin button on any note, command, or action to pin it here."
@@ -441,52 +620,103 @@ struct LauncherView: View {
         }
     }
 
-    // MARK: - Footer
+    // MARK: - Footer (Target Summary + Inline Conflict Confirmation)
 
+    @ViewBuilder
     private func targetFooter(activeItem: LauncherItem?) -> some View {
-        HStack(spacing: 12) {
-            if let activeItem {
-                let footerIcon = resolvedIcon(for: activeItem)
-                HStack(spacing: 4) {
-                    Text("Press ↵ to \(activeItem.footerVerb)")
-                        .foregroundStyle(.secondary)
-                    if let footerIcon, !activeItem.isCreate {
-                        LauncherIconView(icon: footerIcon, size: 14)
+        if let conflict = pendingConflict {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(Color.orange)
+                Text(conflict.message)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                if conflict.conflict.canReplace {
+                    Button("Replace") {
+                        keymap.replaceBinding(conflict.binding, for: conflict.target, title: conflict.targetTitle)
+                        pendingConflict = nil
+                        isSearchFocused = true
                     }
-                    Text(activeItem.footerTargetLabel)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("launcher-conflict-replace")
+                }
+                Button("Cancel") {
+                    pendingConflict = nil
+                    isSearchFocused = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("launcher-conflict-cancel")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .accessibilityIdentifier("launcher-conflict-bar")
+        } else {
+            HStack(spacing: 12) {
+                if let prompt = presentation.commandPrompt {
+                    Text("Press ↵ to \(prompt.verb)")
+                        .font(.caption)
                         .foregroundStyle(Color.accentColor)
                         .fontWeight(.medium)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .font(.caption)
-                .accessibilityIdentifier("launcher-footer-target")
-            } else {
-                Text("Search notes, commands, or actions")
+                        .accessibilityIdentifier("launcher-footer-target")
+                } else if recordingTarget != nil {
+                    Text(recordingHint ?? "Press a shortcut · ⌫ clear · Esc cancel")
+                        .font(.caption)
+                        .foregroundStyle(recordingHint == nil ? Color.accentColor : Color.orange)
+                        .fontWeight(.medium)
+                        .accessibilityIdentifier("launcher-footer-recording")
+                } else if let activeItem {
+                    let footerIcon = resolvedIcon(for: activeItem)
+                    HStack(spacing: 4) {
+                        Text("Press ↵ to \(activeItem.footerVerb)")
+                            .foregroundStyle(.secondary)
+                        if let footerIcon, !activeItem.isCreate {
+                            LauncherIconView(icon: footerIcon, size: 14)
+                        }
+                        Text(activeItem.footerTargetLabel)
+                            .foregroundStyle(Color.accentColor)
+                            .fontWeight(.medium)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 8)
-
-            if horizontalSizeClass != .compact {
-                HStack(spacing: 10) {
-                    keyHint("↑↓", label: "navigate")
-                    if let activeItem, !activeItem.isCommand, !activeItem.isCreate {
-                        keyHint("Tab", label: "scope")
-                    }
-                    if let pinHint = hotkeys.displayString(for: .launcherTogglePin) {
-                        keyHint(pinHint, label: "pin")
-                    }
+                    .accessibilityIdentifier("launcher-footer-target")
+                } else {
+                    Text("Search notes, commands, or actions")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+
+                Spacer(minLength: 8)
+
+                if horizontalSizeClass != .compact && recordingTarget == nil {
+                    HStack(spacing: 10) {
+                        keyHint("↑↓", label: "navigate")
+                        if let activeItem, !activeItem.isCommand, !activeItem.isCreate {
+                            keyHint("Tab", label: "scope")
+                        }
+                        if let pinHint = keymap.displayString(forCommandID: CommandID.launcherTogglePin) {
+                            keyHint(pinHint, label: "pin")
+                        }
+                        if let recordHint = keymap.displayString(forCommandID: CommandID.launcherRecordHotkey) {
+                            keyHint(recordHint, label: "hotkey")
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
     }
 
     private func keyHint(_ key: String, label: String) -> some View {
@@ -497,13 +727,106 @@ struct LauncherView: View {
         }
     }
 
+    // MARK: - Inline Hotkey Capture
+
+    private func startRecording(for item: LauncherItem) {
+        guard let target = item.target else { return }
+        pendingConflict = nil
+        recordingHint = nil
+        recordingTitle = item.displayTitle
+        recordingTarget = target
+        isSearchFocused = false
+        keymap.isRecording = true
+    }
+
+    private func stopRecording(restoreFocus: Bool = true) {
+        recordingHint = nil
+        recordingTarget = nil
+        keymap.isRecording = false
+        if restoreFocus {
+            isSearchFocused = true
+        }
+    }
+
+    private func handleCapture(_ result: HotkeyCaptureResult, for target: CommandTarget) {
+        switch result {
+        case .cancel:
+            stopRecording(restoreFocus: true)
+        case .clear:
+            keymap.setBinding(nil, for: target)
+            stopRecording(restoreFocus: true)
+        case .missingModifier:
+            recordingHint = "Include ⌘, ⌥, or ⌃"
+        case .captured(let binding):
+            let capturedTitle = recordingTitle
+            stopRecording(restoreFocus: false)
+            if let conflict = keymap.conflict(for: binding, assigningTo: target) {
+                pendingConflict = HotkeyConflictPrompt(
+                    target: target,
+                    targetTitle: capturedTitle,
+                    binding: binding,
+                    conflict: conflict
+                )
+            } else {
+                keymap.setBinding(binding, for: target, title: capturedTitle)
+                isSearchFocused = true
+            }
+        }
+    }
+
+    // MARK: - Save Preset
+
+    private func beginSavePreset() {
+        let scopeName = activeScope?.breadcrumbs.last?.title
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let scopeName, !trimmedQuery.isEmpty {
+            presetNameDraft = "\(scopeName): \(trimmedQuery)"
+        } else if let scopeName {
+            presetNameDraft = "\(selectedTab.title) in \(scopeName)"
+        } else if !trimmedQuery.isEmpty {
+            presetNameDraft = "\(selectedTab.title): \(trimmedQuery)"
+        } else {
+            presetNameDraft = "Open \(selectedTab.title)"
+        }
+        isSearchFocused = false
+        showingSavePresetAlert = true
+    }
+
+    private func commitSavePreset() {
+        let trimmed = presetNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            isSearchFocused = true
+            return
+        }
+        let preset = LauncherPreset(title: trimmed, spec: presentation.spec)
+        keymap.savePreset(preset)
+        isSearchFocused = true
+    }
+
     // MARK: - Actions & Navigation
 
+    private func handleLauncherScopedCommand(_ commandID: String) {
+        guard presentation.commandPrompt == nil else { return }
+        switch commandID {
+        case CommandID.launcherTogglePin:
+            togglePinOnSelectedItem()
+        case CommandID.launcherRecordHotkey:
+            if let item = selectedItem, item.target != nil {
+                startRecording(for: item)
+            }
+        case CommandID.launcherSavePreset:
+            beginSavePreset()
+        default:
+            break
+        }
+    }
+
     private func selectTab(_ tab: LauncherTab) {
-        let nextScope = LauncherScope.resolvedScope(forSwitchingTo: tab, current: scope)
-        guard selectedTab != tab || scope != nextScope else { return }
-        scope = nextScope
-        selectedTab = tab
+        let nextScope = LauncherScope.resolvedScope(forSwitchingTo: tab, current: activeScope)
+        let nextScopePath = nextScope.map { CanonicalLogicalPath("/\($0.directoryPath)") }
+        guard presentation.spec.tab != tab || presentation.spec.scopePath != nextScopePath else { return }
+        presentation.spec.scopePath = nextScopePath
+        presentation.spec.tab = tab
     }
 
     private func moveSelection(by delta: Int) {
@@ -511,26 +834,44 @@ struct LauncherView: View {
     }
 
     private func completeSelectedItem() {
-        guard let item = selectedItem else { return }
+        guard presentation.commandPrompt == nil, let item = selectedItem else { return }
         if item.isCommand { return }
         if let nextScope = LauncherRanker.scopeForTab(
             item: item,
             entries: store.index.entries.filter { !$0.isArchived },
             pathCatalog: store.pathCatalog
         ) {
-            scope = nextScope
-            query = ""
+            presentation.spec.scopePath = CanonicalLogicalPath("/\(nextScope.directoryPath)")
+            presentation.spec.query = ""
             return
         }
-        query = item.displayTitle
+        presentation.spec.query = item.displayTitle
     }
 
     private func popScopeLevel() {
-        guard let current = scope else { return }
-        scope = current.popped()
+        guard let current = activeScope else {
+            if presentation.commandPrompt != nil {
+                presentation.commandPrompt = nil
+            }
+            return
+        }
+        if let popped = current.popped() {
+            presentation.spec.scopePath = CanonicalLogicalPath("/\(popped.directoryPath)")
+        } else {
+            presentation.spec.scopePath = nil
+        }
+    }
+
+    private func submitPromptCommand(_ prompt: LauncherCommandPrompt) {
+        clearMacKeyModifiers()
+        onRunPromptCommand(prompt, presentation.spec.scopePath, presentation.spec.query)
     }
 
     private func submitSelectedItem() {
+        if let prompt = presentation.commandPrompt {
+            submitPromptCommand(prompt)
+            return
+        }
         guard let item = selectedItem else {
             submitTypedCreateIfPossible()
             return
@@ -539,6 +880,10 @@ struct LauncherView: View {
     }
 
     private func submitTypedCreateIfPossible() {
+        if let prompt = presentation.commandPrompt {
+            submitPromptCommand(prompt)
+            return
+        }
         let parsed = LauncherRanker.parseCommandPrefix(query)
         guard !parsed.isCommandMode, selectedTab != .commands else {
             submitSelectedItem()
@@ -547,7 +892,7 @@ struct LauncherView: View {
         let rawInput: String = {
             let trimmed = parsed.query
             guard !trimmed.isEmpty else { return "" }
-            if let scope {
+            if let scope = activeScope {
                 let relative = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 return relative.isEmpty ? "" : "\(scope.directoryPath)/\(relative)"
             }
@@ -558,7 +903,7 @@ struct LauncherView: View {
             return
         }
         if let existing = store.paths.first(where: { $0.caseInsensitiveCompare(createPath) == .orderedSame }) {
-            historyStore.recordUse(key: .notePath(existing))
+            historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: existing, pathCatalog: store.pathCatalog))
             onOpenNote(existing)
         } else {
             clearMacKeyModifiers()
@@ -578,36 +923,29 @@ struct LauncherView: View {
     }
 
     private func togglePin(for item: LauncherItem) {
-        guard let key = item.pinKey else { return }
-        let aliasKeys: [LauncherItemKey]
-        if let notePath = item.notePath {
-            let companionDir = store.pathCatalog.companionDirectory(forStorage: notePath)
-            aliasKeys = companionDir.isEmpty ? [] : [.folderDirectory(companionDir)]
-        } else {
-            aliasKeys = []
-        }
-        pinStore.togglePin(primaryKey: key, aliasKeys: aliasKeys)
-        pinnedKeysSnapshot = pinStore.pinnedKeys()
+        guard let target = item.target else { return }
+        pinStore.togglePin(target)
+        pinnedTargetsSnapshot = pinStore.pinnedTargets()
         refreshTabs(resetSelection: false)
     }
 
     private func activate(_ item: LauncherItem) {
         switch item.kind {
         case .note(let path, _, _):
-            historyStore.recordUse(key: .notePath(path))
+            historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: path, pathCatalog: store.pathCatalog))
             onOpenNote(path)
         case .folder(let path):
             let dir = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let logical = dir.isEmpty ? WorkspacePath.rootLogicalPath : "/\(dir)"
             if let existing = store.pathCatalog.resolveStoragePath(forLogical: logical) {
-                historyStore.recordUse(key: .notePath(existing))
+                historyStore.recordUse(target: LauncherRanker.pathTarget(forStoragePath: existing, pathCatalog: store.pathCatalog))
                 onOpenNote(existing)
             } else if dir.isEmpty {
-                historyStore.recordUse(key: .notePath(WorkspacePath.rootStoragePath))
+                historyStore.recordUse(target: .path(.root))
                 onOpenNote(WorkspacePath.rootStoragePath)
             } else {
                 clearMacKeyModifiers()
-                historyStore.recordUse(key: .folderDirectory(dir))
+                historyStore.recordUse(target: .logicalPath(dir))
                 onCreateNote("\(dir).md")
             }
         case .create(let path):
@@ -615,7 +953,11 @@ struct LauncherView: View {
             onCreateNote(path)
         case .command(let descriptor, let typedTitle):
             clearMacKeyModifiers()
-            historyStore.recordUse(key: descriptor.pinKey)
+            if descriptor.id == CommandID.launcherSavePreset {
+                beginSavePreset()
+                return
+            }
+            historyStore.recordUse(target: descriptor.target)
             if let cmd = lookupExecutableCommand(for: descriptor) {
                 onRunCommand(cmd, typedTitle)
             }
@@ -623,7 +965,7 @@ struct LauncherView: View {
     }
 
     private func lookupExecutableCommand(for descriptor: LauncherCommandDescriptor) -> LauncherCommand? {
-        executableCommands[descriptor.pinKey] ?? resolveCommandForKey(descriptor.pinKey)
+        executableCommands[descriptor.target] ?? resolveCommandForTarget(descriptor.target)
     }
 
     // MARK: - Icon & Breadcrumb Resolution
@@ -649,7 +991,7 @@ struct LauncherView: View {
     }
 
     private func resolvedBreadcrumbs(for item: LauncherItem) -> [LauncherResolvedBreadcrumb] {
-        let relative = LauncherRanker.relativeBreadcrumbs(for: item, in: scope)
+        let relative = LauncherRanker.relativeBreadcrumbs(for: item, in: activeScope)
         return resolvedBreadcrumbs(from: relative)
     }
 
@@ -740,9 +1082,13 @@ private struct LauncherRowView: View {
     let showsKeyboardHints: Bool
     let shortcutText: String?
     let shortcutAccessibilityLabel: String?
+    let isRecordingHotkey: Bool
+    let recordingHint: String?
     let isSelected: Bool
     let onSelect: () -> Void
     let onTogglePin: () -> Void
+    let onStartRecordHotkey: () -> Void
+    let onClearHotkey: () -> Void
 
     @State private var isHovered = false
 
@@ -761,8 +1107,6 @@ private struct LauncherRowView: View {
                         }
                         titleView
 
-                        // Bound target rendered inline at root: `[action-icon] Action on [target-icon] Target`
-                        // Omitted inside a scope because the target is already in the scope chip.
                         if !isScoped, let target = item.boundTarget {
                             Text("on")
                                 .font(.subheadline)
@@ -811,7 +1155,23 @@ private struct LauncherRowView: View {
         )
         .onHover { isHovered = $0 }
         .contextMenu {
-            if item.pinKey != nil {
+            if item.target != nil {
+                Button {
+                    onStartRecordHotkey()
+                } label: {
+                    Label("Record Shortcut", systemImage: "keyboard")
+                }
+
+                if shortcutText != nil {
+                    Button(role: .destructive) {
+                        onClearHotkey()
+                    } label: {
+                        Label("Clear Shortcut", systemImage: "xmark.circle")
+                    }
+                }
+
+                Divider()
+
                 Button {
                     onTogglePin()
                 } label: {
@@ -867,7 +1227,24 @@ private struct LauncherRowView: View {
     @ViewBuilder
     private var trailingAccessory: some View {
         HStack(spacing: 6) {
-            if let shortcutText, !shortcutText.isEmpty {
+            if isRecordingHotkey {
+                HStack(spacing: 4) {
+                    Text(recordingHint ?? "Type shortcut…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(recordingHint == nil ? Color.accentColor : Color.orange)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.12))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.accentColor, lineWidth: 1)
+                )
+                .accessibilityIdentifier("launcher-row-recording-pill")
+            } else if let shortcutText, !shortcutText.isEmpty {
                 Text(shortcutText)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -886,7 +1263,7 @@ private struct LauncherRowView: View {
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 28, height: 28)
                     .accessibilityHidden(true)
-            } else if item.pinKey != nil && (item.isLauncherPinned || (showsKeyboardHints && (isSelected || isHovered))) {
+            } else if item.target != nil && !isRecordingHotkey && (item.isLauncherPinned || (showsKeyboardHints && (isSelected || isHovered))) {
                 Button(action: onTogglePin) {
                     Image(systemName: item.isLauncherPinned ? "pin.fill" : "pin")
                         .font(.subheadline)
@@ -897,7 +1274,7 @@ private struct LauncherRowView: View {
                 .buttonStyle(.plain)
                 .help({
                     let actionLabel = item.isLauncherPinned ? "Unpin from Launcher" : "Pin in Launcher"
-                    if showsKeyboardHints, let hint = HotkeysStore.shared.displayString(for: .launcherTogglePin) {
+                    if showsKeyboardHints, let hint = KeymapStore.shared.displayString(forCommandID: CommandID.launcherTogglePin) {
                         return "\(actionLabel) (\(hint))"
                     }
                     return actionLabel
@@ -958,13 +1335,14 @@ private struct LauncherRowView: View {
         guard !matches.isEmpty else { return result }
 
         let chars = Array(string)
-        var currentIndex = result.startIndex
-        for i in chars.indices {
-            let nextIndex = result.index(afterCharacter: currentIndex)
-            if matches.contains(i) {
-                result[currentIndex..<nextIndex].inlinePresentationIntent = .stronglyEmphasized
+        for index in matches where index >= 0 && index < chars.count {
+            let start = string.index(string.startIndex, offsetBy: index)
+            let end = string.index(after: start)
+            if let attrStart = AttributedString.Index(start, within: result),
+               let attrEnd = AttributedString.Index(end, within: result) {
+                result[attrStart..<attrEnd].font = .body.weight(.semibold)
+                result[attrStart..<attrEnd].foregroundColor = .accentColor
             }
-            currentIndex = nextIndex
         }
         return result
     }
@@ -975,6 +1353,9 @@ private struct LauncherRowView: View {
 struct QuickOpenTextField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
+    @Binding var isFocused: Bool
+    var querySelection: LauncherQuerySelection = .end
+    var selectionToken: UUID = UUID()
     var accessibilityIdentifier: String = "launcher-input"
     var accessibilityLabel: String = "Search notes, commands, or actions"
     let onMoveUp: () -> Void
@@ -983,7 +1364,7 @@ struct QuickOpenTextField: UIViewRepresentable {
     var onBackspaceWhenEmpty: (() -> Void)? = nil
     let onSubmit: () -> Void
     var onShiftSubmit: (() -> Void)? = nil
-    var onTogglePin: (() -> Void)? = nil
+    var onLauncherCommand: ((String) -> Void)? = nil
     var onSelectTab: ((LauncherTab) -> Void)? = nil
     let onCancel: () -> Void
 
@@ -1016,10 +1397,41 @@ struct QuickOpenTextField: UIViewRepresentable {
         if uiView.placeholder != placeholder {
             uiView.placeholder = placeholder
         }
-        if uiView.text != text {
+        let textChanged = uiView.text != text
+        if textChanged {
             uiView.text = text
-            let end = uiView.endOfDocument
-            uiView.selectedTextRange = uiView.textRange(from: end, to: end)
+        }
+
+        if isFocused, uiView.window != nil, !uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                guard self.isFocused, uiView.window != nil else { return }
+                if !uiView.isFirstResponder {
+                    uiView.becomeFirstResponder()
+                }
+                if context.coordinator.lastAppliedSelectionToken != self.selectionToken {
+                    context.coordinator.lastAppliedSelectionToken = self.selectionToken
+                    Self.applySelection(self.querySelection, to: uiView)
+                }
+            }
+        } else if !isFocused, uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        } else if uiView.isFirstResponder {
+            if context.coordinator.lastAppliedSelectionToken != selectionToken {
+                context.coordinator.lastAppliedSelectionToken = selectionToken
+                Self.applySelection(querySelection, to: uiView)
+            } else if textChanged {
+                Self.applySelection(.end, to: uiView)
+            }
+        }
+    }
+
+    static func applySelection(_ selection: LauncherQuerySelection, to field: UITextField) {
+        switch selection {
+        case .end:
+            let end = field.endOfDocument
+            field.selectedTextRange = field.textRange(from: end, to: end)
+        case .selectAll:
+            field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
         }
     }
 
@@ -1032,6 +1444,7 @@ struct QuickOpenTextField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: QuickOpenTextField
+        var lastAppliedSelectionToken: UUID?
 
         init(_ parent: QuickOpenTextField) {
             self.parent = parent
@@ -1054,14 +1467,13 @@ struct QuickOpenTextField: UIViewRepresentable {
         func tabComplete() { parent.onTab?() }
         func backspaceWhenEmpty() { parent.onBackspaceWhenEmpty?() }
         func shiftSubmit() { parent.onShiftSubmit?() }
-        func togglePin() { parent.onTogglePin?() }
+        func launcherCommand(_ commandID: String) { parent.onLauncherCommand?(commandID) }
         func selectTab(_ tab: LauncherTab) { parent.onSelectTab?(tab) }
         func cancel() { parent.onCancel() }
     }
 
     final class KeyCommandTextField: UITextField {
         weak var handlers: Coordinator?
-        private var didRequestInitialFocus = false
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             if markedTextRange == nil,
@@ -1072,16 +1484,17 @@ struct QuickOpenTextField: UIViewRepresentable {
                 handlers?.cancel()
                 return
             }
-            if markedTextRange == nil,
-               handlers?.parent.onTogglePin != nil,
-               let pinBinding = MainActor.assumeIsolated({ HotkeysStore.shared.binding(for: .launcherTogglePin) }),
-               presses.contains(where: { press in
-                   guard let key = press.key,
-                         let pressedKey = HotkeyKey.from(uiKey: key) else { return false }
-                   return HotkeyBinding(key: pressedKey, modifiers: HotkeyModifiers(uiFlags: key.modifierFlags)) == pinBinding
-               }) {
-                handlers?.togglePin()
-                return
+            if markedTextRange == nil, handlers?.parent.onLauncherCommand != nil {
+                let scopedBindings = MainActor.assumeIsolated { KeymapStore.shared.activeLauncherScopedBindings() }
+                for press in presses {
+                    guard let key = press.key,
+                          let pressedKey = HotkeyKey.from(uiKey: key) else { continue }
+                    let candidate = HotkeyBinding(key: pressedKey, modifiers: HotkeyModifiers(uiFlags: key.modifierFlags))
+                    if let match = scopedBindings.first(where: { $0.binding == candidate }) {
+                        handlers?.launcherCommand(match.commandID)
+                        return
+                    }
+                }
             }
             super.pressesBegan(presses, with: event)
         }
@@ -1096,14 +1509,23 @@ struct QuickOpenTextField: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil else { return }
-            if !didRequestInitialFocus {
-                didRequestInitialFocus = true
-                if !becomeFirstResponder() {
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.window != nil, !self.isFirstResponder else { return }
+            guard window != nil, let handlers, handlers.parent.isFocused else { return }
+            let applyPendingSelection: () -> Void = { [weak self] in
+                guard let self, let handlers = self.handlers else { return }
+                if handlers.lastAppliedSelectionToken != handlers.parent.selectionToken {
+                    handlers.lastAppliedSelectionToken = handlers.parent.selectionToken
+                    QuickOpenTextField.applySelection(handlers.parent.querySelection, to: self)
+                }
+            }
+            if becomeFirstResponder() {
+                applyPendingSelection()
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.window != nil, self.handlers?.parent.isFocused == true else { return }
+                    if !self.isFirstResponder {
                         self.becomeFirstResponder()
                     }
+                    applyPendingSelection()
                 }
             }
         }
@@ -1113,41 +1535,62 @@ struct QuickOpenTextField: UIViewRepresentable {
             let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleMoveDown))
             let shiftUp = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: .shift, action: #selector(handleMoveUp))
             let shiftDown = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: .shift, action: #selector(handleMoveDown))
-            let ctrlP = UIKeyCommand(input: "p", modifierFlags: .control, action: #selector(handleMoveUp))
-            let ctrlN = UIKeyCommand(input: "n", modifierFlags: .control, action: #selector(handleMoveDown))
             let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTab))
-            let shiftReturn = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(handleShiftReturn))
             let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel))
             let shiftEsc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: .shift, action: #selector(handleCancel))
 
-            var commands = [up, down, shiftUp, shiftDown, ctrlP, ctrlN, esc, shiftEsc]
+            var commands = [up, down, shiftUp, shiftDown, esc, shiftEsc]
             if handlers?.parent.onTab != nil {
                 commands.append(tab)
             }
-            if handlers?.parent.onShiftSubmit != nil {
-                commands.append(shiftReturn)
+
+            // Single declarative table for launcher-reserved navigation keys
+            for reserved in LauncherReservedKeys.entries(isMac: DevicePlatform.isMac) {
+                let selector: Selector?
+                switch reserved.action {
+                case .selectTab(.pinned):
+                    selector = handlers?.parent.onSelectTab != nil ? #selector(handleSelectTab1) : nil
+                case .selectTab(.recent):
+                    selector = handlers?.parent.onSelectTab != nil ? #selector(handleSelectTab2) : nil
+                case .selectTab(.commands):
+                    selector = handlers?.parent.onSelectTab != nil ? #selector(handleSelectTab3) : nil
+                case .selectTab(.paths):
+                    selector = handlers?.parent.onSelectTab != nil ? #selector(handleSelectTab4) : nil
+                case .moveUp:
+                    selector = #selector(handleMoveUp)
+                case .moveDown:
+                    selector = #selector(handleMoveDown)
+                case .shiftSubmit:
+                    selector = handlers?.parent.onShiftSubmit != nil ? #selector(handleShiftReturn) : nil
+                case .commandSubmit:
+                    selector = #selector(handleCommandReturn)
+                case .commandShiftSubmit:
+                    selector = #selector(handleCommandShiftReturn)
+                }
+                if let selector {
+                    commands.append(UIKeyCommand(
+                        input: reserved.binding.key.uiKeyCommandInput,
+                        modifierFlags: reserved.binding.modifiers.uiKeyModifierFlags,
+                        action: selector
+                    ))
+                }
             }
-            if handlers?.parent.onSelectTab != nil {
-                commands.append(UIKeyCommand(input: "1", modifierFlags: .command, action: #selector(handleSelectTab1)))
-                commands.append(UIKeyCommand(input: "2", modifierFlags: .command, action: #selector(handleSelectTab2)))
-                commands.append(UIKeyCommand(input: "3", modifierFlags: .command, action: #selector(handleSelectTab3)))
-                commands.append(UIKeyCommand(input: "4", modifierFlags: .command, action: #selector(handleSelectTab4)))
+
+            // Single dynamic table for all `.launcher`-scoped bindings from KeymapStore
+            if handlers?.parent.onLauncherCommand != nil {
+                let scopedBindings = MainActor.assumeIsolated { KeymapStore.shared.activeLauncherScopedBindings() }
+                for (commandID, binding) in scopedBindings {
+                    let cmd = UIKeyCommand(
+                        title: "",
+                        action: #selector(handleLauncherScopedCommand(_:)),
+                        input: binding.key.uiKeyCommandInput,
+                        modifierFlags: binding.modifiers.uiKeyModifierFlags,
+                        propertyList: commandID
+                    )
+                    commands.append(cmd)
+                }
             }
-            #if targetEnvironment(macCatalyst)
-            let cmdReturn = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCommandReturn))
-            let cmdShiftReturn = UIKeyCommand(input: "\r", modifierFlags: [.command, .shift], action: #selector(handleCommandShiftReturn))
-            commands.append(cmdReturn)
-            commands.append(cmdShiftReturn)
-            #endif
-            if handlers?.parent.onTogglePin != nil,
-               let pinBinding = MainActor.assumeIsolated({ HotkeysStore.shared.binding(for: .launcherTogglePin) }) {
-                let pinCommand = UIKeyCommand(
-                    input: pinBinding.key.uiKeyCommandInput,
-                    modifierFlags: pinBinding.modifiers.uiKeyModifierFlags,
-                    action: #selector(handleTogglePin)
-                )
-                commands.append(pinCommand)
-            }
+
             for command in commands {
                 command.wantsPriorityOverSystemBehavior = true
             }
@@ -1162,21 +1605,26 @@ struct QuickOpenTextField: UIViewRepresentable {
         @objc private func handleSelectTab2() { handlers?.selectTab(.recent) }
         @objc private func handleSelectTab3() { handlers?.selectTab(.commands) }
         @objc private func handleSelectTab4() { handlers?.selectTab(.paths) }
-        #if targetEnvironment(macCatalyst)
         @objc private func handleCommandReturn() {
+            #if targetEnvironment(macCatalyst)
             MainActor.assumeIsolated {
                 MacKeyModifiers.record(flags: .command)
             }
+            #endif
             handlers?.parent.onSubmit()
         }
         @objc private func handleCommandShiftReturn() {
+            #if targetEnvironment(macCatalyst)
             MainActor.assumeIsolated {
                 MacKeyModifiers.record(flags: [.command, .shift])
             }
+            #endif
             handlers?.parent.onSubmit()
         }
-        #endif
-        @objc private func handleTogglePin() { handlers?.togglePin() }
+        @objc private func handleLauncherScopedCommand(_ command: UIKeyCommand) {
+            guard let commandID = command.propertyList as? String else { return }
+            handlers?.launcherCommand(commandID)
+        }
         @objc private func handleCancel() { handlers?.cancel() }
         #if targetEnvironment(macCatalyst)
         @objc func cancelOperation(_ sender: Any?) {
