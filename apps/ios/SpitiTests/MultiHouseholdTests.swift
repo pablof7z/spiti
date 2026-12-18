@@ -190,6 +190,40 @@ final class MultiHouseholdTests: XCTestCase {
         XCTAssertFalse(reopened.sidebarTree.isEmpty)
     }
 
+    func testWorkspaceLoadFailurePreservesErrorAndHidesChooseFolderForAppStorage() {
+        struct SampleStorageError: LocalizedError {
+            var errorDescription: String? { "Could not open notes storage" }
+        }
+
+        let appStorageFailure = WorkspaceLoadFailure(
+            error: SampleStorageError(),
+            hasFolder: false,
+            isMac: true
+        )
+        XCTAssertEqual(appStorageFailure.title, "Notes unavailable")
+        XCTAssertEqual(appStorageFailure.message, "Could not open notes storage")
+        XCTAssertFalse(appStorageFailure.showsChooseFolder)
+        XCTAssertFalse(appStorageFailure.showsUseAppStorage)
+
+        let folderFailureMac = WorkspaceLoadFailure(
+            error: NotesFolderError.unavailable,
+            hasFolder: true,
+            isMac: true
+        )
+        XCTAssertEqual(folderFailureMac.title, "Notes folder unavailable")
+        XCTAssertEqual(folderFailureMac.message, NotesFolderError.unavailable.errorDescription)
+        XCTAssertTrue(folderFailureMac.showsChooseFolder)
+        XCTAssertTrue(folderFailureMac.showsUseAppStorage)
+
+        let folderFailureIOS = WorkspaceLoadFailure(
+            error: NotesFolderError.unavailable,
+            hasFolder: true,
+            isMac: false
+        )
+        XCTAssertFalse(folderFailureIOS.showsChooseFolder)
+        XCTAssertTrue(folderFailureIOS.showsUseAppStorage)
+    }
+
     private func makeSolidJPEG(color: UIColor, size: CGSize) -> Data? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

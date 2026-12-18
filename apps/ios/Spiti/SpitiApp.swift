@@ -1,10 +1,46 @@
 import NotesPeer
+import OSLog
 import SwiftUI
+
+struct WorkspaceLoadFailure: Equatable {
+    let title: String
+    let message: String
+    let showsChooseFolder: Bool
+    let showsUseAppStorage: Bool
+
+    init(error: Error, hasFolder: Bool, isMac: Bool) {
+        let isFolderFailure = hasFolder || (error is NotesFolderError)
+        self.title = isFolderFailure ? "Notes folder unavailable" : "Notes unavailable"
+        self.message = Self.describe(error, isFolderFailure: isFolderFailure)
+        self.showsChooseFolder = isMac && isFolderFailure
+        self.showsUseAppStorage = hasFolder
+    }
+
+    static func describe(_ error: Error, isFolderFailure: Bool) -> String {
+        if let folderError = error as? NotesFolderError,
+           let description = folderError.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !description.isEmpty {
+            return description
+        }
+        if let localized = error as? LocalizedError,
+           let description = localized.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !description.isEmpty {
+            return description
+        }
+        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fallback.isEmpty {
+            return fallback
+        }
+        return isFolderFailure
+            ? "Reconnect the folder or choose another one."
+            : String(describing: error)
+    }
+}
 
 private enum AppLoadState {
     case loading
     case ready(WorkspaceSession)
-    case failed
+    case failed(WorkspaceLoadFailure)
 }
 
 private struct WindowSceneAccessor: UIViewRepresentable {
@@ -409,6 +445,8 @@ struct SpitiApp: App {
 }
 
 private struct WorkspaceWindowHost: View {
+    private static let logger = Logger(subsystem: "app.pfer.spiti", category: "SpitiApp")
+
     @ObservedObject var pool: WorkspacePool
     let requestedLocation: WorkspaceLocation?
     let openSettingsWindow: () -> Void
@@ -422,7 +460,6 @@ private struct WorkspaceWindowHost: View {
     @State private var loadState: AppLoadState = .loading
     @State private var incomingURL: URL?
     @State private var pendingDeepLink: SpitiNoteDeepLink?
-    @State private var folderError: String?
     @State private var activeLocation: WorkspaceLocation = .legacyRoot
     @State private var showingSettings = false
 
@@ -569,10 +606,17 @@ private struct WorkspaceWindowHost: View {
                 applySession(replacement)
                 return
             }
-            if case .ready(let current) = loadState,
-               let latest = pool.cachedSession(for: activeLocation),
-               latest !== current {
+            guard let latest = pool.cachedSession(for: activeLocation) else { return }
+            switch loadState {
+            case .ready(let current) where latest !== current:
                 applySession(latest)
+            case .failed:
+                Self.logger.notice(
+                    "Auto-recovered failed workspace window for \(activeLocation.storageIdentifier, privacy: .public)"
+                )
+                applySession(latest)
+            case .loading, .ready:
+                break
             }
         }
     }
@@ -765,29 +809,23 @@ private struct WorkspaceWindowHost: View {
                     }
                 )
             }
-        case .failed:
-            let hasFolder = pool.bookmarkData(for: activeLocation) != nil
+        case .failed(let failure):
             ContentUnavailableView {
-                Label(hasFolder ? "Notes folder unavailable" : "Notes unavailable",
-                      systemImage: "exclamationmark.triangle")
+                Label(failure.title, systemImage: "exclamationmark.triangle")
             } description: {
-                if let folderError {
-                    Text(folderError)
-                } else if hasFolder {
-                    Text("Reconnect the folder or choose another one.")
-                }
+                Text(failure.message)
             } actions: {
                 Button("Try again") {
                     Task { await openInitialWorkspace() }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color.spitiAccent)
-                if DevicePlatform.isMac {
+                if failure.showsChooseFolder {
                     ChooseNotesFolderButton { result in
                         recoverFolder(result)
                     }
                 }
-                if hasFolder {
+                if failure.showsUseAppStorage {
                     Button("Use app storage") { recoverFolder(.success(nil)) }
                 }
             }
@@ -795,7 +833,6 @@ private struct WorkspaceWindowHost: View {
     }
 
     private func openInitialWorkspace() async {
-        folderError = nil
         do {
             pool.reloadRegistryFromDisk()
             var location = try requestedLocation ?? pool.selectedLocation()
@@ -833,9 +870,20 @@ private struct WorkspaceWindowHost: View {
 
             applySession(session)
             pool.prewarmJoinedGroups(excluding: location)
+        } catch is CancellationError {
+            return
         } catch {
-            folderError = (error as? NotesFolderError)?.errorDescription
-            loadState = .failed
+            if Task.isCancelled { return }
+            let hasFolder = pool.bookmarkData(for: activeLocation) != nil
+            let failure = WorkspaceLoadFailure(
+                error: error,
+                hasFolder: hasFolder,
+                isMac: DevicePlatform.isMac
+            )
+            Self.logger.error(
+                "Failed to open workspace \(activeLocation.storageIdentifier, privacy: .public) (hasFolder=\(hasFolder)): \(String(describing: error), privacy: .public)"
+            )
+            loadState = .failed(failure)
         }
     }
 
@@ -849,14 +897,24 @@ private struct WorkspaceWindowHost: View {
             let updated = try pool.changeFolderSync(result.get(), for: activeLocation)
             applySession(updated)
         } catch {
-            folderError = (error as? NotesFolderError)?.errorDescription
-                ?? NotesFolderError.unavailable.errorDescription
+            let hasFolder = pool.bookmarkData(for: activeLocation) != nil
+            let failure = WorkspaceLoadFailure(
+                error: error,
+                hasFolder: hasFolder,
+                isMac: DevicePlatform.isMac
+            )
+            Self.logger.error(
+                "Failed to recover folder for \(activeLocation.storageIdentifier, privacy: .public): \(String(describing: error), privacy: .public)"
+            )
+            loadState = .failed(failure)
         }
     }
 }
 
 #if targetEnvironment(macCatalyst)
 private struct DetachedWorkspaceWindowHost: View {
+    private static let logger = Logger(subsystem: "app.pfer.spiti", category: "SpitiApp")
+
     @ObservedObject var pool: WorkspacePool
     let target: DetachedWindowTarget
     let openSettingsWindow: () -> Void
@@ -918,8 +976,20 @@ private struct DetachedWorkspaceWindowHost: View {
             }
             let session = try await pool.openSession(for: target.location, priority: .userInitiated)
             applySession(session)
+        } catch is CancellationError {
+            return
         } catch {
-            loadState = .failed
+            if Task.isCancelled { return }
+            let hasFolder = pool.bookmarkData(for: target.location) != nil
+            let failure = WorkspaceLoadFailure(
+                error: error,
+                hasFolder: hasFolder,
+                isMac: DevicePlatform.isMac
+            )
+            Self.logger.error(
+                "Failed to open detached workspace \(target.location.storageIdentifier, privacy: .public): \(String(describing: error), privacy: .public)"
+            )
+            loadState = .failed(failure)
         }
     }
 
@@ -952,12 +1022,18 @@ private struct DetachedWorkspaceWindowHost: View {
                 )
                 .environment(session.calendarMirror)
                 .id(ObjectIdentifier(session.coordinator))
-            case .failed:
-                ContentUnavailableView(
-                    "Workspace Unavailable",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text("Close this window or reopen the workspace from the main window.")
-                )
+            case .failed(let failure):
+                ContentUnavailableView {
+                    Label(failure.title, systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(failure.message)
+                } actions: {
+                    Button("Try again") {
+                        Task { await openTargetWorkspace() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.spitiAccent)
+                }
             }
         }
         .background(
@@ -1040,10 +1116,17 @@ private struct DetachedWorkspaceWindowHost: View {
                 closeDetachedScene()
                 return
             }
-            if case .ready(let current) = loadState,
-               let latest = pool.cachedSession(for: target.location),
-               latest !== current {
+            guard let latest = pool.cachedSession(for: target.location) else { return }
+            switch loadState {
+            case .ready(let current) where latest !== current:
                 applySession(latest)
+            case .failed:
+                Self.logger.notice(
+                    "Auto-recovered failed detached workspace window for \(target.location.storageIdentifier, privacy: .public)"
+                )
+                applySession(latest)
+            case .loading, .ready:
+                break
             }
         }
     }
