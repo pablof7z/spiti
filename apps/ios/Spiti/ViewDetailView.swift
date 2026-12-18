@@ -1566,23 +1566,24 @@ extension PathSettingsSectionItem {
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator
     ) -> [PathSettingsSectionItem] {
-        guard case .resolved(let current, _) = store.resolveView(at: path) else { return [] }
+        guard case .resolved(let current, _) = store.resolveView(at: path),
+              let rawInitial = store.view(at: path) else { return [] }
         let viewBinding = Binding<WorkspaceView>(
-            get: { store.resolveView(at: path)?.resolvedView ?? current },
+            get: { store.view(at: path) ?? rawInitial },
             set: { updated in try? sync.saveViewNote(updated, at: path) }
         )
         let filterBinding = Binding<FilterGroup>(
-            get: { (store.resolveView(at: path)?.resolvedView ?? current).filter },
+            get: { (store.view(at: path) ?? rawInitial).filter },
             set: { updated in
-                var copy = store.resolveView(at: path)?.resolvedView ?? current
+                var copy = store.view(at: path) ?? rawInitial
                 copy.filter = updated
                 try? sync.saveViewNote(copy, at: path)
             }
         )
         let archivedBinding = Binding<ArchiveFilterMode>(
-            get: { (store.resolveView(at: path)?.resolvedView ?? current).archived },
+            get: { (store.view(at: path) ?? rawInitial).archived },
             set: { updated in
-                var copy = store.resolveView(at: path)?.resolvedView ?? current
+                var copy = store.view(at: path) ?? rawInitial
                 copy.archived = updated
                 try? sync.saveViewNote(copy, at: path)
             }

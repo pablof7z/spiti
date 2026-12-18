@@ -358,14 +358,20 @@ enum WorkspaceSidebarTree {
     static func insertingPluginMounts(
         _ mounts: [PluginMountPoint],
         virtualChildrenByPath: [String: [PluginVirtualNode]] = [:],
+        includeHidden: Bool = true,
+        isHiddenPath: ((String) -> Bool)? = nil,
         into nodes: [WorkspaceSidebarNode]
     ) -> [WorkspaceSidebarNode] {
         guard !mounts.isEmpty else { return nodes }
         var result = nodes
         for mount in mounts {
+            let mountHidden = isHiddenPath?(mount.logicalPath) ?? false
+            if mountHidden && !includeHidden { continue }
             let children = buildVirtualSidebarNodes(
                 forParentLogicalPath: mount.logicalPath,
-                virtualChildrenByPath: virtualChildrenByPath
+                virtualChildrenByPath: virtualChildrenByPath,
+                includeHidden: includeHidden,
+                isHiddenPath: isHiddenPath
             )
             let mountNode = WorkspaceSidebarNode(
                 id: WorkspaceSidebarNode.pluginMountID(for: mount.logicalPath),
@@ -377,7 +383,7 @@ enum WorkspaceSidebarTree {
                 iconKind: .document,
                 icon: "🔌",
                 isInsideChecklist: false,
-                isHidden: false,
+                isHidden: mountHidden,
                 children: mount.available ? (children ?? []) : nil
             )
             if !insertMount(mountNode, underParentLogicalPath: mount.parentLogicalPath, in: &result) {
@@ -389,14 +395,20 @@ enum WorkspaceSidebarTree {
 
     private static func buildVirtualSidebarNodes(
         forParentLogicalPath logicalPath: String,
-        virtualChildrenByPath: [String: [PluginVirtualNode]]
+        virtualChildrenByPath: [String: [PluginVirtualNode]],
+        includeHidden: Bool,
+        isHiddenPath: ((String) -> Bool)?
     ) -> [WorkspaceSidebarNode]? {
         guard let children = virtualChildrenByPath[logicalPath] else { return nil }
-        return children.map { child in
+        return children.compactMap { child in
+            let childHidden = isHiddenPath?(child.logicalPath) ?? false
+            if childHidden && !includeHidden { return nil }
             let nested = child.isContainer
                 ? (buildVirtualSidebarNodes(
                     forParentLogicalPath: child.logicalPath,
-                    virtualChildrenByPath: virtualChildrenByPath
+                    virtualChildrenByPath: virtualChildrenByPath,
+                    includeHidden: includeHidden,
+                    isHiddenPath: isHiddenPath
                 ) ?? [])
                 : nil
             return WorkspaceSidebarNode(
@@ -409,7 +421,7 @@ enum WorkspaceSidebarTree {
                 iconKind: .document,
                 icon: nil,
                 isInsideChecklist: false,
-                isHidden: false,
+                isHidden: childHidden,
                 children: nested
             )
         }

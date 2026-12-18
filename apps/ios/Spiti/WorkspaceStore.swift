@@ -1697,6 +1697,10 @@ final class WorkspaceStore: ObservableObject {
             cachedSidebarTree = WorkspaceSidebarTree.insertingPluginMounts(
                 pluginHost.mountPoints,
                 virtualChildrenByPath: pluginHost.virtualChildrenByPath,
+                includeHidden: showHiddenPaths,
+                isHiddenPath: { logicalPath in
+                    self.isHidden(scopePath: logicalPath)
+                },
                 into: baseTree
             )
             cachedSidebarTick = sidebarRevisionTick

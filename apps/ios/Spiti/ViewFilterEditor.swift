@@ -1315,6 +1315,7 @@ struct ViewFiltersSettingsContentView: View {
             navigationPath: $navigationPath,
             title: "Filters",
             isRoot: true,
+            showsDoneButton: false,
             onFilterChanged: onFilterChanged
         )
     }
@@ -1327,6 +1328,7 @@ private struct FilterGroupBuilderList: View {
     @Binding var navigationPath: NavigationPath
     let title: String
     let isRoot: Bool
+    var showsDoneButton: Bool = true
     var onFilterChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -1388,7 +1390,7 @@ private struct FilterGroupBuilderList: View {
                     .accessibilityIdentifier("filter-builder-clear")
                 }
             }
-            if isRoot {
+            if isRoot && showsDoneButton {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
                         dismiss()

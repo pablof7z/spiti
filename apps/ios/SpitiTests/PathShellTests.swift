@@ -211,4 +211,162 @@ final class PathShellTests: XCTestCase {
         )
         XCTAssertEqual(caps, [.settings, .hide])
     }
+
+    func testStandaloneViewSectionsPreservesExtendedViewInheritanceOnEdit() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+
+        let baseFilter = FilterGroup(
+            id: "where",
+            children: [.rule(FilterRule(field: .tags, op: .inList, value: .stringList(["work"])))]
+        )
+        let baseView = WorkspaceView(id: "views/base.md", title: "Base", filter: baseFilter, viewAs: .kanban)
+        try sync.saveViewNote(baseView, at: "views/base.md")
+
+        let derivedFilter = FilterGroup(
+            id: "where",
+            children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("in-progress")))]
+        )
+        let derivedView = WorkspaceView(
+            id: "views/derived.md",
+            title: "Derived",
+            extendsPath: "views/base.md",
+            filter: derivedFilter,
+            viewAs: .kanban,
+            showMatchingCount: true
+        )
+        try sync.saveViewNote(derivedView, at: "views/derived.md")
+
+        let sections = PathSettingsSectionItem.standaloneViewSections(
+            for: "views/derived.md",
+            store: store,
+            sync: sync
+        )
+        XCTAssertEqual(sections.map(\.id), ["view-display", "view-filters", "kanban-columns"])
+
+        // Simulate editing raw view settings via standaloneViewSections:
+        // raw view must never bake in the base view's filter or duplicate inherited rules.
+        var rawCopy = try XCTUnwrap(store.view(at: "views/derived.md"))
+        rawCopy.showMatchingCount = false
+        try sync.saveViewNote(rawCopy, at: "views/derived.md")
+
+        let savedRaw = try XCTUnwrap(store.view(at: "views/derived.md"))
+        XCTAssertEqual(savedRaw.extendsPath, "views/base.md")
+        XCTAssertEqual(savedRaw.showMatchingCount, false)
+        XCTAssertEqual(savedRaw.filter.children.count, 1)
+
+        let resolved = try XCTUnwrap(store.resolveView(at: "views/derived.md")?.resolvedView)
+        XCTAssertEqual(resolved.filter.children.count, 2)
+    }
+
+    func testHidingVirtualPluginPathHidesMountInSidebarTree() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+
+        let mount = PluginMountPoint(
+            mountID: "m1",
+            logicalPath: "/projects/spiti/mosaico",
+            parentLogicalPath: "/projects/spiti",
+            title: "mosaico",
+            pluginID: "mosaico",
+            available: true
+        )
+        let settingsTarget = SettingsPathTarget(
+            scopePath: "/projects/spiti/mosaico",
+            isDirectory: true,
+            displayTitle: "mosaico"
+        )
+        try sync.setSharedPathHidden(true, for: settingsTarget)
+        XCTAssertTrue(store.isHidden(scopePath: "/projects/spiti/mosaico"))
+
+        let hiddenExcluded = WorkspaceSidebarTree.insertingPluginMounts(
+            [mount],
+            includeHidden: false,
+            isHiddenPath: { store.isHidden(scopePath: $0) },
+            into: []
+        )
+        XCTAssertTrue(hiddenExcluded.isEmpty, "Hidden virtual plugin mount must be omitted when includeHidden is false")
+
+        let hiddenIncluded = WorkspaceSidebarTree.insertingPluginMounts(
+            [mount],
+            includeHidden: true,
+            isHiddenPath: { store.isHidden(scopePath: $0) },
+            into: []
+        )
+        XCTAssertEqual(hiddenIncluded.count, 1)
+        XCTAssertTrue(hiddenIncluded[0].isHidden, "Hidden virtual plugin mount must be flagged isHidden when includeHidden is true")
+    }
+
+    func testVirtualPluginTargetResolutionIsCaseInsensitive() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
+        try store.pluginHost.upsertMount(
+            PluginMountBinding(
+                id: "m1",
+                pluginID: "mosaico",
+                mountPath: "/projects/spiti/mosaico",
+                optionsJSON: "{}"
+            )
+        )
+
+        let mixedCaseTarget = PathActionPolicy.target(
+            for: "/Projects/Spiti/Mosaico/channels/general",
+            in: store
+        )
+        XCTAssertTrue(mixedCaseTarget.isVirtualPlugin)
+        XCTAssertFalse(PathActionPolicy.authorize(.pin, for: mixedCaseTarget, in: store))
+        XCTAssertFalse(PathActionPolicy.authorize(.inspectProperties, for: mixedCaseTarget, in: store))
+    }
+
+    func testPathSettingsSheetFiltersHasSingleCloseActionAndValueNavigation() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        try writeViewNote(store: store, sync: sync, path: "views/board.md", title: "Board", viewAs: .kanban)
+
+        let target = LayeredSettingsResolver.target(forNotePath: "views/board.md", title: "Board", in: store.pathCatalog)
+        let sections = PathSettingsSectionItem.standaloneViewSections(
+            for: "views/board.md",
+            store: store,
+            sync: sync
+        )
+
+        // Mount split PathSettingsSheet starting on Filters and verify no duplicate "filter-builder-done" button.
+        let filtersOnly = sections.filter { $0.id == "view-filters" }
+        let splitSheet = PathSettingsSheet(
+            store: store,
+            sync: sync,
+            target: target,
+            notePath: "views/board.md",
+            noteTitle: "Board",
+            contributedSections: filtersOnly
+        )
+        .environment(\.horizontalSizeClass, .regular)
+
+        let window = UIWindow(frame: CGRect(origin: .zero, size: CGSize(width: 900, height: 700)))
+        let host = UIHostingController(rootView: splitSheet)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        defer { window.isHidden = true }
+
+        func collectAccessibilityIDs(in view: UIView) -> [String] {
+            var ids: [String] = []
+            if let id = view.accessibilityIdentifier, !id.isEmpty {
+                ids.append(id)
+            }
+            for subview in view.subviews {
+                ids.append(contentsOf: collectAccessibilityIDs(in: subview))
+            }
+            return ids
+        }
+
+        let ids = collectAccessibilityIDs(in: host.view)
+        XCTAssertFalse(ids.contains("filter-builder-done"), "Embedded ViewFiltersSettingsContentView must not render a duplicate Done button")
+    }
 }

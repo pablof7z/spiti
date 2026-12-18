@@ -546,29 +546,14 @@ struct KanbanColumnsSettingsContentView: View {
 
             Section {
                 ForEach(draft.columns) { column in
-                    if let binding = columnBinding(for: column.id) {
-                        NavigationLink {
-                            KanbanColumnRuleEditorView(
-                                store: store,
-                                column: binding,
-                                viewFilter: viewFilter,
-                                navigationPath: navigationPath,
-                                onToggleFallback: { enabled in
-                                    guard enabled else { return }
-                                    for idx in draft.columns.indices where draft.columns[idx].id != column.id {
-                                        draft.columns[idx].isFallback = false
-                                    }
-                                }
-                            )
-                        } label: {
-                            KanbanColumnSummaryRow(
-                                column: column,
-                                conflictIssue: columnIssues[column.id],
-                                roster: store.roster
-                            )
-                        }
-                        .accessibilityIdentifier("kanban-editor-column-row-\(column.id)")
+                    NavigationLink(value: KanbanEditorSelection.column(column.id)) {
+                        KanbanColumnSummaryRow(
+                            column: column,
+                            conflictIssue: columnIssues[column.id],
+                            roster: store.roster
+                        )
                     }
+                    .accessibilityIdentifier("kanban-editor-column-row-\(column.id)")
                 }
                 .onMove { offsets, destination in
                     draft.columns.move(fromOffsets: offsets, toOffset: destination)
@@ -592,6 +577,22 @@ struct KanbanColumnsSettingsContentView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .navigationDestination(for: KanbanEditorSelection.self) { dest in
+            if case .column(let columnID) = dest, let binding = columnBinding(for: columnID) {
+                KanbanColumnRuleEditorView(
+                    store: store,
+                    column: binding,
+                    viewFilter: viewFilter,
+                    navigationPath: navigationPath,
+                    onToggleFallback: { enabled in
+                        guard enabled else { return }
+                        for idx in draft.columns.indices where draft.columns[idx].id != columnID {
+                            draft.columns[idx].isFallback = false
+                        }
+                    }
+                )
+            }
+        }
         .navigationTitle("Columns")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: draft) { _, updated in

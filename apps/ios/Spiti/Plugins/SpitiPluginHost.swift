@@ -182,8 +182,10 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     /// Pure O(mounts) in-memory check (zero FFI / mutex / Catalog::load on @MainActor).
     func isKnownVirtualOrUnavailablePath(_ path: String) -> Bool {
         guard !mountPoints.isEmpty, path.hasPrefix("/") else { return false }
+        let normalizedPath = path.lowercased()
         return mountPoints.contains { mount in
-            path == mount.logicalPath || path.hasPrefix(mount.logicalPath + "/")
+            let mountLower = mount.logicalPath.lowercased()
+            return normalizedPath == mountLower || normalizedPath.hasPrefix(mountLower + "/")
         }
     }
 

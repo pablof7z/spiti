@@ -235,9 +235,7 @@ struct PathSettingsSheet: View {
                 if !contributedSections.isEmpty {
                     Section {
                         ForEach(contributedSections) { section in
-                            NavigationLink {
-                                section.content($compactNavPath)
-                            } label: {
+                            NavigationLink(value: section.id) {
                                 compactRowLabel(for: section)
                             }
                             .accessibilityIdentifier(section.accessibilityIdentifier)
@@ -246,9 +244,7 @@ struct PathSettingsSheet: View {
                 }
                 Section {
                     ForEach(hostSections) { section in
-                        NavigationLink {
-                            section.content($compactNavPath)
-                        } label: {
+                        NavigationLink(value: section.id) {
                             compactRowLabel(for: section)
                         }
                         .accessibilityIdentifier(section.accessibilityIdentifier)
@@ -256,6 +252,14 @@ struct PathSettingsSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .navigationDestination(for: String.self) { sectionID in
+                if let section = allSections.first(where: { $0.id == sectionID }) {
+                    section.content($compactNavPath)
+                        .id(section.id)
+                } else {
+                    ContentUnavailableView("No Settings", systemImage: "gearshape")
+                }
+            }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
