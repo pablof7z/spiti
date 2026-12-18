@@ -1,18 +1,26 @@
 import SpitiPluginKit
 import SwiftUI
 
-/// Native SwiftUI settings screen rendered at **Settings → Mosaico**.
+/// Native Apple-style Settings pane rendered at **Settings → Mosaico**.
+/// Saves changes automatically on Return, focus loss, or dismissal (no explicit Save buttons).
 public struct MosaicoSettingsView: View {
+    private enum Field: Hashable {
+        case relay
+        case nsec
+    }
+
     public let context: any PluginHostContext
     @ObservedObject private var settings: MosaicoLocalSettingsStore
 
     @State private var enabledInGroup: Bool
     @State private var relayDraft: String
     @State private var nsecDraft: String = ""
-    @State private var statusMessage: String?
-    @State private var errorMessage: String?
+    @State private var relayError: String?
+    @State private var nsecError: String?
+    @State private var groupError: String?
     @State private var editingMount: PluginMountBinding?
     @State private var showingCreateMount = false
+    @FocusState private var focusedField: Field?
 
     @MainActor
     public init(
@@ -26,26 +34,20 @@ public struct MosaicoSettingsView: View {
         self._relayDraft = State(initialValue: resolvedSettings.relayURL)
     }
 
+    private var isMacCatalyst: Bool {
+        #if targetEnvironment(macCatalyst)
+        return true
+        #else
+        return false
+        #endif
+    }
+
     private var mounts: [PluginMountBinding] {
         context.mountBindings(for: "mosaico")
     }
 
     public var body: some View {
         Form {
-            if let errorMessage {
-                Section {
-                    Text(errorMessage)
-                        .foregroundStyle(.red)
-                }
-            }
-
-            if let statusMessage {
-                Section {
-                    Text(statusMessage)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
             Section {
                 Toggle("Enable in This Group", isOn: $enabledInGroup)
                     .onChange(of: enabledInGroup) { _, newValue in
@@ -53,45 +55,62 @@ public struct MosaicoSettingsView: View {
                         guard newValue != current else { return }
                         do {
                             try context.setPluginEnabled("mosaico", enabled: newValue)
-                            errorMessage = nil
+                            groupError = nil
                         } catch {
-                            errorMessage = error.localizedDescription
+                            groupError = error.localizedDescription
                             enabledInGroup = context.isPluginEnabled("mosaico")
                         }
                     }
+                if let groupError {
+                    Text(groupError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
             }
 
-            Section("NIP-29 Relay") {
-                TextField(
-                    "Relay URL",
-                    text: $relayDraft,
-                    prompt: Text("wss://nip29.f7z.io")
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .submitLabel(.done)
-                .onSubmit(saveRelay)
+            Section("Connection") {
+                LabeledContent("Relay") {
+                    TextField(
+                        "Relay",
+                        text: $relayDraft,
+                        prompt: Text("wss://nip29.f7z.io")
+                    )
+                    .labelsHidden()
+                    .multilineTextAlignment(isMacCatalyst ? .trailing : .leading)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .submitLabel(.done)
+                    .focused($focusedField, equals: .relay)
+                    .onSubmit(commitRelay)
+                    .onChange(of: relayDraft) { _, _ in relayError = nil }
+                }
+                if let relayError {
+                    Text(relayError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
 
-                Button("Save Relay", action: saveRelay)
-                    .disabled(relayDraft.trimmingCharacters(in: .whitespacesAndNewlines) == settings.relayURL)
-            }
-
-            Section("Signing Identity") {
-                LabeledContent("Keychain Key", value: settings.hasStoredNsec ? "Configured" : "Not Set")
-
-                SecureField(
-                    "Operator nsec",
-                    text: $nsecDraft,
-                    prompt: Text("nsec1… or 64-char hex")
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.done)
-                .onSubmit(saveNsec)
-
-                Button("Save Signing Key", action: saveNsec)
-                    .disabled(nsecDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                LabeledContent("Signing Key") {
+                    SecureField(
+                        "Signing Key",
+                        text: $nsecDraft,
+                        prompt: Text(settings.hasStoredNsec ? "Configured" : "nsec1…")
+                    )
+                    .labelsHidden()
+                    .multilineTextAlignment(isMacCatalyst ? .trailing : .leading)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .focused($focusedField, equals: .nsec)
+                    .onSubmit(commitNsec)
+                    .onChange(of: nsecDraft) { _, _ in nsecError = nil }
+                }
+                if let nsecError {
+                    Text(nsecError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
 
                 if settings.hasStoredNsec {
                     Button("Remove Signing Key", role: .destructive, action: clearNsec)
@@ -137,8 +156,21 @@ public struct MosaicoSettingsView: View {
             enabledInGroup = context.isPluginEnabled("mosaico")
             relayDraft = settings.relayURL
         }
+        .onChange(of: focusedField) { previous, _ in
+            if previous == .relay {
+                commitRelay()
+            } else if previous == .nsec {
+                commitNsec()
+            }
+        }
         .onChange(of: settings.revision) { _, _ in
-            relayDraft = settings.relayURL
+            if focusedField != .relay {
+                relayDraft = settings.relayURL
+            }
+        }
+        .onDisappear {
+            commitRelay()
+            commitNsec()
         }
         .sheet(isPresented: $showingCreateMount) {
             NavigationStack {
@@ -149,7 +181,7 @@ public struct MosaicoSettingsView: View {
                     onSave: { binding in
                         try context.upsertMount(binding)
                         showingCreateMount = false
-                        errorMessage = nil
+                        groupError = nil
                     },
                     onCancel: {
                         showingCreateMount = false
@@ -166,7 +198,7 @@ public struct MosaicoSettingsView: View {
                     onSave: { updated in
                         try context.upsertMount(updated)
                         editingMount = nil
-                        errorMessage = nil
+                        groupError = nil
                     },
                     onCancel: {
                         editingMount = nil
@@ -174,35 +206,34 @@ public struct MosaicoSettingsView: View {
                     onRemove: {
                         try context.removeMount(id: binding.id)
                         editingMount = nil
-                        errorMessage = nil
+                        groupError = nil
                     }
                 )
             }
         }
     }
 
-    private func saveRelay() {
+    private func commitRelay() {
+        let trimmed = relayDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != settings.relayURL else { return }
         do {
-            try settings.saveRelayURL(relayDraft, context: context)
-            errorMessage = nil
-            statusMessage = settings.relayURL.isEmpty ? "Relay cleared." : "Relay saved."
+            try settings.saveRelayURL(trimmed, context: context)
+            relayDraft = settings.relayURL
+            relayError = nil
         } catch {
-            errorMessage = error.localizedDescription
-            statusMessage = nil
+            relayError = error.localizedDescription
         }
     }
 
-    private func saveNsec() {
+    private func commitNsec() {
         let trimmed = nsecDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         do {
             try settings.saveNsec(trimmed, context: context)
             nsecDraft = ""
-            errorMessage = nil
-            statusMessage = "Signing key saved to Keychain."
+            nsecError = nil
         } catch {
-            errorMessage = error.localizedDescription
-            statusMessage = nil
+            nsecError = error.localizedDescription
         }
     }
 
@@ -210,20 +241,18 @@ public struct MosaicoSettingsView: View {
         do {
             try settings.clearNsec(context: context)
             nsecDraft = ""
-            errorMessage = nil
-            statusMessage = "Signing key removed from Keychain."
+            nsecError = nil
         } catch {
-            errorMessage = error.localizedDescription
-            statusMessage = nil
+            nsecError = error.localizedDescription
         }
     }
 
     private func removeMount(id: String) {
         do {
             try context.removeMount(id: id)
-            errorMessage = nil
+            groupError = nil
         } catch {
-            errorMessage = error.localizedDescription
+            groupError = error.localizedDescription
         }
     }
 }
