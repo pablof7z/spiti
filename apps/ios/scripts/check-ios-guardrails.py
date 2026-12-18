@@ -32,6 +32,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   28. no-saved-view-terminology: call them 'View' / 'Views' (ordinary `type: view` notes), never 'Saved View' / 'Saved Views', `SavedQuery*`, or `saved-view-*` across iOS, UI review tests, backend Rust/Swift, DESIGN.md, and repo skills.
   29. no-unequatable-anyview-in-editor: do not use un-Equatable `AnyView` (or un-Equatable plugin footer/block AnyView factories) inside `SegmentedNoteEditor` block/footer rendering paths; wrap dynamic plugin blocks/footers in concrete or `Equatable` views so SwiftUI structural diffing preserves `SelfSizingLinkListCollectionView` and inline-edit focus.
   30. no-extract-linked-paths-in-plugin-views: do not call `MarkdownBlocks.extractLinkedWorkspacePaths` inside plugin view bodies or SwiftUI `body` blocks; use precomputed codec/index metadata instead of re-parsing Markdown on render.
+  31. no-uniffi-error-message-field: do not name a variant field `message` in any Rust `#[derive(...uniffi::Error...)]` enum under `crates/`; Kotlin UniFFI collides with `java.lang.Throwable.message` (use `detail: String` instead).
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -1070,6 +1071,87 @@ def check_no_saved_view_terminology(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def check_no_duplicate_workspace_link_routing(root: pathlib.Path) -> list[str]:
+    """Rule 29: route all UI workspace link opening through WorkspaceNavigator.openWorkspaceLink."""
+    spiti_dir = root / "apps" / "ios" / "Spiti"
+    if not spiti_dir.is_dir():
+        return []
+    allowed = {"WorkspaceNavigator.swift", "WorkspacePath.swift"}
+    pattern = re.compile(r"\.resolveWorkspaceLink\(")
+    errors: list[str] = []
+    for path in sorted(spiti_dir.rglob("*.swift")):
+        if path.name in allowed:
+            continue
+        rel = path.relative_to(root)
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            stripped = line.lstrip()
+            if stripped.startswith("//"):
+                continue
+            if pattern.search(line):
+                errors.append(
+                    f"{rel}:{lineno}: [no-duplicate-workspace-link-routing] "
+                    "Do not call resolveWorkspaceLink directly in UI views; route link opening through "
+                    "`WorkspaceNavigator.openWorkspaceLink(...)` in apps/ios/Spiti/WorkspaceNavigator.swift."
+                )
+    return errors
+
+
+def check_no_uniffi_error_message_field(root: pathlib.Path) -> list[str]:
+    """Rule 31: forbid `message:` fields in #[derive(...uniffi::Error...)] enums (Kotlin Throwable collision)."""
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return []
+    derive_re = re.compile(r"#\[derive\([^\]]*uniffi::Error[^\]]*\)\]")
+    enum_re = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+(\w+)")
+    message_field_re = re.compile(r"\bmessage\s*:")
+    today = datetime.date.today()
+    errors: list[str] = []
+
+    for path in sorted(crates_dir.rglob("*.rs")):
+        rel = path.relative_to(root)
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        saw_uniffi_error = False
+        in_error_enum = False
+        enum_name = ""
+        brace_depth = 0
+
+        for lineno, line in enumerate(lines, start=1):
+            code = line.split("//", 1)[0]
+            if not in_error_enum:
+                if derive_re.search(code):
+                    saw_uniffi_error = True
+                    continue
+                if saw_uniffi_error:
+                    stripped = code.strip()
+                    if not stripped or stripped.startswith("#["):
+                        continue
+                    m = enum_re.match(code)
+                    if m:
+                        in_error_enum = True
+                        enum_name = m.group(1)
+                        brace_depth = code.count("{") - code.count("}")
+                        if brace_depth <= 0 and "{" in code:
+                            in_error_enum = False
+                    saw_uniffi_error = False
+                continue
+
+            brace_depth += code.count("{") - code.count("}")
+            if message_field_re.search(code):
+                allowed, allow_err = is_allowed(line, "no-uniffi-error-message-field", today)
+                if allow_err:
+                    errors.append(f"{rel}:{lineno}: [no-uniffi-error-message-field] {allow_err}")
+                elif not allowed:
+                    errors.append(
+                        f"{rel}:{lineno}: [no-uniffi-error-message-field] "
+                        f"Do not name a field 'message' in #[derive(uniffi::Error)] enum {enum_name}; "
+                        "Kotlin UniFFI collides with java.lang.Throwable.message. Use 'detail: String' instead."
+                    )
+            if brace_depth <= 0:
+                in_error_enum = False
+
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -1080,6 +1162,8 @@ def main(argv: list[str]) -> int:
         + check_pbxproj_sync(root)
         + check_no_tracked_bytecode(root)
         + check_no_saved_view_terminology(root)
+        + check_no_duplicate_workspace_link_routing(root)
+        + check_no_uniffi_error_message_field(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

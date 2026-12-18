@@ -283,6 +283,51 @@ def check_no_saved_view_terminology(errors: list[str]) -> None:
                 )
 
 
+def check_no_uniffi_error_message_field(errors: list[str], root: pathlib.Path = REPO_ROOT) -> None:
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return
+    derive_re = re.compile(r"#\[derive\([^\]]*uniffi::Error[^\]]*\)\]")
+    enum_re = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+(\w+)")
+    message_field_re = re.compile(r"\bmessage\s*:")
+
+    for rs_path in sorted(crates_dir.rglob("*.rs")):
+        rel = rs_path.relative_to(root).as_posix()
+        lines = rs_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        saw_uniffi_error = False
+        in_error_enum = False
+        enum_name = ""
+        brace_depth = 0
+        for lineno, line in enumerate(lines, start=1):
+            code = line.split("//", 1)[0]
+            if not in_error_enum:
+                if derive_re.search(code):
+                    saw_uniffi_error = True
+                    continue
+                if saw_uniffi_error:
+                    stripped = code.strip()
+                    if not stripped or stripped.startswith("#["):
+                        continue
+                    m = enum_re.match(code)
+                    if m:
+                        in_error_enum = True
+                        enum_name = m.group(1)
+                        brace_depth = code.count("{") - code.count("}")
+                        if brace_depth <= 0 and "{" in code:
+                            in_error_enum = False
+                    saw_uniffi_error = False
+                continue
+            brace_depth += code.count("{") - code.count("}")
+            if message_field_re.search(code):
+                errors.append(
+                    f"[no-uniffi-error-message-field] {rel}:{lineno}: "
+                    f"do not name a field 'message' in #[derive(uniffi::Error)] enum {enum_name}; "
+                    "Kotlin UniFFI collides with java.lang.Throwable.message. Use 'detail: String' instead"
+                )
+            if brace_depth <= 0:
+                in_error_enum = False
+
+
 def main() -> int:
     errors: list[str] = []
     check_manifest_backup(errors)
@@ -300,6 +345,7 @@ def main() -> int:
     check_no_legacy_view_debt(errors)
     check_no_saved_view_terminology(errors)
     check_path_layer_guardrails(errors)
+    check_no_uniffi_error_message_field(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)
