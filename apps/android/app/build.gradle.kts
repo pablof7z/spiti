@@ -13,7 +13,7 @@ android {
         applicationId = "io.f7z.spiti"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
+        versionCode = (findProperty("spitiVersionCode") as String?)?.toIntOrNull() ?: 1
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

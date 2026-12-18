@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "high_water_mark": "8da98178ea7a7cd94879e857f8bb802536bf950a",
+  "high_water_mark_note": "Spec 049 iPhone reference commit (2026-12-16).",
+  "capabilities": {
+    "mac-split-panes-and-tabs": {
+      "status": "intentional-divergence",
+      "spec": "specs/041-split-panes-and-tabs",
+      "rationale": "Desktop windowing chrome for Mac Catalyst. Android uses Material 3 canonical layouts across Compact and Expanded window size classes."
+    },
+    "mac-relauncher-and-testflight": {
+      "status": "intentional-divergence",
+      "rationale": "Apple-only delivery mechanisms. Android ships one Universal APK via M1 ADB and Telegram Saved Messages."
+    },
+    "ios-contact-framework-picker": {
+      "status": "adapted",
+      "spec": "specs/012-ios-contact-import",
+      "rationale": "Uses Android ContactsContract system picker instead of CNContactPickerViewController."
+    }
+  }
+}
