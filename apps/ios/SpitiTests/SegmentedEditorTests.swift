@@ -2939,4 +2939,364 @@ final class SegmentedEditorTests: XCTestCase {
 
         window.isHidden = true
     }
+
+    // MARK: - Link-List Prose Typing & Persistence Stability Probes
+
+    private func findFirstSubview<T: UIView>(of type: T.Type, in root: UIView) -> T? {
+        if let match = root as? T { return match }
+        for subview in root.subviews {
+            if let found = findFirstSubview(of: type, in: subview) { return found }
+        }
+        return nil
+    }
+
+    private func findSubview(withAccessibilityID id: String, in root: UIView) -> UIView? {
+        if root.accessibilityIdentifier == id { return root }
+        for subview in root.subviews {
+            if let found = findSubview(withAccessibilityID: id, in: subview) { return found }
+        }
+        return nil
+    }
+
+    private func pumpLayout(_ host: UIViewController, iterations: Int = 5, step: TimeInterval = 0.05) {
+        for _ in 0..<iterations {
+            RunLoop.main.run(until: Date().addingTimeInterval(step))
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        }
+    }
+
+    @MainActor
+    func testProseTypingWithDebouncedSavesPreservesLinkListAndMeasuresIndexRebuilds() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-linklist-prose-probe-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+
+        for idx in 0..<4 {
+            store.edit("hub/linked-\(idx).md", text: """
+            ---
+            icon: "📌"
+            status: in-progress
+            short-description: Linked project \(idx) summary
+            ---
+            # Linked \(idx)
+            """)
+        }
+        for idx in 0..<2 {
+            store.edit("hub/unlinked-\(idx).md", text: """
+            ---
+            short-description: Unlinked child \(idx)
+            ---
+            # Unlinked \(idx)
+            """)
+        }
+        store.edit("projects.md", text: "# Projects\n")
+        for idx in 0..<60 {
+            store.edit("projects/note-\(idx).md", text: "# Project Note \(idx)\n\nSynthetic note \(idx) in #projects.\n")
+        }
+
+        let trailingSections = (0..<45).map { idx in
+            """
+            ## Section \(idx)
+
+            Notes for **item \(idx)** with [Ref \(idx)](projects/note-\(idx).md) and #tag\(idx % 5) in prose.
+            """
+        }.joined(separator: "\n\n")
+
+        let initialHub = """
+        # Hub
+
+        Intro prose line for typing.
+
+        - [[hub/linked-0.md|Linked 0]]
+        - [[hub/linked-1.md|Linked 1]]
+        - [[hub/linked-2.md|Linked 2]]
+        - [[hub/linked-3.md|Linked 3]]
+        - [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/)
+
+        \(trailingSections)
+        """
+        store.edit("hub.md", text: initialHub)
+
+        let screen = NavigationStack {
+            WorkspaceDocumentScreen(
+                path: "hub.md",
+                isRoot: false,
+                autoFocus: false,
+                showsBackButton: false,
+                store: store,
+                sync: sync,
+                onNavigate: { _ in },
+                onNavigateBack: {},
+                onJumpToHierarchy: { _ in },
+                onOpenTagSearch: { _ in }
+            )
+        }
+
+        let host = UIHostingController(rootView: screen)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 760, height: 1000))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        pumpLayout(host, iterations: 6)
+        defer { window.isHidden = true }
+
+        // Warm index before typing burst so lazy initial access is excluded from burst count.
+        _ = store.index
+
+        let proseTV = try XCTUnwrap(findFirstSubview(of: MarkdownInputTextView.self, in: host.view))
+        let cvBefore = try XCTUnwrap(findFirstSubview(of: SelfSizingLinkListCollectionView.self, in: host.view))
+        XCTAssertGreaterThanOrEqual(cvBefore.numberOfItems(inSection: 0), 5)
+
+        let cvID = ObjectIdentifier(cvBefore)
+        let makeBefore = SelfSizingLinkListCollectionView.makeUIViewCount
+        let dismantleBefore = SelfSizingLinkListCollectionView.dismantleUIViewCount
+        let indexBuildsBefore = WorkspaceIndex.PageCache.buildCount
+
+        XCTAssertTrue(proseTV.becomeFirstResponder())
+        pumpLayout(host, iterations: 2, step: 0.02)
+
+        let markerRange = (proseTV.text as NSString).range(of: "Intro prose line for typing.")
+        XCTAssertNotEqual(markerRange.location, NSNotFound)
+        proseTV.selectedRange = NSRange(location: NSMaxRange(markerRange), length: 0)
+
+        let bursts = [" alpha01", " bravo02", " charlie"]
+        var keySamplesMs: [Double] = []
+        for burst in bursts {
+            for ch in burst {
+                let s = String(ch)
+                let t0 = CFAbsoluteTimeGetCurrent()
+                let allow = proseTV.delegate?.textView?(proseTV, shouldChangeTextIn: proseTV.selectedRange, replacementText: s) ?? true
+                if allow {
+                    proseTV.insertText(s)
+                }
+                keySamplesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+            }
+            // Wait past SegmentedEditorSession's 350ms persist debounce so each burst commits to WorkspaceStore.
+            RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+            pumpLayout(host, iterations: 2, step: 0.03)
+        }
+
+        let persisted = store.text(for: "hub.md")
+        XCTAssertTrue(persisted.contains("Intro prose line for typing. alpha01 bravo02 charlie"), "Expected persisted prose edits, got: \(persisted.prefix(300))")
+
+        let cvAfter = try XCTUnwrap(findFirstSubview(of: SelfSizingLinkListCollectionView.self, in: host.view))
+        let makeDelta = SelfSizingLinkListCollectionView.makeUIViewCount - makeBefore
+        let dismantleDelta = SelfSizingLinkListCollectionView.dismantleUIViewCount - dismantleBefore
+        let indexRebuildCount = WorkspaceIndex.PageCache.buildCount - indexBuildsBefore
+
+        XCTAssertEqual(ObjectIdentifier(cvAfter), cvID, "Prose typing and debounced saves must not recreate SelfSizingLinkListCollectionView")
+        XCTAssertEqual(makeDelta, 0, "Expected 0 SelfSizingLinkListCollectionView makeUIView calls during prose typing + debounced saves")
+        XCTAssertEqual(dismantleDelta, 0, "Expected 0 SelfSizingLinkListCollectionView dismantleUIView calls during prose typing + debounced saves")
+
+        let sortedKeys = keySamplesMs.sorted()
+        let keyMedianMs = sortedKeys[sortedKeys.count / 2]
+        print(String(
+            format: "PERF_BENCHMARK_LINKLIST_PROSE_TYPING: keys=%d persists=%d cv_make_delta=%d cv_dismantle_delta=%d index_rebuilds=%d key_med=%.4fms",
+            keySamplesMs.count,
+            bursts.count,
+            makeDelta,
+            dismantleDelta,
+            indexRebuildCount,
+            keyMedianMs
+        ))
+    }
+
+    @MainActor
+    func testLinkListInlineEditFirstResponderSurvivesPersist() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-linklist-first-responder-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("alpha.md", text: "---\nshort-description: Alpha summary\n---\n# Alpha\n")
+        store.edit("beta.md", text: "---\nshort-description: Beta summary\n---\n# Beta\n")
+        let initialHub = """
+        # Hub
+
+        Intro paragraph.
+
+        - [[alpha|Alpha]]
+        - [[beta|Beta]]
+        """
+        store.edit("hub.md", text: initialHub)
+
+        final class EditorDriver: ObservableObject {
+            @Published var body: String
+            @Published var insertToken: Int = 0
+            @Published var insertText: String?
+
+            init(body: String) {
+                self.body = body
+            }
+        }
+
+        struct EditorHostView: View {
+            @ObservedObject var store: WorkspaceStore
+            @ObservedObject var driver: EditorDriver
+
+            var body: some View {
+                SegmentedNoteEditor(
+                    store: store,
+                    path: "hub.md",
+                    bodyText: driver.body,
+                    allowsEditing: true,
+                    autoFocus: false,
+                    focusTitleTrigger: 0,
+                    focusEditorTrigger: 0,
+                    liveMarkers: [],
+                    liveHighlights: [],
+                    pendingInsertToken: driver.insertToken,
+                    pendingInsertText: driver.insertText,
+                    showsProperties: false,
+                    canShowProperties: false,
+                    propertiesSource: "",
+                    workspacePropertyKeys: [],
+                    roster: nil,
+                    isContact: false,
+                    pageIcon: nil,
+                    showsDocumentTitle: true,
+                    onTapIcon: {},
+                    onShowProperties: {},
+                    onHideProperties: {},
+                    onPropertyChange: { _ in },
+                    imageProvider: { _ in nil },
+                    onEdit: { _, updated in
+                        driver.body = updated
+                        store.edit("hub.md", text: updated)
+                        return true
+                    },
+                    onOpenLinkedTarget: { _, _ in },
+                    onOpenCreatedPage: { _ in },
+                    onOpenPendingSubNote: { _ in },
+                    onOpenTag: { _ in },
+                    onTapImage: { _, _ in },
+                    onTapAttachmentFile: { _ in },
+                    onAttach: { _ in },
+                    onDismissKeyboard: {},
+                    onFocusChange: { _ in },
+                    onSelectionChange: { _ in }
+                )
+            }
+        }
+
+        let driver = EditorDriver(body: initialHub)
+        let host = UIHostingController(rootView: EditorHostView(store: store, driver: driver))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 760, height: 800))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        pumpLayout(host, iterations: 6)
+        defer { window.isHidden = true }
+
+        // Focus prose first so tapping a link-list row enters inline edit mode.
+        let proseTV = try XCTUnwrap(findFirstSubview(of: MarkdownInputTextView.self, in: host.view))
+        XCTAssertTrue(proseTV.becomeFirstResponder())
+        pumpLayout(host, iterations: 3)
+
+        let cv = try XCTUnwrap(findFirstSubview(of: SelfSizingLinkListCollectionView.self, in: host.view))
+        cv.delegate?.collectionView?(cv, didSelectItemAt: IndexPath(item: 0, section: 0))
+        pumpLayout(host, iterations: 6)
+
+        let titleField = try XCTUnwrap(findSubview(withAccessibilityID: "link-list-edit-title", in: cv) as? UITextField)
+        XCTAssertEqual(String(describing: type(of: titleField)), "LinkListUITextField")
+        XCTAssertTrue(titleField.isFirstResponder, "Inline-edit LinkListUITextField must become first responder")
+
+        titleField.text = "Alpha Edited"
+        titleField.sendActions(for: .editingChanged)
+        pumpLayout(host, iterations: 2)
+
+        let cvID = ObjectIdentifier(cv)
+        let tfID = ObjectIdentifier(titleField)
+        let makeBefore = SelfSizingLinkListCollectionView.makeUIViewCount
+        let dismantleBefore = SelfSizingLinkListCollectionView.dismantleUIViewCount
+
+        // 1. Trigger document-level persist() while LinkListUITextField is first responder.
+        driver.insertText = "Persisted trailing prose."
+        driver.insertToken += 1
+        pumpLayout(host, iterations: 5)
+
+        // 2. Also mutate a sibling linked note to bump store.linkMetadataTick and store.revisionTick.
+        store.edit("beta.md", text: "---\nshort-description: Beta updated\n---\n# Beta\n")
+        pumpLayout(host, iterations: 5)
+
+        XCTAssertTrue(store.text(for: "hub.md").contains("Persisted trailing prose."))
+        XCTAssertEqual(SelfSizingLinkListCollectionView.makeUIViewCount - makeBefore, 0)
+        XCTAssertEqual(SelfSizingLinkListCollectionView.dismantleUIViewCount - dismantleBefore, 0)
+        let cvAfterPersist = try XCTUnwrap(findFirstSubview(of: SelfSizingLinkListCollectionView.self, in: host.view))
+        XCTAssertEqual(ObjectIdentifier(cvAfterPersist), cvID)
+
+        let titleFieldAfterPersist = try XCTUnwrap(findSubview(withAccessibilityID: "link-list-edit-title", in: cvAfterPersist) as? UITextField)
+        XCTAssertEqual(ObjectIdentifier(titleFieldAfterPersist), tfID)
+        XCTAssertTrue(titleFieldAfterPersist.isFirstResponder, "Inline-edit LinkListUITextField.isFirstResponder must survive persist()")
+        XCTAssertEqual(titleFieldAfterPersist.text, "Alpha Edited")
+
+        // 3. Advance through row 1 into inline-add LinkListUITextField and verify Return persist(keepComposing: true) keeps first responder.
+        _ = titleFieldAfterPersist.delegate?.textFieldShouldReturn?(titleFieldAfterPersist)
+        pumpLayout(host, iterations: 5)
+        let row1TitleField = try XCTUnwrap(findSubview(withAccessibilityID: "link-list-edit-title", in: cvAfterPersist) as? UITextField)
+        XCTAssertTrue(row1TitleField.isFirstResponder)
+
+        _ = row1TitleField.delegate?.textFieldShouldReturn?(row1TitleField)
+        pumpLayout(host, iterations: 5)
+        let inlineInput = try XCTUnwrap(findSubview(withAccessibilityID: "link-list-inline-input", in: host.view) as? UITextField)
+        XCTAssertEqual(String(describing: type(of: inlineInput)), "LinkListUITextField")
+        XCTAssertTrue(inlineInput.isFirstResponder)
+
+        inlineInput.text = "Gamma"
+        inlineInput.sendActions(for: .editingChanged)
+        pumpLayout(host, iterations: 2)
+        _ = inlineInput.delegate?.textFieldShouldReturn?(inlineInput)
+        pumpLayout(host, iterations: 5)
+
+        XCTAssertTrue(store.text(for: "hub.md").contains("hub/gamma.md"), "Expected inline-add persist to save hub/gamma.md link, got: \(store.text(for: "hub.md"))")
+        XCTAssertTrue(store.text(for: "hub/gamma.md").contains("# Gamma"), "Expected created child note for Gamma")
+        XCTAssertEqual(SelfSizingLinkListCollectionView.makeUIViewCount - makeBefore, 0)
+        XCTAssertEqual(SelfSizingLinkListCollectionView.dismantleUIViewCount - dismantleBefore, 0)
+        let inlineInputAfterAdd = try XCTUnwrap(findSubview(withAccessibilityID: "link-list-inline-input", in: host.view) as? UITextField)
+        XCTAssertTrue(inlineInputAfterAdd.isFirstResponder, "Inline-add LinkListUITextField.isFirstResponder must survive addLinkListItem persist()")
+    }
+
+    #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
+    @MainActor
+    func testTypingPerfLinklistReviewFixtureSeedsProseLinkListAndUnlinkedChildren() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-typing-perf-linklist-fixture-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try SpitiReviewFixtures.makeReviewStore(
+            scenario: .typingPerfLinklist,
+            folder: nil,
+            location: .workspace(UUID()),
+            storageDirectory: dir,
+            profileStore: UserProfileStore(storageDirectory: dir)
+        )
+        XCTAssertEqual(UIReviewScenario(rawValue: "typing-perf-linklist"), .typingPerfLinklist)
+        XCTAssertGreaterThanOrEqual(store.paths.count, 219)
+
+        let rootText = store.text(for: WorkspacePath.rootStoragePath)
+        let doc = NoteDocument(rootText)
+        XCTAssertGreaterThanOrEqual(doc.body.utf16.count, 8000)
+
+        let parsed = SegmentedDocumentCodec.parse(doc.body)
+        XCTAssertEqual(parsed.blocks.count, 3)
+        if case .linkList(_, let items) = parsed.blocks[1] {
+            XCTAssertEqual(items.count, 12)
+        } else {
+            XCTFail("Expected populated .linkList block at index 1, got \(parsed.blocks)")
+        }
+
+        let unlinked = store.index.directoryCards(
+            forDocumentPath: WorkspacePath.rootStoragePath,
+            excludingLinkedInBody: doc.body
+        )
+        XCTAssertEqual(unlinked.count, 8)
+    }
+    #endif
 }

@@ -987,7 +987,12 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
             isAccessibilitySize: isAccessibilitySize,
             to: collectionView
         )
+        SelfSizingLinkListCollectionView.recordMakeUIView()
         return collectionView
+    }
+
+    static func dismantleUIView(_ uiView: SelfSizingLinkListCollectionView, coordinator: Coordinator) {
+        SelfSizingLinkListCollectionView.recordDismantleUIView()
     }
 
     func updateUIView(_ collectionView: SelfSizingLinkListCollectionView, context: Context) {
