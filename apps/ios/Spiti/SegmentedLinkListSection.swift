@@ -13,6 +13,11 @@ struct SegmentedLinkListSection: View {
     let allowsEditing: Bool
     var isNoteActivelyEditing: Bool = false
     var focusRequest: SegmentedEditorSession.LinkListFocusRequest? = nil
+    var folderSort: FolderSortSetting = .default
+    var showArchived: Bool = false
+    var showsFolderSortControls: Bool = false
+    var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
+    var onToggleShowArchived: (() -> Void)? = nil
 
     let onOpenLink: (String) -> Void
     let onAddItem: (SegmentedLinkListItem) -> Void
@@ -38,12 +43,86 @@ struct SegmentedLinkListSection: View {
     @State private var lastHandledFocusToken: Int = 0
 
     private func computeVisibleItems() -> [SegmentedLinkListItem] {
-        items.filter { item in
+        var visible: [SegmentedLinkListItem] = items.filter { item in
             guard let resolved = store.index.checklistLinkedNote(item.target, from: parentPath) else {
                 return true
             }
-            return !resolved.isArchived
+            return showArchived || !resolved.isArchived
         }
+
+        if showArchived && showsFolderSortControls {
+            let existingPaths = Set(visible.compactMap {
+                store.index.checklistLinkedNote($0.target, from: parentPath)?.path.lowercased()
+            })
+            let archivedChildren = store.index.directoryCards(
+                forDocumentPath: parentPath,
+                excludingLinkedInBody: nil,
+                includeHidden: store.showHiddenPaths,
+                includeArchived: true,
+                sort: folderSort
+            ).filter { $0.isArchived && !existingPaths.contains($0.path.lowercased()) }
+
+            for entry in archivedChildren {
+                let target = WorkspacePath.relativeLink(from: parentPath, to: entry.path)
+                visible.append(
+                    SegmentedLinkListItem(
+                        id: Self.stableUUID(for: "archived::\(entry.path.lowercased())"),
+                        target: target,
+                        label: entry.title,
+                        alias: nil,
+                        usesWikilink: false
+                    )
+                )
+            }
+        }
+
+        guard showsFolderSortControls else {
+            return visible
+        }
+
+        return visible.sorted { lhs, rhs in
+            let lhsResolved = store.index.checklistLinkedNote(lhs.target, from: parentPath)
+            let rhsResolved = store.index.checklistLinkedNote(rhs.target, from: parentPath)
+            let lhsKey = FolderSortKey(
+                title: displayTitle(for: lhs, resolved: lhsResolved),
+                createdAt: lhsResolved?.createdAt,
+                updatedAt: lhsResolved?.updatedAt,
+                tieBreaker: lhsResolved?.path ?? lhs.target
+            )
+            let rhsKey = FolderSortKey(
+                title: displayTitle(for: rhs, resolved: rhsResolved),
+                createdAt: rhsResolved?.createdAt,
+                updatedAt: rhsResolved?.updatedAt,
+                tieBreaker: rhsResolved?.path ?? rhs.target
+            )
+            return folderSort.isOrderedBefore(lhsKey, rhsKey)
+        }
+    }
+
+    private static func stableUUID(for key: String) -> UUID {
+        var hash1: UInt64 = 14695981039346656037
+        var hash2: UInt64 = 1099511628211
+        for byte in key.utf8 {
+            hash1 ^= UInt64(byte)
+            hash1 &*= 1099511628211
+            hash2 &*= 14695981039346656037
+            hash2 ^= UInt64(byte)
+        }
+        var bytes = [UInt8](repeating: 0, count: 16)
+        withUnsafeBytes(of: hash1.bigEndian) { buf in
+            for i in 0..<8 { bytes[i] = buf[i] }
+        }
+        withUnsafeBytes(of: hash2.bigEndian) { buf in
+            for i in 0..<8 { bytes[8 + i] = buf[i] }
+        }
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
     }
 
     private func computeHasAnyIcon(for visibleItems: [SegmentedLinkListItem]) -> Bool {
@@ -112,12 +191,31 @@ struct SegmentedLinkListSection: View {
         let showListFooter = allowsEditing && controller.isListFocused
 
         VStack(alignment: .leading, spacing: 0) {
+            if showsFolderSortControls {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    FolderSortMenuButton(
+                        sort: folderSort,
+                        showArchived: showArchived,
+                        onSelectSort: { newSort in
+                            onChangeFolderSort?(newSort)
+                        },
+                        onToggleShowArchived: {
+                            onToggleShowArchived?()
+                        }
+                    )
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 2)
+            }
+
             NativeEditableLinkListCollectionView(
                 controller: controller,
                 visibleItems: currentVisibleItems,
                 parentPath: parentPath,
                 appearance: appearance,
                 allowsEditing: allowsEditing,
+                allowsReordering: allowsEditing && !showsFolderSortControls,
                 editingItemID: controller.editingItemID,
                 hasAnyIcon: currentHasAnyIcon,
                 showsBottomSeparatorOnLastRow: showListFooter,
@@ -824,6 +922,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     let parentPath: String
     let appearance: AppearanceSettings
     let allowsEditing: Bool
+    var allowsReordering: Bool = true
     let editingItemID: UUID?
     let hasAnyIcon: Bool
     let showsBottomSeparatorOnLastRow: Bool
@@ -871,7 +970,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
         collectionView.delegate = context.coordinator
         collectionView.dragDelegate = context.coordinator
         collectionView.dropDelegate = context.coordinator
-        collectionView.dragInteractionEnabled = allowsEditing
+        collectionView.dragInteractionEnabled = allowsReordering
         collectionView.reorderingCadence = .immediate
 
         context.coordinator.collectionView = collectionView
@@ -900,7 +999,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
     }
 
     func updateUIView(_ collectionView: SelfSizingLinkListCollectionView, context: Context) {
-        collectionView.dragInteractionEnabled = allowsEditing
+        collectionView.dragInteractionEnabled = allowsReordering
         context.coordinator.controller = controller
         controller.onLayoutInvalidationNeeded = { [weak collectionView] in
             DispatchQueue.main.async {
@@ -990,7 +1089,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                 let title = self.controller.displayTitle(for: item, resolved: resolved)
                 let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: resolved)
                 let subtitle = descriptions.short ?? descriptions.long
-                let statusBadge = resolved?.statusProperty
+                let statusBadge = resolved?.statusProperty ?? (resolved?.isArchived == true ? "Archived" : nil)
                 let isExternal = WorkspacePath.isExternalURL(item.target)
 
                 let row = LinkListDisplayRow(
@@ -1000,6 +1099,7 @@ private struct NativeEditableLinkListCollectionView: UIViewRepresentable {
                     iconImage: iconImage,
                     statusBadge: statusBadge,
                     isExternal: isExternal,
+                    isArchived: resolved?.isArchived == true,
                     listHasAnyIcon: self.hasAnyIcon,
                     missingIconBehavior: .systemSymbol,
                     accessibilityIdentifier: "link-list-row-\(item.id.uuidString)"

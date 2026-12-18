@@ -36,6 +36,7 @@ final class WorkspaceStore: ObservableObject {
             revisionTick += 1
         }
     }
+    @Published private(set) var showArchivedFolderPaths: Set<String> = []
     @Published private(set) var recentSearches: [RecentSearchEntry] = []
     @Published private(set) var pendingPaths: Set<String> = []
     @Published private(set) var unseenPaths: Set<String> = []
@@ -530,6 +531,64 @@ final class WorkspaceStore: ObservableObject {
         showHiddenPaths.toggle()
     }
 
+    // MARK: - Folder Sort & Archived Visibility
+
+    func folderSort(forScopePath scopePath: String) -> FolderSortSetting {
+        LayeredSettingsResolver.resolveFolderSort(
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
+    func folderSort(forNotePath notePath: String) -> FolderSortSetting {
+        let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
+        return folderSort(forScopePath: scope)
+    }
+
+    func setPersonalPathFolderSort(_ sort: FolderSortSetting, forScopePath scopePath: String) throws {
+        var next = localSettings
+        LayeredSettingsResolver.setPersonalPathFolderSort(
+            sort,
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: &next
+        )
+        try localSettingsStore.save(next)
+        localSettings = next
+        sidebarRevisionTick += 1
+        linkMetadataTick += 1
+    }
+
+    func isShowingArchived(forScopePath scopePath: String) -> Bool {
+        let normalized = LayeredSettingsResolver.normalizePath(scopePath).lowercased()
+        return showArchivedFolderPaths.contains(normalized)
+    }
+
+    func isShowingArchived(forNotePath notePath: String) -> Bool {
+        let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
+        return isShowingArchived(forScopePath: scope)
+    }
+
+    func setShowArchived(_ show: Bool, forScopePath scopePath: String) {
+        let normalized = LayeredSettingsResolver.normalizePath(scopePath).lowercased()
+        let changed: Bool
+        if show {
+            changed = showArchivedFolderPaths.insert(normalized).inserted
+        } else {
+            changed = showArchivedFolderPaths.remove(normalized) != nil
+        }
+        if changed {
+            sidebarRevisionTick += 1
+            linkMetadataTick += 1
+        }
+    }
+
+    func toggleShowArchived(forScopePath scopePath: String) {
+        setShowArchived(!isShowingArchived(forScopePath: scopePath), forScopePath: scopePath)
+    }
+
     // MARK: - Path Quick Actions
 
     func resolvedQuickActions(
@@ -939,14 +998,17 @@ final class WorkspaceStore: ObservableObject {
         if groupName != snapshot.groupName { groupName = snapshot.groupName }
         if autoHidePropertyKeys != snapshot.hiddenProperties { autoHidePropertyKeys = snapshot.hiddenProperties }
         let previousHiddenSig = hiddenSettingsSignature
+        var pathSettingsChanged = false
         if sharedPathSettings != snapshot.decodedPathSettings {
             sharedPathSettings = snapshot.decodedPathSettings
             quickActionsRevisionTick += 1
+            pathSettingsChanged = true
         }
         let latestLocal = localSettingsStore.load()
         if localSettings != latestLocal {
             localSettings = latestLocal
             quickActionsRevisionTick += 1
+            pathSettingsChanged = true
         }
         let hiddenSettingsChanged = (hiddenSettingsSignature != previousHiddenSig)
         let changed = (previous != files)
@@ -956,6 +1018,9 @@ final class WorkspaceStore: ObservableObject {
             todosRevisionTick += 1
             pinnedViewSummariesTick += 1
             revisionTick += 1
+        } else if pathSettingsChanged {
+            sidebarRevisionTick += 1
+            linkMetadataTick += 1
         }
         if changed {
             didReloadFromRemote?(previous, files)
@@ -1052,9 +1117,22 @@ final class WorkspaceStore: ObservableObject {
     func beginViewing(token: UUID, path: String) {
         visibleNoteStack.removeAll { $0.token == token }
         visibleNoteStack.append((token: token, path: path))
+        launcherHistory.recordUse(key: .notePath(path))
         if isAppActive {
             markNoteSeen(path: path)
         }
+    }
+
+    func recentlyOpenedNotePaths(within interval: TimeInterval = 24 * 3600, now: Date = Date()) -> Set<String> {
+        let cutoff = now.addingTimeInterval(-interval)
+        var result: Set<String> = []
+        for (key, entry) in launcherHistory.allEntries() {
+            guard entry.lastUsedAt >= cutoff else { continue }
+            if case .note(let path) = key {
+                result.insert(path.lowercased())
+            }
+        }
+        return result
     }
 
     func endViewing(token: UUID) {
@@ -1308,6 +1386,7 @@ final class WorkspaceStore: ObservableObject {
         if cachedSidebarTick != sidebarRevisionTick {
             let includeHidden = showHiddenPaths
             let hasAnyHidden = hasAnyHiddenPaths
+            let showArchivedDirs = showArchivedFolderPaths
             let baseTree = WorkspaceSidebarTree.build(
                 from: index.entries,
                 pathCatalog: pathCatalog,
@@ -1315,7 +1394,12 @@ final class WorkspaceStore: ObservableObject {
                 includeHidden: includeHidden,
                 isHiddenDirectory: hasAnyHidden ? { dir in
                     self.isHidden(scopePath: "/\(dir)")
-                } : nil
+                } : nil,
+                sortForDirectory: { dir in
+                    let scope = dir.isEmpty ? "/" : "/\(dir)"
+                    return self.folderSort(forScopePath: scope)
+                },
+                showArchivedDirectories: showArchivedDirs
             )
             cachedSidebarTree = WorkspaceSidebarTree.insertingPluginMounts(
                 pluginHost.mountPoints,

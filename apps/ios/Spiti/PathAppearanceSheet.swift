@@ -26,6 +26,25 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
             List {
                 Section {
                     NavigationLink {
+                        PathSortContentView(
+                            store: store,
+                            sync: sync,
+                            target: target
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "arrow.up.arrow.down", color: .indigo, size: 26)
+                            Text("Sort")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            Text(store.folderSort(forScopePath: target.scopePath).shortSummary)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("path-settings-sort-row")
+
+                    NavigationLink {
                         PathAppearanceContentView(
                             store: store,
                             sync: sync,
@@ -240,6 +259,7 @@ struct PathAppearanceContentView: View {
 
 enum PageSettingsSection: Hashable {
     case general
+    case sort
     case appearance
     case quickActions
     case advanced
@@ -396,6 +416,19 @@ struct PageSettingsSheet: View {
                     }
                     .accessibilityIdentifier("page-settings-general-row")
 
+                    NavigationLink(value: PageSettingsSection.sort) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "arrow.up.arrow.down", color: .indigo, size: 24)
+                            Text("Sort")
+                                .foregroundStyle(Color(.label))
+                            Spacer(minLength: 8)
+                            Text(store.folderSort(forScopePath: pathTarget.scopePath).shortSummary)
+                                .font(.subheadline)
+                                .foregroundStyle(Color(.secondaryLabel))
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-sort-row")
+
                     NavigationLink(value: PageSettingsSection.appearance) {
                         HStack(spacing: 10) {
                             SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
@@ -481,6 +514,21 @@ struct PageSettingsSheet: View {
                     .accessibilityIdentifier("page-settings-general-row")
 
                     NavigationLink {
+                        sortDetail
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "arrow.up.arrow.down", color: .indigo, size: 26)
+                            Text("Sort")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            Text(store.folderSort(forScopePath: pathTarget.scopePath).shortSummary)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("page-settings-sort-row")
+
+                    NavigationLink {
                         appearanceDetail
                     } label: {
                         HStack(spacing: 12) {
@@ -551,6 +599,8 @@ struct PageSettingsSheet: View {
         switch section {
         case .general:
             generalDetail
+        case .sort:
+            sortDetail
         case .appearance:
             appearanceDetail
         case .quickActions:
@@ -594,6 +644,14 @@ struct PageSettingsSheet: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    private var sortDetail: some View {
+        PathSortContentView(
+            store: store,
+            sync: sync,
+            target: pathTarget
+        )
+    }
+
     private var appearanceDetail: some View {
         PathAppearanceContentView(
             store: store,
@@ -616,5 +674,206 @@ struct PageSettingsSheet: View {
             sync: sync,
             target: pathTarget
         )
+    }
+}
+
+/// Subtle icon-only dropdown button hinting at the current folder sort and archived visibility.
+struct FolderSortMenuButton: View {
+    let sort: FolderSortSetting
+    let showArchived: Bool
+    let onSelectSort: (FolderSortSetting) -> Void
+    let onToggleShowArchived: () -> Void
+
+    var body: some View {
+        Menu {
+            Section("Sort By") {
+                ForEach(FolderSortField.allCases) { field in
+                    Button {
+                        if sort.field == field {
+                            let toggled: FolderSortDirection = sort.direction == .ascending ? .descending : .ascending
+                            onSelectSort(FolderSortSetting(field: field, direction: toggled))
+                        } else {
+                            onSelectSort(FolderSortSetting(field: field, direction: field.defaultDirection))
+                        }
+                    } label: {
+                        if sort.field == field {
+                            Label(field.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(field.displayName)
+                        }
+                    }
+                }
+            }
+
+            Section("Order") {
+                ForEach(FolderSortDirection.allCases) { direction in
+                    Button {
+                        onSelectSort(FolderSortSetting(field: sort.field, direction: direction))
+                    } label: {
+                        if sort.direction == direction {
+                            Label(sort.field.directionDisplayName(direction), systemImage: "checkmark")
+                        } else {
+                            Text(sort.field.directionDisplayName(direction))
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button {
+                onToggleShowArchived()
+            } label: {
+                if showArchived {
+                    Label("Archived", systemImage: "checkmark")
+                } else {
+                    Text("Archived")
+                }
+            }
+        } label: {
+            HStack(spacing: 2) {
+                Image(systemName: sort.field.systemImage)
+                    .font(.system(size: 11, weight: .regular))
+                Image(systemName: sort.direction.systemImage)
+                    .font(.system(size: 9, weight: .medium))
+                if showArchived {
+                    Image(systemName: "archivebox")
+                        .font(.system(size: 10, weight: .regular))
+                        .padding(.leading, 2)
+                }
+            }
+            .foregroundStyle(showArchived ? Color.secondary : Color(.tertiaryLabel))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showArchived ? "Sort: \(sort.accessibilityDescription), showing archived" : "Sort: \(sort.accessibilityDescription)")
+        .accessibilityIdentifier("folder-sort-menu")
+    }
+}
+
+/// Per-folder sort and archived visibility settings view (shared by `PathAppearanceSheet` and `PageSettingsSheet`).
+struct PathSortContentView: View {
+    @ObservedObject var store: WorkspaceStore
+    @ObservedObject var sync: WorkspaceSyncCoordinator
+    let target: SettingsPathTarget
+
+    @State private var errorMessage: String?
+
+    private var currentSort: FolderSortSetting {
+        store.folderSort(forScopePath: target.scopePath)
+    }
+
+    private var showArchived: Bool {
+        store.isShowingArchived(forScopePath: target.scopePath)
+    }
+
+    private var canEditShared: Bool {
+        if sync.isLinked {
+            return sync.canRenameGroup
+        }
+        return store.folder != nil
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(FolderSortField.allCases) { field in
+                    Button {
+                        let nextDirection = (currentSort.field == field) ? currentSort.direction : field.defaultDirection
+                        applySort(FolderSortSetting(field: field, direction: nextDirection))
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: field.systemImage)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20)
+                            Text(field.displayName)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            if currentSort.field == field {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("path-sort-field-\(field.rawValue)")
+                }
+            } header: {
+                Text("Sort By")
+            } footer: {
+                Text("Keeps this folder's sidebar items and link list in the same order.")
+            }
+
+            Section("Order") {
+                ForEach(FolderSortDirection.allCases) { direction in
+                    Button {
+                        applySort(FolderSortSetting(field: currentSort.field, direction: direction))
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: direction.systemImage)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20)
+                            Text(currentSort.field.directionDisplayName(direction))
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            if currentSort.direction == direction {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("path-sort-direction-\(direction.rawValue)")
+                }
+            }
+
+            Section {
+                Toggle(isOn: Binding(
+                    get: { showArchived },
+                    set: { newValue in
+                        store.setShowArchived(newValue, forScopePath: target.scopePath)
+                    }
+                )) {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemImage: "archivebox.fill", color: .gray, size: 24)
+                        Text("Show Archived")
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("path-sort-show-archived-toggle")
+            } footer: {
+                Text("Temporarily reveals archived items in this folder's sidebar and link list.")
+            }
+
+            if let errorMessage {
+                Section {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Sort")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func applySort(_ sort: FolderSortSetting) {
+        guard sort != currentSort else { return }
+        errorMessage = nil
+        do {
+            if canEditShared {
+                try sync.setSharedPathFolderSort(sort, for: target)
+            } else {
+                try store.setPersonalPathFolderSort(sort, forScopePath: target.scopePath)
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorMessage = "Couldn’t update folder sort."
+        }
     }
 }

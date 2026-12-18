@@ -56,6 +56,9 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
     let icon: String?
     let isInsideChecklist: Bool
     let isHidden: Bool
+    let isArchived: Bool
+    let createdAt: Date?
+    let updatedAt: Date?
     let children: [WorkspaceSidebarNode]?
 
     init(
@@ -69,6 +72,9 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         icon: String?,
         isInsideChecklist: Bool = false,
         isHidden: Bool = false,
+        isArchived: Bool = false,
+        createdAt: Date? = nil,
+        updatedAt: Date? = nil,
         children: [WorkspaceSidebarNode]?
     ) {
         self.id = id
@@ -81,6 +87,9 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         self.icon = icon
         self.isInsideChecklist = isInsideChecklist
         self.isHidden = isHidden
+        self.isArchived = isArchived
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
         self.children = children
     }
 
@@ -271,14 +280,24 @@ enum WorkspaceSidebarTree {
         pathCatalog: LogicalPathCatalog? = nil,
         textForPath: ((String) -> String)? = nil,
         includeHidden: Bool = false,
-        isHiddenDirectory: ((String) -> Bool)? = nil
+        isHiddenDirectory: ((String) -> Bool)? = nil,
+        sortForDirectory: ((String) -> FolderSortSetting)? = nil,
+        showArchivedDirectories: Set<String> = []
     ) -> [WorkspaceSidebarNode] {
         let catalog = pathCatalog ?? LogicalPathCatalog(storagePaths: entries.map(\.path))
         let root = FolderBucket(segment: "", fullDirPath: "")
         var contactPaths: Set<String> = []
+        let normalizedShowArchived = Set(showArchivedDirectories.map {
+            LayeredSettingsResolver.normalizePath($0).lowercased()
+        })
 
         for entry in entries {
-            if entry.isArchived { continue }
+            if entry.isArchived {
+                guard !normalizedShowArchived.isEmpty else { continue }
+                let entryLogical = catalog.logicalPath(forStorage: entry.path)
+                let parentScope = parentScopePath(ofLogicalPath: entryLogical).lowercased()
+                guard normalizedShowArchived.contains(parentScope) else { continue }
+            }
             if !includeHidden && entry.isHidden { continue }
             if entry.isContact {
                 contactPaths.insert(entry.path.lowercased())
@@ -323,8 +342,15 @@ enum WorkspaceSidebarTree {
             textForPath: textForPath,
             contactPaths: contactPaths,
             parentChecklistLinks: rootChecklistLinks,
-            isHiddenDirectory: isHiddenDirectory
+            isHiddenDirectory: isHiddenDirectory,
+            sortForDirectory: sortForDirectory
         )
+    }
+
+    private static func parentScopePath(ofLogicalPath logicalPath: String) -> String {
+        let parts = logicalPath.split(separator: "/").map(String.init)
+        guard parts.count > 1 else { return "/" }
+        return "/" + parts.dropLast().joined(separator: "/")
     }
 
     /// Inserts materialized plugin mount points and any lazily loaded virtual children into the
@@ -887,7 +913,8 @@ enum WorkspaceSidebarTree {
         contactPaths: Set<String>,
         insideChecklist: Bool = false,
         parentChecklistLinks: Set<String> = [],
-        isHiddenDirectory: ((String) -> Bool)? = nil
+        isHiddenDirectory: ((String) -> Bool)? = nil,
+        sortForDirectory: ((String) -> FolderSortSetting)? = nil
     ) -> [WorkspaceSidebarNode] {
         var nodes: [WorkspaceSidebarNode] = []
         var absorbedSubfolders: Set<String> = []
@@ -925,10 +952,10 @@ enum WorkspaceSidebarTree {
                         contactPaths: contactPaths,
                         insideChecklist: childInsideChecklist,
                         parentChecklistLinks: parentChecklistLinks,
-                        isHiddenDirectory: isHiddenDirectory
+                        isHiddenDirectory: isHiddenDirectory,
+                        sortForDirectory: sortForDirectory
                     )
                 )
-                childNodes.sort(by: sortNodes)
             }
             if shouldHideChecklistLeaf(
                 notePath: leaf.path,
@@ -950,6 +977,9 @@ enum WorkspaceSidebarTree {
                     icon: leaf.icon,
                     isInsideChecklist: insideChecklist,
                     isHidden: leaf.isHidden,
+                    isArchived: leaf.isArchived,
+                    createdAt: leaf.createdAt,
+                    updatedAt: leaf.updatedAt,
                     children: childNodes.isEmpty ? nil : childNodes
                 )
             )
@@ -984,10 +1014,16 @@ enum WorkspaceSidebarTree {
                 contactPaths: contactPaths,
                 insideChecklist: childInsideChecklist,
                 parentChecklistLinks: subParentChecklistLinks,
-                isHiddenDirectory: isHiddenDirectory
+                isHiddenDirectory: isHiddenDirectory,
+                sortForDirectory: sortForDirectory
             )
             let folderIsHidden = subfolder.readmeEntry?.isHidden
                 ?? (isHiddenDirectory?(subfolder.fullDirPath) ?? false)
+            let folderIsArchived = subfolder.readmeEntry?.isArchived ?? false
+            let folderCreatedAt = subfolder.readmeEntry?.createdAt
+                ?? subChildren.compactMap(\.createdAt).min()
+            let folderUpdatedAt = subfolder.readmeEntry?.updatedAt
+                ?? subChildren.compactMap(\.updatedAt).max()
 
             nodes.append(
                 WorkspaceSidebarNode(
@@ -1001,12 +1037,16 @@ enum WorkspaceSidebarTree {
                     icon: subfolder.readmeEntry?.icon,
                     isInsideChecklist: insideChecklist,
                     isHidden: folderIsHidden,
+                    isArchived: folderIsArchived,
+                    createdAt: folderCreatedAt,
+                    updatedAt: folderUpdatedAt,
                     children: subChildren.isEmpty ? nil : subChildren
                 )
             )
         }
 
-        return nodes.sorted(by: sortNodes)
+        let sortSetting = sortForDirectory?(bucket.fullDirPath) ?? .default
+        return nodes.sorted { sortNodes($0, $1, using: sortSetting) }
     }
 
     private static func checklistLinkedTargetPaths(
@@ -1072,11 +1112,74 @@ enum WorkspaceSidebarTree {
         return !hasOwnChecklist
     }
 
-    private static func sortNodes(_ lhs: WorkspaceSidebarNode, _ rhs: WorkspaceSidebarNode) -> Bool {
-        let titleOrder = lhs.title.localizedStandardCompare(rhs.title)
-        if titleOrder != .orderedSame {
-            return titleOrder == .orderedAscending
+    private static func sortNodes(
+        _ lhs: WorkspaceSidebarNode,
+        _ rhs: WorkspaceSidebarNode,
+        using sort: FolderSortSetting = .default
+    ) -> Bool {
+        sort.isOrderedBefore(
+            FolderSortKey(title: lhs.title, createdAt: lhs.createdAt, updatedAt: lhs.updatedAt, tieBreaker: lhs.notePath),
+            FolderSortKey(title: rhs.title, createdAt: rhs.createdAt, updatedAt: rhs.updatedAt, tieBreaker: rhs.notePath)
+        )
+    }
+
+    // MARK: - Leaf Sibling Collapsing
+
+    static let leafCollapseThreshold = 5
+    static let recentModificationWindow: TimeInterval = 24 * 3600
+
+    struct LeafDisplayPartition: Equatable {
+        let visibleNodes: [WorkspaceSidebarNode]
+        let collapsedCount: Int
+    }
+
+    /// Collapses inactive leaf siblings when a folder has more than `leafCollapseThreshold` (5)
+    /// leaf siblings and the user has not expanded them. Non-leaf branches, currently opened items,
+    /// recently opened items, recently modified items, and items with unread changes stay visible.
+    static func partitionSiblingsForDisplay(
+        _ nodes: [WorkspaceSidebarNode],
+        isExpanded: Bool,
+        activeNotePaths: Set<String>,
+        recentlyOpenedPaths: Set<String>,
+        unseenPaths: Set<String>,
+        now: Date = Date()
+    ) -> LeafDisplayPartition {
+        guard !isExpanded else {
+            return LeafDisplayPartition(visibleNodes: nodes, collapsedCount: 0)
         }
-        return lhs.notePath.localizedCaseInsensitiveCompare(rhs.notePath) == .orderedAscending
+        let leafCount = nodes.reduce(0) { count, node in
+            count + (isLeafNode(node) ? 1 : 0)
+        }
+        guard leafCount > leafCollapseThreshold else {
+            return LeafDisplayPartition(visibleNodes: nodes, collapsedCount: 0)
+        }
+
+        let recentCutoff = now.addingTimeInterval(-recentModificationWindow)
+        var visible: [WorkspaceSidebarNode] = []
+        visible.reserveCapacity(nodes.count)
+        var collapsedCount = 0
+
+        for node in nodes {
+            if !isLeafNode(node) {
+                visible.append(node)
+                continue
+            }
+            let lowerPath = node.notePath.lowercased()
+            let staysVisible = activeNotePaths.contains(lowerPath)
+                || recentlyOpenedPaths.contains(lowerPath)
+                || unseenPaths.contains(lowerPath)
+                || (node.updatedAt.map { $0 >= recentCutoff } ?? false)
+            if staysVisible {
+                visible.append(node)
+            } else {
+                collapsedCount += 1
+            }
+        }
+
+        return LeafDisplayPartition(visibleNodes: visible, collapsedCount: collapsedCount)
+    }
+
+    private static func isLeafNode(_ node: WorkspaceSidebarNode) -> Bool {
+        !node.isDirectory && (node.children?.isEmpty ?? true)
     }
 }

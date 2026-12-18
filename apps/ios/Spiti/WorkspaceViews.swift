@@ -2474,7 +2474,8 @@ struct WorkspaceDocumentScreen: View {
         let descendants = store.index.directoryCards(
             forDocumentPath: path,
             excludingLinkedInBody: nil,
-            includeHidden: store.showHiddenPaths
+            includeHidden: store.showHiddenPaths,
+            sort: store.folderSort(forNotePath: path)
         )
         return descendants.isEmpty
             ? existing
@@ -2781,7 +2782,8 @@ struct WorkspaceDocumentScreen: View {
             return store.index.directoryCards(
                 forDocumentPath: activePath,
                 excludingLinkedInBody: nil,
-                includeHidden: store.showHiddenPaths
+                includeHidden: store.showHiddenPaths,
+                sort: store.folderSort(forNotePath: activePath)
             )
         }()
         let editorBody: String = {
@@ -3436,6 +3438,29 @@ struct WorkspaceDocumentScreen: View {
                     try sync.setArchived(true, path: targetPath)
                 }
             },
+            folderSort: store.folderSort(forNotePath: effectivePath),
+            showArchived: store.isShowingArchived(forNotePath: effectivePath),
+            onChangeFolderSort: { newSort in
+                performNoteAction {
+                    let noteTitle = store.index.entry(forPath: effectivePath)?.title
+                        ?? WorkspacePath.displayName(for: effectivePath)
+                    let target = LayeredSettingsResolver.target(
+                        forNotePath: effectivePath,
+                        title: noteTitle,
+                        in: store.pathCatalog
+                    )
+                    let canEditShared = sync.isLinked ? sync.canRenameGroup : (store.folder != nil)
+                    if canEditShared {
+                        try sync.setSharedPathFolderSort(newSort, for: target)
+                    } else {
+                        try store.setPersonalPathFolderSort(newSort, forScopePath: target.scopePath)
+                    }
+                }
+            },
+            onToggleShowArchived: {
+                let scope = LayeredSettingsResolver.scopePath(forNotePath: effectivePath, in: store.pathCatalog)
+                store.toggleShowArchived(forScopePath: scope)
+            },
             onTapImage: { target, alt in
                 let resolved = store.resolveAssetPath(target, relativeTo: effectivePath) ?? target
                 lightboxItem = PhotoLightboxItem(assetPath: resolved, alt: alt)
@@ -3504,7 +3529,11 @@ struct WorkspaceDocumentScreen: View {
         guard !doc.isContact else { return }
 
         reconciledUnlinkedPath = targetPath
-        let unlinked = store.index.directoryCards(forDocumentPath: targetPath, excludingLinkedInBody: doc.body)
+        let unlinked = store.index.directoryCards(
+            forDocumentPath: targetPath,
+            excludingLinkedInBody: doc.body,
+            sort: store.folderSort(forNotePath: targetPath)
+        )
         guard !unlinked.isEmpty else { return }
 
         let links = unlinked.map { NoteMarkdown.directoryLinkItem(from: targetPath, entry: $0) }

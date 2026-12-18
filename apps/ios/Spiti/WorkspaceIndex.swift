@@ -645,7 +645,9 @@ struct WorkspaceIndex {
     func directoryCards(
         forDocumentPath documentPath: String,
         excludingLinkedInBody body: String? = nil,
-        includeHidden: Bool = false
+        includeHidden: Bool = false,
+        includeArchived: Bool = false,
+        sort: FolderSortSetting? = nil
     ) -> [WorkspaceEntrySummary] {
         guard !isContact(path: documentPath) else { return [] }
         let dir = pathCatalog.companionDirectory(forStorage: documentPath)
@@ -661,7 +663,7 @@ struct WorkspaceIndex {
         var implicitSubdirs: [String: (segment: String, updatedAt: Date, allHidden: Bool)] = [:]
 
         for entry in entries {
-            guard !entry.isArchived else { continue }
+            guard includeArchived || !entry.isArchived else { continue }
             guard includeHidden || !entry.isHidden else { continue }
             guard entry.path.caseInsensitiveCompare(documentPath) != .orderedSame else { continue }
             guard !entry.isContact else { continue }
@@ -732,6 +734,14 @@ struct WorkspaceIndex {
             )
         }
 
+        if let sort {
+            return results.sorted { lhs, rhs in
+                sort.isOrderedBefore(
+                    FolderSortKey(title: lhs.title, createdAt: lhs.createdAt, updatedAt: lhs.updatedAt, tieBreaker: lhs.path),
+                    FolderSortKey(title: rhs.title, createdAt: rhs.createdAt, updatedAt: rhs.updatedAt, tieBreaker: rhs.path)
+                )
+            }
+        }
         return results.sorted { lhs, rhs in
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
             return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending

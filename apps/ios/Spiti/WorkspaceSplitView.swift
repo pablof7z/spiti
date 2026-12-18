@@ -410,6 +410,7 @@ struct WorkspaceSplitView: View {
             assetRevisionTick: store.assetRevisionTick,
             quickActionsRevisionTick: store.quickActionsRevisionTick,
             unseenPaths: store.activeUnseenPaths,
+            recentlyOpenedPaths: store.recentlyOpenedNotePaths(),
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             quickActionsForPath: { path in

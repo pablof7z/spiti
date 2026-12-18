@@ -195,6 +195,173 @@ struct AppearanceSettings: Equatable, Hashable, Sendable {
     }
 }
 
+enum FolderSortField: String, CaseIterable, Codable, Equatable, Hashable, Sendable, Identifiable {
+    case alphabetical = "alphabetical"
+    case createdAt = "created_at"
+    case updatedAt = "updated_at"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .alphabetical: return "Alphabetical"
+        case .createdAt: return "Creation Time"
+        case .updatedAt: return "Last Changed"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .alphabetical: return "Name"
+        case .createdAt: return "Created"
+        case .updatedAt: return "Changed"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .alphabetical: return "textformat.abc"
+        case .createdAt: return "calendar"
+        case .updatedAt: return "clock.arrow.circlepath"
+        }
+    }
+
+    var defaultDirection: FolderSortDirection {
+        switch self {
+        case .alphabetical: return .ascending
+        case .createdAt, .updatedAt: return .descending
+        }
+    }
+
+    func directionDisplayName(_ direction: FolderSortDirection) -> String {
+        switch self {
+        case .alphabetical:
+            return direction == .ascending ? "A to Z" : "Z to A"
+        case .createdAt, .updatedAt:
+            return direction == .ascending ? "Oldest First" : "Newest First"
+        }
+    }
+}
+
+enum FolderSortDirection: String, CaseIterable, Codable, Equatable, Hashable, Sendable, Identifiable {
+    case ascending = "asc"
+    case descending = "desc"
+
+    var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .ascending: return "arrow.up"
+        case .descending: return "arrow.down"
+        }
+    }
+}
+
+struct FolderSortKey: Equatable, Hashable, Sendable {
+    let title: String
+    let createdAt: Date?
+    let updatedAt: Date?
+    let tieBreaker: String
+}
+
+struct FolderSortSetting: Equatable, Hashable, Sendable {
+    var field: FolderSortField
+    var direction: FolderSortDirection
+
+    static let `default` = FolderSortSetting(field: .alphabetical, direction: .ascending)
+
+    init(field: FolderSortField, direction: FolderSortDirection) {
+        self.field = field
+        self.direction = direction
+    }
+
+    init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+        let isDescending = trimmed.hasPrefix("-")
+        let key = isDescending ? String(trimmed.dropFirst()) : trimmed
+        let field: FolderSortField
+        switch key {
+        case "alphabetical", "title", "name":
+            field = .alphabetical
+        case "created_at", "createdat", "created":
+            field = .createdAt
+        case "updated_at", "updatedat", "updated", "modified", "changed":
+            field = .updatedAt
+        default:
+            return nil
+        }
+        self.field = field
+        self.direction = isDescending ? .descending : .ascending
+    }
+
+    var rawValue: String {
+        direction == .descending ? "-\(field.rawValue)" : field.rawValue
+    }
+
+    var shortSummary: String {
+        switch field {
+        case .alphabetical:
+            return direction == .ascending ? "A–Z" : "Z–A"
+        case .createdAt:
+            return direction == .ascending ? "Created ↑" : "Created ↓"
+        case .updatedAt:
+            return direction == .ascending ? "Changed ↑" : "Changed ↓"
+        }
+    }
+
+    var accessibilityDescription: String {
+        "\(field.displayName), \(field.directionDisplayName(direction))"
+    }
+
+    func isOrderedBefore(_ lhs: FolderSortKey, _ rhs: FolderSortKey) -> Bool {
+        switch field {
+        case .alphabetical:
+            let titleOrder = lhs.title.localizedStandardCompare(rhs.title)
+            if titleOrder != .orderedSame {
+                return direction == .ascending ? (titleOrder == .orderedAscending) : (titleOrder == .orderedDescending)
+            }
+            let pathOrder = lhs.tieBreaker.localizedCaseInsensitiveCompare(rhs.tieBreaker)
+            return direction == .ascending ? (pathOrder == .orderedAscending) : (pathOrder == .orderedDescending)
+
+        case .createdAt:
+            let lDate = lhs.createdAt ?? lhs.updatedAt
+            let rDate = rhs.createdAt ?? rhs.updatedAt
+            if let result = compareDates(lDate, rDate) {
+                return result
+            }
+            return tieBreakByTitle(lhs, rhs)
+
+        case .updatedAt:
+            if let result = compareDates(lhs.updatedAt, rhs.updatedAt) {
+                return result
+            }
+            return tieBreakByTitle(lhs, rhs)
+        }
+    }
+
+    private func compareDates(_ lhs: Date?, _ rhs: Date?) -> Bool? {
+        switch (lhs, rhs) {
+        case let (l?, r?) where l != r:
+            return direction == .ascending ? (l < r) : (l > r)
+        case (_?, nil):
+            return true
+        case (nil, _?):
+            return false
+        default:
+            return nil
+        }
+    }
+
+    private func tieBreakByTitle(_ lhs: FolderSortKey, _ rhs: FolderSortKey) -> Bool {
+        let titleOrder = lhs.title.localizedStandardCompare(rhs.title)
+        if titleOrder != .orderedSame {
+            return titleOrder == .orderedAscending
+        }
+        return lhs.tieBreaker.localizedCaseInsensitiveCompare(rhs.tieBreaker) == .orderedAscending
+    }
+}
+
 extension FontSetting: Codable {
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -326,6 +493,22 @@ struct SettingsNode: Equatable, Sendable {
                 raw["hidden"] = .bool(newValue)
             } else {
                 raw.removeValue(forKey: "hidden")
+            }
+        }
+    }
+
+    var folderSort: FolderSortSetting? {
+        get {
+            if case .string(let rawSort) = raw["sort"] {
+                return FolderSortSetting(rawValue: rawSort)
+            }
+            return nil
+        }
+        set {
+            if let newValue {
+                raw["sort"] = .string(newValue.rawValue)
+            } else {
+                raw.removeValue(forKey: "sort")
             }
         }
     }
@@ -1326,5 +1509,87 @@ enum LayeredSettingsResolver {
                     isPersonalHidden: false
                 )
             }
+    }
+
+    // MARK: - Folder Sort
+
+    /// Resolves the per-folder sort setting for `path` (does not inherit from ancestors;
+    /// defaults to alphabetical ascending).
+    static func resolveFolderSort(
+        groupKey: String,
+        path: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) -> FolderSortSetting {
+        let normalized = normalizePath(path)
+        if let personal = explicitPersonalValue(keyPath: \.folderSort, groupKey: groupKey, at: normalized, in: local) {
+            return personal
+        }
+        if let sharedVal = explicitSharedValue(keyPath: \.folderSort, at: normalized, in: shared) {
+            return sharedVal
+        }
+        return .default
+    }
+
+    static func updatedSharedDirectoryNodeForFolderSort(
+        _ sort: FolderSortSetting,
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode?) {
+        let normalized = normalizePath(target.scopePath)
+        let shouldPrune = (sort == .default)
+
+        let existingDirKey = shared.keys.first { normalizePath($0).lowercased() == normalized.lowercased() }
+        let writeToOwnDirectory = target.isDirectory || existingDirKey != nil || normalized == "/"
+
+        if writeToOwnDirectory {
+            let dirPath = existingDirKey ?? normalized
+            var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
+            node.folderSort = shouldPrune ? nil : sort
+            return (dirPath, node.isEmpty ? nil : node)
+        }
+
+        guard let (parentDir, stem) = parentAndStem(of: normalized) else {
+            var node = shared["/"] ?? SettingsNode()
+            node.folderSort = shouldPrune ? nil : sort
+            return ("/", node.isEmpty ? nil : node)
+        }
+        let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
+        let dirPath = existingParentKey ?? parentDir
+        var parentNode = existingParentKey.flatMap { shared[$0] } ?? SettingsNode()
+        var childNode = parentNode.child(named: stem) ?? SettingsNode()
+        childNode.folderSort = shouldPrune ? nil : sort
+        parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
+        return (dirPath, parentNode.isEmpty ? nil : parentNode)
+    }
+
+    static func setPersonalPathFolderSort(
+        _ sort: FolderSortSetting,
+        groupKey: String,
+        path: String,
+        local: inout LocalSettingsDocument
+    ) {
+        let normalized = normalizePath(path)
+        let shouldPrune = (sort == .default)
+        var groupMap = local.groupPaths[groupKey] ?? [:]
+        let targetKey = normalized.lowercased()
+        let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
+        let storageKey = existingKey ?? normalized
+        var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
+        node.folderSort = shouldPrune ? nil : sort
+
+        if node.isEmpty {
+            if let existingKey {
+                groupMap.removeValue(forKey: existingKey)
+            }
+        } else {
+            groupMap[storageKey] = node
+        }
+
+        if groupMap.isEmpty {
+            local.groupPaths.removeValue(forKey: groupKey)
+        } else {
+            local.groupPaths[groupKey] = groupMap
+        }
     }
 }

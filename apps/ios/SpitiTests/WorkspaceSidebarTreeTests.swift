@@ -946,4 +946,206 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         XCTAssertEqual(content.textProperties.color, .label)
         XCTAssertEqual(content.imageProperties.tintColor, .label)
     }
+
+    func testFolderSortSettingRoundTripAndComparator() {
+        XCTAssertEqual(FolderSortSetting(rawValue: "alphabetical"), FolderSortSetting(field: .alphabetical, direction: .ascending))
+        XCTAssertEqual(FolderSortSetting(rawValue: "-alphabetical"), FolderSortSetting(field: .alphabetical, direction: .descending))
+        XCTAssertEqual(FolderSortSetting(rawValue: "created_at"), FolderSortSetting(field: .createdAt, direction: .ascending))
+        XCTAssertEqual(FolderSortSetting(rawValue: "-created_at"), FolderSortSetting(field: .createdAt, direction: .descending))
+        XCTAssertEqual(FolderSortSetting(rawValue: "updated_at"), FolderSortSetting(field: .updatedAt, direction: .ascending))
+        XCTAssertEqual(FolderSortSetting(rawValue: "-updated_at"), FolderSortSetting(field: .updatedAt, direction: .descending))
+
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_001_000)
+        let t3 = Date(timeIntervalSince1970: 1_700_002_000)
+        let keys = [
+            FolderSortKey(title: "Bravo", createdAt: t3, updatedAt: t1, tieBreaker: "work/bravo.md"),
+            FolderSortKey(title: "Alpha", createdAt: t1, updatedAt: t3, tieBreaker: "work/alpha.md"),
+            FolderSortKey(title: "Charlie", createdAt: t2, updatedAt: t2, tieBreaker: "work/charlie.md"),
+        ]
+
+        let alphaAsc = FolderSortSetting(field: .alphabetical, direction: .ascending)
+        XCTAssertEqual(keys.sorted { alphaAsc.isOrderedBefore($0, $1) }.map(\.title), ["Alpha", "Bravo", "Charlie"])
+
+        let alphaDesc = FolderSortSetting(field: .alphabetical, direction: .descending)
+        XCTAssertEqual(keys.sorted { alphaDesc.isOrderedBefore($0, $1) }.map(\.title), ["Charlie", "Bravo", "Alpha"])
+
+        let createdDesc = FolderSortSetting(field: .createdAt, direction: .descending)
+        XCTAssertEqual(keys.sorted { createdDesc.isOrderedBefore($0, $1) }.map(\.title), ["Bravo", "Charlie", "Alpha"])
+
+        let updatedAsc = FolderSortSetting(field: .updatedAt, direction: .ascending)
+        XCTAssertEqual(keys.sorted { updatedAsc.isOrderedBefore($0, $1) }.map(\.title), ["Bravo", "Charlie", "Alpha"])
+    }
+
+    func testFolderSortSettingDoesNotInheritAndPrunesDefault() {
+        let target = SettingsPathTarget(scopePath: "/projects/spiti/work", isDirectory: true, displayTitle: "Work")
+        let customSort = FolderSortSetting(field: .updatedAt, direction: .descending)
+        let updated = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderSort(customSort, target: target, shared: [:])
+        XCTAssertEqual(updated.directoryPath, "/projects/spiti/work")
+        let shared = [updated.directoryPath: updated.node!]
+
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/projects/spiti/work", local: LocalSettingsDocument(), shared: shared),
+            customSort
+        )
+        // Subfolder does not inherit parent's custom sort
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFolderSort(groupKey: "g", path: "/projects/spiti/work/sub", local: LocalSettingsDocument(), shared: shared),
+            .default
+        )
+
+        // Resetting back to default prunes the settings node
+        let reset = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderSort(.default, target: target, shared: shared)
+        XCTAssertNil(reset.node)
+    }
+
+    func testSidebarAndDirectoryCardsStayInSyncForSortAndArchived() throws {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_001_000)
+        let t3 = Date(timeIntervalSince1970: 1_700_002_000)
+        let files: [String: String] = [
+            "work/README.md": "# Work\n",
+            "work/zeta.md": "# Zeta\n",
+            "work/alpha.md": "# Alpha\n",
+            "work/old.md": "---\narchived: true\n---\n# Old\n",
+        ]
+        let createdDates: [String: Date] = [
+            "work/README.md": t1,
+            "work/zeta.md": t3,
+            "work/alpha.md": t1,
+            "work/old.md": t2,
+        ]
+        let updatedDates: [String: Date] = [
+            "work/README.md": t1,
+            "work/zeta.md": t1,
+            "work/alpha.md": t3,
+            "work/old.md": t2,
+        ]
+        let index = WorkspaceIndex.build(
+            paths: Array(files.keys),
+            textForPath: { files[$0] ?? "" },
+            modifiedAtForPath: { updatedDates[$0] ?? t1 },
+            createdAtForPath: { createdDates[$0] }
+        )
+
+        let createdDesc = FolderSortSetting(field: .createdAt, direction: .descending)
+        let sidebarWithoutArchived = WorkspaceSidebarTree.build(
+            from: index.entries,
+            pathCatalog: index.pathCatalog,
+            textForPath: { files[$0] ?? "" },
+            sortForDirectory: { dir in dir.lowercased() == "work" ? createdDesc : .default },
+            showArchivedDirectories: []
+        )
+        let workChildrenNoArch = try XCTUnwrap(sidebarWithoutArchived.first?.children)
+        XCTAssertEqual(workChildrenNoArch.map(\.title), ["Zeta", "Alpha"])
+
+        let cardsWithoutArchived = index.directoryCards(
+            forDocumentPath: "work/README.md",
+            excludingLinkedInBody: nil,
+            includeArchived: false,
+            sort: createdDesc
+        )
+        XCTAssertEqual(cardsWithoutArchived.map(\.title), workChildrenNoArch.map(\.title))
+
+        let sidebarWithArchived = WorkspaceSidebarTree.build(
+            from: index.entries,
+            pathCatalog: index.pathCatalog,
+            textForPath: { files[$0] ?? "" },
+            sortForDirectory: { dir in dir.lowercased() == "work" ? createdDesc : .default },
+            showArchivedDirectories: ["/work"]
+        )
+        let workChildrenWithArch = try XCTUnwrap(sidebarWithArchived.first?.children)
+        XCTAssertEqual(workChildrenWithArch.map(\.title), ["Zeta", "Old", "Alpha"])
+        XCTAssertEqual(workChildrenWithArch.map(\.isArchived), [false, true, false])
+
+        let cardsWithArchived = index.directoryCards(
+            forDocumentPath: "work/README.md",
+            excludingLinkedInBody: nil,
+            includeArchived: true,
+            sort: createdDesc
+        )
+        XCTAssertEqual(cardsWithArchived.map(\.title), workChildrenWithArch.map(\.title))
+    }
+
+    func testSidebarCollapsesInactiveLeavesWhenMoreThanFiveLeafSiblings() {
+        let now = Date(timeIntervalSince1970: 1_700_500_000)
+        let old = now.addingTimeInterval(-5 * 24 * 3600)
+        let recent = now.addingTimeInterval(-3600)
+
+        func makeLeaf(_ name: String, updatedAt: Date) -> WorkspaceSidebarNode {
+            WorkspaceSidebarNode(
+                id: "work/\(name).md",
+                title: name,
+                notePath: "work/\(name).md",
+                logicalPath: "/work/\(name)",
+                childDirectory: "work/\(name)",
+                isDirectory: false,
+                iconKind: .document,
+                icon: nil,
+                updatedAt: updatedAt,
+                children: nil
+            )
+        }
+
+        let folderNode = WorkspaceSidebarNode(
+            id: "work/sub/README.md",
+            title: "Subfolder",
+            notePath: "work/sub/README.md",
+            logicalPath: "/work/sub",
+            childDirectory: "work/sub",
+            isDirectory: true,
+            iconKind: .folder,
+            icon: nil,
+            updatedAt: old,
+            children: [makeLeaf("nested", updatedAt: old)]
+        )
+
+        let nodes: [WorkspaceSidebarNode] = [
+            folderNode,
+            makeLeaf("open", updatedAt: old),
+            makeLeaf("recent-open", updatedAt: old),
+            makeLeaf("recent-mod", updatedAt: recent),
+            makeLeaf("unread", updatedAt: old),
+            makeLeaf("stale-1", updatedAt: old),
+            makeLeaf("stale-2", updatedAt: old),
+            makeLeaf("stale-3", updatedAt: old),
+        ]
+
+        // 7 leaf siblings (> 5): folder + 4 active/recent/unread leaves stay visible, 3 stale leaves collapse
+        let collapsed = WorkspaceSidebarTree.partitionSiblingsForDisplay(
+            nodes,
+            isExpanded: false,
+            activeNotePaths: ["work/open.md"],
+            recentlyOpenedPaths: ["work/recent-open.md"],
+            unseenPaths: ["work/unread.md"],
+            now: now
+        )
+        XCTAssertEqual(collapsed.visibleNodes.map(\.title), ["Subfolder", "open", "recent-open", "recent-mod", "unread"])
+        XCTAssertEqual(collapsed.collapsedCount, 3)
+
+        // Expanded reveals everything
+        let expanded = WorkspaceSidebarTree.partitionSiblingsForDisplay(
+            nodes,
+            isExpanded: true,
+            activeNotePaths: ["work/open.md"],
+            recentlyOpenedPaths: ["work/recent-open.md"],
+            unseenPaths: ["work/unread.md"],
+            now: now
+        )
+        XCTAssertEqual(expanded.visibleNodes.count, nodes.count)
+        XCTAssertEqual(expanded.collapsedCount, 0)
+
+        // 5 or fewer leaves never collapse
+        let fiveLeaves = Array(nodes.dropFirst().prefix(5))
+        let underThreshold = WorkspaceSidebarTree.partitionSiblingsForDisplay(
+            fiveLeaves,
+            isExpanded: false,
+            activeNotePaths: [],
+            recentlyOpenedPaths: [],
+            unseenPaths: [],
+            now: now
+        )
+        XCTAssertEqual(underThreshold.visibleNodes.count, 5)
+        XCTAssertEqual(underThreshold.collapsedCount, 0)
+    }
 }

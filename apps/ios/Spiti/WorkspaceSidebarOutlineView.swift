@@ -16,6 +16,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var assetRevisionTick: Int = 0
     var quickActionsRevisionTick: Int = 0
     var unseenPaths: Set<String> = []
+    var recentlyOpenedPaths: Set<String> = []
     var hasUnseenContacts: Bool = false
     var folderIconImage: ((String) -> UIImage?)? = nil
     var noteIconImage: ((String, String?) -> UIImage?)? = nil
@@ -74,6 +75,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             assetRevisionTick: assetRevisionTick,
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
+            recentlyOpenedPaths: recentlyOpenedPaths,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths,
@@ -115,6 +117,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             assetRevisionTick: assetRevisionTick,
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
+            recentlyOpenedPaths: recentlyOpenedPaths,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths,
@@ -833,7 +836,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         case pinned(String)
         case pinnedDropPlaceholder
         case note(String)
+        case collapsedLeaves(parentKey: String, count: Int)
     }
+
+    private var expandedCollapsedLeafParents: Set<String> = []
+    private var recentlyOpenedPathsLower: Set<String> = []
 
     var onSelect: ((WorkspaceSidebarSelection) -> Void)?
     var onToggleFilterPath: ((String) -> Void)?
@@ -1130,6 +1137,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         assetRevisionTick: Int = 0,
         quickActionsRevisionTick: Int = 0,
         unseenPaths: Set<String> = [],
+        recentlyOpenedPaths: Set<String> = [],
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>,
         selectedFilterPaths: Set<String> = [],
@@ -1145,6 +1153,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         currentQuickActionsRevisionTick = quickActionsRevisionTick
         let nextUnseenLower = Set(unseenPaths.map { $0.lowercased() })
         let unseenChanged = (nextUnseenLower != self.unseenPathsLower)
+        let nextRecentlyOpenedLower = Set(recentlyOpenedPaths.map { $0.lowercased() })
+        let recentlyOpenedChanged = (nextRecentlyOpenedLower != self.recentlyOpenedPathsLower)
         let nextSelectedFilterPathsLower = Set(selectedFilterPaths.map { QuickOpenPathFormatting.normalizedFilterPath($0) })
         let selectedFilterPathsChanged = (nextSelectedFilterPathsLower != self.selectedFilterPathsLower)
         let treeChanged = (tree != currentTree || rootIcon != self.rootIcon || assetsChanged || quickActionsChanged)
@@ -1153,7 +1163,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
-        guard modeChanged || treeChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || selectedFilterPathsChanged else { return }
+        guard modeChanged || treeChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || recentlyOpenedChanged || selectedFilterPathsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
@@ -1182,6 +1192,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         currentSelection = selection
         self.expandedNodeIDs = expandedNodeIDs
         self.unseenPathsLower = nextUnseenLower
+        self.recentlyOpenedPathsLower = nextRecentlyOpenedLower
         self.selectedFilterPathsLower = nextSelectedFilterPathsLower
         if treeChanged || expandedChanged {
             rebuildAllUnseenKinds()
@@ -1226,7 +1237,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             collectionView.allowsMultipleSelection = (mode == .fullSidebar)
             collectionView.dragInteractionEnabled = (mode == .fullSidebar)
         }
-        if modeChanged || treeChanged || pinnedChanged || expandedChanged {
+        let leafCollapseInputsChanged = (selectionChanged || unseenChanged || recentlyOpenedChanged) && mode != .pathMultiPicker
+        if modeChanged || treeChanged || pinnedChanged || expandedChanged || leafCollapseInputsChanged {
             var changedNodeIDs: [String] = []
             if treeChanged {
                 if assetsChanged || quickActionsChanged || modeChanged {
@@ -1264,7 +1276,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             applySnapshots(
                 treeChanged: treeChanged,
                 pinnedChanged: pinnedChanged,
-                expandedChanged: expandedChanged || modeChanged,
+                expandedChanged: expandedChanged || modeChanged || leafCollapseInputsChanged,
                 changedNodeIDs: changedNodeIDs,
                 changedPinnedPaths: changedPinnedPaths,
                 homeChanged: homeChanged || modeChanged
@@ -1354,7 +1366,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return unseenPathsLower.contains(path.lowercased()) ? .direct : .none
         case .note(let id):
             return unseenKindByNodeID[id] ?? .none
-        case .search, .pinnedDropPlaceholder:
+        case .search, .pinnedDropPlaceholder, .collapsedLeaves:
             return .none
         }
     }
@@ -1871,6 +1883,15 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             hasChildren = false
             childCount = 0
             depth = 0
+        case .collapsedLeaves(let parentKey, let count):
+            title = "\(count) more"
+            systemImage = "ellipsis"
+            icon = nil
+            customIconImage = nil
+            accessibilityID = "sidebar-collapsed-leaves-\(parentKey)"
+            hasChildren = false
+            childCount = 0
+            depth = (depthByNodeID[parentKey] ?? -1) + 1
         case .note(let id):
             let node = nodeByID[id]
             title = node?.title ?? ""
@@ -1980,12 +2001,26 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 }
                 return false
             }()
+            let isArchivedNoteRow: Bool = {
+                if case .note(let nodeID) = itemID {
+                    return self.nodeByID[nodeID]?.isArchived ?? false
+                }
+                return false
+            }()
+            let isCollapsedLeavesRow: Bool = {
+                if case .collapsedLeaves = itemID { return true }
+                return false
+            }()
 
             let accent = UIColor.spitiAccent
             if isPlaceholder {
                 content.textProperties.color = self.isPinnedSectionDropTargeted ? accent : .secondaryLabel
                 content.imageProperties.tintColor = self.isPinnedSectionDropTargeted ? accent : .secondaryLabel
-            } else if isHiddenNoteRow {
+            } else if isCollapsedLeavesRow {
+                content.textProperties.color = .secondaryLabel
+                content.textProperties.font = UIFont.preferredFont(forTextStyle: .footnote)
+                content.imageProperties.tintColor = .tertiaryLabel
+            } else if isHiddenNoteRow || isArchivedNoteRow {
                 content.textProperties.color = isSelected ? .label : .secondaryLabel
                 content.textProperties.colorTransformer = nil
                 content.imageProperties.tintColor = isSelected ? .secondaryLabel : .tertiaryLabel
@@ -2123,6 +2158,9 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                     }
                     if isHiddenNoteRow {
                         valueParts.append("Hidden")
+                    }
+                    if isArchivedNoteRow {
+                        valueParts.append("Archived")
                     }
                     listCell.accessibilityValue = valueParts.isEmpty ? nil : valueParts.joined(separator: ", ")
 
@@ -2434,23 +2472,53 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
     }
 
+    private func activeSelectedNotePathsLower() -> Set<String> {
+        var active: Set<String> = []
+        if case .note(let path) = currentSelection {
+            active.insert(path.lowercased())
+        }
+        return active
+    }
+
     private func applyNotesSectionSnapshot() {
         var notesSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
         if !currentTree.isEmpty {
-            func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?) {
-                let ids = nodes.map { RowID.note($0.id) }
+            let shouldCollapseLeaves = (mode != .pathMultiPicker)
+            let activePaths = activeSelectedNotePathsLower()
+            func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String) {
+                let displayNodes: [WorkspaceSidebarNode]
+                let collapsedCount: Int
+                if shouldCollapseLeaves {
+                    let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
+                        nodes,
+                        isExpanded: expandedCollapsedLeafParents.contains(parentKey),
+                        activeNotePaths: activePaths,
+                        recentlyOpenedPaths: recentlyOpenedPathsLower,
+                        unseenPaths: unseenPathsLower
+                    )
+                    displayNodes = partition.visibleNodes
+                    collapsedCount = partition.collapsedCount
+                } else {
+                    displayNodes = nodes
+                    collapsedCount = 0
+                }
+
+                var ids = displayNodes.map { RowID.note($0.id) }
+                if collapsedCount > 0 {
+                    ids.append(.collapsedLeaves(parentKey: parentKey, count: collapsedCount))
+                }
                 notesSnapshot.append(ids, to: parent)
-                for node in nodes {
+                for node in displayNodes {
                     if let children = node.children, !children.isEmpty {
                         let rowID = RowID.note(node.id)
-                        appendNodes(children, to: rowID)
+                        appendNodes(children, to: rowID, parentKey: node.id)
                         if expandedNodeIDs.contains(node.id) {
                             notesSnapshot.expand([rowID])
                         }
                     }
                 }
             }
-            appendNodes(currentTree, to: nil)
+            appendNodes(currentTree, to: nil, parentKey: "__root__")
         }
         dataSource.apply(notesSnapshot, to: .notes, animatingDifferences: false)
         updateTreeGuidesOverlay()
@@ -2574,6 +2642,13 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
         case .pinnedDropPlaceholder:
             break
+        case .collapsedLeaves(let parentKey, _):
+            collectionView.deselectItem(at: indexPath, animated: false)
+            expandedCollapsedLeafParents.insert(parentKey)
+            isApplyingProgrammaticState = true
+            applyNotesSectionSnapshot()
+            isApplyingProgrammaticState = false
+            syncCollectionViewSelection()
         case .note(let id):
             let wasAlreadySelected = (rowID(for: currentSelection) == .note(id))
             lastSelectedPinnedPath = nil
@@ -2775,7 +2850,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         guard mode != .pathMultiPicker else { return nil }
         guard let itemID = dataSource.itemIdentifier(for: indexPath) else { return nil }
         switch itemID {
-        case .pinnedDropPlaceholder:
+        case .pinnedDropPlaceholder, .collapsedLeaves:
             return nil
         case .search:
             let splitActions = splitMenuActions(for: .search)
@@ -3031,7 +3106,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             dragItem.localObject = SidebarDragItem.pinned(path)
             return [dragItem]
 
-        case .home, .search, .pinnedDropPlaceholder:
+        case .home, .search, .pinnedDropPlaceholder, .collapsedLeaves:
             return []
         }
     }
@@ -3150,6 +3225,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 case .note(let targetID):
                     guard let targetNode = nodeByID[targetID] else { return .outsideDropArea }
                     return .note(targetNode)
+                case .collapsedLeaves:
+                    return .outsideDropArea
                 }
             }
         }

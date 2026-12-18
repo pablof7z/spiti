@@ -247,6 +247,15 @@ final class WorkspaceSyncCoordinator: ObservableObject {
         try commitSharedPathSettingsUpdate(update)
     }
 
+    func setSharedPathFolderSort(_ sort: FolderSortSetting, for target: SettingsPathTarget) throws {
+        let update = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderSort(
+            sort,
+            target: target,
+            shared: store.sharedPathSettings
+        )
+        try commitSharedPathSettingsUpdate(update)
+    }
+
     func setSharedPathQuickActions(_ actions: [PathQuickAction], for target: SettingsPathTarget) throws {
         if isLinked && !canRenameGroup {
             throw WorkspaceError.ApprovalRequired

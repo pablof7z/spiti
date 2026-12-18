@@ -105,6 +105,7 @@ struct LinkListDisplayRow {
     let iconImage: UIImage?
     let statusBadge: String?
     let isExternal: Bool
+    var isArchived: Bool = false
     let listHasAnyIcon: Bool
     let missingIconBehavior: MissingIconBehavior
     let accessibilityIdentifier: String
@@ -146,7 +147,7 @@ final class LinkListDisplayCell: UICollectionViewListCell {
             weight: .medium,
             fontSize: appearance.fontSize
         )
-        content.textProperties.color = .label
+        content.textProperties.color = row.isArchived ? .secondaryLabel : .label
         content.textProperties.numberOfLines = isAccessibilitySize ? 0 : 2
 
         if let subtitle = row.subtitle, !subtitle.isEmpty {
