@@ -53,7 +53,7 @@ def main() -> int:
     if not target:
         return 0
 
-    group = payload.get("group_slug") or payload.get("group_name") or payload.get("group_id") or "personal"
+    group = payload.get("group") or payload.get("group_name") or "personal"
     path = payload.get("path") or ""
     author = payload.get("author_name") or "Someone"
     added = payload.get("added_lines", 0)

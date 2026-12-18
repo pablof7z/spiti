@@ -107,7 +107,7 @@ def dispatch(group: str, path: str) -> str:
 
 def main() -> None:
     payload = json.load(sys.stdin)
-    group = payload["group_id"]
+    group = payload["group"]
     path = payload["path"]
     fm = payload.get("frontmatter") or {}
     if is_archived(fm) or extract_mosaico_agent(fm):
