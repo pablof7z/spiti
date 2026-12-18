@@ -22,26 +22,26 @@ use crate::workspace_path::WorkspacePath;
 
 #[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
 pub enum FfiPluginError {
-    #[error("not found: {message}")]
-    NotFound { message: String },
-    #[error("capability denied: {message}")]
-    CapabilityDenied { message: String },
-    #[error("invalid config: {message}")]
-    InvalidConfig { message: String },
-    #[error("invalid action: {message}")]
-    InvalidAction { message: String },
-    #[error("provider failure: {message}")]
-    ProviderFailure { message: String },
+    #[error("not found: {detail}")]
+    NotFound { detail: String },
+    #[error("capability denied: {detail}")]
+    CapabilityDenied { detail: String },
+    #[error("invalid config: {detail}")]
+    InvalidConfig { detail: String },
+    #[error("invalid action: {detail}")]
+    InvalidAction { detail: String },
+    #[error("provider failure: {detail}")]
+    ProviderFailure { detail: String },
 }
 
 impl From<PluginError> for FfiPluginError {
     fn from(value: PluginError) -> Self {
         match value {
-            PluginError::NotFound(message) => Self::NotFound { message },
-            PluginError::CapabilityDenied(message) => Self::CapabilityDenied { message },
-            PluginError::InvalidConfig(message) => Self::InvalidConfig { message },
-            PluginError::InvalidAction(message) => Self::InvalidAction { message },
-            PluginError::ProviderFailure(message) => Self::ProviderFailure { message },
+            PluginError::NotFound(detail) => Self::NotFound { detail },
+            PluginError::CapabilityDenied(detail) => Self::CapabilityDenied { detail },
+            PluginError::InvalidConfig(detail) => Self::InvalidConfig { detail },
+            PluginError::InvalidAction(detail) => Self::InvalidAction { detail },
+            PluginError::ProviderFailure(detail) => Self::ProviderFailure { detail },
         }
     }
 }
@@ -330,21 +330,21 @@ impl LocalNotes {
     > {
         let store = self
             .store_lock()
-            .map_err(|e| FfiPluginError::ProviderFailure { message: e })?;
+            .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
         let settings_map =
             Self::path_settings_locked(&store).map_err(|e| FfiPluginError::ProviderFailure {
-                message: e.to_string(),
+                detail: e.to_string(),
             })?;
         let config = parse_group_config_from_map(&settings_map);
         let catalog_doc =
             store
                 .load(CATALOG_ROOM)
                 .map_err(|e| FfiPluginError::ProviderFailure {
-                    message: e.to_string(),
+                    detail: e.to_string(),
                 })?;
         let catalog =
             Catalog::load(&catalog_doc.document).map_err(|e| FfiPluginError::ProviderFailure {
-                message: e.to_string(),
+                detail: e.to_string(),
             })?;
         let paths: Vec<WorkspacePath> = catalog.entries().map(|e| e.path.clone()).collect();
         let group_id = Self::group_id_locked(&store);
@@ -387,7 +387,7 @@ impl LocalNotes {
         let settings_map = self
             .path_settings()
             .map_err(|e| FfiPluginError::ProviderFailure {
-                message: e.to_string(),
+                detail: e.to_string(),
             })?;
         let cfg = parse_group_config_from_map(&settings_map);
         Ok(FfiPluginGroupConfig {
@@ -403,7 +403,7 @@ impl LocalNotes {
     ) -> Result<(), FfiPluginError> {
         self.mutate_root_settings_json(
             |e| FfiPluginError::ProviderFailure {
-                message: e.to_string(),
+                detail: e.to_string(),
             },
             |existing| {
                 Ok(set_plugin_enabled_in_root_json(
@@ -417,7 +417,7 @@ impl LocalNotes {
         let binding = MountBinding::try_from(mount)?;
         self.mutate_root_settings_json(
             |e| FfiPluginError::ProviderFailure {
-                message: e.to_string(),
+                detail: e.to_string(),
             },
             |existing| Ok(upsert_mount_in_root_json(existing, &binding)?),
         )
@@ -426,7 +426,7 @@ impl LocalNotes {
     pub fn remove_plugin_mount(&self, mount_id: String) -> Result<(), FfiPluginError> {
         self.mutate_root_settings_json(
             |e| FfiPluginError::ProviderFailure {
-                message: e.to_string(),
+                detail: e.to_string(),
             },
             |existing| Ok(remove_mount_in_root_json(existing, &mount_id)?),
         )
@@ -446,7 +446,7 @@ impl LocalNotes {
 
     pub fn resolve_path(&self, logical_path: String) -> Result<FfiResolvedPath, FfiPluginError> {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
-            message: format!("invalid logical path: {logical_path}"),
+            detail: format!("invalid logical path: {logical_path}"),
         })?;
         let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
@@ -473,7 +473,7 @@ impl LocalNotes {
                     .plugin_registry()
                     .path_provider(&plugin_id)
                     .ok_or_else(|| FfiPluginError::NotFound {
-                        message: plugin_id.clone(),
+                        detail: plugin_id.clone(),
                     })?;
                 let ctx = spiti_plugin_api::ProviderContext {
                     group_id,
@@ -516,7 +516,7 @@ impl LocalNotes {
         limit: u32,
     ) -> Result<FfiVirtualPage, FfiPluginError> {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
-            message: format!("invalid logical path: {logical_path}"),
+            detail: format!("invalid logical path: {logical_path}"),
         })?;
         let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
@@ -549,7 +549,7 @@ impl LocalNotes {
         logical_path: String,
     ) -> Result<FfiArtifactPayload, FfiPluginError> {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
-            message: format!("invalid logical path: {logical_path}"),
+            detail: format!("invalid logical path: {logical_path}"),
         })?;
         let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
@@ -566,7 +566,7 @@ impl LocalNotes {
         payload_json: String,
     ) -> Result<FfiProviderActionResult, FfiPluginError> {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
-            message: format!("invalid logical path: {logical_path}"),
+            detail: format!("invalid logical path: {logical_path}"),
         })?;
         let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
@@ -576,11 +576,11 @@ impl LocalNotes {
             .plugin_registry()
             .get(provider.provider_id())
             .ok_or_else(|| FfiPluginError::NotFound {
-                message: provider.provider_id().to_string(),
+                detail: provider.provider_id().to_string(),
             })?;
         if !plugin.descriptor().capabilities.supports_write_back {
             return Err(FfiPluginError::CapabilityDenied {
-                message: format!(
+                detail: format!(
                     "Plugin `{}` does not support write-back actions",
                     provider.provider_id()
                 ),
@@ -604,7 +604,7 @@ impl LocalNotes {
         timeout_ms: u32,
     ) -> Result<Option<FfiProviderDelta>, FfiPluginError> {
         let lp = LogicalPath::parse(&logical_path).map_err(|_| FfiPluginError::InvalidAction {
-            message: format!("invalid logical path: {logical_path}"),
+            detail: format!("invalid logical path: {logical_path}"),
         })?;
         let (paths, config, group_id) = self.snapshot_namespace_inputs()?;
         let resolver = PathResolver::new(&paths);
