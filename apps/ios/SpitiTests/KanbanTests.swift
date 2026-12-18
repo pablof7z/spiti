@@ -113,25 +113,25 @@ final class KanbanTests: XCTestCase {
             id: "col-pablo",
             title: "Pablo",
             color: .blue,
-            rules: [KanbanPropertyRule(key: "assigned_to", target: .currentUser)]
+            filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))])
         )
         let col2 = KanbanColumn(
             id: "col-research",
             title: "Research",
             color: .orange,
-            rules: [
-                KanbanPropertyRule(key: "assigned_to", target: .empty),
-                KanbanPropertyRule(key: "status", target: .value("research"))
-            ]
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.unassigned]))),
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("research")))
+            ])
         )
         let col3 = KanbanColumn(
             id: "col-implement",
             title: "Implement",
             color: .purple,
-            rules: [
-                KanbanPropertyRule(key: "assigned_to", target: .value("dev-agent")),
-                KanbanPropertyRule(key: "status", target: .value("implement"))
-            ]
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .property("assigned_to"), op: .equals, value: .string("dev-agent"))),
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("implement")))
+            ])
         )
 
         let filter = FilterGroup(
@@ -182,14 +182,14 @@ final class KanbanTests: XCTestCase {
             id: "col-pablo",
             title: "Pablo",
             color: .blue,
-            rules: [KanbanPropertyRule(key: "assigned_to", target: .currentUser)]
+            filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))])
         )
         // Column 2 does NOT clear assigned_to, so card still matches Column 1 first!
         let col2 = KanbanColumn(
             id: "col-research",
             title: "Research",
             color: .orange,
-            rules: [KanbanPropertyRule(key: "status", target: .value("research"))]
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("research")))])
         )
         let view = WorkspaceView(
             title: "Overlap",
@@ -210,10 +210,10 @@ final class KanbanTests: XCTestCase {
                     title: "Triage",
                     color: .orange,
                     startsFolded: false,
-                    rules: [
-                        KanbanPropertyRule(id: "r1", key: "assigned_to", target: .empty),
-                        KanbanPropertyRule(id: "r2", key: "status", target: .value("triage"))
-                    ]
+                    filter: FilterGroup(children: [
+                        .rule(FilterRule(id: "r1", field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.unassigned]))),
+                        .rule(FilterRule(id: "r2", field: .property("status"), op: .equals, value: .string("triage")))
+                    ])
                 )
             ]
         )
@@ -261,9 +261,9 @@ final class KanbanTests: XCTestCase {
         store.edit("idea.md", text: "# Untriaged\n")
         store.edit("done.md", text: "---\nstatus: done\n---\n# Shipped\n")
         let customFallback = KanbanColumn(id: "inbox", title: "Inbox", color: .purple, startsFolded: true, isFallback: true)
-        let doneCol = KanbanColumn(id: "done", title: "Done", color: .green, startsFolded: false, rules: [
-            KanbanPropertyRule(key: "status", target: .value("done"))
-        ])
+        let doneCol = KanbanColumn(id: "done", title: "Done", color: .green, startsFolded: false, filter: FilterGroup(children: [
+            .rule(FilterRule(field: .property("status"), op: .equals, value: .string("done")))
+        ]))
         let view = WorkspaceView(title: "Board", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [doneCol, customFallback]))
         let board = try XCTUnwrap(store.evaluateView(view).kanbanBoard)
         XCTAssertEqual(board.buckets.map(\.title), ["Done", "Inbox"])
@@ -402,14 +402,14 @@ final class KanbanTests: XCTestCase {
             currentMemberID: pabloID,
             currentMemberNames: ["pablo"]
         )
-        let colPablo = KanbanColumn(id: "pablo", title: "Pablo", rules: [KanbanPropertyRule(key: "assigned_to", target: .currentUser)])
+        let colPablo = KanbanColumn(id: "pablo", title: "Pablo", filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
         let colResearch = KanbanColumn(
             id: "research",
             title: "Research",
-            rules: [
-                KanbanPropertyRule(key: "assigned_to", target: .empty),
-                KanbanPropertyRule(key: "status", target: .value("research"))
-            ]
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.unassigned]))),
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("research")))
+            ])
         )
         let view = WorkspaceView(
             title: "Mentions Isolation",
@@ -420,11 +420,15 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(board.buckets.first(where: { $0.id == "pablo" })?.entries.map(\.path).sorted(), ["snake_uuid.md", "wrong_reviewer.md"])
         XCTAssertEqual(board.buckets.first(where: { $0.id == "research" })?.entries.map(\.path), ["unassigned_mention.md"])
 
-        let reviewerRule = KanbanPropertyRule(key: "reviewer", target: .currentUser)
+        let reviewerCol = KanbanColumn(
+            id: "reviewer",
+            title: "Reviewer",
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("reviewer"), op: .equals, value: .string(ViewAssigneeToken.currentUser)))])
+        )
         let wrongEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "wrong_reviewer.md" }))
         let uuidEntry = try XCTUnwrap(store.index.entries.first(where: { $0.path == "uuid_reviewer.md" }))
-        XCTAssertFalse(ViewEvaluator.matchesKanbanRule(reviewerRule, entry: wrongEntry, currentMemberID: pabloID, currentMemberNames: ["pablo"]))
-        XCTAssertTrue(ViewEvaluator.matchesKanbanRule(reviewerRule, entry: uuidEntry, currentMemberID: pabloID, currentMemberNames: ["pablo"]))
+        XCTAssertNil(ViewEvaluator.firstMatchingColumn(for: wrongEntry, in: [reviewerCol], currentMemberID: pabloID, currentMemberNames: ["pablo"]))
+        XCTAssertEqual(ViewEvaluator.firstMatchingColumn(for: uuidEntry, in: [reviewerCol], currentMemberID: pabloID, currentMemberNames: ["pablo"])?.id, "reviewer")
     }
 
     func testDuplicateAssigneeAliasCleanupReservedKeysAndDueClear() throws {
@@ -436,36 +440,32 @@ final class KanbanTests: XCTestCase {
         store.edit("dup.md", text: "---\nAssigned to: Pablo\nassigned_to: Pablo\n---\n# Dup Assignee\n")
         store.edit("due_note.md", text: "---\ndue: 2026-05-01\n---\n# Due Note\n")
 
-        let colPablo = KanbanColumn(id: "pablo", title: "Pablo", rules: [KanbanPropertyRule(key: "assigned_to", target: .currentUser)])
+        let colPablo = KanbanColumn(id: "pablo", title: "Pablo", filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
         let colImpl = KanbanColumn(
             id: "impl",
             title: "Implement",
-            rules: [
-                KanbanPropertyRule(key: "assigned_to", target: .value("dev-agent")),
-                KanbanPropertyRule(key: "status", target: .value("implement"))
-            ]
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .property("assigned_to"), op: .equals, value: .string("dev-agent"))),
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("implement")))
+            ])
         )
         let view = WorkspaceView(title: "Dup", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colPablo, colImpl, .defaultFallback()]))
         XCTAssertEqual(store.applyKanbanMove(path: "dup.md", to: colImpl, in: view), .moved)
         let updatedDup = NoteDocument(store.text(for: "dup.md"))
         XCTAssertEqual(updatedDup.assignedTo, "dev-agent")
-        XCTAssertTrue(updatedDup.customProperties.filter { KanbanPropertyRule.isAssigneeKey($0.key) }.isEmpty)
+        XCTAssertTrue(updatedDup.customProperties.filter { NoteDocument.isAssigneePropertyKey($0.key) }.isEmpty)
 
         // Clearing built-in due date succeeds cleanly.
-        let colNoDue = KanbanColumn(id: "no-due", title: "No Due", rules: [KanbanPropertyRule(key: "due", target: .empty)])
+        let colNoDue = KanbanColumn(id: "no-due", title: "No Due", filter: FilterGroup(children: [.rule(FilterRule(field: .property("due"), op: .isEmpty, value: .none))]))
         let dueView = WorkspaceView(title: "Due", viewAs: .kanban, kanbanConfig: KanbanBoardConfig(columns: [colNoDue, .defaultFallback()]))
         XCTAssertEqual(store.applyKanbanMove(path: "due_note.md", to: colNoDue, in: dueView), .moved)
         XCTAssertNil(NoteDocument(store.text(for: "due_note.md")).dueDateString)
 
-        // Invalid / non-writable reserved keys fail validation.
-        XCTAssertFalse(KanbanPropertyRule(key: "bad:key", target: .value("x")).isValid)
-        XCTAssertFalse(KanbanPropertyRule(key: "pinned", target: .empty).isValid)
-
-        // Canonical saved query decoding rejects unknown KanbanRuleTarget.kind.
-        let bogusJSON = #"{"viewAs":"kanban","kanbanConfig":{"columns":[{"id":"c","title":"C","color":"blue","startsFolded":false,"rules":[{"id":"r","key":"status","target":{"kind":"bogus"}}]}]}}"#.data(using: .utf8)!
-        let decoder = JSONDecoder()
-        decoder.userInfo[.requireCanonicalViewQuery] = true
-        XCTAssertThrowsError(try decoder.decode(WorkspaceView.self, from: bogusJSON))
+        // Invalid / non-writable reserved keys produce no write actions.
+        let colBadKey = KanbanColumn(id: "bad", title: "Bad", filter: FilterGroup(children: [.rule(FilterRule(field: .property("bad:key"), op: .equals, value: .string("x")))]))
+        let colReserved = KanbanColumn(id: "res", title: "Res", filter: FilterGroup(children: [.rule(FilterRule(field: .property("pinned"), op: .isEmpty, value: .none))]))
+        XCTAssertTrue(colBadKey.extractWriteActions().isEmpty)
+        XCTAssertTrue(colReserved.extractWriteActions().isEmpty)
     }
 
     func testSidebarSummaryCacheInvalidatesOnProfileChangeAndStickyRetentionResetsOnKanbanConfigChange() throws {
@@ -476,7 +476,7 @@ final class KanbanTests: XCTestCase {
         store.edit("pablo.md", text: "---\nassigned_to: Pablo\n---\n# Pablo Card\n")
         store.edit("untriaged.md", text: "# Untriaged\n")
 
-        let colMine = KanbanColumn(id: "mine", title: "Mine", rules: [KanbanPropertyRule(key: "assigned_to", target: .currentUser)])
+        let colMine = KanbanColumn(id: "mine", title: "Mine", filter: FilterGroup(children: [.rule(FilterRule(field: .assigned, op: .inList, value: .stringList([ViewAssigneeToken.currentUser])))]))
         let view = WorkspaceView(
             id: "views/mine.md",
             title: "Mine",
@@ -682,7 +682,7 @@ final class KanbanTests: XCTestCase {
                 title: "Research",
                 color: .orange,
                 startsFolded: false,
-                rules: [KanbanPropertyRule(key: "status", target: .value("research"))]
+                filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("research")))])
             )
             var body: some View {
                 NavigationStack {
@@ -753,13 +753,13 @@ final class KanbanTests: XCTestCase {
             id: "inbox",
             title: "Inbox",
             color: .purple,
-            rules: [KanbanPropertyRule(key: "status", target: .empty)]
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .isEmpty, value: .none))])
         )
         let planningCol = KanbanColumn(
             id: "planning",
             title: "Planning",
             color: .indigo,
-            rules: [KanbanPropertyRule(key: "status", target: .value("planning"))]
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("planning")))])
         )
 
         // Global Work Board: path not in [/archive] AND (path under /inbox OR property:status exists)
@@ -830,10 +830,10 @@ final class KanbanTests: XCTestCase {
             id: "broken",
             title: "Broken",
             color: .red,
-            rules: [
-                KanbanPropertyRule(key: "status", target: .value("planning")),
-                KanbanPropertyRule(key: "status", target: .value("done"))
-            ]
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("planning"))),
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("done")))
+            ])
         )
         XCTAssertNotNil(KanbanColumnValidator.validate(column: contradictoryCol, against: FilterGroup()))
 
@@ -862,20 +862,20 @@ final class KanbanTests: XCTestCase {
             id: "col1",
             title: "Column 1",
             color: .blue,
-            rules: [KanbanPropertyRule(key: "status", target: .value("column1"))],
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("column1")))]),
             childPropertyKey: "status"
         )
         let col2 = KanbanColumn(
             id: "col2",
             title: "Column 2",
             color: .orange,
-            rules: [KanbanPropertyRule(key: "status", target: .value("column2"))]
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("column2")))])
         )
         let col3 = KanbanColumn(
             id: "col3",
             title: "Column 3",
             color: .green,
-            rules: [KanbanPropertyRule(key: "status", target: .value("column3"))],
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("column3")))]),
             childPropertyKey: "phase"
         )
         let filter = FilterGroup(
@@ -963,8 +963,8 @@ final class KanbanTests: XCTestCase {
         store.edit("invisible/parent.md", text: "---\nstatus: other\n---\n# Invisible Parent\n")
         store.edit("invisible/parent/visible-child.md", text: "---\nstatus: col1\n---\n# Visible Child\n")
 
-        let col1 = KanbanColumn(id: "c1", title: "Col 1", color: .blue, rules: [KanbanPropertyRule(key: "status", target: .value("col1"))])
-        let col2 = KanbanColumn(id: "c2", title: "Col 2", color: .green, rules: [KanbanPropertyRule(key: "status", target: .value("col2"))])
+        let col1 = KanbanColumn(id: "c1", title: "Col 1", color: .blue, filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("col1")))]))
+        let col2 = KanbanColumn(id: "c2", title: "Col 2", color: .green, filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("col2")))]))
         let view = WorkspaceView(
             title: "Edge Cases",
             filter: FilterGroup(match: .all, children: [.rule(FilterRule(field: .property("status"), op: .exists, value: .none))]),
@@ -1007,7 +1007,7 @@ final class KanbanTests: XCTestCase {
         )
         store.edit("items/epic/sub2.md", text: "---\nstatus: col1\n---\n# Sub 2\n")
 
-        let col1 = KanbanColumn(id: "c1", title: "Col 1", color: .blue, rules: [KanbanPropertyRule(key: "status", target: .value("col1"))])
+        let col1 = KanbanColumn(id: "c1", title: "Col 1", color: .blue, filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("col1")))]))
         var fallback = KanbanColumn.defaultFallback(startsFolded: false)
         fallback.childPropertyKey = "assigned_to"
 
@@ -1078,7 +1078,7 @@ final class KanbanTests: XCTestCase {
                     id: "planning",
                     title: "Planning",
                     color: .blue,
-                    rules: [KanbanPropertyRule(key: "status", target: .value("planning"))],
+                    filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("planning")))]),
                     childPropertyKey: "  phase  "
                 )
             ],
@@ -1104,7 +1104,7 @@ final class KanbanTests: XCTestCase {
             id: "active",
             title: "Active",
             color: .blue,
-            rules: [KanbanPropertyRule(key: "status", target: .value("active"))],
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("active")))]),
             childPropertyKey: "phase"
         )
         let view = WorkspaceView(
@@ -1169,7 +1169,7 @@ final class KanbanTests: XCTestCase {
                 color: .indigo,
                 startsFolded: false,
                 isFallback: true,
-                rules: [],
+                filter: FilterGroup(),
                 childPropertyKey: "status"
             )
             var body: some View {
@@ -1189,73 +1189,82 @@ final class KanbanTests: XCTestCase {
         )
     }
 
-    func testKanbanColumnFilterGroupRoundTripPreservesAllRuleKinds() {
-        let aliceID = UUID()
-        let alice = HouseholdMember(id: aliceID, name: "Alice", detail: nil, active: true)
-        let roster = HouseholdRoster(currentMemberID: aliceID, members: [alice])
-        let aliceRef = alice.reference(in: roster)
+    func testKanbanMoveAppliesPathMoveAndPropertyFromCombinedOrFilter() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
 
-        let original = KanbanColumn(
-            id: "col-roundtrip",
-            title: "Active",
-            rules: [
-                KanbanPropertyRule(id: "r-status", key: "status", target: .value("in-progress")),
-                KanbanPropertyRule(id: "r-phase", key: "phase", target: .empty),
-                KanbanPropertyRule(id: "r-me", key: "assigned_to", target: .currentUser),
-                KanbanPropertyRule(id: "r-unassigned", key: "assigned_to", target: .empty),
-                KanbanPropertyRule(id: "r-alice", key: "assigned_to", target: .value(aliceRef)),
-                KanbanPropertyRule(id: "r-agent", key: "assigned_to", target: .value("dev-agent")),
-                KanbanPropertyRule(id: "r-reviewer", key: "reviewer", target: .currentUser)
-            ]
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("path1/task.md", text: "---\nmosaico: true\nstatus: in-progress\n---\n# Task\n")
+
+        let doneFilter = FilterGroup(match: .any, children: [
+            .rule(FilterRule(field: .path, op: .startsWith, value: .string("path1/completed-work"))),
+            .group(FilterGroup(match: .all, children: [
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("done"))),
+                .rule(FilterRule(
+                    field: .createdAt,
+                    op: .greaterThan,
+                    value: .date(.relative(amount: 12, unit: .hours, direction: .ago))
+                ))
+            ]))
+        ])
+        let doneColumn = KanbanColumn(id: "done", title: "Done", color: .green, filter: doneFilter)
+        let view = WorkspaceView(
+            id: "v-combined",
+            title: "Work",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .path, op: .startsWith, value: .string("path1"))),
+                .rule(FilterRule(field: .property("mosaico"), op: .equals, value: .string("true")))
+            ]),
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(columns: [.defaultFallback(), doneColumn])
         )
 
-        let group = original.toFilterGroup(roster: roster)
-        XCTAssertEqual(group.match, FilterMatchMode.all)
-        XCTAssertEqual(group.children.count, original.rules.count)
+        let outcome = store.applyKanbanMove(path: "path1/task.md", to: doneColumn, in: view)
+        XCTAssertEqual(outcome, .moved)
 
-        var rebuilt = original
-        rebuilt.rules = []
-        rebuilt.applyFilterGroup(group, roster: roster)
-        XCTAssertEqual(rebuilt.rules, original.rules)
-
-        let summary = ViewRuleFormatter.englishSummary(for: group, roster: roster)
-        XCTAssertTrue(summary.contains("status is in-progress"))
-        XCTAssertTrue(summary.contains("phase is empty"))
-        XCTAssertTrue(summary.contains("reviewer is current user"))
-        XCTAssertTrue(summary.contains("Alice"))
+        let movedPath = "path1/completed-work/task.md"
+        XCTAssertTrue(store.exists(movedPath), "Dropping into Done should move the note under path1/completed-work")
+        XCTAssertFalse(store.exists("path1/task.md"))
+        let doc = NoteDocument(store.text(for: movedPath))
+        XCTAssertEqual(doc.customProperties.first(where: { $0.key == "status" })?.value, "done")
     }
 
-    func testFilterCriterionEditorStateInKanbanColumnModeDisablesNegationAndPropertyDateMode() {
-        let state = FilterCriterionEditorState(
-            existingRuleID: "r1",
-            field: .property("status"),
-            initialRule: FilterRule(id: "r1", field: .property("status"), op: .equals, value: .string("planning")),
-            defaultPropertyMode: .date,
-            mode: .kanbanColumn
+    func testKanbanColumnSupportsFullViewFilterGroupAndEvaluatesTagsAndExclusions() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("urgent-task.md", text: "# Urgent\n\n#urgent\n")
+        store.edit("normal-task.md", text: "# Normal\n\n#backlog\n")
+
+        let tagFilter = FilterGroup(match: .all, children: [
+            .rule(FilterRule(field: .tags, op: .inList, value: .stringList(["urgent"])))
+        ])
+        let urgentColumn = KanbanColumn(id: "urgent", title: "Urgent", color: .red, filter: tagFilter)
+        XCTAssertEqual(urgentColumn.filter, tagFilter)
+        XCTAssertTrue(urgentColumn.isValid)
+        XCTAssertTrue(urgentColumn.hasMatchingCriteria)
+        XCTAssertTrue(urgentColumn.acceptsCardDrop)
+
+        let config = KanbanBoardConfig(columns: [
+            urgentColumn,
+            .defaultFallback()
+        ])
+        let view = WorkspaceView(
+            id: "v-tags",
+            title: "Tag Kanban",
+            viewAs: .kanban,
+            kanbanConfig: config
         )
-        XCTAssertFalse(state.showsExcludeSwitch)
-        XCTAssertFalse(state.usesDateEditor)
-        XCTAssertEqual(state.propertyMode, .values)
-        XCTAssertEqual(
-            state.builtRule,
-            FilterRule(id: "r1", field: .property("status"), op: .equals, value: .string("planning"))
-        )
-    }
+        let evaluation = store.evaluateView(view)
+        let board = try XCTUnwrap(evaluation.kanbanBoard)
+        let urgentBucket = try XCTUnwrap(board.buckets.first(where: { $0.id == "urgent" }))
+        let fallbackBucket = try XCTUnwrap(board.buckets.first(where: { $0.id == KanbanBoardConfig.maybeColumnID }))
 
-    func testPropertyKeyPickerFiltersNonWritableReservedKeysInKanbanColumnMode() {
-        let keys = [
-            WorkspacePropertyKeySummary(key: "status", count: 10),
-            WorkspacePropertyKeySummary(key: "created_at", count: 10),
-            WorkspacePropertyKeySummary(key: "updated_at", count: 10),
-            WorkspacePropertyKeySummary(key: "archived", count: 5),
-            WorkspacePropertyKeySummary(key: "phase", count: 4)
-        ]
+        XCTAssertEqual(urgentBucket.entries.map(\.path), ["urgent-task.md"])
+        XCTAssertEqual(fallbackBucket.entries.map(\.path), ["normal-task.md"])
 
-        let viewKeys = PropertyKeyPickerView.filterPropertyKeys(keys, matching: "", mode: .viewFilter)
-        XCTAssertEqual(viewKeys.map(\.key), ["status", "created_at", "updated_at", "archived", "phase"])
-
-        let kanbanKeys = PropertyKeyPickerView.filterPropertyKeys(keys, matching: "", mode: .kanbanColumn)
-        XCTAssertEqual(kanbanKeys.map(\.key), ["status", "phase"])
+        let encoded = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(KanbanBoardConfig.self, from: encoded)
+        XCTAssertEqual(decoded.columns.first, urgentColumn)
     }
 
     func testKanbanBoardConfigMoveColumnReordersDeterministically() {

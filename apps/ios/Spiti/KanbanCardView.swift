@@ -34,7 +34,7 @@ struct KanbanCardView: View {
     #endif
 
     private var availableTargets: [KanbanColumn] {
-        moveTargets.filter { $0.id != currentColumnID && !$0.rules.isEmpty }
+        moveTargets.filter { $0.id != currentColumnID && $0.acceptsCardDrop }
     }
 
     var body: some View {

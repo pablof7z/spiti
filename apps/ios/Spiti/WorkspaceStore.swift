@@ -2862,70 +2862,98 @@ final class WorkspaceStore: ObservableObject {
         guard let path = notePath(rawPath), exists(path) else {
             return .failed("This note could not be found.")
         }
-        guard !targetColumn.rules.isEmpty else {
+        let actions = targetColumn.extractWriteActions()
+        guard !actions.isEmpty else {
             return .invalidColumn
         }
         let originalText = text(for: path)
 
         var workingText = originalText
-        for rule in targetColumn.rules {
-            let key = rule.trimmedKey
-            guard !key.isEmpty else { continue }
+        var targetDirectory: String?
+        for action in actions {
             var doc = NoteDocument(workingText)
 
             do {
-                if rule.isAssigneeRule {
-                    switch rule.target {
-                    case .empty:
-                        if doc.assignedTo != nil {
-                            workingText = try doc.settingPerson(.assignedTo, reference: nil)
-                            doc = NoteDocument(workingText)
-                        }
-                        for custom in doc.customProperties where KanbanPropertyRule.isAssigneeKey(custom.key) {
-                            workingText = try doc.removingProperty(key: custom.key)
-                            doc = NoteDocument(workingText)
-                        }
-                    case .currentUser:
+                switch action {
+                case .moveToDirectory(let dir):
+                    if targetDirectory == nil {
+                        targetDirectory = dir
+                    }
+
+                case .clearAssignee:
+                    if doc.assignedTo != nil {
+                        workingText = try doc.settingPerson(.assignedTo, reference: nil)
+                        doc = NoteDocument(workingText)
+                    }
+                    for custom in doc.customProperties where NoteDocument.isAssigneePropertyKey(custom.key) {
+                        workingText = try doc.removingProperty(key: custom.key)
+                        doc = NoteDocument(workingText)
+                    }
+
+                case .setAssignee(let token):
+                    let lower = token.lowercased()
+                    let resolvedRef: String
+                    if lower == ViewAssigneeToken.currentUser || lower == "me" {
                         guard let ref = currentMemberReference, !ref.isEmpty else {
                             return .missingCurrentUser
                         }
-                        workingText = try applyAssigneeValue(ref, preferredKey: key, to: doc)
-                    case .value(let raw):
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { continue }
-                        workingText = try applyAssigneeValue(trimmed, preferredKey: key, to: doc)
+                        resolvedRef = ref
+                    } else if let uuid = UUID(uuidString: token),
+                              let roster,
+                              let member = roster.members.first(where: { $0.id == uuid }) {
+                        resolvedRef = member.reference(in: roster)
+                    } else {
+                        resolvedRef = token
                     }
-                } else {
+                    workingText = try applyAssigneeValue(resolvedRef, preferredKey: "assigned_to", to: doc)
+
+                case .removeProperty(let key):
                     let existingKey = existingPropertyKey(matching: key, in: doc)
                     let normalizedKey = key.lowercased()
-                    switch rule.target {
-                    case .empty:
-                        if normalizedKey == "due" {
-                            workingText = try doc.settingDueDate(nil)
-                        } else if normalizedKey == "date" {
-                            workingText = try doc.settingCalendarDate(nil)
-                        } else if normalizedKey == "date-range" {
-                            workingText = try doc.settingDateRange(nil)
-                        } else if let existingKey {
-                            workingText = try doc.removingProperty(key: existingKey)
-                        }
-                    case .value(let raw):
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { continue }
-                        if normalizedKey == "due", NoteDocument.isValidISODate(trimmed) {
-                            workingText = try doc.settingDueDate(trimmed)
-                        } else if normalizedKey == "date", let iso = NoteDocument.extractCalendarISODate(from: trimmed) {
-                            workingText = try doc.settingCalendarDate(iso)
-                        } else if normalizedKey == "date-range", let parsed = WorkspaceDateRange.parse(trimmed) {
-                            workingText = try doc.settingDateRange(parsed)
+                    if normalizedKey == "due" {
+                        workingText = try doc.settingDueDate(nil)
+                    } else if normalizedKey == "date" {
+                        workingText = try doc.settingCalendarDate(nil)
+                    } else if normalizedKey == "date-range" {
+                        workingText = try doc.settingDateRange(nil)
+                    } else if let existingKey {
+                        workingText = try doc.removingProperty(key: existingKey)
+                    }
+
+                case .setProperty(let key, let raw):
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let existingKey = existingPropertyKey(matching: key, in: doc)
+                    let normalizedKey = key.lowercased()
+                    if normalizedKey == "due", NoteDocument.isValidISODate(trimmed) {
+                        workingText = try doc.settingDueDate(trimmed)
+                    } else if normalizedKey == "date", let iso = NoteDocument.extractCalendarISODate(from: trimmed) {
+                        workingText = try doc.settingCalendarDate(iso)
+                    } else if normalizedKey == "date-range", let parsed = WorkspaceDateRange.parse(trimmed) {
+                        workingText = try doc.settingDateRange(parsed)
+                    } else {
+                        workingText = try doc.settingProperty(key: existingKey ?? key, value: trimmed, renaming: existingKey)
+                    }
+
+                case .setPropertyToCurrentUser(let key):
+                    guard let ref = currentMemberReference, !ref.isEmpty else {
+                        return .missingCurrentUser
+                    }
+                    let existingKey = existingPropertyKey(matching: key, in: doc)
+                    workingText = try doc.settingProperty(key: existingKey ?? key, value: ref, renaming: existingKey)
+
+                case .addTags(let tagsToAdd):
+                    let existingTags = Set((index.entry(forPath: path)?.tags ?? []).map { $0.lowercased() })
+                    let missing = tagsToAdd.filter { !existingTags.contains($0.lowercased()) }
+                    if !missing.isEmpty {
+                        let tagLine = missing.map { "#\($0)" }.joined(separator: " ")
+                        if workingText.isEmpty {
+                            workingText = tagLine + "\n"
+                        } else if workingText.hasSuffix("\n") {
+                            workingText += "\n" + tagLine + "\n"
                         } else {
-                            workingText = try doc.settingProperty(key: existingKey ?? key, value: trimmed, renaming: existingKey)
+                            workingText += "\n\n" + tagLine + "\n"
                         }
-                    case .currentUser:
-                        guard let ref = currentMemberReference, !ref.isEmpty else {
-                            return .missingCurrentUser
-                        }
-                        workingText = try doc.settingProperty(key: existingKey ?? key, value: ref, renaming: existingKey)
                     }
                 }
             } catch {
@@ -2945,10 +2973,27 @@ final class WorkspaceStore: ObservableObject {
             }
         }
 
+        var finalPath = path
+        if let targetDirectory {
+            let cleanDest = targetDirectory.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            let currentLogical = index.pathCatalog.logicalPath(forStorage: path)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            let alreadyUnderDest = !cleanDest.isEmpty && (
+                currentLogical.caseInsensitiveCompare(cleanDest) == .orderedSame
+                || currentLogical.lowercased().hasPrefix(cleanDest.lowercased() + "/")
+            )
+            if !cleanDest.isEmpty && !alreadyUnderDest {
+                if let node = findSidebarNode(forNotePath: path, in: sidebarTree),
+                   let moved = moveNode(node, toDirectory: cleanDest) {
+                    finalPath = moved.primaryNewPath
+                }
+            }
+        }
+
         let updatedResult = evaluateView(view)
         if let board = updatedResult.kanbanBoard,
            let actualBucket = board.buckets.first(where: { bucket in
-               bucket.entries.contains { $0.path.caseInsensitiveCompare(path) == .orderedSame }
+               bucket.entries.contains { $0.path.caseInsensitiveCompare(finalPath) == .orderedSame }
            }),
            !actualBucket.isCatchAll,
            actualBucket.id != targetColumn.id {
@@ -2958,12 +3003,25 @@ final class WorkspaceStore: ObservableObject {
         return .moved
     }
 
+    private func findSidebarNode(forNotePath targetPath: String, in nodes: [WorkspaceSidebarNode]) -> WorkspaceSidebarNode? {
+        for node in nodes {
+            if node.notePath.caseInsensitiveCompare(targetPath) == .orderedSame {
+                return node
+            }
+            if let children = node.children,
+               let found = findSidebarNode(forNotePath: targetPath, in: children) {
+                return found
+            }
+        }
+        return nil
+    }
+
     private func applyAssigneeValue(_ value: String, preferredKey: String, to doc: NoteDocument) throws -> String {
         // Write canonical built-in "Assigned to" and remove any redundant custom assignee alias keys
         // (e.g. "assigned_to" / "assigned-to") so stale duplicate aliases never interfere with matching.
         var workingText = try doc.settingPerson(.assignedTo, reference: value)
         var updatedDoc = NoteDocument(workingText)
-        for custom in updatedDoc.customProperties where KanbanPropertyRule.isAssigneeKey(custom.key) {
+        for custom in updatedDoc.customProperties where NoteDocument.isAssigneePropertyKey(custom.key) {
             workingText = try updatedDoc.removingProperty(key: custom.key)
             updatedDoc = NoteDocument(workingText)
         }

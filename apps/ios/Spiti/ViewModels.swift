@@ -60,105 +60,15 @@ enum KanbanColumnColor: String, Codable, CaseIterable, Identifiable, Hashable, S
     }
 }
 
-enum KanbanRuleTarget: Codable, Equatable, Hashable, Sendable {
-    case value(String)
-    case empty
-    case currentUser
-
-    private enum CodingKeys: String, CodingKey {
-        case kind
-        case value
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let kind = try c.decode(String.self, forKey: .kind)
-        switch kind {
-        case "value":
-            self = .value(try c.decodeIfPresent(String.self, forKey: .value) ?? "")
-        case "empty":
-            self = .empty
-        case "currentUser":
-            self = .currentUser
-        default:
-            if decoder.requiresCanonicalViewQuery {
-                throw ViewQueryError.invalid("Unknown Kanban rule target kind '\(kind)'. Use value, empty, or currentUser.")
-            }
-            self = .value(try c.decodeIfPresent(String.self, forKey: .value) ?? "")
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .value(let raw):
-            try c.encode("value", forKey: .kind)
-            try c.encode(raw, forKey: .value)
-        case .empty:
-            try c.encode("empty", forKey: .kind)
-        case .currentUser:
-            try c.encode("currentUser", forKey: .kind)
-        }
-    }
-
-    var displayLabel: String {
-        switch self {
-        case .value(let raw): return raw
-        case .empty: return "Empty"
-        case .currentUser: return "Current user"
-        }
-    }
-}
-
-struct KanbanPropertyRule: Codable, Equatable, Hashable, Identifiable, Sendable {
-    var id: String
-    var key: String
-    var target: KanbanRuleTarget
-
-    init(
-        id: String = UUID().uuidString,
-        key: String,
-        target: KanbanRuleTarget
-    ) {
-        self.id = id
-        self.key = key
-        self.target = target
-    }
-
-    var trimmedKey: String {
-        key.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    var isValid: Bool {
-        guard !trimmedKey.isEmpty,
-              NoteDocument.isValidKey(trimmedKey),
-              !trimmedKey.contains(":"),
-              !trimmedKey.contains("\n"),
-              !trimmedKey.contains("\r") else { return false }
-        guard !Self.isNonWritableReservedKey(trimmedKey) else { return false }
-        switch target {
-        case .value(let raw):
-            return !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .empty, .currentUser:
-            return true
-        }
-    }
-
-    static func isNonWritableReservedKey(_ key: String) -> Bool {
-        NoteDocument.isNonWritableReservedPropertyKey(key)
-    }
-
-    static func isAssigneeKey(_ key: String) -> Bool {
-        NoteDocument.isAssigneePropertyKey(key)
-    }
-
-    var isAssigneeRule: Bool {
-        Self.isAssigneeKey(key)
-    }
-
-    var summaryLabel: String {
-        "\(trimmedKey): \(target.displayLabel)"
-    }
+/// Writable mutations derived from a Kanban column's `FilterGroup` when moving or creating a card.
+enum KanbanColumnWriteAction: Equatable, Hashable, Sendable {
+    case setProperty(key: String, value: String)
+    case removeProperty(key: String)
+    case setPropertyToCurrentUser(key: String)
+    case setAssignee(token: String)
+    case clearAssignee
+    case addTags([String])
+    case moveToDirectory(String)
 }
 
 enum KanbanChildNotesMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
@@ -212,7 +122,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
     var color: KanbanColumnColor
     var startsFolded: Bool
     var isFallback: Bool
-    var rules: [KanbanPropertyRule]
+    var filter: FilterGroup
     var childPropertyKey: String?
 
     init(
@@ -221,7 +131,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         color: KanbanColumnColor = .blue,
         startsFolded: Bool = false,
         isFallback: Bool = false,
-        rules: [KanbanPropertyRule] = [],
+        filter: FilterGroup = FilterGroup(),
         childPropertyKey: String? = nil
     ) {
         self.id = id
@@ -229,7 +139,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.color = color
         self.startsFolded = startsFolded
         self.isFallback = isFallback
-        self.rules = isFallback ? [] : rules
+        self.filter = isFallback ? FilterGroup() : filter
         self.childPropertyKey = Self.normalizedChildPropertyKey(childPropertyKey)
     }
 
@@ -239,7 +149,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         case color
         case startsFolded
         case isFallback
-        case rules
+        case filter
         case childPropertyKey
     }
 
@@ -250,8 +160,8 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         color = try c.decode(KanbanColumnColor.self, forKey: .color)
         startsFolded = try c.decodeIfPresent(Bool.self, forKey: .startsFolded) ?? false
         isFallback = try c.decodeIfPresent(Bool.self, forKey: .isFallback) ?? false
-        let decodedRules = try c.decodeIfPresent([KanbanPropertyRule].self, forKey: .rules) ?? []
-        rules = isFallback ? [] : decodedRules
+        let decodedFilter = try c.decodeIfPresent(FilterGroup.self, forKey: .filter) ?? FilterGroup()
+        filter = isFallback ? FilterGroup() : decodedFilter
         childPropertyKey = Self.normalizedChildPropertyKey(
             try c.decodeIfPresent(String.self, forKey: .childPropertyKey)
         )
@@ -266,10 +176,32 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         if isFallback {
             try c.encode(true, forKey: .isFallback)
         }
-        try c.encode(isFallback ? [] : rules, forKey: .rules)
+        if !isFallback, !filter.children.isEmpty {
+            try c.encode(filter, forKey: .filter)
+        }
         if let key = trimmedChildPropertyKey {
             try c.encode(key, forKey: .childPropertyKey)
         }
+    }
+
+    static func == (lhs: KanbanColumn, rhs: KanbanColumn) -> Bool {
+        lhs.id == rhs.id
+            && lhs.title == rhs.title
+            && lhs.color == rhs.color
+            && lhs.startsFolded == rhs.startsFolded
+            && lhs.isFallback == rhs.isFallback
+            && lhs.childPropertyKey == rhs.childPropertyKey
+            && lhs.filter.semanticallyEquals(rhs.filter)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(title)
+        hasher.combine(color)
+        hasher.combine(startsFolded)
+        hasher.combine(isFallback)
+        hasher.combine(childPropertyKey)
+        filter.hashSemantically(into: &hasher)
     }
 
     static func normalizedChildPropertyKey(_ raw: String?) -> String? {
@@ -286,10 +218,18 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
         title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    var hasMatchingCriteria: Bool {
+        !isFallback && !filter.children.isEmpty
+    }
+
     var isValid: Bool {
         guard !trimmedTitle.isEmpty else { return false }
         if isFallback { return true }
-        return !rules.isEmpty && rules.allSatisfy(\.isValid)
+        return !filter.children.isEmpty
+    }
+
+    var acceptsCardDrop: Bool {
+        !isFallback && !extractWriteActions().isEmpty
     }
 
     static func defaultFallback(startsFolded: Bool = false) -> KanbanColumn {
@@ -299,153 +239,100 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
             color: .indigo,
             startsFolded: startsFolded,
             isFallback: true,
-            rules: []
+            filter: FilterGroup()
         )
     }
 
-    /// Converts writable Kanban column property rules into a `FilterGroup` so the column editor
-    /// can reuse the exact same filter builder UI (`ViewFilterEditor`) as board filters.
-    func toFilterGroup(roster: HouseholdRoster?) -> FilterGroup {
-        let nodes: [FilterNode] = rules.compactMap { rule in
-            let key = rule.trimmedKey
-            guard !key.isEmpty else { return nil }
+    /// Walks `filter` (across both `all` and `any` groups) and extracts every writable mutation
+    /// (path directory moves, property values/removals, assignee changes, and tags) while skipping
+    /// read-only predicates like `created_at`, `updated_at`, `presence`, or negations.
+    func extractWriteActions() -> [KanbanColumnWriteAction] {
+        guard !isFallback else { return [] }
+        var actions: [KanbanColumnWriteAction] = []
 
-            if rule.isAssigneeRule {
-                switch rule.target {
-                case .currentUser:
-                    return .rule(FilterRule(
-                        id: rule.id,
-                        field: .assigned,
-                        op: .inList,
-                        value: .stringList([ViewAssigneeToken.currentUser])
-                    ))
-                case .empty:
-                    return .rule(FilterRule(
-                        id: rule.id,
-                        field: .assigned,
-                        op: .inList,
-                        value: .stringList([ViewAssigneeToken.unassigned])
-                    ))
-                case .value(let raw):
-                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return nil }
-                    if let memberID = HouseholdMember.id(for: trimmed) {
-                        return .rule(FilterRule(
-                            id: rule.id,
-                            field: .assigned,
-                            op: .inList,
-                            value: .stringList([memberID.uuidString])
-                        ))
-                    }
-                    if let uuid = UUID(uuidString: trimmed),
-                       roster?.members.contains(where: { $0.id == uuid }) == true {
-                        return .rule(FilterRule(
-                            id: rule.id,
-                            field: .assigned,
-                            op: .inList,
-                            value: .stringList([uuid.uuidString])
-                        ))
-                    }
-                    return .rule(FilterRule(
-                        id: rule.id,
-                        field: .property(key),
-                        op: .equals,
-                        value: .string(trimmed)
-                    ))
+        func visit(_ group: FilterGroup) {
+            for node in group.children {
+                switch node {
+                case .group(let nested):
+                    visit(nested)
+                case .rule(let rule):
+                    appendAction(for: rule, into: &actions)
                 }
             }
-
-            switch rule.target {
-            case .empty:
-                return .rule(FilterRule(
-                    id: rule.id,
-                    field: .property(key),
-                    op: .isEmpty,
-                    value: .none
-                ))
-            case .currentUser:
-                return .rule(FilterRule(
-                    id: rule.id,
-                    field: .property(key),
-                    op: .equals,
-                    value: .string(ViewAssigneeToken.currentUser)
-                ))
-            case .value(let raw):
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return nil }
-                return .rule(FilterRule(
-                    id: rule.id,
-                    field: .property(key),
-                    op: .equals,
-                    value: .string(trimmed)
-                ))
-            }
         }
-        return FilterGroup(id: id, match: .all, children: nodes)
+
+        visit(filter)
+        return actions
     }
 
-    /// Replaces `rules` from a `FilterGroup` edited by `ViewFilterEditor` in `.kanbanColumn` mode.
-    mutating func applyFilterGroup(_ group: FilterGroup, roster: HouseholdRoster?) {
-        let existingByID = Dictionary(uniqueKeysWithValues: rules.map { ($0.id, $0) })
-        var updated: [KanbanPropertyRule] = []
-
-        for node in group.children {
-            guard case .rule(let rule) = node else { continue }
-            let existing = existingByID[rule.id]
-
-            switch rule.field {
-            case .assigned:
-                let key = (existing?.isAssigneeRule == true && !(existing?.trimmedKey.isEmpty ?? true))
-                    ? existing!.trimmedKey
-                    : "assigned_to"
-                if rule.op == .isEmpty {
-                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .empty))
-                    continue
-                }
-                guard let token = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !token.isEmpty else { continue }
-                let lower = token.lowercased()
-                if lower == ViewAssigneeToken.currentUser || lower == "me" {
-                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .currentUser))
-                } else if lower == ViewAssigneeToken.unassigned {
-                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .empty))
-                } else if let uuid = UUID(uuidString: token) {
-                    if let roster, let member = roster.members.first(where: { $0.id == uuid }) {
-                        updated.append(KanbanPropertyRule(
-                            id: rule.id,
-                            key: key,
-                            target: .value(member.reference(in: roster))
-                        ))
-                    } else if let existing, case .value(let existingRaw) = existing.target,
-                              HouseholdMember.id(for: existingRaw) == uuid {
-                        updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .value(existingRaw)))
-                    } else {
-                        updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .value(token)))
-                    }
-                } else {
-                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .value(token)))
-                }
-
-            case .property(let rawKey):
-                let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !key.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(key) else { continue }
-                if rule.op == .isEmpty {
-                    updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .empty))
-                } else if let firstValue = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !firstValue.isEmpty {
-                    if firstValue.lowercased() == ViewAssigneeToken.currentUser {
-                        updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .currentUser))
-                    } else {
-                        updated.append(KanbanPropertyRule(id: rule.id, key: key, target: .value(firstValue)))
-                    }
-                }
-
-            default:
-                continue
+    private func appendAction(for rule: FilterRule, into actions: inout [KanbanColumnWriteAction]) {
+        switch rule.field {
+        case .path:
+            guard rule.op == .startsWith || rule.op == .equals || rule.op == .inList else { return }
+            guard let raw = rule.value.listValue.first?.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")),
+                  !raw.isEmpty else { return }
+            let dir = raw.lowercased().hasSuffix(".md")
+                ? WorkspacePath.parentDirectory(of: "/\(raw)").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                : raw
+            if !dir.isEmpty {
+                actions.append(.moveToDirectory(dir))
             }
-        }
 
-        rules = isFallback ? [] : updated
+        case .assigned:
+            if rule.op == .isEmpty {
+                actions.append(.clearAssignee)
+                return
+            }
+            guard rule.op == .equals || rule.op == .inList else { return }
+            guard let token = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !token.isEmpty else { return }
+            if token.lowercased() == ViewAssigneeToken.unassigned {
+                actions.append(.clearAssignee)
+            } else {
+                actions.append(.setAssignee(token: token))
+            }
+
+        case .tags:
+            guard rule.op == .equals || rule.op == .inList else { return }
+            let tags = rule.value.listValue
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "# \t\n")) }
+                .filter { !$0.isEmpty }
+            if !tags.isEmpty {
+                actions.append(.addTags(tags))
+            }
+
+        case .property(let rawKey):
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty,
+                  NoteDocument.isValidKey(key),
+                  !key.contains(":"),
+                  !NoteDocument.isNonWritableReservedPropertyKey(key) else { return }
+            if NoteDocument.isAssigneePropertyKey(key) {
+                if rule.op == .isEmpty {
+                    actions.append(.clearAssignee)
+                } else if rule.op == .equals || rule.op == .inList,
+                          let val = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !val.isEmpty {
+                    actions.append(.setAssignee(token: val))
+                }
+                return
+            }
+            if rule.op == .isEmpty {
+                actions.append(.removeProperty(key: key))
+            } else if rule.op == .equals || rule.op == .inList {
+                if case .date = rule.value { return }
+                guard let val = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !val.isEmpty else { return }
+                if val.lowercased() == ViewAssigneeToken.currentUser {
+                    actions.append(.setPropertyToCurrentUser(key: key))
+                } else {
+                    actions.append(.setProperty(key: key, value: val))
+                }
+            }
+
+        default:
+            break
+        }
     }
 }
 
@@ -529,9 +416,9 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
                     title: "Not Now",
                     color: .slate,
                     startsFolded: true,
-                    rules: [
-                        KanbanPropertyRule(id: "not-now-status", key: "status", target: .value("not-now"))
-                    ]
+                    filter: FilterGroup(children: [
+                        .rule(FilterRule(id: "not-now-status", field: .property("status"), op: .equals, value: .string("not-now")))
+                    ])
                 ),
                 .defaultFallback(startsFolded: false),
                 KanbanColumn(
@@ -539,9 +426,9 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
                     title: "Done",
                     color: .green,
                     startsFolded: true,
-                    rules: [
-                        KanbanPropertyRule(id: "done-status", key: "status", target: .value("done"))
-                    ]
+                    filter: FilterGroup(children: [
+                        .rule(FilterRule(id: "done-status", field: .property("status"), op: .equals, value: .string("done")))
+                    ])
                 )
             ]
         )
@@ -1142,6 +1029,48 @@ struct FilterGroup: Codable, Equatable, Hashable, Identifiable, Sendable {
             case .rule: return acc + 1
             case .group(let sub): return acc + sub.ruleCount
             }
+        }
+    }
+
+    func semanticallyEquals(_ other: FilterGroup) -> Bool {
+        guard match == other.match, children.count == other.children.count else { return false }
+        for (lhs, rhs) in zip(children, other.children) {
+            if !lhs.semanticallyEquals(rhs) { return false }
+        }
+        return true
+    }
+
+    func hashSemantically(into hasher: inout Hasher) {
+        hasher.combine(match)
+        hasher.combine(children.count)
+        for child in children {
+            child.hashSemantically(into: &hasher)
+        }
+    }
+}
+
+extension FilterNode {
+    func semanticallyEquals(_ other: FilterNode) -> Bool {
+        switch (self, other) {
+        case (.rule(let a), .rule(let b)):
+            return a.field == b.field && a.op == b.op && a.value == b.value
+        case (.group(let a), .group(let b)):
+            return a.semanticallyEquals(b)
+        default:
+            return false
+        }
+    }
+
+    func hashSemantically(into hasher: inout Hasher) {
+        switch self {
+        case .rule(let r):
+            hasher.combine(0)
+            hasher.combine(r.field)
+            hasher.combine(r.op)
+            hasher.combine(r.value)
+        case .group(let g):
+            hasher.combine(1)
+            g.hashSemantically(into: &hasher)
         }
     }
 }
@@ -2176,23 +2105,54 @@ enum KanbanColumnValidator {
     private static func extractColumnConstraints(
         for column: KanbanColumn
     ) -> (constraints: [String: ColumnConstraint], conflict: String?) {
-        guard !column.isFallback else { return ([:], nil) }
+        guard !column.isFallback, column.filter.match == .all else { return ([:], nil) }
         var map: [String: ColumnConstraint] = [:]
-        for rule in column.rules {
-            let displayKey = rule.trimmedKey
-            guard !displayKey.isEmpty else { continue }
-            let key = displayKey.lowercased()
+        for node in column.filter.children {
+            guard case .rule(let rule) = node else { continue }
+            let displayKey: String
             let next: ColumnConstraint
-            switch rule.target {
-            case .empty:
-                next = .empty(displayKey: displayKey)
-            case .value(let raw):
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                next = .value(displayKey: displayKey, value: trimmed)
-            case .currentUser:
-                next = .currentUser(displayKey: displayKey)
+            switch rule.field {
+            case .property(let rawKey):
+                displayKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !displayKey.isEmpty else { continue }
+                if rule.op == .isEmpty {
+                    next = .empty(displayKey: displayKey)
+                } else if (rule.op == .equals || rule.op == .inList),
+                          rule.value.listValue.count == 1,
+                          let raw = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !raw.isEmpty {
+                    if raw.lowercased() == ViewAssigneeToken.currentUser {
+                        next = .currentUser(displayKey: displayKey)
+                    } else {
+                        next = .value(displayKey: displayKey, value: raw)
+                    }
+                } else {
+                    continue
+                }
+            case .assigned:
+                displayKey = "assigned_to"
+                if rule.op == .isEmpty {
+                    next = .empty(displayKey: displayKey)
+                } else if (rule.op == .equals || rule.op == .inList),
+                          rule.value.listValue.count == 1,
+                          let raw = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !raw.isEmpty {
+                    let lower = raw.lowercased()
+                    if lower == ViewAssigneeToken.unassigned {
+                        next = .empty(displayKey: displayKey)
+                    } else if lower == ViewAssigneeToken.currentUser || lower == "me" {
+                        next = .currentUser(displayKey: displayKey)
+                    } else {
+                        next = .value(displayKey: displayKey, value: raw)
+                    }
+                } else {
+                    continue
+                }
+            default:
+                continue
             }
+
+            let key = displayKey.lowercased()
             if let existing = map[key] {
                 switch (existing, next) {
                 case (.empty, .empty), (.currentUser, .currentUser):
@@ -2200,7 +2160,7 @@ enum KanbanColumnValidator {
                 case (.value(_, let a), .value(_, let b)) where a.caseInsensitiveCompare(b) == .orderedSame:
                     break
                 default:
-                    return ([:], "Column has conflicting rules for '\(displayKey)'.")
+                    return ([:], "Column has conflicting filters for '\(displayKey)'.")
                 }
             } else {
                 map[key] = next
@@ -2263,7 +2223,7 @@ enum KanbanColumnValidator {
                     return reason
                 }
             case .assigned:
-                let assigneeConstraint = constraints.first { KanbanPropertyRule.isAssigneeKey($0.key) }?.value
+                let assigneeConstraint = constraints.first { NoteDocument.isAssigneePropertyKey($0.key) }?.value
                 guard let constraint = assigneeConstraint else { continue }
                 if let reason = assignedConflictReason(rule: rule, constraint: constraint) {
                     return reason
@@ -2547,7 +2507,7 @@ struct ViewCreationDefaults: Equatable {
                     if values.count == 1 {
                         let val = values[0]
                         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmedKey.isEmpty, !val.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(trimmedKey) {
+                        if !trimmedKey.isEmpty, !val.isEmpty, !NoteDocument.isNonWritableReservedPropertyKey(trimmedKey) {
                             propertyMap[trimmedKey.lowercased()] = (trimmedKey, val)
                         }
                     }
@@ -2605,32 +2565,29 @@ struct ViewCreationDefaults: Equatable {
         }
 
         if let column {
-            for rule in column.rules {
-                let key = rule.trimmedKey
-                guard !key.isEmpty, !KanbanPropertyRule.isNonWritableReservedKey(key) else { continue }
-                if rule.isAssigneeRule {
-                    switch rule.target {
-                    case .empty:
-                        assignedTo = nil
-                    case .currentUser:
+            for action in column.extractWriteActions() {
+                switch action {
+                case .moveToDirectory(let dir):
+                    folderPath = normalizedFolder(dir)
+                case .clearAssignee:
+                    assignedTo = nil
+                case .setAssignee(let token):
+                    if token.lowercased() == ViewAssigneeToken.currentUser || token.lowercased() == "me" {
                         assignedTo = currentMemberReference
-                    case .value(let raw):
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { assignedTo = trimmed }
+                    } else {
+                        assignedTo = token
                     }
-                } else {
-                    switch rule.target {
-                    case .empty:
-                        propertyMap.removeValue(forKey: key.lowercased())
-                    case .currentUser:
-                        if let ref = currentMemberReference, !ref.isEmpty {
-                            propertyMap[key.lowercased()] = (key, ref)
-                        }
-                    case .value(let raw):
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty {
-                            propertyMap[key.lowercased()] = (key, trimmed)
-                        }
+                case .removeProperty(let key):
+                    propertyMap.removeValue(forKey: key.lowercased())
+                case .setPropertyToCurrentUser(let key):
+                    if let ref = currentMemberReference, !ref.isEmpty {
+                        propertyMap[key.lowercased()] = (key, ref)
+                    }
+                case .setProperty(let key, let value):
+                    propertyMap[key.lowercased()] = (key, value)
+                case .addTags(let newTags):
+                    for tag in newTags where !tags.contains(tag) {
+                        tags.append(tag)
                     }
                 }
             }

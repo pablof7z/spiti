@@ -301,7 +301,8 @@ enum ViewEvaluator {
             currentMemberID: context.currentMemberID,
             currentMemberNames: context.currentMemberNames,
             roster: context.roster,
-            pathCatalog: context.index.pathCatalog
+            pathCatalog: context.index.pathCatalog,
+            context: context
         )
         let visibleEntries = board.buckets.flatMap(\.entries)
         var visiblePaths = Set(visibleEntries.map { $0.path.lowercased() })
@@ -330,9 +331,22 @@ enum ViewEvaluator {
         currentMemberID: UUID?,
         currentMemberNames: Set<String> = [],
         roster: HouseholdRoster? = nil,
-        pathCatalog: LogicalPathCatalog? = nil
+        pathCatalog: LogicalPathCatalog? = nil,
+        context: Context? = nil
     ) -> KanbanBoardResult {
         let fallbackColumn = config.columns.first(where: \.isFallback)
+        let evalContext = context ?? Context(
+            index: WorkspaceIndex(entries: entries, allTags: [], contactTags: [], pathCatalog: pathCatalog),
+            textForPath: { _ in "" },
+            currentMemberID: currentMemberID,
+            roster: roster,
+            currentMemberNames: currentMemberNames
+        )
+        let todoGroupsByPath: [String: WorkspaceTodoPageGroup] = Dictionary(
+            uniqueKeysWithValues: evalContext.index.todos.sourceGroups.map { ($0.pagePath.lowercased(), $0) }
+        )
+        let calendarPathsLower: Set<String> = Set(evalContext.index.calendar.items.map { $0.pagePath.lowercased() })
+        let typoCache = TypoQueryCache()
 
         // Step 1: Determine column eligibility for each entry so invisible parents
         // (matching no column when no fallback exists) never swallow visible children.
@@ -342,11 +356,13 @@ enum ViewEvaluator {
 
         for entry in entries {
             let key = normalizedKanbanPathKey(entry.path)
-            if let matchedColumn = firstMatchingColumn(
+            if let matchedColumn = firstMatchingColumnInternal(
                 for: entry,
                 in: config.columns,
-                currentMemberID: currentMemberID,
-                currentMemberNames: currentMemberNames
+                context: evalContext,
+                todoGroupsByPath: todoGroupsByPath,
+                calendarPathsLower: calendarPathsLower,
+                typoCache: typoCache
             ) {
                 assignedColumnIDByPath[key] = matchedColumn.id
                 onBoardEntries.append(entry)
@@ -508,86 +524,52 @@ enum ViewEvaluator {
         for entry: WorkspaceEntrySummary,
         in columns: [KanbanColumn],
         currentMemberID: UUID?,
-        currentMemberNames: Set<String> = []
+        currentMemberNames: Set<String> = [],
+        context: Context? = nil
     ) -> KanbanColumn? {
+        let evalContext = context ?? Context(
+            index: WorkspaceIndex(entries: [entry], allTags: [], contactTags: []),
+            textForPath: { _ in "" },
+            currentMemberID: currentMemberID,
+            roster: nil,
+            currentMemberNames: currentMemberNames
+        )
+        return firstMatchingColumnInternal(
+            for: entry,
+            in: columns,
+            context: evalContext,
+            todoGroupsByPath: [:],
+            calendarPathsLower: [],
+            typoCache: TypoQueryCache()
+        )
+    }
+
+    private static func firstMatchingColumnInternal(
+        for entry: WorkspaceEntrySummary,
+        in columns: [KanbanColumn],
+        context: Context,
+        todoGroupsByPath: [String: WorkspaceTodoPageGroup],
+        calendarPathsLower: Set<String>,
+        typoCache: TypoQueryCache
+    ) -> KanbanColumn? {
+        let target = makeEntryEvalTarget(
+            entry: entry,
+            context: context,
+            todoGroupsByPath: todoGroupsByPath,
+            calendarPathsLower: calendarPathsLower
+        )
         for column in columns {
-            guard !column.isFallback, !column.rules.isEmpty else { continue }
-            if column.rules.allSatisfy({
-                matchesKanbanRule(
-                    $0,
-                    entry: entry,
-                    currentMemberID: currentMemberID,
-                    currentMemberNames: currentMemberNames
-                )
-            }) {
+            guard !column.isFallback, !column.filter.children.isEmpty else { continue }
+            if evaluateGroup(
+                column.filter,
+                against: target,
+                context: context,
+                typoCache: typoCache
+            ) {
                 return column
             }
         }
         return nil
-    }
-
-    static func matchesKanbanRule(
-        _ rule: KanbanPropertyRule,
-        entry: WorkspaceEntrySummary,
-        currentMemberID: UUID?,
-        currentMemberNames: Set<String> = []
-    ) -> Bool {
-        let key = rule.trimmedKey
-        guard !key.isEmpty else { return false }
-
-        if rule.isAssigneeRule {
-            let assigneeRawValues = assigneePropertyValues(in: entry)
-            switch rule.target {
-            case .currentUser:
-                return assigneeRawValues.contains { raw in
-                    matchesCurrentUserValue(raw, currentMemberID: currentMemberID, currentMemberNames: currentMemberNames)
-                }
-            case .empty:
-                return assigneeRawValues.isEmpty
-            case .value(let target):
-                let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return false }
-                return assigneeRawValues.contains {
-                    $0.caseInsensitiveCompare(trimmed) == .orderedSame
-                }
-            }
-        }
-
-        let matchedValue = frontmatterPropertyValue(forKey: key, in: entry)
-        switch rule.target {
-        case .empty:
-            return matchedValue == nil || matchedValue!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .value(let target):
-            let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let matchedValue else { return false }
-            return matchedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                .caseInsensitiveCompare(trimmed) == .orderedSame
-        case .currentUser:
-            guard let matchedValue else { return false }
-            return matchesCurrentUserValue(matchedValue, currentMemberID: currentMemberID, currentMemberNames: currentMemberNames)
-        }
-    }
-
-    private static func matchesCurrentUserValue(
-        _ rawValue: String,
-        currentMemberID: UUID?,
-        currentMemberNames: Set<String>
-    ) -> Bool {
-        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        if let currentMemberID, let memberID = HouseholdMember.id(for: trimmed), memberID == currentMemberID {
-            return true
-        }
-        if currentMemberNames.contains(trimmed.lowercased()) {
-            return true
-        }
-        let fallback = HouseholdMember.fallbackName(for: trimmed)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if !fallback.isEmpty && currentMemberNames.contains(fallback) {
-            return true
-        }
-        return false
     }
 
     private static func frontmatterPropertyValue(
@@ -603,22 +585,44 @@ enum ViewEvaluator {
         return nil
     }
 
-    private static func assigneePropertyValues(in entry: WorkspaceEntrySummary) -> [String] {
-        var values: [String] = []
-        for (existingKey, value) in entry.frontmatterProperties {
-            if NoteDocument.isAssigneePropertyKey(existingKey) {
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    values.append(trimmed)
-                    let fallback = HouseholdMember.fallbackName(for: trimmed)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !fallback.isEmpty && fallback.caseInsensitiveCompare(trimmed) != .orderedSame {
-                        values.append(fallback)
-                    }
-                }
-            }
-        }
-        return values
+    private static func makeEntryEvalTarget(
+        entry: WorkspaceEntrySummary,
+        context: Context,
+        todoGroupsByPath: [String: WorkspaceTodoPageGroup],
+        calendarPathsLower: Set<String>
+    ) -> EvalTarget {
+        let lowerPath = entry.path.lowercased()
+        let todoGroup = todoGroupsByPath[lowerPath]
+        let hasTodo = todoGroup != nil
+        let hasOpenTodo = todoGroup?.allItems.contains(where: { !$0.isChecked }) ?? false
+        let derivedStatus: String? = hasTodo ? (hasOpenTodo ? "open" : "done") : nil
+        let hasCalendar = calendarPathsLower.contains(lowerPath)
+        let kind = entry.isView ? "view" : (entry.isContact ? "contact" : "note")
+        let logicalPath = context.index.pathCatalog.logicalPath(forStorage: entry.path)
+        let searchable = [entry.title, logicalPath, entry.preview, entry.phone, entry.email, entry.role]
+            .compactMap { $0 }
+            .joined(separator: "\n")
+
+        return EvalTarget(
+            itemKind: kind,
+            isContact: entry.isContact,
+            hasTodo: hasTodo,
+            hasCalendarDate: hasCalendar,
+            status: derivedStatus,
+            path: entry.path,
+            title: entry.title,
+            searchableText: searchable,
+            tags: Set(entry.tags.map { $0.lowercased() }),
+            assignedMemberIDs: entry.assignedMemberIDs,
+            mentionedMemberIDs: entry.mentionedMemberIDs,
+            dueDate: entry.dueDate,
+            calendarDate: entry.calendarDate,
+            dateRange: entry.dateRange,
+            createdAt: entry.createdAt,
+            updatedAt: entry.updatedAt,
+            properties: entry.frontmatterProperties,
+            fallbackPageText: nil
+        )
     }
 
     static func sidebarSummary(
@@ -1103,7 +1107,7 @@ enum ViewEvaluator {
         case .status:
             return evaluateStatusRule(op: rule.op, value: rule.value, target: target)
         case .assigned:
-            return evaluateAssignedRule(op: rule.op, value: rule.value, target: target, currentMemberID: context.currentMemberID)
+            return evaluateAssignedRule(op: rule.op, value: rule.value, target: target, context: context)
         case .mentions:
             return evaluateMentionsRule(op: rule.op, value: rule.value, target: target, currentMemberID: context.currentMemberID)
         case .path:
@@ -1197,17 +1201,55 @@ enum ViewEvaluator {
         }
     }
 
+    private static func matchesCurrentUserPropertyValue(_ rawValue: String, context: Context) -> Bool {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let currentMemberID = context.currentMemberID,
+           let memberID = HouseholdMember.id(for: trimmed),
+           memberID == currentMemberID {
+            return true
+        }
+        if context.currentMemberNames.contains(trimmed.lowercased()) {
+            return true
+        }
+        let fallback = HouseholdMember.fallbackName(for: trimmed)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if !fallback.isEmpty && context.currentMemberNames.contains(fallback) {
+            return true
+        }
+        return false
+    }
+
+    private static func assigneeRawValues(in properties: [String: String]) -> [String] {
+        var values: [String] = []
+        for (existingKey, value) in properties where NoteDocument.isAssigneePropertyKey(existingKey) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            values.append(trimmed)
+            let fallback = HouseholdMember.fallbackName(for: trimmed)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fallback.isEmpty && fallback.caseInsensitiveCompare(trimmed) != .orderedSame {
+                values.append(fallback)
+            }
+        }
+        return values
+    }
+
     private static func evaluateAssignedRule(
         op: FilterOperator,
         value: FilterValue,
         target: EvalTarget,
-        currentMemberID: UUID?
+        context: Context
     ) -> Bool {
+        let propertyAssignees = assigneeRawValues(in: target.properties)
+        let hasAnyAssignee = !target.assignedMemberIDs.isEmpty || !propertyAssignees.isEmpty
+
         switch op {
         case .isEmpty:
-            return target.assignedMemberIDs.isEmpty
+            return !hasAnyAssignee
         case .exists:
-            return !target.assignedMemberIDs.isEmpty
+            return hasAnyAssignee
         default:
             break
         }
@@ -1220,16 +1262,22 @@ enum ViewEvaluator {
         func matchesToken(_ token: String) -> Bool {
             let lower = token.lowercased()
             if lower == ViewAssigneeToken.unassigned {
-                return target.assignedMemberIDs.isEmpty
+                return !hasAnyAssignee
             }
             if lower == ViewAssigneeToken.currentUser || lower == "me" {
-                guard let currentMemberID else { return false }
-                return target.assignedMemberIDs.contains(currentMemberID)
+                if let currentMemberID = context.currentMemberID,
+                   target.assignedMemberIDs.contains(currentMemberID) {
+                    return true
+                }
+                return propertyAssignees.contains { matchesCurrentUserPropertyValue($0, context: context) }
             }
             if let uuid = UUID(uuidString: token) {
-                return target.assignedMemberIDs.contains(uuid)
+                if target.assignedMemberIDs.contains(uuid) {
+                    return true
+                }
+                return propertyAssignees.contains { HouseholdMember.id(for: $0) == uuid }
             }
-            return false
+            return propertyAssignees.contains { $0.caseInsensitiveCompare(token) == .orderedSame }
         }
 
         switch op {
@@ -1503,7 +1551,15 @@ enum ViewEvaluator {
         context: Context
     ) -> Bool {
         let normalizedKey = WorkspaceSearchIndex.canonicalPropertyKey(key)
-        let actual = properties[normalizedKey] ?? properties[key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        let candidateValues: [String]
+        if NoteDocument.isAssigneePropertyKey(key) {
+            candidateValues = assigneeRawValues(in: properties)
+        } else if let direct = properties[normalizedKey] ?? properties[key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] {
+            candidateValues = [direct]
+        } else {
+            candidateValues = []
+        }
+        let actual = candidateValues.first
         switch op {
         case .exists:
             return actual != nil && !(actual?.isEmpty ?? true)
@@ -1520,20 +1576,26 @@ enum ViewEvaluator {
             let parsedCandidate = actual.flatMap { NoteDocument.parseFlexibleDate($0) }
             return evaluateDateRule(op: op, value: value, candidate: parsedCandidate, context: context)
         }
-        guard let actual else {
+        guard !candidateValues.isEmpty else {
             return op == .notEquals || op == .notInList
         }
         let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !wanted.isEmpty else { return true }
+        func matchesWanted(_ token: String) -> Bool {
+            if token.lowercased() == ViewAssigneeToken.currentUser {
+                return candidateValues.contains { matchesCurrentUserPropertyValue($0, context: context) }
+            }
+            return candidateValues.contains { $0.caseInsensitiveCompare(token) == .orderedSame }
+        }
         switch op {
         case .equals, .inList:
-            return wanted.contains { actual.caseInsensitiveCompare($0) == .orderedSame }
+            return wanted.contains(where: matchesWanted)
         case .notEquals, .notInList:
-            return !wanted.contains { actual.caseInsensitiveCompare($0) == .orderedSame }
+            return !wanted.contains(where: matchesWanted)
         case .contains:
-            return wanted.contains { actual.localizedCaseInsensitiveContains($0) }
+            return wanted.contains { token in candidateValues.contains { $0.localizedCaseInsensitiveContains(token) } }
         case .startsWith:
-            return wanted.contains { actual.lowercased().hasPrefix($0.lowercased()) }
+            return wanted.contains { token in candidateValues.contains { $0.lowercased().hasPrefix(token.lowercased()) } }
         default:
             return true
         }

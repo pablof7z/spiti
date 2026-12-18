@@ -203,10 +203,10 @@ final class ViewsTests: XCTestCase {
         let colBacklog = KanbanColumn(
             id: "backlog",
             title: "Backlog",
-            rules: [
-                KanbanPropertyRule(key: "status", target: .value("backlog")),
-                KanbanPropertyRule(key: "assigned_to", target: .value("dev-agent"))
-            ]
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("backlog"))),
+                .rule(FilterRule(field: .property("assigned_to"), op: .equals, value: .string("dev-agent")))
+            ])
         )
         let baseBoard = WorkspaceView(
             id: "views/project-board.md",

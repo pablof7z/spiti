@@ -71,37 +71,11 @@ enum DateTargetKind: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-/// Configures the shared filter builder (`FilterGroupBuilderList`, `PropertyKeyPickerView`,
-/// `FilterCriterionEditorView`) for either general View / board filters or writable
-/// Kanban column matching rules.
-enum FilterBuilderMode: Equatable, Hashable {
-    case viewFilter
-    case kanbanColumn
-
-    var allowsMultiValue: Bool { self == .viewFilter }
-    var allowsNegation: Bool { self == .viewFilter }
-    var allowsPropertyDateMode: Bool { self == .viewFilter }
-    var allowsMatchAny: Bool { self == .viewFilter }
-    var allowsExistsPresence: Bool { self == .viewFilter }
-    var showsCurrentUserOnProperty: Bool { self == .kanbanColumn }
-    var filtersNonWritablePropertyKeys: Bool { self == .kanbanColumn }
-
-    var allowedCategories: [FilterBuilderCategory] {
-        switch self {
-        case .viewFilter:
-            return FilterBuilderCategory.allCases
-        case .kanbanColumn:
-            return [.properties, .assigned]
-        }
-    }
-}
-
 /// Pure form state for `FilterCriterionEditorView`, extracted so date/presence round-tripping
 /// can be verified directly in unit tests.
 struct FilterCriterionEditorState: Equatable {
     let ruleID: String
     let field: FilterField
-    let mode: FilterBuilderMode
     var propertyMode: PropertyFilterMode
     var isNegated: Bool
     var selectedValues: Set<String>
@@ -119,20 +93,18 @@ struct FilterCriterionEditorState: Equatable {
         existingRuleID: String?,
         field: FilterField,
         initialRule: FilterRule?,
-        defaultPropertyMode: PropertyFilterMode = .values,
-        mode: FilterBuilderMode = .viewFilter
+        defaultPropertyMode: PropertyFilterMode = .values
     ) {
         self.field = field
-        self.mode = mode
         let resolvedRule = initialRule ?? Self.defaultRule(for: field)
         self.ruleID = existingRuleID ?? resolvedRule.id
-        self.isNegated = mode.allowsNegation && (resolvedRule.op == .notEquals || resolvedRule.op == .notInList)
+        self.isNegated = resolvedRule.op == .notEquals || resolvedRule.op == .notInList
         self.selectedValues = Set(resolvedRule.value.listValue)
         self.singleText = resolvedRule.value.stringValue
         self.presenceOp = (resolvedRule.op == .exists || resolvedRule.op == .isEmpty) ? resolvedRule.op : nil
 
         let inferredMode: PropertyFilterMode
-        if case .property = field, mode.allowsPropertyDateMode {
+        if case .property = field {
             if let initialRule {
                 if case .date = initialRule.value {
                     inferredMode = .date
@@ -287,7 +259,7 @@ struct FilterCriterionEditorState: Equatable {
     }
 
     var usesDateEditor: Bool {
-        field.isDateField || (isPropertyField && mode.allowsPropertyDateMode && propertyMode == .date)
+        field.isDateField || (isPropertyField && propertyMode == .date)
     }
 
     var useAbsoluteDate: Bool {
@@ -308,9 +280,6 @@ struct FilterCriterionEditorState: Equatable {
     }
 
     var showsExcludeSwitch: Bool {
-        if !mode.allowsNegation {
-            return false
-        }
         if presenceOp != nil {
             return false
         }
@@ -359,14 +328,13 @@ struct FilterCriterionEditorState: Equatable {
             guard isDateExpressionActive else { return nil }
             return candidateDateRule
         }
-        let effectiveNegated = mode.allowsNegation && isNegated
         switch field {
         case .tags, .assigned, .mentions, .type, .status, .path:
             guard !selectedValues.isEmpty else { return nil }
             return FilterRule(
                 id: ruleID,
                 field: field,
-                op: effectiveNegated ? .notInList : .inList,
+                op: isNegated ? .notInList : .inList,
                 value: .stringList(selectedValues.sorted())
             )
         case .text:
@@ -375,14 +343,14 @@ struct FilterCriterionEditorState: Equatable {
             return FilterRule(
                 id: ruleID,
                 field: .text,
-                op: effectiveNegated ? .notEquals : .contains,
+                op: isNegated ? .notEquals : .contains,
                 value: .string(trimmed)
             )
         case .presence:
             return FilterRule(
                 id: ruleID,
                 field: .presence,
-                op: effectiveNegated ? .isEmpty : .exists,
+                op: isNegated ? .isEmpty : .exists,
                 value: .none
             )
         case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
@@ -397,14 +365,14 @@ struct FilterCriterionEditorState: Equatable {
                 return FilterRule(
                     id: ruleID,
                     field: field,
-                    op: effectiveNegated ? .notEquals : .equals,
+                    op: isNegated ? .notEquals : .equals,
                     value: .string(only)
                 )
             }
             return FilterRule(
                 id: ruleID,
                 field: field,
-                op: effectiveNegated ? .notInList : .inList,
+                op: isNegated ? .notInList : .inList,
                 value: .stringList(trimmedValues)
             )
         }
@@ -1157,7 +1125,6 @@ struct FilterBuilderActiveRows: View {
     @Binding var filter: FilterGroup
     var archived: Binding<ArchiveFilterMode>? = nil
     var isRoot: Bool = true
-    var mode: FilterBuilderMode = .viewFilter
     var onFilterChanged: (() -> Void)? = nil
 
     private var visibleNodes: [FilterNode] {
@@ -1165,7 +1132,7 @@ struct FilterBuilderActiveRows: View {
     }
 
     private var activeArchivedMode: ArchiveFilterMode? {
-        guard isRoot, mode == .viewFilter, let archivedMode = archived?.wrappedValue, archivedMode != .exclude else { return nil }
+        guard isRoot, let archivedMode = archived?.wrappedValue, archivedMode != .exclude else { return nil }
         return archivedMode
     }
 
@@ -1191,7 +1158,7 @@ struct FilterBuilderActiveRows: View {
             switch node {
             case .rule(let rule):
                 NavigationLink(value: FilterBuilderCriterion.existing(rule)) {
-                    let isNegated = mode.allowsNegation && (rule.op == .notEquals || rule.op == .notInList)
+                    let isNegated = rule.op == .notEquals || rule.op == .notInList
                     Text(ViewRuleFormatter.englishPhrase(for: rule, roster: store.roster))
                         .foregroundStyle(isNegated ? Color.red : Color.primary)
                         .lineLimit(2)
@@ -1226,7 +1193,7 @@ struct FilterBuilderActiveRows: View {
             }
         }
 
-        if mode.allowsMatchAny && visibleNodes.count > 1 {
+        if visibleNodes.count > 1 {
             Toggle(
                 "Match any filter",
                 isOn: Binding(
@@ -1245,11 +1212,10 @@ struct FilterBuilderActiveRows: View {
 
 /// Shared "Add Filter" category rows rendered by both `FilterGroupBuilderList` and `KanbanColumnRuleEditorView`.
 struct FilterBuilderCategoryRows: View {
-    var mode: FilterBuilderMode = .viewFilter
     var includeArchived: Bool = false
 
     private var availableCategories: [FilterBuilderCategory] {
-        mode.allowedCategories.filter { category in
+        FilterBuilderCategory.allCases.filter { category in
             category != .archived || includeArchived
         }
     }
@@ -1272,7 +1238,6 @@ extension View {
         store: WorkspaceStore,
         filter: Binding<FilterGroup>,
         archived: Binding<ArchiveFilterMode>? = nil,
-        mode: FilterBuilderMode = .viewFilter,
         navigationPath: Binding<NavigationPath>? = nil,
         onFilterChanged: (() -> Void)? = nil
     ) -> some View {
@@ -1285,13 +1250,11 @@ extension View {
                     existingRuleID: nil,
                     field: field,
                     initialRule: nil,
-                    mode: mode,
                     onFilterChanged: onFilterChanged
                 )
             case .propertyKeyPicker:
                 PropertyKeyPickerView(
                     store: store,
-                    mode: mode,
                     onSubmitKey: { key in
                         navigationPath?.wrappedValue.append(FilterBuilderCriterion.new(.property(key)))
                     }
@@ -1303,7 +1266,6 @@ extension View {
                     existingRuleID: rule.id,
                     field: rule.field,
                     initialRule: rule,
-                    mode: mode,
                     onFilterChanged: onFilterChanged
                 )
             case .group(let groupID):
@@ -1321,7 +1283,6 @@ extension View {
                         navigationPath: navigationPath,
                         title: "Filter Group",
                         isRoot: false,
-                        mode: mode,
                         onFilterChanged: onFilterChanged
                     )
                 }
@@ -1366,7 +1327,6 @@ private struct FilterGroupBuilderList: View {
     @Binding var navigationPath: NavigationPath
     let title: String
     let isRoot: Bool
-    var mode: FilterBuilderMode = .viewFilter
     var onFilterChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -1376,7 +1336,7 @@ private struct FilterGroupBuilderList: View {
     }
 
     private var activeArchivedMode: ArchiveFilterMode? {
-        guard isRoot, mode == .viewFilter, let archivedMode = archived?.wrappedValue, archivedMode != .exclude else { return nil }
+        guard isRoot, let archivedMode = archived?.wrappedValue, archivedMode != .exclude else { return nil }
         return archivedMode
     }
 
@@ -1393,7 +1353,6 @@ private struct FilterGroupBuilderList: View {
                         filter: $filter,
                         archived: archived,
                         isRoot: isRoot,
-                        mode: mode,
                         onFilterChanged: onFilterChanged
                     )
                 }
@@ -1401,7 +1360,6 @@ private struct FilterGroupBuilderList: View {
 
             Section(hasActiveFilters ? "Add Filter" : "Filter By") {
                 FilterBuilderCategoryRows(
-                    mode: mode,
                     includeArchived: isRoot && archived != nil
                 )
             }
@@ -1412,7 +1370,6 @@ private struct FilterGroupBuilderList: View {
             store: store,
             filter: $filter,
             archived: archived,
-            mode: mode,
             navigationPath: $navigationPath,
             onFilterChanged: onFilterChanged
         )
@@ -1502,24 +1459,19 @@ struct ArchivedFilterCriterionView: View {
 /// used in this group or enter any new key, then drills into `FilterCriterionEditorView` for that key.
 struct PropertyKeyPickerView: View {
     @ObservedObject var store: WorkspaceStore
-    var mode: FilterBuilderMode = .viewFilter
     var onSubmitKey: ((String) -> Void)? = nil
 
     @State private var searchText = ""
 
     static func filterPropertyKeys(
         _ keys: [WorkspacePropertyKeySummary],
-        matching rawQuery: String,
-        mode: FilterBuilderMode = .viewFilter
+        matching rawQuery: String
     ) -> [WorkspacePropertyKeySummary] {
-        let eligibleKeys = mode.filtersNonWritablePropertyKeys
-            ? keys.filter { !KanbanPropertyRule.isNonWritableReservedKey($0.key) }
-            : keys
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return eligibleKeys }
+        guard !trimmed.isEmpty else { return keys }
         let foldedQuery = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
         let typoQuery = TypoQuery(trimmed)
-        return eligibleKeys
+        return keys
             .compactMap { summary -> (summary: WorkspacePropertyKeySummary, score: Int)? in
                 let foldedKey = summary.key.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
                 if let match = QuickOpenFuzzyMatcher.match(query: foldedQuery, candidate: foldedKey) {
@@ -1539,28 +1491,15 @@ struct PropertyKeyPickerView: View {
     }
 
     private var allKeys: [WorkspacePropertyKeySummary] {
-        let keys = store.index.propertyKeySummaries()
-        return mode.filtersNonWritablePropertyKeys
-            ? keys.filter { !KanbanPropertyRule.isNonWritableReservedKey($0.key) }
-            : keys
+        store.index.propertyKeySummaries()
     }
 
     private var filteredKeys: [WorkspacePropertyKeySummary] {
-        Self.filterPropertyKeys(allKeys, matching: searchText, mode: mode)
+        Self.filterPropertyKeys(allKeys, matching: searchText)
     }
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var canSubmitCustomQuery: Bool {
-        guard !trimmedQuery.isEmpty else { return false }
-        if mode.filtersNonWritablePropertyKeys {
-            return NoteDocument.isValidKey(trimmedQuery)
-                && !trimmedQuery.contains(":")
-                && !KanbanPropertyRule.isNonWritableReservedKey(trimmedQuery)
-        }
-        return true
     }
 
     private var exactExistingKey: String? {
@@ -1581,11 +1520,8 @@ struct PropertyKeyPickerView: View {
                         .textInputAutocapitalization(.never)
                         .submitLabel(.next)
                         .onSubmit {
-                            if let existing = exactExistingKey {
-                                onSubmitKey?(existing)
-                            } else if canSubmitCustomQuery {
-                                onSubmitKey?(trimmedQuery)
-                            }
+                            guard !trimmedQuery.isEmpty else { return }
+                            onSubmitKey?(exactExistingKey ?? trimmedQuery)
                         }
                         .accessibilityIdentifier("property-key-search-field")
                     if !searchText.isEmpty {
@@ -1606,7 +1542,7 @@ struct PropertyKeyPickerView: View {
                 .listRowBackground(Color.clear)
             }
 
-            if canSubmitCustomQuery && exactExistingKey == nil {
+            if !trimmedQuery.isEmpty && exactExistingKey == nil {
                 Section {
                     NavigationLink(value: FilterBuilderCriterion.new(.property(trimmedQuery))) {
                         Label("Use \"\(trimmedQuery)\"", systemImage: "plus.circle")
@@ -1653,7 +1589,6 @@ struct FilterCriterionEditorView: View {
     @Binding var filter: FilterGroup
     let field: FilterField
     let isStandalone: Bool
-    let mode: FilterBuilderMode
     var onFilterChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -1671,17 +1606,15 @@ struct FilterCriterionEditorView: View {
         field: FilterField,
         initialRule: FilterRule?,
         isStandalone: Bool = false,
-        mode: FilterBuilderMode = .viewFilter,
         onFilterChanged: (() -> Void)? = nil
     ) {
         self.store = store
         self._filter = filter
         self.field = field
         self.isStandalone = isStandalone
-        self.mode = mode
         self.onFilterChanged = onFilterChanged
         let defaultPropertyMode: PropertyFilterMode
-        if case .property(let key) = field, mode.allowsPropertyDateMode {
+        if case .property(let key) = field {
             defaultPropertyMode = Self.inferredPropertyMode(forKey: key, in: store.index)
         } else {
             defaultPropertyMode = .values
@@ -1690,8 +1623,7 @@ struct FilterCriterionEditorView: View {
             existingRuleID: existingRuleID,
             field: field,
             initialRule: initialRule,
-            defaultPropertyMode: defaultPropertyMode,
-            mode: mode
+            defaultPropertyMode: defaultPropertyMode
         ))
     }
 
@@ -1892,7 +1824,7 @@ struct FilterCriterionEditorView: View {
 
     private var standardListBody: some View {
         List {
-            if isPropertyField && mode.allowsPropertyDateMode {
+            if isPropertyField {
                 Section {
                     Picker("Filter as", selection: $state.propertyMode) {
                         ForEach(PropertyFilterMode.allCases) { mode in
@@ -1917,7 +1849,7 @@ struct FilterCriterionEditorView: View {
             }
 
             if !state.usesDateEditor {
-                if let currentPresence = state.presenceOp, mode.allowsExistsPresence {
+                if let currentPresence = state.presenceOp {
                     Section {
                         Picker(
                             "Match",
@@ -2226,12 +2158,8 @@ struct FilterCriterionEditorView: View {
             set: { isSelected in
                 state.presenceOp = nil
                 if isSelected {
-                    if mode.allowsMultiValue {
-                        if !state.selectedValues.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
-                            state.selectedValues.insert(value)
-                        }
-                    } else {
-                        state.selectedValues = [value]
+                    if !state.selectedValues.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+                        state.selectedValues.insert(value)
                     }
                 } else {
                     state.selectedValues = state.selectedValues.filter {
@@ -2249,12 +2177,8 @@ struct FilterCriterionEditorView: View {
         let existing = store.index.propertyValueSummaries(forKey: key)
         let resolved = existing.first { $0.value.caseInsensitiveCompare(trimmed) == .orderedSame }?.value ?? trimmed
         state.presenceOp = nil
-        if mode.allowsMultiValue {
-            if !state.selectedValues.contains(where: { $0.caseInsensitiveCompare(resolved) == .orderedSame }) {
-                state.selectedValues.insert(resolved)
-            }
-        } else {
-            state.selectedValues = [resolved]
+        if !state.selectedValues.contains(where: { $0.caseInsensitiveCompare(resolved) == .orderedSame }) {
+            state.selectedValues.insert(resolved)
         }
         searchText = ""
     }
@@ -2266,13 +2190,7 @@ struct FilterCriterionEditorView: View {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let existingLower = Set(allValues.map { $0.value.lowercased() })
         let customSelected = state.selectedValues
-            .filter { value in
-                let lower = value.lowercased()
-                if mode.showsCurrentUserOnProperty && lower == ViewAssigneeToken.currentUser {
-                    return false
-                }
-                return !existingLower.contains(lower)
-            }
+            .filter { !existingLower.contains($0.lowercased()) }
             .filter { value in
                 trimmed.isEmpty || value.localizedCaseInsensitiveContains(trimmed)
             }
@@ -2327,17 +2245,8 @@ struct FilterCriterionEditorView: View {
         }
 
         Section {
-            if mode.allowsExistsPresence {
-                presenceSwitch(title: "Any value", op: .exists, leadingIcon: "checkmark.circle")
-            }
+            presenceSwitch(title: "Any value", op: .exists, leadingIcon: "checkmark.circle")
             presenceSwitch(title: "No value", op: .isEmpty, leadingIcon: "minus.circle")
-            if mode.showsCurrentUserOnProperty {
-                optionSwitch(
-                    title: "Current user",
-                    token: ViewAssigneeToken.currentUser,
-                    leadingIcon: "person.fill"
-                )
-            }
         }
     }
 
@@ -2600,11 +2509,7 @@ struct FilterCriterionEditorView: View {
             set: { isSelected in
                 state.presenceOp = nil
                 if isSelected {
-                    if mode.allowsMultiValue {
-                        state.selectedValues.insert(token)
-                    } else {
-                        state.selectedValues = [token]
-                    }
+                    state.selectedValues.insert(token)
                 } else {
                     state.selectedValues.remove(token)
                 }

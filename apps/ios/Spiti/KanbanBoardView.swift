@@ -929,7 +929,7 @@ private struct KanbanColumnDropDelegate: DropDelegate {
 
     private var acceptsCardDrop: Bool {
         guard let column else { return false }
-        return !column.rules.isEmpty
+        return column.acceptsCardDrop
     }
 
     func validateDrop(info: DropInfo) -> Bool {
@@ -982,7 +982,7 @@ private struct KanbanColumnDropDelegate: DropDelegate {
         }
 
         targetedCardDropColumnID = nil
-        guard let column, !column.rules.isEmpty else { return false }
+        guard let column, column.acceptsCardDrop else { return false }
         let providers = info.itemProviders(for: [.utf8PlainText, .plainText, .text])
         guard let provider = providers.first else { return false }
         provider.loadObject(ofClass: NSString.self) { object, _ in

@@ -601,7 +601,7 @@ final class WorkspaceLayoutTests: XCTestCase {
             id: "in-progress",
             title: "In Progress",
             color: .blue,
-            rules: [KanbanPropertyRule(key: "status", target: .value("in-progress"))]
+            filter: FilterGroup(children: [.rule(FilterRule(field: .property("status"), op: .equals, value: .string("in-progress")))])
         )
         let view = WorkspaceView(
             id: "views/board.md",

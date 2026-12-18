@@ -90,9 +90,9 @@ struct KanbanColumnsEditorSheet: View {
             title: "In Progress",
             color: .blue,
             startsFolded: false,
-            rules: [
-                KanbanPropertyRule(key: "status", target: .value("in-progress"))
-            ]
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("in-progress")))
+            ])
         )
         draft.columns.append(newColumn)
         if usesSplitLayout {
@@ -263,15 +263,13 @@ struct KanbanColumnsEditorSheet: View {
                         store: store,
                         filter: $draftFilter,
                         archived: $draftArchived,
-                        isRoot: true,
-                        mode: .viewFilter
+                        isRoot: true
                     )
                 }
             }
 
             Section(hasActiveFilters ? "Add Filter" : "Filter By") {
                 FilterBuilderCategoryRows(
-                    mode: .viewFilter,
                     includeArchived: true
                 )
             }
@@ -281,7 +279,6 @@ struct KanbanColumnsEditorSheet: View {
             store: store,
             filter: $draftFilter,
             archived: $draftArchived,
-            mode: .viewFilter,
             navigationPath: navigationPath
         )
         .navigationTitle("Board Filters")
@@ -408,7 +405,7 @@ private struct KanbanColumnSummaryRow: View {
     var body: some View {
         let isRowValid = column.isValid && conflictIssue == nil
         let filterSummary = ViewRuleFormatter.englishSummary(
-            for: column.toFilterGroup(roster: roster),
+            for: column.filter,
             roster: roster
         )
         HStack(spacing: 10) {
@@ -443,13 +440,13 @@ private struct KanbanColumnSummaryRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                } else if column.rules.isEmpty {
+                } else if !column.hasMatchingCriteria {
                     Text("Add at least one filter")
                         .font(.caption)
                         .foregroundStyle(.red)
                         .lineLimit(1)
                 } else {
-                    Text(filterSummary.isEmpty ? column.rules.map(\.summaryLabel).joined(separator: " • ") : filterSummary)
+                    Text(filterSummary)
                         .font(.caption)
                         .foregroundStyle(column.isValid ? Color.secondary : Color.red)
                         .lineLimit(2)
@@ -464,7 +461,7 @@ private extension KanbanBoardConfig {
         var normalized = self
         for idx in normalized.columns.indices {
             if normalized.columns[idx].isFallback {
-                normalized.columns[idx].rules = []
+                normalized.columns[idx].filter = FilterGroup()
             }
             normalized.columns[idx].childPropertyKey = normalized.columns[idx].trimmedChildPropertyKey
         }
@@ -523,9 +520,9 @@ struct KanbanColumnsSettingsContentView: View {
             title: "In Progress",
             color: .blue,
             startsFolded: false,
-            rules: [
-                KanbanPropertyRule(key: "status", target: .value("in-progress"))
-            ]
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .property("status"), op: .equals, value: .string("in-progress")))
+            ])
         )
         draft.columns.append(newColumn)
     }
@@ -614,15 +611,6 @@ struct KanbanColumnRuleEditorView: View {
         KanbanColumnValidator.validate(column: column, against: viewFilter)
     }
 
-    private var columnFilterBinding: Binding<FilterGroup> {
-        Binding(
-            get: { column.toFilterGroup(roster: store.roster) },
-            set: { updated in
-                column.applyFilterGroup(updated, roster: store.roster)
-            }
-        )
-    }
-
     var body: some View {
         Form {
             Section("Column") {
@@ -661,16 +649,15 @@ struct KanbanColumnRuleEditorView: View {
             }
 
             if !column.isFallback {
-                if !column.rules.isEmpty {
+                if column.hasMatchingCriteria {
                     Section {
                         FilterBuilderActiveRows(
                             store: store,
-                            filter: columnFilterBinding,
-                            isRoot: true,
-                            mode: .kanbanColumn
+                            filter: $column.filter,
+                            isRoot: true
                         )
                     } header: {
-                        Text("Active Filters (All Must Match)")
+                        Text("Active")
                     } footer: {
                         if let conflictIssue {
                             Label(conflictIssue, systemImage: "exclamationmark.triangle.fill")
@@ -681,22 +668,19 @@ struct KanbanColumnRuleEditorView: View {
 
                 Section {
                     FilterBuilderCategoryRows(
-                        mode: .kanbanColumn,
                         includeArchived: false
                     )
                 } header: {
-                    Text(column.rules.isEmpty ? "Filter By (All Must Match)" : "Add Filter")
+                    Text(column.hasMatchingCriteria ? "Add Filter" : "Filter By")
                 } footer: {
-                    if column.rules.isEmpty {
+                    if !column.hasMatchingCriteria {
                         if let conflictIssue {
                             Label(conflictIssue, systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.red)
                         } else {
-                            Text("Each column requires at least one filter unless it is used as a fallback.")
+                            Text("Add at least one filter or use as fallback.")
                                 .foregroundStyle(.red)
                         }
-                    } else {
-                        Text("Moving a card into this column applies these filters to the note.")
                     }
                 }
             }
@@ -746,8 +730,7 @@ struct KanbanColumnRuleEditorView: View {
         }
         .filterBuilderNavigationDestinations(
             store: store,
-            filter: columnFilterBinding,
-            mode: .kanbanColumn,
+            filter: $column.filter,
             navigationPath: navigationPath
         )
         .navigationTitle(column.trimmedTitle.isEmpty ? "Edit Column" : column.trimmedTitle)
