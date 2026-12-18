@@ -1,63 +1,114 @@
 #!/usr/bin/env python3
-"""Managed disposable local Xcode verification wrapper for Spiti+.
+"""Managed local Xcode verification wrapper for Spiti+.
 
-Runs `xcodebuild` with an isolated per-run DerivedData directory and ALWAYS
-removes that scratch DerivedData directory when the run finishes, fails, or is
-interrupted (SIGINT/SIGTERM/SIGHUP).
+Serializes concurrent local `xcodebuild` runs via an OS `flock` build queue,
+caps parallel compiler jobs so interactive apps stay responsive, disables
+throwaway index-store writes, shares SPM checkouts, and reuses a single bounded
+warm DerivedData slot for fast incremental rebuilds.
 
 Use this for disposable local builds and tests. Keep explicitly retained review
 artifacts (for example `-resultBundlePath <dir>/run.xcresult`) and release
-archives outside the managed scratch directory.
+archives outside the managed cache directory.
 """
 
 from __future__ import annotations
 
+import fcntl
 import os
 import pathlib
 import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 
 
 LIVE_CONTAINER = (pathlib.Path.home() / "Library" / "Containers" / "app.pfer.spiti").resolve()
+DEFAULT_CACHE_DIR = pathlib.Path.home() / "Library" / "Caches" / "spiti-xcode-verify"
+DEFAULT_MAX_SLOT_BYTES = 6 * 1024 * 1024 * 1024  # 6 GiB
 
 
 def usage() -> str:
     return (
-        "Usage: tools/xcode-verify <xcodebuild-args...>\n"
+        "Usage: tools/xcode-verify [--clean] <xcodebuild-args...>\n"
         "\n"
-        "Runs xcodebuild with a dedicated per-run scratch -derivedDataPath and removes\n"
-        "that DerivedData directory on success, failure, or signal interruption.\n"
+        "Runs xcodebuild through a 1-slot flock build queue with a bounded warm\n"
+        "DerivedData slot, shared SPM checkout cache, capped -jobs, and\n"
+        "COMPILER_INDEX_STORE_ENABLE=NO.\n"
         "\n"
         "Examples:\n"
         "  tools/xcode-verify test -project apps/ios/Spiti.xcodeproj -scheme Spiti \\\n"
         "    -destination 'platform=macOS,variant=Mac Catalyst,arch=arm64' \\\n"
         "    -only-testing:SpitiTests/MacRestartCoordinatorTests CODE_SIGNING_ALLOWED=NO\n"
         "\n"
+        "Options / Env:\n"
+        "  --clean / SPITI_XCODE_VERIFY_CLEAN=1   Wipe warm DerivedData slot before building.\n"
+        "  SPITI_XCODE_VERIFY_JOBS=<N>            Override default -jobs cap.\n"
+        "  SPITI_XCODE_VERIFY_CACHE_DIR=<DIR>     Override cache directory.\n"
+        "  SPITI_XCODE_VERIFY_MAX_CACHE_GB=<GB>   Auto-wipe warm slot when larger than GB (default 6).\n"
+        "\n"
         "Notes:\n"
-        "  - Do not pass -derivedDataPath (managed automatically per run).\n"
-        "  - Pass -resultBundlePath <retained-path> to keep .xcresult output outside scratch.\n"
+        "  - Do not pass -derivedDataPath (managed automatically).\n"
+        "  - Pass -resultBundlePath <retained-path> to keep .xcresult output outside cache.\n"
         "  - For release archives/exports or remote M1 simulator runs, use their dedicated workflows.\n"
     )
 
 
-def has_derived_data_flag(args: list[str]) -> bool:
-    for arg in args:
-        if arg == "-derivedDataPath" or arg.startswith("-derivedDataPath="):
-            return True
-    return False
+def has_flag(args: list[str], flag: str) -> bool:
+    prefix = f"{flag}="
+    return any(arg == flag or arg.startswith(prefix) for arg in args)
 
 
-def resolve_scratch_base() -> pathlib.Path:
-    raw = os.environ.get("SPITI_XCODE_VERIFY_TMPDIR", "/tmp")
-    base = pathlib.Path(raw).expanduser().resolve()
+def has_build_setting(args: list[str], key: str) -> bool:
+    prefix = f"{key}="
+    return any(arg.startswith(prefix) for arg in args)
+
+
+def default_jobs() -> int:
+    override = os.environ.get("SPITI_XCODE_VERIFY_JOBS")
+    if override:
+        try:
+            return max(1, int(override))
+        except ValueError:
+            pass
+    cpus = os.cpu_count() or 4
+    # Leave ~4-6 cores free on multi-core Macs so UI/WindowServer/Spiti+ stay responsive.
+    return min(8, max(2, cpus - 4))
+
+
+def max_slot_bytes() -> int:
+    raw = os.environ.get("SPITI_XCODE_VERIFY_MAX_CACHE_GB")
+    if raw:
+        try:
+            return max(1, int(float(raw) * 1024 * 1024 * 1024))
+        except ValueError:
+            pass
+    return DEFAULT_MAX_SLOT_BYTES
+
+
+def resolve_cache_dir() -> pathlib.Path:
+    raw = os.environ.get("SPITI_XCODE_VERIFY_CACHE_DIR") or os.environ.get("SPITI_XCODE_VERIFY_TMPDIR")
+    base = pathlib.Path(raw).expanduser().resolve() if raw else DEFAULT_CACHE_DIR.resolve()
     if base == LIVE_CONTAINER or LIVE_CONTAINER in base.parents:
-        raise ValueError(f"Refusing to place scratch DerivedData inside live container: {base}")
+        raise ValueError(f"Refusing to place xcode-verify cache inside live container: {base}")
     base.mkdir(parents=True, exist_ok=True)
     return base
+
+
+def directory_size_bytes(path: pathlib.Path, limit: int) -> int:
+    """Return directory size in bytes, short-circuiting once `limit` is exceeded."""
+    total = 0
+    if not path.exists():
+        return 0
+    for root, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+                if total > limit:
+                    return total
+            except OSError:
+                continue
+    return total
 
 
 def remove_tree_reliable(path: pathlib.Path) -> None:
@@ -74,7 +125,7 @@ def remove_tree_reliable(path: pathlib.Path) -> None:
             last_err = exc
             time.sleep(0.1 * (attempt + 1))
     if path.exists() and last_err is not None:
-        print(f"tools/xcode-verify: warning: failed to remove scratch DerivedData {path}: {last_err}", file=sys.stderr)
+        print(f"tools/xcode-verify: warning: failed to remove {path}: {last_err}", file=sys.stderr)
 
 
 def terminate_process_group(proc: subprocess.Popen[bytes], sig: int) -> None:
@@ -117,22 +168,43 @@ def main(argv: list[str]) -> int:
         print(usage(), end="")
         return 0 if argv else 2
 
-    if has_derived_data_flag(argv):
+    clean_requested = os.environ.get("SPITI_XCODE_VERIFY_CLEAN", "").strip() in ("1", "true", "yes")
+    xcode_args: list[str] = []
+    for arg in argv:
+        if arg == "--clean" and not xcode_args:
+            clean_requested = True
+            continue
+        xcode_args.append(arg)
+
+    if not xcode_args:
+        print(usage(), end="", file=sys.stderr)
+        return 2
+
+    if has_flag(xcode_args, "-derivedDataPath"):
         print(
-            "tools/xcode-verify: do not pass -derivedDataPath; this wrapper owns an isolated per-run DerivedData directory and cleans it up on exit.",
+            "tools/xcode-verify: do not pass -derivedDataPath; this wrapper manages a serialized warm DerivedData slot.",
             file=sys.stderr,
         )
         return 2
 
     try:
-        base_dir = resolve_scratch_base()
+        cache_dir = resolve_cache_dir()
     except ValueError as exc:
         print(f"tools/xcode-verify: {exc}", file=sys.stderr)
         return 2
 
-    scratch_dd = pathlib.Path(tempfile.mkdtemp(prefix="spiti-xcode-verify-dd.", dir=str(base_dir)))
+    lock_path = cache_dir / "build.lock"
+    slot_dd = cache_dir / "slot-0"
+    spm_dir = cache_dir / "spm"
+
     xcodebuild_bin = os.environ.get("SPITI_XCODEBUILD_BIN", "xcodebuild")
-    cmd = [xcodebuild_bin, *argv, "-derivedDataPath", str(scratch_dd)]
+    cmd = [xcodebuild_bin, *xcode_args, "-derivedDataPath", str(slot_dd)]
+    if not has_flag(xcode_args, "-clonedSourcePackagesDirPath"):
+        cmd.extend(["-clonedSourcePackagesDirPath", str(spm_dir)])
+    if not has_flag(xcode_args, "-jobs"):
+        cmd.extend(["-jobs", str(default_jobs())])
+    if not has_build_setting(xcode_args, "COMPILER_INDEX_STORE_ENABLE"):
+        cmd.append("COMPILER_INDEX_STORE_ENABLE=NO")
 
     proc: subprocess.Popen[bytes] | None = None
     received_signal: int | None = None
@@ -152,7 +224,35 @@ def main(argv: list[str]) -> int:
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         previous_handlers[sig] = signal.signal(sig, handle_signal)
 
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(
+                f"tools/xcode-verify: waiting for active Xcode build slot ({lock_path})...",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            except _InterruptedBySignal as exc:
+                return 128 + exc.signum
+
+        limit = max_slot_bytes()
+        if clean_requested:
+            remove_tree_reliable(slot_dd)
+        elif slot_dd.exists() and directory_size_bytes(slot_dd, limit) > limit:
+            print(
+                f"tools/xcode-verify: warm DerivedData slot exceeded {limit // (1024**3)} GiB; resetting {slot_dd}",
+                file=sys.stderr,
+                flush=True,
+            )
+            remove_tree_reliable(slot_dd)
+
+        slot_dd.mkdir(parents=True, exist_ok=True)
+        spm_dir.mkdir(parents=True, exist_ok=True)
+
         proc = subprocess.Popen(cmd, start_new_session=True)
         try:
             rc = proc.wait()
@@ -167,7 +267,11 @@ def main(argv: list[str]) -> int:
     finally:
         if proc is not None and proc.poll() is None:
             terminate_process_group(proc, signal.SIGTERM)
-        remove_tree_reliable(scratch_dd)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(lock_fd)
         for sig, prev in previous_handlers.items():
             signal.signal(sig, prev)
 
