@@ -789,7 +789,20 @@ public extension SpitiUIPlugin {
         sink: PluginMetadataSink
     ) {}
 
-    func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? { nil }
+    func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? {
+        PluginAppSettingsEntry(
+            id: pluginID,
+            title: displayName,
+            systemImage: "puzzlepiece.extension",
+            content: AnyView(
+                PluginDefaultSettingsView(
+                    pluginID: pluginID,
+                    displayName: displayName,
+                    context: context
+                )
+            )
+        )
+    }
 
     func makeResourceView(
         for resourceKind: String,
@@ -848,4 +861,52 @@ public extension SpitiUIPlugin {
         selection: PluginEditorSelection,
         context: any PluginHostContext
     ) -> [PluginEditorSelectionAction] { [] }
+}
+
+/// Default per-group enable/disable Settings form automatically provided to any
+/// `SpitiUIPlugin` that does not supply a custom Settings view.
+private struct PluginDefaultSettingsView: View {
+    let pluginID: String
+    let displayName: String
+    let context: any PluginHostContext
+
+    @State private var enabledInGroup: Bool
+    @State private var errorMessage: String?
+
+    @MainActor
+    init(pluginID: String, displayName: String, context: any PluginHostContext) {
+        self.pluginID = pluginID
+        self.displayName = displayName
+        self.context = context
+        self._enabledInGroup = State(initialValue: context.isPluginEnabled(pluginID))
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Enable \(displayName) in this Group", isOn: $enabledInGroup)
+                    .accessibilityIdentifier("\(pluginID)-settings-enable-toggle")
+                    .onChange(of: enabledInGroup) { _, next in
+                        do {
+                            try context.setPluginEnabled(pluginID, enabled: next)
+                            errorMessage = nil
+                        } catch {
+                            errorMessage = error.localizedDescription
+                            enabledInGroup = context.isPluginEnabled(pluginID)
+                        }
+                    }
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            enabledInGroup = context.isPluginEnabled(pluginID)
+        }
+    }
 }

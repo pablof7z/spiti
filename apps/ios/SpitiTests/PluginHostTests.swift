@@ -35,13 +35,35 @@ final class PluginHostTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         store.pluginHost.attach(store: store, openPathHandler: { _ in })
 
+        let compiledIDs = GeneratedPluginRegistry.compiledUIPlugins().map(\.pluginID)
         let entries = store.pluginHost.appSettingsEntries()
-        XCTAssertFalse(entries.isEmpty, "Compiled plugins must contribute top-level App Settings entries")
-        let (window, controller) = hostInWindow(entries[0].content)
-        defer { window.isHidden = true }
-        let allViews = collectSubviews(in: controller.view)
-        let hasList = allViews.contains { $0 is UICollectionView || $0 is UITableView }
-        XCTAssertTrue(hasList, "Plugin App Settings view must mount a native UICollectionView/UITableView")
+        XCTAssertFalse(compiledIDs.isEmpty, "Expected at least one compiled UI plugin")
+        for pluginID in compiledIDs {
+            let entry = try XCTUnwrap(
+                entries.first(where: { $0.id == pluginID }),
+                "Every compiled UI plugin must contribute a top-level App Settings entry (missing: \(pluginID))"
+            )
+            let (window, controller) = hostInWindow(entry.content)
+            defer { window.isHidden = true }
+            let allViews = collectSubviews(in: controller.view)
+            let hasList = allViews.contains { $0 is UICollectionView || $0 is UITableView }
+            XCTAssertTrue(hasList, "Plugin '\(pluginID)' App Settings view must mount a native UICollectionView/UITableView")
+        }
+
+        // Verify a minimal plugin with no custom appSettingsEntry override still gets a native Settings entry.
+        final class MinimalStubUIPlugin: SpitiUIPlugin {
+            let pluginID = "minimal-stub"
+            let displayName = "Minimal Stub"
+        }
+        let stubHost = SpitiPluginHost(store: store, uiPlugins: [MinimalStubUIPlugin()])
+        let stubEntry = try XCTUnwrap(
+            stubHost.appSettingsEntries().first(where: { $0.id == "minimal-stub" }),
+            "SpitiUIPlugin default appSettingsEntry must provide a Settings entry automatically"
+        )
+        let (stubWindow, stubController) = hostInWindow(stubEntry.content)
+        defer { stubWindow.isHidden = true }
+        let stubHasList = collectSubviews(in: stubController.view).contains { $0 is UICollectionView || $0 is UITableView }
+        XCTAssertTrue(stubHasList, "Default plugin Settings view must mount a native Form/List")
     }
 
     func testUnavailablePluginViewMountsNativeContentUnavailableView() {
