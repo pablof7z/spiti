@@ -187,6 +187,36 @@ public struct MosaicoRosterPayload: Hashable, Codable, Sendable {
     }
 }
 
+public struct MosaicoCatalogChannel: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { path.lowercased() }
+    public let path: String
+    public let workspace: String
+    public let about: String
+
+    public init(path: String, workspace: String, about: String = "") {
+        self.path = path
+        self.workspace = workspace
+        self.about = about
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try c.decode(String.self, forKey: .path)
+        self.workspace = try c.decodeIfPresent(String.self, forKey: .workspace) ?? ""
+        self.about = try c.decodeIfPresent(String.self, forKey: .about) ?? ""
+    }
+}
+
+public struct MosaicoCatalog: Hashable, Codable, Sendable {
+    public let workspaces: [String]
+    public let channels: [MosaicoCatalogChannel]
+
+    public init(workspaces: [String] = [], channels: [MosaicoCatalogChannel] = []) {
+        self.workspaces = workspaces
+        self.channels = channels
+    }
+}
+
 public enum MosaicoViewMode: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
     case all
     case channels

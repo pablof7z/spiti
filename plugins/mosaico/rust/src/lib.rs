@@ -82,4 +82,31 @@ impl SpitiRustPlugin for MosaicoPlugin {
         self.provider.update_local_config(normalized);
         Ok(())
     }
+
+    fn query_plugin(&self, query_id: &str, params_json: &str) -> Result<Vec<u8>, PluginError> {
+        match query_id {
+            "catalog" => {
+                let relay_override = if params_json.trim().is_empty() {
+                    None
+                } else {
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(params_json).map_err(|e| {
+                            PluginError::InvalidAction(format!("invalid catalog params JSON: {e}"))
+                        })?;
+                    parsed
+                        .get("relay")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                };
+                let catalog = self.provider.load_catalog(relay_override.as_deref())?;
+                serde_json::to_vec(&catalog)
+                    .map_err(|e| PluginError::ProviderFailure(e.to_string()))
+            }
+            other => Err(PluginError::NotFound(format!(
+                "unsupported Mosaico query: {other}"
+            ))),
+        }
+    }
 }

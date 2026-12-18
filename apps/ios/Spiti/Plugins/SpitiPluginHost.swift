@@ -158,6 +158,15 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
     }
 
+    func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
+        guard let peer = store?.notes else {
+            throw FfiPluginError.NotFound(detail: pluginID)
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            try peer.queryPlugin(pluginId: pluginID, queryId: queryID, paramsJson: paramsJSON)
+        }.value
+    }
+
     func appSettingsEntries() -> [PluginAppSettingsEntry] {
         uiPlugins.compactMap { $0.appSettingsEntry(context: self) }
     }

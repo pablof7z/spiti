@@ -221,6 +221,20 @@ pub struct MosaicoRosterPayloadDto {
     pub permanent_agents: Vec<MosaicoPermanentAgentDto>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MosaicoCatalogChannelDto {
+    pub path: String,
+    pub workspace: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MosaicoCatalogDto {
+    pub workspaces: Vec<String>,
+    pub channels: Vec<MosaicoCatalogChannelDto>,
+}
+
 #[derive(Debug, Clone)]
 struct DecodedProfile {
     pubkey: PublicKey,
@@ -273,6 +287,74 @@ impl MosaicoPathProvider {
 
     pub fn update_local_config(&self, config: MosaicoLocalConfig) {
         self.client.update_local_config(config);
+    }
+
+    /// Discovers all workspaces and channels currently advertised on the relay
+    /// without requiring an existing mount.
+    pub fn load_catalog(
+        &self,
+        relay_override: Option<&str>,
+    ) -> Result<MosaicoCatalogDto, PluginError> {
+        let opts = MosaicoMountOptions {
+            relay: relay_override.map(ToString::to_string),
+            ..MosaicoMountOptions::default()
+        };
+        let channels = self.load_channels(&opts)?;
+        let profiles = self.load_profiles(&opts).unwrap_or_default();
+        let statuses = self.load_statuses(&opts).unwrap_or_default();
+
+        let mut workspaces_by_lower: BTreeMap<String, String> = BTreeMap::new();
+        let mut insert_workspace = |raw: &str| {
+            let trimmed = strip_hash_prefix(raw.trim()).trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            workspaces_by_lower
+                .entry(trimmed.to_ascii_lowercase())
+                .or_insert_with(|| trimmed.to_string());
+        };
+
+        for p in profiles.values() {
+            for ws in &p.workspaces {
+                insert_workspace(ws);
+            }
+            if !p.workspace.is_empty() {
+                insert_workspace(&p.workspace);
+            }
+        }
+        for st in statuses.values() {
+            if !st.workspace.is_empty() {
+                insert_workspace(&st.workspace);
+            }
+        }
+
+        let mut catalog_channels: Vec<MosaicoCatalogChannelDto> =
+            Vec::with_capacity(channels.len());
+        for ch in channels {
+            let root_ws = strip_hash_prefix(&ch.display_path)
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            insert_workspace(&root_ws);
+            catalog_channels.push(MosaicoCatalogChannelDto {
+                path: ch.display_path,
+                workspace: root_ws,
+                about: ch.about,
+            });
+        }
+        catalog_channels.sort_by(|a, b| {
+            a.path
+                .to_ascii_lowercase()
+                .cmp(&b.path.to_ascii_lowercase())
+                .then_with(|| a.path.cmp(&b.path))
+        });
+
+        Ok(MosaicoCatalogDto {
+            workspaces: workspaces_by_lower.into_values().collect(),
+            channels: catalog_channels,
+        })
     }
 
     fn parse_options(ctx: &ProviderContext) -> MosaicoMountOptions {
@@ -1593,5 +1675,16 @@ mod tests {
             )
             .unwrap();
         assert!(send_res.ok);
+
+        // Catalog discovers workspaces and channels directly from the relay without a mount
+        let catalog = provider.load_catalog(None).unwrap();
+        assert_eq!(catalog.workspaces, vec!["household".to_string()]);
+        assert_eq!(catalog.channels.len(), 2);
+        assert_eq!(catalog.channels[0].path, "#household");
+        assert_eq!(catalog.channels[0].workspace, "household");
+        assert_eq!(catalog.channels[0].about, "Root");
+        assert_eq!(catalog.channels[1].path, "#household/android");
+        assert_eq!(catalog.channels[1].workspace, "household");
+        assert_eq!(catalog.channels[1].about, "Android parity");
     }
 }

@@ -29,6 +29,15 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var dismissedSheetCount = 0
     var enabledPlugins: Set<String> = ["mosaico"]
     var localConfigByPlugin: [String: String] = [:]
+    var catalog = MosaicoCatalog(
+        workspaces: ["household", "mosaico", "tmp"],
+        channels: [
+            MosaicoCatalogChannel(path: "#household", workspace: "household", about: "Root"),
+            MosaicoCatalogChannel(path: "#household/android", workspace: "household", about: "Android parity"),
+            MosaicoCatalogChannel(path: "#mosaico", workspace: "mosaico", about: "Fabric"),
+            MosaicoCatalogChannel(path: "#tmp", workspace: "tmp", about: ""),
+        ]
+    )
 
     func isPluginEnabled(_ pluginID: String) -> Bool {
         enabledPlugins.contains(pluginID)
@@ -40,6 +49,13 @@ private final class MockMosaicoHostContext: PluginHostContext {
 
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {
         localConfigByPlugin[pluginID] = configJSON
+    }
+
+    func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
+        if pluginID == "mosaico" && queryID == "catalog" {
+            return try JSONEncoder().encode(catalog)
+        }
+        return Data()
     }
 
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember {
@@ -371,6 +387,70 @@ final class MosaicoPluginTests: XCTestCase {
         XCTAssertTrue(ctx.localConfigByPlugin["mosaico"]?.contains("wss://nip29.f7z.io") == true)
 
         let (window, controller) = hostInWindow(MosaicoSettingsView(context: ctx, settings: store))
+        defer { window.isHidden = true }
+        XCTAssertTrue(collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView })
+    }
+
+    func testRelayCatalogPickerHelpersAndNativeListMount() {
+        XCTAssertEqual(MosaicoMountEditorView.selectionSummary([], emptyLabel: "All"), "All")
+        XCTAssertEqual(MosaicoMountEditorView.selectionSummary(["household"], emptyLabel: "All"), "household")
+        XCTAssertEqual(
+            MosaicoMountEditorView.selectionSummary(["household", "mosaico"], emptyLabel: "All"),
+            "household, mosaico"
+        )
+        XCTAssertEqual(
+            MosaicoMountEditorView.selectionSummary(["household", "mosaico", "fava2"], emptyLabel: "All"),
+            "3 selected"
+        )
+
+        let channels = [
+            MosaicoCatalogChannel(path: "#household", workspace: "household"),
+            MosaicoCatalogChannel(path: "#household/android", workspace: "household"),
+            MosaicoCatalogChannel(path: "#mosaico", workspace: "mosaico"),
+            MosaicoCatalogChannel(path: "#tmp", workspace: "tmp"),
+        ]
+        XCTAssertEqual(
+            MosaicoMountEditorView.eligibleChannels(
+                from: channels,
+                includeWorkspaces: ["household"],
+                excludeWorkspaces: []
+            ).map(\.path),
+            ["#household", "#household/android"]
+        )
+        XCTAssertEqual(
+            MosaicoMountEditorView.eligibleChannels(
+                from: channels,
+                includeWorkspaces: [],
+                excludeWorkspaces: ["tmp"]
+            ).map(\.path),
+            ["#household", "#household/android", "#mosaico"]
+        )
+
+        var included = ["household"]
+        var excluded = ["mosaico"]
+        MosaicoMountEditorView.toggleSelection("mosaico", selection: &included, opposingSelection: &excluded)
+        XCTAssertEqual(included, ["household", "mosaico"])
+        XCTAssertTrue(excluded.isEmpty)
+        MosaicoMountEditorView.toggleSelection("household", selection: &included, opposingSelection: &excluded)
+        XCTAssertEqual(included, ["mosaico"])
+
+        let (window, controller) = hostInWindow(
+            NavigationStack {
+                MosaicoCatalogPickerView(
+                    title: "Include Workspaces",
+                    emptyHint: "Leave unselected to include all.",
+                    items: [
+                        MosaicoPickerItem(value: "household", title: "household"),
+                        MosaicoPickerItem(value: "mosaico", title: "mosaico"),
+                    ],
+                    selection: .constant(["household"]),
+                    opposingSelection: .constant([]),
+                    isLoading: false,
+                    loadError: nil,
+                    onRefresh: {}
+                )
+            }
+        )
         defer { window.isHidden = true }
         XCTAssertTrue(collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView })
     }

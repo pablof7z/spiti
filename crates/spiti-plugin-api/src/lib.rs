@@ -199,6 +199,14 @@ pub trait SpitiRustPlugin: Send + Sync {
     fn update_local_config(&self, _config_json: &str) -> Result<(), PluginError> {
         Ok(())
     }
+
+    /// Executes a mount-independent read-only query against a compiled plugin
+    /// (for example discovering available remote resources while configuring a mount).
+    fn query_plugin(&self, query_id: &str, _params_json: &str) -> Result<Vec<u8>, PluginError> {
+        Err(PluginError::NotFound(format!(
+            "unsupported plugin query: {query_id}"
+        )))
+    }
 }
 
 /// Validates that a plugin-returned `rel_path` stays strictly inside its mount.

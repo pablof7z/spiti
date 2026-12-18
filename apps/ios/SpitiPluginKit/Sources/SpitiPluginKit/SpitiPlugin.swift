@@ -404,6 +404,7 @@ public protocol PluginHostContext: AnyObject {
     func isPluginEnabled(_ pluginID: String) -> Bool
     func setPluginEnabled(_ pluginID: String, enabled: Bool) throws
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws
+    func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data
     func pathExists(_ logicalPath: String) -> Bool
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
     func mountBindings(for pluginID: String) -> [PluginMountBinding]
@@ -427,6 +428,9 @@ public extension PluginHostContext {
     func isPluginEnabled(_ pluginID: String) -> Bool { false }
     func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {}
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {}
+    func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
+        Data()
+    }
     func pathExists(_ logicalPath: String) -> Bool { false }
     func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
     func upsertMount(_ binding: PluginMountBinding) throws {}

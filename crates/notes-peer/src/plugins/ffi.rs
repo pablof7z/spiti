@@ -633,4 +633,19 @@ impl LocalNotes {
         plugin.update_local_config(&config_json)?;
         Ok(())
     }
+
+    /// Executes a mount-independent read-only query against a compiled plugin.
+    pub fn query_plugin(
+        &self,
+        plugin_id: String,
+        query_id: String,
+        params_json: String,
+    ) -> Result<Vec<u8>, FfiPluginError> {
+        let plugin = self
+            .plugin_registry()
+            .get(&plugin_id)
+            .ok_or_else(|| FfiPluginError::NotFound { detail: plugin_id })?;
+        let bytes = plugin.query_plugin(&query_id, &params_json)?;
+        Ok(bytes)
+    }
 }
