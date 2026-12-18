@@ -181,6 +181,128 @@ final class MermaidFlowchartTests: XCTestCase {
         XCTAssertTrue(proseText.contains("sequenceDiagram"))
     }
 
+    func testViewportCameraFitCentersAndScalesToViewport() {
+        let fittedWide = MermaidViewportCamera.fit(
+            contentSize: CGSize(width: 1000, height: 500),
+            viewportSize: CGSize(width: 548, height: 448),
+            padding: 24
+        )
+        // Available is 500 x 400 -> width constrains scale to 0.5
+        XCTAssertEqual(fittedWide.scale, 0.5, accuracy: 0.0001)
+        // Scaled content is 500 x 250 -> centered in 548 x 448 -> (24, 99)
+        XCTAssertEqual(fittedWide.translation.x, 24, accuracy: 0.0001)
+        XCTAssertEqual(fittedWide.translation.y, 99, accuracy: 0.0001)
+
+        // Small diagram respects maxInitialScale (1.0) and centers without upscaling
+        let fittedSmall = MermaidViewportCamera.fit(
+            contentSize: CGSize(width: 200, height: 100),
+            viewportSize: CGSize(width: 800, height: 600),
+            padding: 24,
+            maxInitialScale: 1.0
+        )
+        XCTAssertEqual(fittedSmall.scale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(fittedSmall.translation.x, 300, accuracy: 0.0001)
+        XCTAssertEqual(fittedSmall.translation.y, 250, accuracy: 0.0001)
+    }
+
+    func testViewportCameraZoomPreservesCursorAnchorAndClampsScale() {
+        let initial = MermaidViewportCamera(translation: CGPoint(x: 40, y: -20), scale: 0.8)
+        let anchor = CGPoint(x: 260, y: 180)
+        let worldBefore = initial.worldPoint(for: anchor)
+
+        let zoomedIn = initial.zooming(to: 2.2, anchoredAt: anchor)
+        XCTAssertEqual(zoomedIn.scale, 2.2, accuracy: 0.0001)
+        let worldAfter = zoomedIn.worldPoint(for: anchor)
+        XCTAssertEqual(worldAfter.x, worldBefore.x, accuracy: 0.0001)
+        XCTAssertEqual(worldAfter.y, worldBefore.y, accuracy: 0.0001)
+
+        // Clamping at minScale and maxScale still preserves anchor
+        let clampedMin = initial.zooming(to: 0.01, anchoredAt: anchor, minScale: 0.2, maxScale: 4.0)
+        XCTAssertEqual(clampedMin.scale, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(clampedMin.worldPoint(for: anchor).x, worldBefore.x, accuracy: 0.0001)
+        XCTAssertEqual(clampedMin.worldPoint(for: anchor).y, worldBefore.y, accuracy: 0.0001)
+
+        let clampedMax = initial.zooming(to: 9.0, anchoredAt: anchor, minScale: 0.2, maxScale: 4.0)
+        XCTAssertEqual(clampedMax.scale, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(clampedMax.worldPoint(for: anchor).x, worldBefore.x, accuracy: 0.0001)
+        XCTAssertEqual(clampedMax.worldPoint(for: anchor).y, worldBefore.y, accuracy: 0.0001)
+    }
+
+    func testViewportCameraPanAndWorldPointRoundTrip() {
+        let camera = MermaidViewportCamera(translation: CGPoint(x: 10, y: 20), scale: 2.0)
+        let panned = camera.panning(by: CGSize(width: 30, height: -10))
+        XCTAssertEqual(panned.translation.x, 40, accuracy: 0.0001)
+        XCTAssertEqual(panned.translation.y, 10, accuracy: 0.0001)
+        XCTAssertEqual(panned.scale, 2.0, accuracy: 0.0001)
+
+        let screenPt = CGPoint(x: 140, y: 90)
+        let worldPt = panned.worldPoint(for: screenPt)
+        XCTAssertEqual(worldPt.x, 50, accuracy: 0.0001)
+        XCTAssertEqual(worldPt.y, 40, accuracy: 0.0001)
+    }
+
+    func testViewportCameraSmartZoomToggle() {
+        let viewport = CGSize(width: 600, height: 400)
+        let anchor = CGPoint(x: 350, y: 220)
+
+        // Large content: fit scale < 0.9 -> toggles to 1.0 anchored at tap, then back to fit
+        let largeContent = CGSize(width: 1200, height: 800)
+        let fittedLarge = MermaidViewportCamera.fit(contentSize: largeContent, viewportSize: viewport, padding: 24)
+        XCTAssertLessThan(fittedLarge.scale, 0.9)
+        let worldAtAnchor = fittedLarge.worldPoint(for: anchor)
+
+        let zoomedLarge = fittedLarge.smartZoomToggle(at: anchor, contentSize: largeContent, viewportSize: viewport, padding: 24)
+        XCTAssertEqual(zoomedLarge.scale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(zoomedLarge.worldPoint(for: anchor).x, worldAtAnchor.x, accuracy: 0.0001)
+        XCTAssertEqual(zoomedLarge.worldPoint(for: anchor).y, worldAtAnchor.y, accuracy: 0.0001)
+
+        let backToFitLarge = zoomedLarge.smartZoomToggle(at: anchor, contentSize: largeContent, viewportSize: viewport, padding: 24)
+        XCTAssertEqual(backToFitLarge.scale, fittedLarge.scale, accuracy: 0.0001)
+        XCTAssertEqual(backToFitLarge.translation.x, fittedLarge.translation.x, accuracy: 0.0001)
+        XCTAssertEqual(backToFitLarge.translation.y, fittedLarge.translation.y, accuracy: 0.0001)
+
+        // Compact content: fit scale >= 0.9 -> toggles to 1.6 anchored at tap, then back to fit
+        let compactContent = CGSize(width: 300, height: 200)
+        let fittedCompact = MermaidViewportCamera.fit(contentSize: compactContent, viewportSize: viewport, padding: 24)
+        XCTAssertGreaterThanOrEqual(fittedCompact.scale, 0.9)
+        let compactWorldAtAnchor = fittedCompact.worldPoint(for: anchor)
+
+        let zoomedCompact = fittedCompact.smartZoomToggle(at: anchor, contentSize: compactContent, viewportSize: viewport, padding: 24)
+        XCTAssertEqual(zoomedCompact.scale, 1.6, accuracy: 0.0001)
+        XCTAssertEqual(zoomedCompact.worldPoint(for: anchor).x, compactWorldAtAnchor.x, accuracy: 0.0001)
+        XCTAssertEqual(zoomedCompact.worldPoint(for: anchor).y, compactWorldAtAnchor.y, accuracy: 0.0001)
+
+        let backToFitCompact = zoomedCompact.smartZoomToggle(at: anchor, contentSize: compactContent, viewportSize: viewport, padding: 24)
+        XCTAssertEqual(backToFitCompact, fittedCompact)
+    }
+
+    func testLayoutHitTestAndClosedNeighborhood() throws {
+        let source = """
+        flowchart TD
+            A[Alpha] --> B[Beta]
+            B --> C[Gamma]
+            C --> D[Delta]
+            A ~~~ D
+        """
+        let spec = try XCTUnwrap(MermaidFlowchartParser.parse(source))
+        let layout = MermaidFlowchartLayout.compute(for: spec)
+        let nodeB = try XCTUnwrap(layout.nodes.first(where: { $0.id == "B" }))
+
+        // Hit-test inside node B returns "B", outside diagram returns nil
+        XCTAssertEqual(layout.nodeID(at: CGPoint(x: nodeB.rect.midX, y: nodeB.rect.midY)), "B")
+        XCTAssertNil(layout.nodeID(at: CGPoint(x: -50, y: -50)))
+
+        // Closed neighborhood of B includes A, B, C and their 2 connecting edges, excluding D and C->D
+        let neighborhoodB = layout.closedNeighborhood(of: "B")
+        XCTAssertEqual(neighborhoodB.nodeIDs, Set(["A", "B", "C"]))
+        XCTAssertEqual(neighborhoodB.edgeIDs.count, 2)
+
+        // Invisible link A ~~~ D is excluded from A's visible neighborhood
+        let neighborhoodA = layout.closedNeighborhood(of: "A")
+        XCTAssertEqual(neighborhoodA.nodeIDs, Set(["A", "B"]))
+        XCTAssertEqual(neighborhoodA.edgeIDs.count, 1)
+    }
+
     @MainActor
     func testRendersDiagramSnapshotWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["SPITI_MERMAID_SNAPSHOT"] == "1" else {

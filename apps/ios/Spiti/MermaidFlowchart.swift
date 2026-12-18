@@ -1547,4 +1547,98 @@ struct MermaidFlowchartLayout: Equatable {
         }
         return pts[pts.count / 2]
     }
+
+    // MARK: - Interactive Hit-Testing & Focus
+
+    /// Returns the topmost placed node whose bounding box contains `worldPoint`, if any.
+    func nodeID(at worldPoint: CGPoint) -> String? {
+        nodes.reversed().first { $0.rect.contains(worldPoint) }?.id
+    }
+
+    /// Returns the closed 1-hop neighborhood of `nodeID`: the node itself, all directly
+    /// connected neighbor nodes, and all visible incident edge IDs.
+    func closedNeighborhood(of nodeID: String) -> (nodeIDs: Set<String>, edgeIDs: Set<Int>) {
+        var neighborNodes: Set<String> = [nodeID]
+        var incidentEdges: Set<Int> = []
+        for edge in edges where edge.style != .invisible {
+            if edge.from == nodeID || edge.to == nodeID {
+                incidentEdges.insert(edge.id)
+                neighborNodes.insert(edge.from)
+                neighborNodes.insert(edge.to)
+            }
+        }
+        return (nodeIDs: neighborNodes, edgeIDs: incidentEdges)
+    }
+}
+
+// MARK: - Viewport Camera
+
+/// Pure 2D camera mapping diagram world coordinates to screen coordinates via
+/// `screenPoint = worldPoint * scale + translation`.
+struct MermaidViewportCamera: Equatable {
+    var translation: CGPoint
+    var scale: CGFloat
+
+    static let identity = MermaidViewportCamera(translation: .zero, scale: 1.0)
+
+    static func fit(
+        contentSize: CGSize,
+        viewportSize: CGSize,
+        padding: CGFloat = 24,
+        maxInitialScale: CGFloat = 1.0
+    ) -> MermaidViewportCamera {
+        guard viewportSize.width > 0, viewportSize.height > 0 else {
+            return MermaidViewportCamera(translation: .zero, scale: max(0.0001, min(1.0, maxInitialScale)))
+        }
+        let safeContentW = max(1, contentSize.width)
+        let safeContentH = max(1, contentSize.height)
+        let availableW = max(1, viewportSize.width - padding * 2)
+        let availableH = max(1, viewportSize.height - padding * 2)
+        let scale = min(maxInitialScale, min(availableW / safeContentW, availableH / safeContentH))
+        let tx = (viewportSize.width - contentSize.width * scale) / 2
+        let ty = (viewportSize.height - contentSize.height * scale) / 2
+        return MermaidViewportCamera(translation: CGPoint(x: tx, y: ty), scale: scale)
+    }
+
+    func worldPoint(for screenPoint: CGPoint) -> CGPoint {
+        let safeScale = max(0.0001, scale)
+        return CGPoint(
+            x: (screenPoint.x - translation.x) / safeScale,
+            y: (screenPoint.y - translation.y) / safeScale
+        )
+    }
+
+    func zooming(
+        to newScale: CGFloat,
+        anchoredAt screenPoint: CGPoint,
+        minScale: CGFloat = 0.2,
+        maxScale: CGFloat = 4.0
+    ) -> MermaidViewportCamera {
+        let clamped = min(maxScale, max(minScale, newScale))
+        let world = worldPoint(for: screenPoint)
+        let newTx = screenPoint.x - world.x * clamped
+        let newTy = screenPoint.y - world.y * clamped
+        return MermaidViewportCamera(translation: CGPoint(x: newTx, y: newTy), scale: clamped)
+    }
+
+    func panning(by delta: CGSize) -> MermaidViewportCamera {
+        MermaidViewportCamera(
+            translation: CGPoint(x: translation.x + delta.width, y: translation.y + delta.height),
+            scale: scale
+        )
+    }
+
+    func smartZoomToggle(
+        at screenPoint: CGPoint,
+        contentSize: CGSize,
+        viewportSize: CGSize,
+        padding: CGFloat = 24
+    ) -> MermaidViewportCamera {
+        let fitted = Self.fit(contentSize: contentSize, viewportSize: viewportSize, padding: padding)
+        if abs(scale - fitted.scale) <= 0.05 {
+            let targetScale: CGFloat = fitted.scale >= 0.9 ? 1.6 : 1.0
+            return zooming(to: targetScale, anchoredAt: screenPoint)
+        }
+        return fitted
+    }
 }
