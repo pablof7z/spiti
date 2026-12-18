@@ -45,6 +45,7 @@ fn root_help_is_grouped_and_hides_no_commands() {
         "mv",
         "search",
         "prop",
+        "watch",
         "group",
         "device",
         "daemon",
@@ -282,6 +283,7 @@ fn subcommands_have_dedicated_help_and_version_works() {
         &["search", "--help"][..],
         &["prop", "--help"][..],
         &["prop", "set", "--help"][..],
+        &["watch", "--help"][..],
         &["group", "--help"][..],
         &["group", "create", "--help"][..],
         &["device", "--help"][..],
@@ -300,4 +302,45 @@ fn subcommands_have_dedicated_help_and_version_works() {
     let ver = run_spiti(&["--version"], &[]);
     assert_eq!(ver.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&ver.stdout).starts_with("spiti "));
+}
+
+#[test]
+fn watch_cli_parser_validation() {
+    let help = String::from_utf8_lossy(&run_spiti(&["watch", "--help"], &[]).stdout).into_owned();
+    assert!(help.contains("--timeout"), "{help}");
+    assert!(help.contains("--ignore-agent-edits"), "{help}");
+    assert!(help.contains("--json"), "{help}");
+    assert!(help.contains("--group"), "{help}");
+    assert!(help.contains("--socket"), "{help}");
+    assert!(help.contains("124"), "{help}");
+
+    // Missing required PATH fails with usage exit code 2.
+    assert_eq!(run_spiti(&["watch"], &[]).status.code(), Some(2));
+
+    // `--timeout 0` is rejected at parse time with exit code 2.
+    assert_eq!(
+        run_spiti(&["watch", "/projects/spiti", "--timeout", "0"], &[])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // Daemon-only `--state-dir` is rejected on socket-only `watch`.
+    assert_eq!(
+        run_spiti(&["watch", "/projects/spiti", "--state-dir", "/tmp/s"], &[])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // Invalid boolean value for `--ignore-agent-edits=...` fails with exit code 2.
+    assert_eq!(
+        run_spiti(
+            &["watch", "/projects/spiti", "--ignore-agent-edits=maybe"],
+            &[]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
 }

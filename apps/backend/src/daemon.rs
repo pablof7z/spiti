@@ -105,6 +105,10 @@ pub struct RunningGroup {
 }
 
 impl RunningGroup {
+    pub fn subscribe_stop(&self) -> watch::Receiver<bool> {
+        self.stop_tx.subscribe()
+    }
+
     async fn stop(&self) {
         let _ = self.stop_tx.send(true);
         if let Some(handle) = self.task.lock().await.take() {

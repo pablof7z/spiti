@@ -10,5 +10,6 @@ pub mod hooks;
 pub use notes_peer::link_rewrite;
 pub mod outline;
 pub mod tree_edit;
+pub mod watch;
 pub mod workspace_peer;
 pub mod write_tx;

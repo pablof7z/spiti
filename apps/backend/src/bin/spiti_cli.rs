@@ -306,6 +306,18 @@ pub(crate) enum Command {
     )]
     Run(RunArgs),
 
+    /// Wait for the next change to a note or any of its descendants
+    #[command(
+        display_order = 110,
+        long_about = "Block against the live Spiti daemon until PATH or any descendant (`PATH/*`) changes, then print the event and exit.\n\nBy default (`--ignore-agent-edits`), edits attributed to agent sessions are ignored so a watching agent wakes on human or peer edits without reacting to its own writes. Pass `--ignore-agent-edits=false` to wake on agent edits too.\n\nExits with code 0 when a matching change occurs, or code 124 if `--timeout` elapses first.",
+        after_long_help = styled_examples(&[
+            "spiti watch /projects/spiti/work/feature -g personal",
+            "spiti watch /projects/spiti/work/feature --json --timeout 300 -g personal",
+            "spiti watch / --ignore-agent-edits=false --json -g personal",
+        ])
+    )]
+    Watch(WatchArgs),
+
     /// Manage groups (list, create, invite, join, leave)
     #[command(
         display_order = 201,
@@ -480,6 +492,39 @@ pub(crate) struct RunArgs {
     /// Run without bringing Spiti+ to the foreground
     #[arg(long)]
     pub(crate) background: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct WatchArgs {
+    /// Logical note or subtree path to watch (e.g. `/projects/spiti`, `/`)
+    #[arg(value_name = "PATH")]
+    pub(crate) path: String,
+
+    /// Maximum seconds to wait before exiting with code 124
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..))]
+    pub(crate) timeout: Option<u64>,
+
+    /// Ignore edits attributed to agent sessions (default: true; pass `--ignore-agent-edits=false` to include agent edits)
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = true,
+        action = ArgAction::Set
+    )]
+    pub(crate) ignore_agent_edits: bool,
+
+    /// Emit machine-readable JSON instead of `<event> <path>`
+    #[arg(long)]
+    pub(crate) json: bool,
+
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
+
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
 }
 
 #[derive(Debug, Args)]

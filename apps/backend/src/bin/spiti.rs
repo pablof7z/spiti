@@ -38,8 +38,8 @@ use spiti::{
 use spiti_cli::{
     ApplyArgs, AttachArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs,
     GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs, MoveArgs,
-    ParseOutcome, PluginActionArgs, PresenceCommand, PropCommand, ReadArgs, build_cli_command,
-    cli_styles, generate_completions, parse_cli_from,
+    ParseOutcome, PluginActionArgs, PresenceCommand, PropCommand, ReadArgs, WatchArgs,
+    build_cli_command, cli_styles, generate_completions, parse_cli_from,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -137,6 +137,11 @@ async fn run(cli: Cli) -> Result<()> {
             spiti_commands::open(&socket_path, group.as_deref(), args).await
         }
         Command::Run(args) => spiti_commands::run_app_command(args).await,
+        Command::Watch(args) => {
+            let socket_path = args.socket.resolve_socket_path()?;
+            let group = args.group.resolved();
+            run_watch(&socket_path, group, args).await
+        }
         Command::Group { action } => run_group(action).await,
         Command::Device { action } => match action {
             DeviceCommand::Pair(args) => {
@@ -1093,6 +1098,14 @@ fn resolve_disk_group_id(groups_dir: &Path, selector: &str) -> Result<Uuid> {
 }
 
 async fn rpc_call(socket: &Path, request: &ControlRequest) -> Result<serde_json::Value> {
+    rpc_call_with_timeout(socket, request, Some(Duration::from_secs(60))).await
+}
+
+async fn rpc_call_with_timeout(
+    socket: &Path,
+    request: &ControlRequest,
+    read_timeout: Option<Duration>,
+) -> Result<serde_json::Value> {
     let stream = timeout(Duration::from_secs(5), UnixStream::connect(socket))
         .await
         .with_context(|| format!("timed out connecting to Spiti socket {}", socket.display()))?
@@ -1104,9 +1117,12 @@ async fn rpc_call(socket: &Path, request: &ControlRequest) -> Result<serde_json:
     write_half.flush().await?;
     let mut reader = BufReader::new(read_half);
     let mut line = String::new();
-    let n = timeout(Duration::from_secs(60), reader.read_line(&mut line))
-        .await
-        .context("timed out waiting for Spiti daemon response")??;
+    let n = match read_timeout {
+        Some(dur) => timeout(dur, reader.read_line(&mut line))
+            .await
+            .context("timed out waiting for Spiti daemon response")??,
+        None => reader.read_line(&mut line).await?,
+    };
     ensure!(n > 0, "empty response from Spiti daemon socket");
     let value: serde_json::Value = serde_json::from_str(&line)?;
     if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
@@ -1122,6 +1138,52 @@ async fn rpc_call(socket: &Path, request: &ControlRequest) -> Result<serde_json:
             .unwrap_or("request failed");
         bail!("{code}: {msg}");
     }
+}
+
+async fn run_watch(socket: &Path, group: Option<String>, args: WatchArgs) -> Result<()> {
+    let read_timeout = args
+        .timeout
+        .map(|secs| Duration::from_secs(secs.saturating_add(10)));
+    let resp = rpc_call_with_timeout(
+        socket,
+        &ControlRequest::Watch {
+            group,
+            path: args.path,
+            ignore_agent_edits: args.ignore_agent_edits,
+            timeout_secs: args.timeout,
+        },
+        read_timeout,
+    )
+    .await?;
+
+    let status = resp
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("changed");
+    if status == "timed_out" {
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+        } else {
+            let watch_path = resp
+                .get("watch_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            eprintln!("spiti watch: timed out waiting for {watch_path}");
+        }
+        std::process::exit(124);
+    }
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&resp)?);
+    } else {
+        let event = resp
+            .get("event")
+            .and_then(|v| v.as_str())
+            .unwrap_or("updated");
+        let path = resp.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        println!("{event} {path}");
+    }
+    Ok(())
 }
 
 async fn run_list(socket: &Path, group: Option<String>, args: ListArgs) -> Result<()> {

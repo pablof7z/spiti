@@ -148,6 +148,15 @@ pub enum ControlRequest {
         #[serde(default)]
         group: Option<String>,
     },
+    Watch {
+        #[serde(default)]
+        group: Option<String>,
+        path: String,
+        #[serde(default = "default_true")]
+        ignore_agent_edits: bool,
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+    },
 }
 
 fn default_presence_ttl_secs() -> u64 {
@@ -228,6 +237,30 @@ async fn handle_connection(stream: UnixStream, manager: Arc<GroupManager>) -> Re
         return Ok(());
     }
     let response = match serde_json::from_slice::<ControlRequest>(&line) {
+        Ok(ControlRequest::Watch {
+            group,
+            path,
+            ignore_agent_edits,
+            timeout_secs,
+        }) => {
+            let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+            let disconnect_task = tokio::spawn(async move {
+                let mut buf = [0u8; 1];
+                let _ = tokio::io::AsyncReadExt::read(&mut reader, &mut buf).await;
+                let _ = cancel_tx.send(true);
+            });
+            let resp = dispatch_watch(
+                group,
+                path,
+                ignore_agent_edits,
+                timeout_secs,
+                &manager,
+                cancel_rx,
+            )
+            .await;
+            disconnect_task.abort();
+            resp
+        }
         Ok(req) => dispatch(req, &manager).await,
         Err(err) => ControlResponse::Error {
             ok: false,
@@ -981,5 +1014,48 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 },
             }
         }
+        ControlRequest::Watch { .. } => unreachable!("Watch is handled in handle_connection"),
+    }
+}
+
+async fn dispatch_watch(
+    group: Option<String>,
+    path: String,
+    ignore_agent_edits: bool,
+    timeout_secs: Option<u64>,
+    manager: &Arc<GroupManager>,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
+) -> ControlResponse {
+    let entry = match manager.resolve(group.as_deref()).await {
+        Ok(entry) => entry,
+        Err(err) => {
+            return ControlResponse::Error {
+                ok: false,
+                error: "group_not_found".into(),
+                message: err.to_string(),
+            };
+        }
+    };
+    let group_name = entry.name.read().await.clone();
+    let timeout = timeout_secs.map(std::time::Duration::from_secs);
+    match crate::watch::watch_path(
+        &entry,
+        group_name,
+        &path,
+        ignore_agent_edits,
+        timeout,
+        cancel_rx,
+    )
+    .await
+    {
+        Ok(outcome) => ControlResponse::Ok {
+            ok: true,
+            body: serde_json::to_value(outcome).unwrap_or_default(),
+        },
+        Err(err) => ControlResponse::Error {
+            ok: false,
+            error: "watch_failed".into(),
+            message: err.to_string(),
+        },
     }
 }

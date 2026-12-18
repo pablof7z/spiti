@@ -1587,7 +1587,7 @@ struct KnownNoteState {
     last_version: loro::VersionVector,
 }
 
-fn has_non_agent_change_since(
+pub(crate) fn has_non_agent_change_since(
     doc: &loro::LoroDoc,
     prev_version: Option<&loro::VersionVector>,
 ) -> bool {
@@ -1675,7 +1675,7 @@ fn snapshot_known_notes(store: &CheckpointStore) -> HashMap<Uuid, KnownNoteState
     map
 }
 
-fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
+pub(crate) fn parse_note_room_uuid(room: &str) -> Option<Uuid> {
     room.strip_prefix("note/")
         .and_then(|raw| Uuid::parse_str(raw).ok())
 }
