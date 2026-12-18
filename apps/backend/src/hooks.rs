@@ -5,7 +5,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -37,6 +37,7 @@ use crate::{
 };
 
 pub const MAX_CONCURRENT_HOOKS: usize = 4;
+pub const HOOK_ERRORS_FILENAME: &str = "hook-errors.json";
 const MAX_ERROR_SNIPPET_BYTES: usize = 512;
 const SEARCH_ENGINE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SEARCH_STDOUT_BYTES: usize = 4 * 1024 * 1024;
@@ -993,6 +994,152 @@ pub struct HookLogEntry {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookErrorEntry {
+    pub hook: String,
+    pub path: String,
+    pub exit_code: Option<i32>,
+    pub error: String,
+    pub timestamp_ms: i64,
+}
+
+pub fn hook_errors_path_for_log(log_path: &Path) -> PathBuf {
+    log_path.with_file_name(HOOK_ERRORS_FILENAME)
+}
+
+fn summarize_hook_error(entry: &HookLogEntry) -> String {
+    if let Some(raw) = entry.error.as_deref() {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                return truncate_utf8(trimmed, MAX_ERROR_SNIPPET_BYTES);
+            }
+        }
+    }
+    if let Some(code) = entry.exit_code {
+        format!("exited with status {code}")
+    } else {
+        entry.status.clone()
+    }
+}
+
+/// Serialized, atomic owner for `~/.spiti/daemon/hook-errors.json`.
+/// Only stores currently failing hooks; a newer successful run clears its entry.
+pub struct HookErrorStore {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl HookErrorStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn read_all(&self) -> Result<BTreeMap<String, HookErrorEntry>> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        Self::read_unlocked(&self.path)
+    }
+
+    fn read_unlocked(path: &Path) -> Result<BTreeMap<String, HookErrorEntry>> {
+        if !path.exists() {
+            return Ok(BTreeMap::new());
+        }
+        let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        Ok(serde_json::from_str(trimmed).unwrap_or_default())
+    }
+
+    pub fn record_outcome(&self, entry: &HookLogEntry) -> Result<()> {
+        if entry.hook_id.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = Self::read_unlocked(&self.path)?;
+
+        if let Some(existing) = map.get(&entry.hook_id)
+            && entry.timestamp_ms < existing.timestamp_ms
+        {
+            return Ok(());
+        }
+
+        let changed = if entry.status == "ok" {
+            map.remove(&entry.hook_id).is_some()
+        } else {
+            let next = HookErrorEntry {
+                hook: entry.hook_id.clone(),
+                path: entry.path.clone(),
+                exit_code: entry.exit_code,
+                error: summarize_hook_error(entry),
+                timestamp_ms: entry.timestamp_ms,
+            };
+            let prev = map.insert(entry.hook_id.clone(), next.clone());
+            prev.as_ref() != Some(&next)
+        };
+
+        if !changed {
+            return Ok(());
+        }
+
+        if map.is_empty() {
+            if self.path.exists() {
+                fs::remove_file(&self.path)
+                    .with_context(|| format!("remove {}", self.path.display()))?;
+            }
+            return Ok(());
+        }
+
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create directory {}", parent.display()))?;
+        }
+        let tmp_name = format!(
+            ".{}.tmp.{}",
+            self.path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(HOOK_ERRORS_FILENAME),
+            std::process::id()
+        );
+        let tmp_path = self.path.with_file_name(tmp_name);
+        let bytes = serde_json::to_vec_pretty(&map)?;
+        let mut open_opts = OpenOptions::new();
+        open_opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open_opts.mode(0o600);
+        }
+        let mut file = open_opts
+            .open(&tmp_path)
+            .with_context(|| format!("open {}", tmp_path.display()))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, &self.path)
+            .with_context(|| format!("rename {} to {}", tmp_path.display(), self.path.display()))?;
+        Ok(())
+    }
+}
+
+fn record_hook_error_outcome(store: &HookErrorStore, entry: &HookLogEntry) {
+    if let Err(err) = store.record_outcome(entry) {
+        eprintln!(
+            "Failed to update hook errors {}: {err:#}",
+            store.path().display()
+        );
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HookExecutionResult {
     pub entry: HookLogEntry,
@@ -1618,6 +1765,36 @@ pub fn spawn_group_hook_watcher(
     semaphore: Arc<Semaphore>,
     stop_rx: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
+    let error_store = Arc::new(HookErrorStore::new(hook_errors_path_for_log(
+        &hooks_log_path,
+    )));
+    spawn_group_hook_watcher_with_error_store(
+        group_id,
+        group_name,
+        markdown_dir,
+        workspace,
+        peer,
+        hooks,
+        hooks_log_path,
+        error_store,
+        semaphore,
+        stop_rx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_group_hook_watcher_with_error_store(
+    group_id: Uuid,
+    group_name: Arc<RwLock<Option<String>>>,
+    markdown_dir: PathBuf,
+    workspace: Arc<FolderWorkspace>,
+    peer: Arc<LocalNotes>,
+    hooks: Vec<HookConfig>,
+    hooks_log_path: PathBuf,
+    error_store: Arc<HookErrorStore>,
+    semaphore: Arc<Semaphore>,
+    stop_rx: watch::Receiver<bool>,
+) -> JoinHandle<()> {
     spawn_group_hook_watcher_with_engine(
         group_id,
         group_name,
@@ -1626,6 +1803,7 @@ pub fn spawn_group_hook_watcher(
         peer,
         hooks,
         hooks_log_path,
+        error_store,
         semaphore,
         stop_rx,
         None,
@@ -1641,6 +1819,7 @@ fn spawn_group_hook_watcher_with_engine(
     peer: Arc<LocalNotes>,
     hooks: Vec<HookConfig>,
     hooks_log_path: PathBuf,
+    error_store: Arc<HookErrorStore>,
     semaphore: Arc<Semaphore>,
     mut stop_rx: watch::Receiver<bool>,
     engine_override: Option<PathBuf>,
@@ -1823,6 +2002,7 @@ fn spawn_group_hook_watcher_with_engine(
                         let payload = HookPayload::from_context(hook, &ctx);
                         let hook_clone = hook.clone();
                         let log_path = hooks_log_path.clone();
+                        let err_store = Arc::clone(&error_store);
                         let sem = semaphore.clone();
                         if hook.has_search_query() {
                             let roster = SearchRoster::from_peer(&peer);
@@ -1845,7 +2025,7 @@ fn spawn_group_hook_watcher_with_engine(
                                             .group_slug
                                             .clone()
                                             .unwrap_or_else(|| ctx.group_id.to_string()),
-                                        path: ctx.path.clone(),
+                                        path: ctx.effective_logical_path(),
                                         status: "search_error".to_owned(),
                                         exit_code: None,
                                         duration_ms: 0,
@@ -1860,6 +2040,7 @@ fn spawn_group_hook_watcher_with_engine(
                                             log_path.display()
                                         );
                                     }
+                                    record_hook_error_outcome(&err_store, &entry);
                                     continue;
                                 }
                             };
@@ -1892,8 +2073,9 @@ fn spawn_group_hook_watcher_with_engine(
                                 };
                                 match search_result {
                                     Ok(true) => {
-                                        let _ = execute_hook(hook_clone, payload, Some(log_path))
-                                            .await;
+                                        let result =
+                                            execute_hook(hook_clone, payload, Some(log_path)).await;
+                                        record_hook_error_outcome(&err_store, &result.entry);
                                     }
                                     Ok(false) => {}
                                     Err(err) => {
@@ -1905,7 +2087,7 @@ fn spawn_group_hook_watcher_with_engine(
                                                 .group_slug
                                                 .clone()
                                                 .unwrap_or_else(|| ctx.group_id.to_string()),
-                                            path: ctx.path.clone(),
+                                            path: ctx.effective_logical_path(),
                                             status: "search_error".to_owned(),
                                             exit_code: None,
                                             duration_ms: started.elapsed().as_millis() as u64,
@@ -1920,6 +2102,7 @@ fn spawn_group_hook_watcher_with_engine(
                                                 log_path.display()
                                             );
                                         }
+                                        record_hook_error_outcome(&err_store, &entry);
                                     }
                                 }
                             });
@@ -1928,7 +2111,9 @@ fn spawn_group_hook_watcher_with_engine(
                                 let Ok(_permit) = sem.acquire_owned().await else {
                                     return;
                                 };
-                                let _ = execute_hook(hook_clone, payload, Some(log_path)).await;
+                                let result =
+                                    execute_hook(hook_clone, payload, Some(log_path)).await;
+                                record_hook_error_outcome(&err_store, &result.entry);
                             });
                         }
                     }
@@ -2953,6 +3138,7 @@ mod tests {
         hook.where_clause = Some(serde_json::json!(["property:mosaico", "exists"]));
 
         let log_file = dir.path().join("hooks.log.jsonl");
+        let error_store = Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_file)));
         let (stop_tx, stop_rx) = watch::channel(false);
         let handle = spawn_group_hook_watcher_with_engine(
             group_id,
@@ -2962,6 +3148,7 @@ mod tests {
             peer.clone(),
             vec![hook],
             log_file.clone(),
+            error_store,
             Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
             stop_rx,
             Some(mock_engine),
@@ -3521,6 +3708,209 @@ mod tests {
         )?
         .expect("context expected");
         assert_eq!(agent_ctx_2.agent_session_id.as_deref(), Some("amber-agy"));
+        Ok(())
+    }
+
+    #[test]
+    fn hook_payload_stdin_json_contract() {
+        let mut hook = sample_hook("mosaico-dispatch", vec!["/bin/true".into()]);
+        let mut ctx = sample_ctx(false, None);
+        ctx.event = HookEvent::NoteSaved;
+        ctx.path = "projects/spiti/work/just-directories.md".into();
+        ctx.logical_path = Some("/projects/spiti/work/just-directories".into());
+        ctx.file_path = PathBuf::from("/tmp/spiti/projects/spiti/work/just-directories.md");
+        ctx.timestamp_ms = 1_797_507_453_970;
+        ctx.content_sha256 = Some("abc123".into());
+        ctx.author_name = Some("Pablo".into());
+        ctx.agent_session_id = None;
+        ctx.is_local_device = false;
+        ctx.added_lines = 3;
+        ctx.removed_lines = 1;
+        ctx.frontmatter
+            .insert("mosaico".into(), Value::String("true".into()));
+        ctx.body = Some("# Title\n\nBody\n".into());
+        ctx.diff = Some("@@ -1 +1 @@\n-old\n+new".into());
+
+        hook.include_body = false;
+        hook.include_diff = false;
+        let minimal = serde_json::to_value(HookPayload::from_context(&hook, &ctx)).unwrap();
+        assert_eq!(
+            minimal,
+            serde_json::json!({
+                "hook_id": "mosaico-dispatch",
+                "event": "note.saved",
+                "group": "personal",
+                "group_name": "Personal",
+                "path": "/projects/spiti/work/just-directories",
+                "file_path": "/tmp/spiti/projects/spiti/work/just-directories.md",
+                "timestamp_ms": 1_797_507_453_970_i64,
+                "content_sha256": "abc123",
+                "author_name": "Pablo",
+                "agent_session_id": null,
+                "is_local_device": false,
+                "added_lines": 3,
+                "removed_lines": 1,
+                "frontmatter": {
+                    "mosaico": "true"
+                }
+            })
+        );
+
+        hook.include_body = true;
+        hook.include_diff = true;
+        let full = serde_json::to_value(HookPayload::from_context(&hook, &ctx)).unwrap();
+        assert_eq!(
+            full,
+            serde_json::json!({
+                "hook_id": "mosaico-dispatch",
+                "event": "note.saved",
+                "group": "personal",
+                "group_name": "Personal",
+                "path": "/projects/spiti/work/just-directories",
+                "file_path": "/tmp/spiti/projects/spiti/work/just-directories.md",
+                "timestamp_ms": 1_797_507_453_970_i64,
+                "content_sha256": "abc123",
+                "author_name": "Pablo",
+                "agent_session_id": null,
+                "is_local_device": false,
+                "added_lines": 3,
+                "removed_lines": 1,
+                "frontmatter": {
+                    "mosaico": "true"
+                },
+                "body": "# Title\n\nBody\n",
+                "diff": "@@ -1 +1 @@\n-old\n+new"
+            })
+        );
+    }
+
+    #[test]
+    fn hook_error_store_records_orders_recovers_and_persists_across_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let errors_path = dir.path().join(HOOK_ERRORS_FILENAME);
+        let store = Arc::new(HookErrorStore::new(errors_path.clone()));
+
+        let make_entry = |hook_id: &str,
+                          path: &str,
+                          status: &str,
+                          exit_code: Option<i32>,
+                          error: Option<&str>,
+                          ts: i64| HookLogEntry {
+            timestamp_ms: ts,
+            hook_id: hook_id.into(),
+            event: HookEvent::NoteSaved,
+            group: "personal".into(),
+            path: path.into(),
+            status: status.into(),
+            exit_code,
+            duration_ms: 42,
+            error: error.map(str::to_owned),
+        };
+
+        // Concurrent failures for two distinct hooks both survive.
+        let s1 = Arc::clone(&store);
+        let s2 = Arc::clone(&store);
+        let e1 = make_entry(
+            "mosaico-dispatch",
+            "/projects/spiti/work/just-directories",
+            "failed",
+            Some(1),
+            Some("KeyError: 'group_id'\nsecond line"),
+            2000,
+        );
+        let e2 = make_entry(
+            "backup-hook",
+            "/notes/a",
+            "timeout",
+            None,
+            Some("hook timed out after 30s"),
+            2000,
+        );
+        let t1 = thread::spawn(move || s1.record_outcome(&e1));
+        let t2 = thread::spawn(move || s2.record_outcome(&e2));
+        t1.join().unwrap()?;
+        t2.join().unwrap()?;
+
+        // Stale older success and stale older failure must not clobber a newer failure.
+        store.record_outcome(&make_entry(
+            "mosaico-dispatch",
+            "/projects/spiti/work/older",
+            "ok",
+            Some(0),
+            None,
+            1500,
+        ))?;
+        store.record_outcome(&make_entry(
+            "mosaico-dispatch",
+            "/projects/spiti/work/older",
+            "failed",
+            Some(2),
+            Some("older error"),
+            1800,
+        ))?;
+
+        // Restarting (new HookErrorStore on same path) preserves unresolved entries.
+        let restarted = HookErrorStore::new(errors_path.clone());
+        let active = restarted.read_all()?;
+        assert_eq!(active.len(), 2);
+        assert_eq!(
+            active["mosaico-dispatch"],
+            HookErrorEntry {
+                hook: "mosaico-dispatch".into(),
+                path: "/projects/spiti/work/just-directories".into(),
+                exit_code: Some(1),
+                error: "KeyError: 'group_id'".into(),
+                timestamp_ms: 2000,
+            }
+        );
+        assert_eq!(active["backup-hook"].exit_code, None);
+        assert_eq!(active["backup-hook"].error, "hook timed out after 30s");
+
+        // Newer success clears only its own hook.
+        restarted.record_outcome(&make_entry(
+            "mosaico-dispatch",
+            "/projects/spiti/work/just-directories",
+            "ok",
+            Some(0),
+            None,
+            2500,
+        ))?;
+        let remaining = restarted.read_all()?;
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining.contains_key("backup-hook"));
+
+        // Clearing the final failing hook removes the file cleanly.
+        restarted.record_outcome(&make_entry(
+            "backup-hook",
+            "/notes/a",
+            "ok",
+            Some(0),
+            None,
+            2600,
+        ))?;
+        assert!(!errors_path.exists());
+        assert!(restarted.read_all()?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn direct_execute_hook_does_not_mutate_hook_errors_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let log_file = dir.path().join("hooks.log.jsonl");
+        let errors_file = hook_errors_path_for_log(&log_file);
+
+        let hook = sample_hook(
+            "cli-test-hook",
+            vec!["/nonexistent/spiti-missing-bin".into()],
+        );
+        let mut ctx = sample_ctx(false, None);
+        ctx.event = HookEvent::NoteSaved;
+        ctx.path = "notes/test.md".into();
+        let payload = HookPayload::from_context(&hook, &ctx);
+
+        let result = execute_hook(hook, payload, Some(log_file)).await;
+        assert_ne!(result.entry.status, "ok");
+        assert!(!errors_file.exists());
         Ok(())
     }
 }

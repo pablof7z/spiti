@@ -72,7 +72,7 @@ final class MacRestartCoordinator: ObservableObject {
     private let performFlushAndExitAction: @MainActor () -> Void
 
     init(
-        countdownDuration: TimeInterval = 15,
+        countdownDuration: TimeInterval = 60,
         snoozeDuration: TimeInterval = 5 * 60,
         nowProvider: @escaping () -> Date = Date.init,
         fetchStatusAction: (() async -> MacRestartStatusPayload?)? = nil,
@@ -173,8 +173,8 @@ final class MacRestartCoordinator: ObservableObject {
         switch mode.lowercased() {
         case "countdown":
             state = .countdown(
-                startedAt: now.addingTimeInterval(-6),
-                deadline: now.addingTimeInterval(9)
+                startedAt: now.addingTimeInterval(-24),
+                deadline: now.addingTimeInterval(36)
             )
         case "snoozed":
             state = .snoozed(until: now.addingTimeInterval(snoozeDuration))
@@ -376,6 +376,7 @@ struct MacRestartToolbarModifier: ViewModifier {
                         onOpenPendingChanges: onOpenPendingChanges
                     )
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
     }

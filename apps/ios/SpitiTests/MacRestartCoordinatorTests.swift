@@ -6,6 +6,14 @@ import XCTest
 
 @MainActor
 final class MacRestartCoordinatorTests: XCTestCase {
+    func testDefaultCountdownDurationIsSixtySeconds() {
+        let coordinator = MacRestartCoordinator(
+            requestRestartNowAction: { true },
+            performFlushAndExitAction: {}
+        )
+        XCTAssertEqual(coordinator.countdownDuration, 60)
+    }
+
     func testCountdownStartsOnStagedUpdateAndAutoRestartsWithFlush() async {
         var flushed = false
         var requestedRestart = false
@@ -217,7 +225,7 @@ final class MacRestartCoordinatorTests: XCTestCase {
 
     #if targetEnvironment(macCatalyst)
     func testMacRestartToolbarControlAndPendingUpdatesPaneRenderCleanly() throws {
-        let baseNow = Date().addingTimeInterval(-6)
+        let baseNow = Date().addingTimeInterval(-24)
         let sampleChanges = [
             MacRestartChangeEntry(
                 id: "1",
@@ -254,7 +262,7 @@ final class MacRestartCoordinatorTests: XCTestCase {
 
         for (name, configure) in states {
             let coordinator = MacRestartCoordinator(
-                countdownDuration: 15,
+                countdownDuration: 60,
                 snoozeDuration: 300,
                 nowProvider: { baseNow },
                 requestRestartNowAction: { true },
@@ -270,16 +278,6 @@ final class MacRestartCoordinatorTests: XCTestCase {
                         MacRestartToolbarControl(
                             coordinator: coordinator,
                             onOpenPendingChanges: {}
-                        )
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color(.secondarySystemFill))
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color(.separator).opacity(0.45), lineWidth: 0.75)
                         )
 
                         Text("Done")

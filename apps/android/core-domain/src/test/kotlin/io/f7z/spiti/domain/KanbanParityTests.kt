@@ -2,25 +2,31 @@ package io.f7z.spiti.domain
 
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.ArchiveFilterMode
+import io.f7z.spiti.domain.views.FilterField
+import io.f7z.spiti.domain.views.FilterGroup
+import io.f7z.spiti.domain.views.FilterNode
+import io.f7z.spiti.domain.views.FilterOperator
+import io.f7z.spiti.domain.views.FilterRule
+import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.KanbanBoard
 import io.f7z.spiti.domain.views.KanbanBoardConfig
 import io.f7z.spiti.domain.views.KanbanChildNotesMode
 import io.f7z.spiti.domain.views.KanbanColumn
 import io.f7z.spiti.domain.views.KanbanColumnColor
+import io.f7z.spiti.domain.views.KanbanColumnWriteAction
 import io.f7z.spiti.domain.views.KanbanCreation
 import io.f7z.spiti.domain.views.KanbanIdentity
 import io.f7z.spiti.domain.views.KanbanMove
-import io.f7z.spiti.domain.views.KanbanPropertyRule
-import io.f7z.spiti.domain.views.KanbanRuleKind
-import io.f7z.spiti.domain.views.KanbanRuleTarget
-import io.f7z.spiti.domain.views.WorkspaceView
+import io.f7z.spiti.domain.views.ViewAssigneeToken
 import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewEvaluator
 import io.f7z.spiti.domain.views.ViewPresentation
 import io.f7z.spiti.domain.views.ViewQueryWire
+import io.f7z.spiti.domain.views.WorkspaceView
 import io.f7z.spiti.domain.workspace.WorkspaceIndex
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -102,9 +108,13 @@ class KanbanParityTests {
         ).kanbanBoard)
         assertEquals("true", archivedBoard.buckets.flatMap { it.cards }.single { it.entry.path == "foo.md" }
             .children.single { it.entry.path == "foo/bar.md" }.propertyValue)
-        val saved = checkNotNull(ViewDocument.parse(view.id, ViewDocument.serialize(view)))
+        val serialized = ViewDocument.serialize(view)
+        assertTrue("Expected FilterGroup wire key 'filter'", serialized.contains("\"filter\""))
+        assertFalse("Must not emit removed 'rules' key", serialized.contains("\"rules\""))
+        val saved = checkNotNull(ViewDocument.parse(view.id, serialized))
         assertEquals(KanbanChildNotesMode.GROUPED, saved.effectiveKanbanConfig.childNotes)
         assertEquals("Status", saved.effectiveKanbanConfig.columns.first().childPropertyKey)
+        assertEquals(1, saved.effectiveKanbanConfig.columns.first().filter.children.size)
         val minimal = view.copy(kanbanConfig = KanbanBoardConfig(listOf(done)))
         val minimalMarkdown = ViewDocument.serialize(minimal)
         assertTrue(!minimalMarkdown.contains("childNotes") && !minimalMarkdown.contains("childPropertyKey"))
@@ -127,15 +137,16 @@ class KanbanParityTests {
         assertNull(updated.dueDate)
         assertEquals("# Task\n\nBody", updated.body)
         assertTrue(KanbanBoard.move(null, target, config, alice) is KanbanMove.Rejected)
-        assertNotNull(KanbanBoard.columnIssue(column("reserved", rule("created_by", "me"))))
-        assertNotNull(KanbanBoard.columnIssue(column("conflict", rule("status", "done"), clear("STATUS"))))
+        val readOnlyCol = column("ro", FilterRule("ro", FilterField.Property("created_by"), FilterOperator.EQUALS, FilterValue.Str("me")))
+        assertFalse(readOnlyCol.acceptsCardDrop)
+        assertTrue(KanbanBoard.move(original, readOnlyCol, KanbanBoardConfig(listOf(readOnlyCol)), alice) is KanbanMove.Rejected)
     }
 
     @Test
     fun `assignee rules use the assignment and preserve independent mentions`() {
         val reference = checkNotNull(alice.reference)
         val note = "---\nassigned_to: Old\n---\n# Task\n\nAsk $reference."
-        val owner = column("mine", currentUser("assigned-to"))
+        val owner = column("mine", currentUserAssigned())
         val maybe = KanbanBoardConfig.fallback()
         val config = KanbanBoardConfig(listOf(owner, maybe))
         val index = WorkspaceIndex.build(listOf("task.md"), { note })
@@ -146,6 +157,24 @@ class KanbanParityTests {
         assertNull(doc.propertyValue("assigned_to"))
         assertTrue(doc.body.contains(reference))
         assertTrue(KanbanBoard.move(note, owner, config, KanbanIdentity()) is KanbanMove.Rejected)
+    }
+
+    @Test
+    fun `extractWriteActions derives path, tag, assignee, and property actions`() {
+        val col = column(
+            "sprint",
+            FilterRule("p", FilterField.Path, FilterOperator.STARTS_WITH, FilterValue.Str("projects/spiti")),
+            FilterRule("t", FilterField.Tags, FilterOperator.IN_LIST, FilterValue.StringList(listOf("#urgent"))),
+            rule("status", "in-progress"),
+        )
+        assertEquals(
+            listOf(
+                KanbanColumnWriteAction.MoveToDirectory("projects/spiti"),
+                KanbanColumnWriteAction.AddTags(listOf("urgent")),
+                KanbanColumnWriteAction.SetProperty("status", "in-progress"),
+            ),
+            col.extractWriteActions(),
+        )
     }
 
     @Test
@@ -183,10 +212,21 @@ class KanbanParityTests {
     private fun create(view: WorkspaceView, column: KanbanColumn, occupied: Set<String> = emptySet()) =
         KanbanBoard.create(view, column, "Field notes", "An observation", occupied, alice, now, ZoneOffset.UTC)
 
-    private fun column(id: String, vararg rules: KanbanPropertyRule, startsFolded: Boolean = false) =
-        KanbanColumn(id, id, KanbanColumnColor.BLUE, startsFolded = startsFolded, rules = rules.toList())
+    private fun column(id: String, vararg rules: FilterRule, startsFolded: Boolean = false) =
+        KanbanColumn(
+            id = id,
+            title = id,
+            color = KanbanColumnColor.BLUE,
+            startsFolded = startsFolded,
+            filter = FilterGroup(id = id, children = rules.map { FilterNode.Rule(it) }),
+        )
 
-    private fun rule(key: String, value: String) = KanbanPropertyRule(key, key, KanbanRuleTarget(KanbanRuleKind.VALUE, value))
-    private fun clear(key: String) = KanbanPropertyRule(key, key, KanbanRuleTarget(KanbanRuleKind.EMPTY))
-    private fun currentUser(key: String) = KanbanPropertyRule(key, key, KanbanRuleTarget(KanbanRuleKind.CURRENT_USER))
+    private fun rule(key: String, value: String) =
+        FilterRule(key, FilterField.Property(key), FilterOperator.EQUALS, FilterValue.Str(value))
+
+    private fun clear(key: String) =
+        FilterRule(key, FilterField.Property(key), FilterOperator.IS_EMPTY, FilterValue.None)
+
+    private fun currentUserAssigned() =
+        FilterRule("assigned", FilterField.Assigned, FilterOperator.IN_LIST, FilterValue.StringList(listOf(ViewAssigneeToken.CURRENT_USER)))
 }

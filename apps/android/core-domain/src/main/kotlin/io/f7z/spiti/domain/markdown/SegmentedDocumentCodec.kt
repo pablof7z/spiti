@@ -118,20 +118,6 @@ internal object MarkdownPathUtil {
     }
 }
 
-enum class EditorMode {
-    Reading,
-    Editing,
-}
-
-enum class EditorInteractionMode(
-    val allowsDocumentEditing: Boolean,
-    val allowsChecklistEditing: Boolean,
-    val allowsMetadataEditing: Boolean,
-) {
-    Reading(allowsDocumentEditing = false, allowsChecklistEditing = true, allowsMetadataEditing = false),
-    Editing(allowsDocumentEditing = true, allowsChecklistEditing = true, allowsMetadataEditing = true),
-}
-
 data class ChecklistItem(
     val id: String = newSegmentId(),
     val isChecked: Boolean,
@@ -194,17 +180,6 @@ data class SegmentedDocument(
     val segments: List<NoteSegment>,
     val segmentRanges: List<Utf16Range> = emptyList(),
 )
-
-data class SegmentedEditorState(
-    val document: SegmentedDocument,
-    val mode: EditorMode = EditorMode.Reading,
-) {
-    val interactionMode: EditorInteractionMode
-        get() = when (mode) {
-            EditorMode.Editing -> EditorInteractionMode.Editing
-            EditorMode.Reading -> EditorInteractionMode.Reading
-        }
-}
 
 data class WikilinkParts(
     val target: String,

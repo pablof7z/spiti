@@ -96,6 +96,7 @@ struct WorkspaceSplitView: View {
     @State private var macTopBarHeight: CGFloat = 0
     @State private var macBottomBarHeight: CGFloat = 0
     @State private var macSplitContainerSize: CGSize = .zero
+    @StateObject private var hookErrorMonitor = MacHookErrorMonitor()
     #endif
 
     var body: some View {
@@ -144,6 +145,28 @@ struct WorkspaceSplitView: View {
             }
         }
         #if targetEnvironment(macCatalyst)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showsSidebar, !hookErrorMonitor.visibleErrors.isEmpty {
+                MacHookFailureBanner(errors: hookErrorMonitor.visibleErrors) {
+                    hookErrorMonitor.dismissAll()
+                }
+            }
+        }
+        .onAppear {
+            if showsSidebar {
+                hookErrorMonitor.start()
+            }
+        }
+        .onDisappear {
+            if showsSidebar {
+                hookErrorMonitor.stop()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if showsSidebar {
+                hookErrorMonitor.refresh()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .spitiToggleSidebar)) { notification in
             guard showsSidebar else { return }
             if let targetSceneID = notification.object as? String,

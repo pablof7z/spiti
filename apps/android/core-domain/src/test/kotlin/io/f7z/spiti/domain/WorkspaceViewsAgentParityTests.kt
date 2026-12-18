@@ -3,9 +3,6 @@ package io.f7z.spiti.domain
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
 import io.f7z.spiti.domain.invites.ParsedSpitiLink
 import io.f7z.spiti.domain.views.CalendarDateGrid
-import io.f7z.spiti.domain.views.CalendarEventCreationKind
-import io.f7z.spiti.domain.views.CalendarEventDraft
-import io.f7z.spiti.domain.views.CalendarEventDragMath
 import io.f7z.spiti.domain.views.CalendarViewLayout
 import io.f7z.spiti.domain.views.ContactImportInput
 import io.f7z.spiti.domain.views.ContactRecordMapper
@@ -669,39 +666,9 @@ class WorkspaceViewsAgentParityTests {
             assertEquals(e["columnCount"]!!.jsonPrimitive.int, actual.columnCount)
         }
 
-        for (dc in fixture["dragMathCases"]!!.jsonArray) {
-            val d = dc.jsonObject
-            if ("expectedSnappedMinute" in d) {
-                assertEquals(
-                    d["expectedSnappedMinute"]!!.jsonPrimitive.int,
-                    CalendarEventDragMath.snappedMinute(d["y"]!!.jsonPrimitive.double, d["hourHeight"]!!.jsonPrimitive.double)
-                )
-            } else {
-                val range = CalendarEventDragMath.normalizedTimedRange(
-                    day = LocalDate.parse(d["day"]!!.jsonPrimitive.content),
-                    anchorMinute = d["anchorMinute"]!!.jsonPrimitive.int,
-                    currentMinute = d["currentMinute"]!!.jsonPrimitive.int
-                )
-                assertEquals(d["expectedStartMin"]!!.jsonPrimitive.int, range.startMinute)
-                assertEquals(d["expectedEndMin"]!!.jsonPrimitive.int, range.endMinute)
-            }
-        }
-
         val monthDays = CalendarDateGrid.monthGridDays(overlapDay)
         assertEquals(35, monthDays.size)
         assertEquals("December 2026", CalendarDateGrid.periodTitle(overlapDay, CalendarViewLayout.MONTH))
-
-        val timedDraft = CalendarEventDraft.defaultNewEvent(
-            day = overlapDay,
-            mode = CalendarViewLayout.WEEK,
-            destinationDirectory = "trips/crete",
-            now = LocalDate.of(2026, 12, 19).atTime(10, 15)
-        ).copy(title = "Ferry Boarding")
-        assertTrue(timedDraft.canSave)
-        assertEquals("trips/crete/ferry-boarding.md", timedDraft.previewRelativePath())
-        val md = timedDraft.buildMarkdown()
-        assertTrue(md.contains("date-range: 2026-12-19 11:00 to 2026-12-19 12:00"))
-        assertTrue(timedDraft.withKind(CalendarEventCreationKind.DUE).buildMarkdown().contains("due: 2026-12-19"))
 
         assertEquals(
             fixture["expectedSuggestedFilename"]!!.jsonPrimitive.content,

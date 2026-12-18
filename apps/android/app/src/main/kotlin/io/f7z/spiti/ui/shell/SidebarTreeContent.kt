@@ -75,6 +75,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.FolderCollapseWindow
+import io.f7z.spiti.domain.views.FolderSortDirection
+import io.f7z.spiti.domain.views.FolderSortField
+import io.f7z.spiti.domain.views.FolderSortSetting
 import io.f7z.spiti.domain.views.LayeredSettingsResolver
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.QuickActionSurface
@@ -92,10 +96,25 @@ import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
 import java.util.Locale
 
-private data class VisibleSidebarRow(
-    val node: WorkspaceSidebarNode,
-    val depth: Int,
-)
+private sealed interface VisibleSidebarRow {
+    val key: String
+    val depth: Int
+
+    data class Node(
+        val node: WorkspaceSidebarNode,
+        override val depth: Int,
+    ) : VisibleSidebarRow {
+        override val key: String get() = "tree-${node.id}"
+    }
+
+    data class ShowMore(
+        val folderKey: String,
+        val hiddenCount: Int,
+        override val depth: Int,
+    ) : VisibleSidebarRow {
+        override val key: String get() = "show-more-$folderKey"
+    }
+}
 
 @Composable
 fun SidebarTreeContent(
@@ -110,6 +129,7 @@ fun SidebarTreeContent(
     modifier: Modifier = Modifier,
 ) {
     var expandedIds by remember(state.activeGroupId) { mutableStateOf(setOf<String>()) }
+    var expandedCollapsedFolders by remember(state.activeGroupId) { mutableStateOf(setOf<String>()) }
     var contextNode by remember { mutableStateOf<WorkspaceSidebarNode?>(null) }
     var moveNodeTarget by remember { mutableStateOf<WorkspaceSidebarNode?>(null) }
     var deleteNodeTarget by remember { mutableStateOf<WorkspaceSidebarNode?>(null) }
@@ -124,8 +144,28 @@ fun SidebarTreeContent(
         }
     }
 
-    val visibleRows = remember(state.sidebarTree, expandedIds) {
-        flattenSidebarTree(state.sidebarTree, expandedIds)
+    val visibleRows = remember(
+        state.sidebarTree,
+        expandedIds,
+        expandedCollapsedFolders,
+        activePath,
+        state.sharedPathSettings,
+        state.localSettings,
+        state.createdAtByPath,
+        state.updatedAtByPath,
+        state.activeGroupId,
+    ) {
+        flattenSidebarTree(
+            nodes = state.sidebarTree,
+            expandedIds = expandedIds,
+            expandedCollapsedFolders = expandedCollapsedFolders,
+            activePath = activePath,
+            groupKey = state.activeGroupId ?: "local",
+            sharedSettings = state.sharedPathSettings,
+            localSettings = state.localSettings,
+            createdAtByPath = state.createdAtByPath,
+            updatedAtByPath = state.updatedAtByPath,
+        )
     }
 
     val unseenKinds = remember(state.sidebarTree, state.unseenPaths, expandedIds) {
@@ -303,46 +343,64 @@ fun SidebarTreeContent(
             } else {
                 items(
                     items = visibleRows,
-                    key = { "tree-${it.node.id}" },
+                    key = { it.key },
                 ) { row ->
-                    val node = row.node
-                    val selected = activePath?.equals(node.notePath, ignoreCase = true) == true
-                    val hasChildren = !node.children.isNullOrEmpty()
-                    val isExpanded = node.id in expandedIds
-                    val unseenKind = unseenKinds[node.id] ?: SidebarUnseenKind.NONE
-
-                    Box {
-                        SidebarTreeRow(
-                            node = node,
-                            depth = row.depth,
-                            selected = selected,
-                            hasChildren = hasChildren,
-                            isExpanded = isExpanded,
-                            unseenKind = unseenKind,
-                            onToggleExpand = {
-                                expandedIds = if (isExpanded) {
-                                    expandedIds - node.id
-                                } else {
-                                    expandedIds + node.id
-                                }
-                            },
-                            onClick = {
-                                onSelectDestination(WorkspaceDestination.Note(node.notePath))
-                            },
-                            onOpenMenu = {
-                                contextNode = node
-                            },
-                        )
-
-                        if (contextNode?.id == node.id) {
-                            val isPinned = state.isPinned(node.notePath)
-                            val subtreeUnseen = remember(node, state.unseenPaths) {
-                                WorkspaceSidebarTree.unseenSubtreePaths(node, state.unseenPaths)
-                            }
-                            DropdownMenu(
-                                expanded = true,
-                                onDismissRequest = { contextNode = null },
+                    when (row) {
+                        is VisibleSidebarRow.ShowMore -> {
+                            TextButton(
+                                onClick = { expandedCollapsedFolders = expandedCollapsedFolders + row.folderKey },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = (12 + row.depth * 14).dp)
+                                    .testTag("sidebar-show-more-${row.folderKey}"),
                             ) {
+                                Text(
+                                    text = "Show ${row.hiddenCount} more",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        is VisibleSidebarRow.Node -> {
+                            val node = row.node
+                            val selected = activePath?.equals(node.notePath, ignoreCase = true) == true
+                            val hasChildren = !node.children.isNullOrEmpty()
+                            val isExpanded = node.id in expandedIds
+                            val unseenKind = unseenKinds[node.id] ?: SidebarUnseenKind.NONE
+
+                            Box {
+                                SidebarTreeRow(
+                                    node = node,
+                                    depth = row.depth,
+                                    selected = selected,
+                                    hasChildren = hasChildren,
+                                    isExpanded = isExpanded,
+                                    unseenKind = unseenKind,
+                                    onToggleExpand = {
+                                        expandedIds = if (isExpanded) {
+                                            expandedIds - node.id
+                                        } else {
+                                            expandedIds + node.id
+                                        }
+                                    },
+                                    onClick = {
+                                        onSelectDestination(WorkspaceDestination.Note(node.notePath))
+                                    },
+                                    onOpenMenu = {
+                                        contextNode = node
+                                    },
+                                )
+
+                                if (contextNode?.id == node.id) {
+                                    val isPinned = state.isPinned(node.notePath)
+                                    val subtreeUnseen = remember(node, state.unseenPaths) {
+                                        WorkspaceSidebarTree.unseenSubtreePaths(node, state.unseenPaths)
+                                    }
+                                    DropdownMenu(
+                                        expanded = true,
+                                        onDismissRequest = { contextNode = null },
+                                    ) {
                                 val actionTarget = LayeredSettingsResolver.target(node.notePath, node.title)
                                 val groupId = state.activeGroupId
                                 if (groupId != null && state.canMutateGroupSettings && onRunQuickAction != null) {
@@ -411,19 +469,21 @@ fun SidebarTreeContent(
                                         moveNodeTarget = node
                                     },
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                    onClick = {
-                                        contextNode = null
-                                        deleteNodeTarget = node
-                                    },
-                                )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                        onClick = {
+                                            contextNode = null
+                                            deleteNodeTarget = node
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -892,21 +952,96 @@ fun ProfileAvatar(
     }
 }
 
+private const val SIDEBAR_SIBLING_COLLAPSE_THRESHOLD = 5
+
+private fun sortSidebarNodes(
+    list: List<WorkspaceSidebarNode>,
+    sort: FolderSortSetting,
+    createdAtByPath: Map<String, Long>,
+    updatedAtByPath: Map<String, Long>,
+): List<WorkspaceSidebarNode> {
+    if (sort == FolderSortSetting.DEFAULT || list.size <= 1) return list
+    val comparator = Comparator<WorkspaceSidebarNode> { a, b ->
+        val primary = when (sort.field) {
+            FolderSortField.ALPHABETICAL -> a.title.compareTo(b.title, ignoreCase = true)
+            FolderSortField.CREATED_AT -> {
+                val ac = createdAtByPath[a.notePath] ?: 0L
+                val bc = createdAtByPath[b.notePath] ?: 0L
+                ac.compareTo(bc)
+            }
+            FolderSortField.UPDATED_AT -> {
+                val au = updatedAtByPath[a.notePath] ?: 0L
+                val bu = updatedAtByPath[b.notePath] ?: 0L
+                au.compareTo(bu)
+            }
+        }
+        val ordered = if (sort.direction == FolderSortDirection.DESCENDING) -primary else primary
+        if (ordered != 0) ordered else a.title.compareTo(b.title, ignoreCase = true)
+    }
+    return list.sortedWith(comparator)
+}
+
 private fun flattenSidebarTree(
     nodes: List<WorkspaceSidebarNode>,
     expandedIds: Set<String>,
+    expandedCollapsedFolders: Set<String>,
+    activePath: String?,
+    groupKey: String,
+    sharedSettings: Map<String, io.f7z.spiti.domain.views.SettingsNode>,
+    localSettings: io.f7z.spiti.domain.views.LocalSettingsDocument,
+    createdAtByPath: Map<String, Long>,
+    updatedAtByPath: Map<String, Long>,
+    nowMs: Long = System.currentTimeMillis(),
 ): List<VisibleSidebarRow> {
     val out = ArrayList<VisibleSidebarRow>()
-    fun visit(list: List<WorkspaceSidebarNode>, depth: Int) {
-        for (node in list) {
-            out.add(VisibleSidebarRow(node, depth))
+    fun containsActive(node: WorkspaceSidebarNode): Boolean {
+        if (activePath != null && node.notePath.equals(activePath, ignoreCase = true)) return true
+        return node.children?.any(::containsActive) == true
+    }
+
+    fun visit(list: List<WorkspaceSidebarNode>, folderPath: String, depth: Int) {
+        val sort = LayeredSettingsResolver.resolveFolderSort(folderPath, groupKey, sharedSettings, localSettings)
+        val sorted = sortSidebarNodes(list, sort, createdAtByPath, updatedAtByPath)
+        val collapseWindow = LayeredSettingsResolver.resolveFolderCollapseWindow(folderPath, groupKey, sharedSettings, localSettings)
+        val windowMs = collapseWindow.millis
+        val shouldCollapse = windowMs != null &&
+            sorted.size > SIDEBAR_SIBLING_COLLAPSE_THRESHOLD &&
+            folderPath !in expandedCollapsedFolders
+
+        val visibleNodes: List<WorkspaceSidebarNode>
+        val hiddenCount: Int
+        if (!shouldCollapse) {
+            visibleNodes = sorted
+            hiddenCount = 0
+        } else {
+            val kept = ArrayList<WorkspaceSidebarNode>(sorted.size)
+            var hidden = 0
+            sorted.forEachIndexed { index, node ->
+                val updatedAt = updatedAtByPath[node.notePath] ?: 0L
+                val isRecent = updatedAt > 0L && (nowMs - updatedAt) <= windowMs!!
+                val keep = index < SIDEBAR_SIBLING_COLLAPSE_THRESHOLD ||
+                    isRecent ||
+                    node.id in expandedIds ||
+                    containsActive(node)
+                if (keep) kept.add(node) else hidden++
+            }
+            visibleNodes = kept
+            hiddenCount = hidden
+        }
+
+        for (node in visibleNodes) {
+            out.add(VisibleSidebarRow.Node(node, depth))
             val children = node.children
             if (!children.isNullOrEmpty() && node.id in expandedIds) {
-                visit(children, depth + 1)
+                val childFolder = node.childDirectory.trim('/').let { if (it.isEmpty()) "/" else "/$it" }
+                visit(children, childFolder, depth + 1)
             }
         }
+        if (hiddenCount > 0) {
+            out.add(VisibleSidebarRow.ShowMore(folderPath, hiddenCount, depth))
+        }
     }
-    visit(nodes, 0)
+    visit(nodes, "/", 0)
     return out
 }
 

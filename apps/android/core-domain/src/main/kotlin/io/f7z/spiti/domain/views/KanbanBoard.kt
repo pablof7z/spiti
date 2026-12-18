@@ -37,7 +37,11 @@ data class KanbanBoardResult(val buckets: List<KanbanBucket>) {
 }
 
 sealed interface KanbanMove {
-    data class Edited(val markdown: String, val earlierColumnTitle: String? = null) : KanbanMove
+    data class Edited(
+        val markdown: String,
+        val earlierColumnTitle: String? = null,
+        val targetDirectory: String? = null,
+    ) : KanbanMove
     data class Rejected(val reason: String) : KanbanMove
 }
 
@@ -55,16 +59,32 @@ object KanbanBoard {
         config: KanbanBoardConfig,
         identity: KanbanIdentity,
         roster: HouseholdRoster? = null,
+        context: ViewEvaluator.Context? = null,
     ): KanbanBoardResult {
         val columns = config.columns.distinctBy { it.id }
         val fallback = columns.firstOrNull { it.isFallback }
         val uniqueConfig = config.copy(columns = columns)
+        val evalContext = context ?: ViewEvaluator.Context(
+            index = WorkspaceIndex(entries = entries, allTags = emptyList(), contactTags = emptyList()),
+            textForPath = { "" },
+            currentMemberId = identity.memberId,
+            roster = roster,
+            currentMemberNames = identity.names,
+        )
+        val todoGroupsByPath = evalContext.index.todos.sourceGroups.associateBy { it.pagePath.lowercase(Locale.ROOT) }
+        val calendarPathsLower = evalContext.index.calendar.items.mapTo(HashSet()) { it.pagePath.lowercase(Locale.ROOT) }
         val placements = entries.mapNotNull { entry ->
-            val column = firstMatchingColumn(entry.frontmatterProperties, uniqueConfig, identity) ?: fallback
+            val column = firstMatchingColumn(
+                entry = entry,
+                config = uniqueConfig,
+                context = evalContext,
+                todoGroupsByPath = todoGroupsByPath,
+                calendarPathsLower = calendarPathsLower,
+            ) ?: fallback
             column?.let { entry to it }
         }
         val parents = if (config.childNotes == KanbanChildNotesMode.SEPARATE) emptyMap()
-            else nearestParents(placements.map { it.first })
+        else nearestParents(placements.map { it.first })
         val directChildren = if (config.childNotes == KanbanChildNotesMode.GROUPED) {
             placements.map { it.first }.filter { entry ->
                 val parent = parents[pathKey(entry.path)]
@@ -122,11 +142,14 @@ object KanbanBoard {
     }
 
     fun firstMatchingColumn(
-        properties: Map<String, String>,
+        entry: WorkspaceEntrySummary,
         config: KanbanBoardConfig,
-        identity: KanbanIdentity,
+        context: ViewEvaluator.Context,
+        todoGroupsByPath: Map<String, WorkspaceTodoPageGroup> = emptyMap(),
+        calendarPathsLower: Set<String> = emptySet(),
     ): KanbanColumn? = config.columns.firstOrNull { column ->
-        !column.isFallback && column.rules.isNotEmpty() && column.rules.all { matchesRule(it, properties, identity) }
+        !column.isFallback && column.filter.children.isNotEmpty() &&
+            ViewEvaluator.matchesEntry(column.filter, entry, context, todoGroupsByPath, calendarPathsLower)
     }
 
     fun assigneeLabel(entry: WorkspaceEntrySummary): String? =
@@ -134,27 +157,6 @@ object KanbanBoard {
 
     private fun assigneeValues(properties: Map<String, String>): List<String> =
         properties.entries.filter { isAssignee(it.key) }.map { it.value.trim() }.filter { it.isNotEmpty() }
-
-    private fun matchesRule(rule: KanbanPropertyRule, properties: Map<String, String>, identity: KanbanIdentity): Boolean {
-        val key = rule.key.trim()
-        if (key.isEmpty()) return false
-        val assignee = isAssignee(key)
-        val values = if (assignee) assigneeValues(properties) else properties.entries
-            .firstOrNull { it.key.trim().equals(key, ignoreCase = true) }?.value?.trim()?.takeUnless(String::isEmpty)
-            ?.let(::listOf).orEmpty()
-
-        return when (rule.target.kind) {
-            KanbanRuleKind.EMPTY -> values.isEmpty()
-            KanbanRuleKind.CURRENT_USER -> values.any(identity::matches)
-            KanbanRuleKind.VALUE -> {
-                val expected = rule.target.value?.trim()?.takeUnless(String::isEmpty) ?: return false
-                values.any { raw ->
-                    raw.equals(expected, ignoreCase = true) ||
-                        (assignee && HouseholdMember.fallbackName(raw).equals(expected, ignoreCase = true))
-                }
-            }
-        }
-    }
 
     fun configIssue(config: KanbanBoardConfig): String? {
         if (config.columns.count { it.isFallback } > 1) return "Choose at most one fallback column."
@@ -165,35 +167,8 @@ object KanbanBoard {
     fun columnIssue(column: KanbanColumn): String? {
         if (column.id.isBlank()) return "This column has no identifier."
         if (column.title.isBlank()) return "Enter a column name."
-        if (column.isFallback) return if (column.rules.isEmpty()) null else "The fallback column cannot have rules."
-        if (column.rules.isEmpty()) return "Add at least one property rule."
-        val values = mutableMapOf<String, KanbanRuleTarget>()
-        for (rule in column.rules) {
-            val key = rule.key.trim()
-            if (!writableKey(key)) return "Choose an editable property for the rule."
-            if (rule.target.kind == KanbanRuleKind.VALUE && rule.target.value.isNullOrBlank()) {
-                return "Enter a value for $key."
-            }
-            val rawValue = rule.target.value?.trim()
-            if (rule.target.kind == KanbanRuleKind.CURRENT_USER &&
-                (NoteDocument.BuiltInField.isDueKey(key) || NoteDocument.BuiltInField.isDateKey(key) || NoteDocument.BuiltInField.isDateRangeKey(key))
-            ) return "Choose a date value for $key."
-            if (rule.target.kind == KanbanRuleKind.VALUE && rawValue != null) {
-                val valid = when {
-                    NoteDocument.BuiltInField.isDueKey(key) -> NoteDocument.isValidISODate(rawValue)
-                    NoteDocument.BuiltInField.isDateKey(key) -> NoteDocument.extractCalendarISODate(rawValue) != null
-                    NoteDocument.BuiltInField.isDateRangeKey(key) -> WorkspaceDateRange.parse(rawValue) != null
-                    else -> true
-                }
-                if (!valid) return "Enter a valid date for $key."
-            }
-            val normalized = canonicalKey(key)
-            val target = rule.target.copy(value = if (rule.target.kind == KanbanRuleKind.VALUE) {
-                rule.target.value?.trim()?.lowercase(Locale.ROOT)
-            } else null)
-            val previous = values.put(normalized, target)
-            if (previous != null && previous != target) return "Column has conflicting rules for $key."
-        }
+        if (column.isFallback) return if (column.filter.children.isEmpty()) null else "The fallback column cannot have filters."
+        if (column.filter.children.isEmpty()) return "Add at least one filter."
         return null
     }
 
@@ -205,7 +180,7 @@ object KanbanBoard {
     private fun reservedForm(key: String): String =
         key.trim().lowercase(Locale.ROOT).replace('_', ' ').replace('-', ' ')
 
-    private fun writableKey(key: String): Boolean =
+    fun writableKey(key: String): Boolean =
         key.isNotBlank() && key.none { it == ':' || it.isISOControl() || it == '\u2028' || it == '\u2029' } &&
             reservedForm(key) !in reservedKeys
 
@@ -214,44 +189,115 @@ object KanbanBoard {
         target: KanbanColumn,
         config: KanbanBoardConfig,
         identity: KanbanIdentity,
+        notePath: String = "note.md",
+        roster: HouseholdRoster? = null,
     ): KanbanMove {
-        if (markdown == null) return KanbanMove.Rejected("This note could not be found.")
+        val sourceMarkdown = markdown ?: return KanbanMove.Rejected("This note could not be found.")
         if (target.isFallback || config.columns.none { it == target }) {
-            return KanbanMove.Rejected("Choose a column with property rules.")
+            return KanbanMove.Rejected("Choose a column with filters.")
         }
         columnIssue(target)?.let { return KanbanMove.Rejected(it) }
-        if (target.rules.any { it.target.kind == KanbanRuleKind.CURRENT_USER } && identity.reference.isNullOrBlank()) {
+        val actions = target.extractWriteActions()
+        if (actions.isEmpty()) {
+            return KanbanMove.Rejected("This column uses read-only filters and cannot accept moved cards.")
+        }
+        val needsCurrentUser = actions.any {
+            it is KanbanColumnWriteAction.SetPropertyToCurrentUser ||
+                (it is KanbanColumnWriteAction.SetAssignee &&
+                    (it.token.equals(ViewAssigneeToken.CURRENT_USER, ignoreCase = true) ||
+                        it.token.equals("me", ignoreCase = true)))
+        }
+        if (needsCurrentUser && identity.reference.isNullOrBlank()) {
             return KanbanMove.Rejected("Set your profile name to use a current-user rule.")
         }
         return try {
-            val edited = target.rules.fold(markdown) { source, rule -> applyColumnRule(source, rule, identity) }
-            val document = NoteDocument(edited)
-            val properties = document.properties.associate { it.key to it.value }
-            val earlier = firstMatchingColumn(properties, config, identity)?.takeIf { it.id != target.id }
-            KanbanMove.Edited(edited, earlier?.title)
+            var edited: String = sourceMarkdown
+            var targetDir: String? = null
+            for (action in actions) {
+                if (action is KanbanColumnWriteAction.MoveToDirectory) {
+                    targetDir = action.directory
+                } else {
+                    edited = applyWriteAction(edited, action, identity, roster)
+                }
+            }
+            val effectivePath = if (targetDir != null) {
+                val filename = notePath.substringAfterLast('/')
+                WorkspacePath.normalize("$targetDir/$filename") ?: notePath
+            } else notePath
+            val probeIndex = WorkspaceIndex.build(
+                paths = listOf(effectivePath),
+                textForPath = { edited },
+            )
+            val entry = probeIndex.entry(effectivePath)
+            val earlier = if (entry != null) {
+                val ctx = ViewEvaluator.Context(
+                    index = probeIndex,
+                    textForPath = { edited },
+                    currentMemberId = identity.memberId,
+                    roster = roster,
+                    currentMemberNames = identity.names,
+                )
+                firstMatchingColumn(entry, config, ctx)?.takeIf { it.id != target.id }
+            } else null
+            KanbanMove.Edited(edited, earlier?.title, targetDir)
         } catch (error: NoteDocument.EditException) {
             KanbanMove.Rejected(error.message ?: "Couldn't update this note's properties.")
         }
     }
 
-    private fun applyColumnRule(markdown: String, rule: KanbanPropertyRule, identity: KanbanIdentity): String {
+    private fun applyWriteAction(
+        markdown: String,
+        action: KanbanColumnWriteAction,
+        identity: KanbanIdentity,
+        roster: HouseholdRoster?,
+    ): String {
         var doc = NoteDocument(markdown)
-        val key = rule.key.trim()
-        val value = when (rule.target.kind) {
-            KanbanRuleKind.EMPTY -> null
-            KanbanRuleKind.VALUE -> rule.target.value?.trim()
-            KanbanRuleKind.CURRENT_USER -> identity.reference
-        }
-        if (isAssignee(key)) {
-            var next = doc.settingPerson(NoteDocument.PersonField.ASSIGNED_TO, value)
-            doc = NoteDocument(next)
-            for (alias in doc.customProperties.filter { isAssignee(it.key) }) {
-                next = doc.removingProperty(alias.key)
+        return when (action) {
+            is KanbanColumnWriteAction.SetProperty -> setProperty(doc, action.key, action.value)
+            is KanbanColumnWriteAction.RemoveProperty -> setProperty(doc, action.key, null)
+            is KanbanColumnWriteAction.SetPropertyToCurrentUser -> setProperty(doc, action.key, identity.reference)
+            is KanbanColumnWriteAction.ClearAssignee -> {
+                var next = doc.settingPerson(NoteDocument.PersonField.ASSIGNED_TO, null)
                 doc = NoteDocument(next)
+                for (alias in doc.customProperties.filter { isAssignee(it.key) }) {
+                    next = doc.removingProperty(alias.key)
+                    doc = NoteDocument(next)
+                }
+                next
             }
-            return next
+            is KanbanColumnWriteAction.SetAssignee -> {
+                val resolved = when {
+                    action.token.equals(ViewAssigneeToken.CURRENT_USER, ignoreCase = true) ||
+                        action.token.equals("me", ignoreCase = true) -> identity.reference
+                    else -> roster?.members?.firstOrNull {
+                        it.id.equals(action.token, ignoreCase = true) ||
+                            it.name.equals(action.token, ignoreCase = true)
+                    }?.reference(roster) ?: action.token
+                }
+                var next = doc.settingPerson(NoteDocument.PersonField.ASSIGNED_TO, resolved)
+                doc = NoteDocument(next)
+                for (alias in doc.customProperties.filter { isAssignee(it.key) }) {
+                    next = doc.removingProperty(alias.key)
+                    doc = NoteDocument(next)
+                }
+                next
+            }
+            is KanbanColumnWriteAction.AddTags -> {
+                val existingLower = doc.body.lowercase(Locale.ROOT)
+                val missing = action.tags.filter { tag ->
+                    val marker = "#${tag.lowercase(Locale.ROOT)}"
+                    !existingLower.contains(marker)
+                }
+                if (missing.isEmpty()) markdown
+                else {
+                    val suffix = missing.joinToString(" ") { "#$it" }
+                    val trimmedBody = doc.body.trimEnd()
+                    val nextBody = if (trimmedBody.isEmpty()) "$suffix\n" else "$trimmedBody\n\n$suffix\n"
+                    doc.replacingBody(nextBody)
+                }
+            }
+            is KanbanColumnWriteAction.MoveToDirectory -> markdown
         }
-        return setProperty(doc, key, value)
     }
 
     private fun setProperty(document: NoteDocument, key: String, value: String?): String {
@@ -274,7 +320,7 @@ object KanbanBoard {
         columnIssue(column)?.let { return it }
         val options = expand(filter) ?: return null
         if (options.any { branchAllows(it, column, identity) }) return null
-        return "This column’s rules conflict with the view filters."
+        return "This column’s filters conflict with the view filters."
     }
 
     fun create(
@@ -286,25 +332,35 @@ object KanbanBoard {
         identity: KanbanIdentity,
         now: Instant = Instant.now(),
         zone: ZoneId = ZoneId.systemDefault(),
+        roster: HouseholdRoster? = null,
     ): KanbanCreation {
-        if (column.isFallback) return KanbanCreation.Rejected("Choose a column with property rules.")
+        if (column.isFallback) return KanbanCreation.Rejected("Choose a column with filters.")
         if (column !in view.effectiveKanbanConfig.columns) return KanbanCreation.Rejected("This column changed.")
         columnIssue(column)?.let { return KanbanCreation.Rejected(it) }
-        if (column.rules.any { it.target.kind == KanbanRuleKind.CURRENT_USER } && identity.reference.isNullOrBlank()) {
+        val actions = column.extractWriteActions()
+        val needsCurrentUser = actions.any {
+            it is KanbanColumnWriteAction.SetPropertyToCurrentUser ||
+                (it is KanbanColumnWriteAction.SetAssignee &&
+                    (it.token.equals(ViewAssigneeToken.CURRENT_USER, ignoreCase = true) ||
+                        it.token.equals("me", ignoreCase = true)))
+        }
+        if (needsCurrentUser && identity.reference.isNullOrBlank()) {
             return KanbanCreation.Rejected("Set your profile name to use a current-user rule.")
         }
         val options = expand(view.filter) ?: return KanbanCreation.Rejected("This view has too many filter combinations.")
         val branches = options.filter { branchAllows(it, column, identity) }.sortedWith(
             compareBy<List<FilterRule>>({ branch -> branch.count(::isPositivePath) }, { it.size })
         )
-        if (branches.isEmpty()) return KanbanCreation.Rejected("This column’s rules conflict with the view filters.")
+        if (branches.isEmpty()) return KanbanCreation.Rejected("This column’s filters conflict with the view filters.")
         val cleanTitle = title.lineSequence().joinToString(" ").trim().ifEmpty { "Untitled Card" }
         val occupied = existingPaths.mapTo(hashSetOf()) { it.lowercase(Locale.ROOT) }
+        val moveDirs = actions.filterIsInstance<KanbanColumnWriteAction.MoveToDirectory>().map { it.directory }
         var earlierColumn: String? = null
         for (branch in branches) {
-            val draft = runCatching { draftMarkdown(view, branch, column, cleanTitle, description.trim(), identity) }
+            val draft = runCatching { draftMarkdown(view, branch, actions, cleanTitle, description.trim(), identity, roster) }
                 .getOrNull() ?: continue
-            for (folder in candidateFolders(branch)) {
+            val folders = (moveDirs + candidateFolders(branch)).distinct()
+            for (folder in folders) {
                 val path = nextPath(folder, cleanTitle, occupied) ?: continue
                 val index = WorkspaceIndex.build(
                     paths = listOf(path),
@@ -313,14 +369,14 @@ object KanbanBoard {
                     zoneId = zone,
                 )
                 val entry = index.entry(path) ?: continue
-                val first = firstMatchingColumn(entry.frontmatterProperties, view.effectiveKanbanConfig, identity)
+                val context = ViewEvaluator.Context(
+                    index, { draft }, identity.memberId, roster = roster, now = now, zoneId = zone, currentMemberNames = identity.names,
+                )
+                val first = firstMatchingColumn(entry, view.effectiveKanbanConfig, context)
                 if (first?.id != column.id) {
                     if (first != null) earlierColumn = first.title
                     continue
                 }
-                val context = ViewEvaluator.Context(
-                    index, { draft }, identity.memberId, now = now, zoneId = zone, currentMemberNames = identity.names,
-                )
                 if (ViewEvaluator.evaluate(view.copy(viewAs = ViewPresentation.NOTES), context = context).matchingCount > 0) {
                     return KanbanCreation.Ready(path, draft)
                 }
@@ -328,17 +384,18 @@ object KanbanBoard {
         }
         return KanbanCreation.Rejected(
             earlierColumn?.let { "This card matches the earlier column “$it” first." }
-                ?: "The card does not match the view filters. Check its title, description, and column rules.",
+                ?: "The card does not match the view filters. Check its title, description, and column filters.",
         )
     }
 
     private fun draftMarkdown(
         view: WorkspaceView,
         branch: List<FilterRule>,
-        column: KanbanColumn,
+        actions: List<KanbanColumnWriteAction>,
         title: String,
         description: String,
         identity: KanbanIdentity,
+        roster: HouseholdRoster?,
     ): String {
         val tags = branch.filter { it.field == FilterField.Tags && it.op in positiveValues }
             .flatMap { it.value.listValue }.map { it.trim().trimStart('#') }
@@ -353,7 +410,7 @@ object KanbanBoard {
             if (value == null || rule.op !in positiveValues) continue
             markdown = when (val field = rule.field) {
                 FilterField.Type -> if (value.lowercase(Locale.ROOT) in setOf("note", "notes", "todo", "todos", "calendar")) markdown
-                    else document.settingType(value)
+                else document.settingType(value)
                 FilterField.Assigned -> when (value.lowercase(Locale.ROOT)) {
                     ViewAssigneeToken.CURRENT_USER, "me" ->
                         document.settingPerson(NoteDocument.PersonField.ASSIGNED_TO, identity.reference)
@@ -365,7 +422,7 @@ object KanbanBoard {
                 else -> markdown
             }
         }
-        return column.rules.fold(markdown) { source, rule -> applyColumnRule(source, rule, identity) }
+        return actions.fold(markdown) { source, action -> applyWriteAction(source, action, identity, roster) }
     }
 
     private fun nextPath(folder: String, title: String, occupied: Set<String>): String? {
@@ -403,7 +460,19 @@ object KanbanBoard {
                     rule.value.listValue.any { ViewEvaluator.matchesPathPrefix("$folder/probe.md".trimStart('/'), it) }
                 }
             }) return false
-        val constraints = column.rules.associateBy { canonicalKey(it.key) }
+        val actions = column.extractWriteActions()
+        val propertyTargets = buildMap<String, String?> {
+            for (action in actions) {
+                when (action) {
+                    is KanbanColumnWriteAction.SetProperty -> put(canonicalKey(action.key), action.value.trim().lowercase(Locale.ROOT))
+                    is KanbanColumnWriteAction.RemoveProperty -> put(canonicalKey(action.key), null)
+                    is KanbanColumnWriteAction.SetPropertyToCurrentUser -> put(canonicalKey(action.key), ViewAssigneeToken.CURRENT_USER)
+                    is KanbanColumnWriteAction.SetAssignee -> put("assigned to", action.token.trim().lowercase(Locale.ROOT))
+                    is KanbanColumnWriteAction.ClearAssignee -> put("assigned to", null)
+                    else -> Unit
+                }
+            }
+        }
         return branch.all { rule ->
             val key = when (val field = rule.field) {
                 is FilterField.Property -> canonicalKey(field.key)
@@ -412,18 +481,20 @@ object KanbanBoard {
                 FilterField.Type -> "type"
                 else -> return@all true
             }
-            val target = constraints[key]?.target ?: return@all true
+            if (key !in propertyTargets) return@all true
+            val actual = propertyTargets[key]
+            val empty = actual == null
             val wanted = rule.value.listValue.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
-            val actual = target.value?.trim()?.lowercase(Locale.ROOT)
-            val empty = target.kind == KanbanRuleKind.EMPTY
-            val matchesUser = target.kind == KanbanRuleKind.CURRENT_USER || (actual != null && identity.matches(actual))
+            val matchesUser = actual == ViewAssigneeToken.CURRENT_USER || (actual != null && identity.matches(actual))
             val found = if (rule.field == FilterField.Assigned) {
-                wanted.any { token -> when (token) {
-                    ViewAssigneeToken.UNASSIGNED -> empty
-                    ViewAssigneeToken.CURRENT_USER, "me" -> matchesUser
-                    else -> actual?.let { (HouseholdMember.idForReference(it) ?: it) == token } == true
-                } }
-            } else actual in wanted || (target.kind == KanbanRuleKind.CURRENT_USER && wanted.any(identity::matches))
+                wanted.any { token ->
+                    when (token) {
+                        ViewAssigneeToken.UNASSIGNED -> empty
+                        ViewAssigneeToken.CURRENT_USER, "me" -> matchesUser
+                        else -> actual?.let { (HouseholdMember.idForReference(it) ?: it) == token } == true
+                    }
+                }
+            } else actual in wanted || (actual == ViewAssigneeToken.CURRENT_USER && wanted.any(identity::matches))
             when (rule.op) {
                 FilterOperator.IS_EMPTY -> empty
                 FilterOperator.EXISTS -> !empty

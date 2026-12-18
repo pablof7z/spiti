@@ -55,7 +55,7 @@ class FileBackedViewTests {
         assertFalse(view.isPinned)
         assertEquals(listOf("not-now", "__maybe__", "done"), view.effectiveKanbanConfig.columns.map { it.id })
         assertTrue(view.effectiveKanbanConfig.columns[1].startsFolded)
-        assertTrue(view.effectiveKanbanConfig.columns[1].rules.isEmpty())
+        assertTrue(view.effectiveKanbanConfig.columns[1].filter.isEmpty)
 
         val edited = view.copy(title = "Work", icon = null)
         val serialized = ViewDocument.serialize(edited, markdown)

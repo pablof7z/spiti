@@ -18,7 +18,10 @@ use uuid::Uuid;
 
 use crate::{
     config::{HookConfig, slugify_group_name, sync_group_symlinks},
-    hooks::{MAX_CONCURRENT_HOOKS, spawn_group_hook_watcher},
+    hooks::{
+        HookErrorStore, MAX_CONCURRENT_HOOKS, hook_errors_path_for_log,
+        spawn_group_hook_watcher_with_error_store,
+    },
     workspace_peer::FolderWorkspace,
 };
 
@@ -120,6 +123,7 @@ pub struct GroupManager {
     hooks_enabled: bool,
     hooks: Vec<HookConfig>,
     hooks_log_path: Option<PathBuf>,
+    hook_error_store: Option<Arc<HookErrorStore>>,
     hook_semaphore: Arc<Semaphore>,
     groups: RwLock<BTreeMap<Uuid, Arc<RunningGroup>>>,
     lifecycle_lock: tokio::sync::Mutex<()>,
@@ -133,6 +137,7 @@ impl GroupManager {
             hooks_enabled: true,
             hooks: Vec::new(),
             hooks_log_path: None,
+            hook_error_store: None,
             hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
             groups: RwLock::new(BTreeMap::new()),
             lifecycle_lock: tokio::sync::Mutex::new(()),
@@ -147,6 +152,9 @@ impl GroupManager {
     ) -> Self {
         self.hooks_enabled = enabled;
         self.hooks = hooks;
+        self.hook_error_store = Some(Arc::new(HookErrorStore::new(hook_errors_path_for_log(
+            &hooks_log_path,
+        ))));
         self.hooks_log_path = Some(hooks_log_path);
         self
     }
@@ -183,6 +191,7 @@ impl GroupManager {
             hooks_enabled: false,
             hooks: Vec::new(),
             hooks_log_path: None,
+            hook_error_store: None,
             hook_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_HOOKS)),
             groups: RwLock::new(map),
             lifecycle_lock: tokio::sync::Mutex::new(()),
@@ -307,7 +316,10 @@ impl GroupManager {
                     .hooks_log_path
                     .clone()
                     .unwrap_or_else(|| group_dir.join("hooks.log.jsonl"));
-                Some(spawn_group_hook_watcher(
+                let error_store = self.hook_error_store.clone().unwrap_or_else(|| {
+                    Arc::new(HookErrorStore::new(hook_errors_path_for_log(&log_path)))
+                });
+                Some(spawn_group_hook_watcher_with_error_store(
                     group_id,
                     name_lock.clone(),
                     markdown_dir.clone(),
@@ -315,6 +327,7 @@ impl GroupManager {
                     peer.clone(),
                     self.hooks.clone(),
                     log_path,
+                    error_store,
                     self.hook_semaphore.clone(),
                     stop_tx.subscribe(),
                 ))

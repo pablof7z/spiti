@@ -524,8 +524,6 @@ fun SearchAndQuickOpenScreen(
                                 hasFilters = true,
                                 layout = calendarLayout,
                                 onLayoutChange = { calendarLayout = it },
-                                sidebarNodes = sidebarNodes,
-                                existingPaths = notesMap.keys,
                                 viewTitle = "Search Results",
                                 groupId = groupId,
                                 embeddedInView = true,
@@ -533,7 +531,6 @@ fun SearchAndQuickOpenScreen(
                                     recordSearchIfMeaningful()
                                     onOpenNote(path)
                                 },
-                                onCreateEventNote = onCreateCalendarNote,
                             )
                         }
 

@@ -103,6 +103,68 @@ sealed class HeadingFontSetting {
     }
 }
 
+enum class FolderSortField(val rawValue: String, val displayName: String, val shortName: String) {
+    ALPHABETICAL("alphabetical", "Alphabetical", "Name"),
+    CREATED_AT("created_at", "Creation Time", "Created"),
+    UPDATED_AT("updated_at", "Last Changed", "Changed");
+
+    val defaultDirection: FolderSortDirection
+        get() = when (this) {
+            ALPHABETICAL -> FolderSortDirection.ASCENDING
+            CREATED_AT, UPDATED_AT -> FolderSortDirection.DESCENDING
+        }
+}
+
+enum class FolderSortDirection(val rawValue: String) {
+    ASCENDING("asc"),
+    DESCENDING("desc")
+}
+
+data class FolderSortSetting(
+    val field: FolderSortField,
+    val direction: FolderSortDirection,
+) {
+    val rawValue: String
+        get() = if (direction == FolderSortDirection.DESCENDING) "-${this.field.rawValue}" else this.field.rawValue
+
+    companion object {
+        val DEFAULT = FolderSortSetting(FolderSortField.ALPHABETICAL, FolderSortDirection.ASCENDING)
+
+        fun parse(rawValue: String): FolderSortSetting? {
+            val trimmed = rawValue.trim().lowercase(Locale.ROOT)
+            if (trimmed.isEmpty()) return null
+            val isDescending = trimmed.startsWith("-")
+            val key = if (isDescending) trimmed.drop(1) else trimmed
+            val field = when (key) {
+                "alphabetical", "title", "name" -> FolderSortField.ALPHABETICAL
+                "created_at", "createdat", "created" -> FolderSortField.CREATED_AT
+                "updated_at", "updatedat", "updated", "modified", "changed" -> FolderSortField.UPDATED_AT
+                else -> return null
+            }
+            return FolderSortSetting(field, if (isDescending) FolderSortDirection.DESCENDING else FolderSortDirection.ASCENDING)
+        }
+    }
+}
+
+enum class FolderCollapseWindow(val rawValue: String, val displayName: String, val shortName: String, val millis: Long?) {
+    ONE_HOUR("1h", "After 1 Hour", "1h", 3_600_000L),
+    ONE_DAY("24h", "After 1 Day", "1d", 86_400_000L),
+    ONE_WEEK("7d", "After 1 Week", "7d", 604_800_000L),
+    NEVER("never", "Never", "Never", null);
+
+    companion object {
+        val DEFAULT = ONE_HOUR
+
+        fun parse(rawValue: String): FolderCollapseWindow? = when (rawValue.trim().lowercase(Locale.ROOT)) {
+            "1h", "hour", "one_hour" -> ONE_HOUR
+            "24h", "1d", "day", "one_day" -> ONE_DAY
+            "7d", "1w", "week", "one_week" -> ONE_WEEK
+            "never", "off", "none" -> NEVER
+            else -> null
+        }
+    }
+}
+
 enum class FontSizeSetting(val rawValue: String, val displayName: String, val scaleFactor: Float) {
     EXTRA_SMALL("xs", "Extra Small", 0.82f),
     SMALL("small", "Small", 0.90f),
@@ -210,6 +272,18 @@ data class SettingsNode(
         val updated = JsonObject(existing + (personKey to JsonArray(paths.map(::JsonPrimitive))))
         return SettingsNode(raw + ("pinned_by_person" to updated))
     }
+
+    val folderSort: FolderSortSetting?
+        get() = (raw["sort"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.let(FolderSortSetting::parse)
+
+    fun withFolderSort(sort: FolderSortSetting?): SettingsNode =
+        if (sort == null) SettingsNode(raw - "sort") else SettingsNode(raw + ("sort" to JsonPrimitive(sort.rawValue)))
+
+    val folderCollapseWindow: FolderCollapseWindow?
+        get() = (raw["collapse_after"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.let(FolderCollapseWindow::parse)
+
+    fun withFolderCollapseWindow(window: FolderCollapseWindow?): SettingsNode =
+        if (window == null) SettingsNode(raw - "collapse_after") else SettingsNode(raw + ("collapse_after" to JsonPrimitive(window.rawValue)))
 
     val childrenMap: Map<String, SettingsNode>
         get() {
@@ -794,6 +868,34 @@ object LayeredSettingsResolver {
         target = target,
         shared = shared
     )
+
+    fun resolveFolderSort(
+        targetPath: String,
+        groupKey: String,
+        shared: Map<String, SettingsNode>,
+        local: LocalSettingsDocument = LocalSettingsDocument(),
+    ): FolderSortSetting = resolve(
+        getter = { it.folderSort },
+        defaultValue = FolderSortSetting.DEFAULT,
+        groupKey = groupKey,
+        path = normalizePath(targetPath),
+        local = local,
+        shared = shared,
+    ).value
+
+    fun resolveFolderCollapseWindow(
+        targetPath: String,
+        groupKey: String,
+        shared: Map<String, SettingsNode>,
+        local: LocalSettingsDocument = LocalSettingsDocument(),
+    ): FolderCollapseWindow = resolve(
+        getter = { it.folderCollapseWindow },
+        defaultValue = FolderCollapseWindow.DEFAULT,
+        groupKey = groupKey,
+        path = normalizePath(targetPath),
+        local = local,
+        shared = shared,
+    ).value
 
     fun rootSharedNode(shared: Map<String, SettingsNode>): Pair<String, SettingsNode> {
         val existingKey = shared.keys.firstOrNull { normalizePath(it) == "/" }

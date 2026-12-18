@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -90,6 +91,13 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.f7z.spiti.domain.markdown.NoteDocument
+import io.f7z.spiti.domain.views.FilterField
+import io.f7z.spiti.domain.views.FilterGroup
+import io.f7z.spiti.domain.views.FilterMatchMode
+import io.f7z.spiti.domain.views.FilterNode
+import io.f7z.spiti.domain.views.FilterOperator
+import io.f7z.spiti.domain.views.FilterRule
+import io.f7z.spiti.domain.views.FilterValue
 import io.f7z.spiti.domain.views.KanbanBoard
 import io.f7z.spiti.domain.views.KanbanBoardConfig
 import io.f7z.spiti.domain.views.KanbanBoardResult
@@ -99,9 +107,7 @@ import io.f7z.spiti.domain.views.KanbanChildCard
 import io.f7z.spiti.domain.views.KanbanChildNotesMode
 import io.f7z.spiti.domain.views.KanbanColumn
 import io.f7z.spiti.domain.views.KanbanColumnColor
-import io.f7z.spiti.domain.views.KanbanPropertyRule
-import io.f7z.spiti.domain.views.KanbanRuleKind
-import io.f7z.spiti.domain.views.KanbanRuleTarget
+import io.f7z.spiti.domain.views.ViewAssigneeToken
 import io.f7z.spiti.ui.editor.WorkspaceMedia
 import io.f7z.spiti.domain.workspace.WorkspacePath
 import java.util.UUID
@@ -556,6 +562,8 @@ private fun KanbanComposer(
 @Composable
 internal fun KanbanColumnsDialog(
     initial: KanbanBoardConfig,
+    boardFilterCount: Int = 0,
+    onEditBoardFilters: (() -> Unit)? = null,
     onSave: (KanbanBoardConfig) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -580,15 +588,41 @@ internal fun KanbanColumnsDialog(
     val editorScroll = rememberScrollState()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (selected == null) "Kanban columns" else "Column rules") },
+        title = { Text(if (selected == null) "Kanban settings" else "Column filters") },
         text = {
             Column(
-                Modifier.heightIn(max = 440.dp)
+                Modifier.heightIn(max = 460.dp)
                     .then(if (selected == null) Modifier else Modifier.verticalScroll(editorScroll))
                     .testTag("kanban-columns-editor"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (selected == null) {
+                    if (onEditBoardFilters != null) {
+                        Surface(
+                            onClick = onEditBoardFilters,
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("kanban-settings-board-filters"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column {
+                                    Text("Board filters", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = if (boardFilterCount == 0) "Showing all notes" else "$boardFilterCount active filter${if (boardFilterCount == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text("Edit", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
                     Text("Nested notes", style = MaterialTheme.typography.titleSmall)
                     KanbanChildModePicker(draft.childNotes) { draft = draft.copy(childNotes = it) }
                     KanbanColumnOrderList(
@@ -623,7 +657,7 @@ internal fun KanbanColumnsDialog(
                             Switch(
                                 selected.isFallback,
                                 onCheckedChange = { fallback ->
-                                    replace(selected.copy(isFallback = fallback, rules = if (fallback) emptyList() else selected.rules))
+                                    replace(selected.copy(isFallback = fallback, filter = if (fallback) FilterGroup() else selected.filter))
                                 },
                                 enabled = selected.isFallback || draft.columns.none { it.isFallback },
                             )
@@ -633,18 +667,42 @@ internal fun KanbanColumnsDialog(
                         replace(selected.copy(childPropertyKey = it))
                     }
                     if (!selected.isFallback) {
-                        for ((index, rule) in selected.rules.withIndex()) {
-                            HorizontalDivider()
-                            KanbanRuleEditor(rule, { next ->
-                                replace(selected.copy(rules = selected.rules.mapIndexed { i, previous -> if (i == index) next else previous }))
-                            }) {
-                                replace(selected.copy(rules = selected.rules.filterIndexed { i, _ -> i != index }))
+                        val rules = selected.filter.children.mapNotNull { (it as? FilterNode.Rule)?.rule }
+                        if (rules.size > 1) {
+                            OptionMenu(
+                                label = "Match",
+                                value = selected.filter.match,
+                                options = FilterMatchMode.entries,
+                                name = { if (it == FilterMatchMode.ALL) "All filters" else "Any filter" },
+                            ) { nextMatch ->
+                                replace(selected.copy(filter = selected.filter.copy(match = nextMatch)))
                             }
                         }
+                        for ((index, rule) in rules.withIndex()) {
+                            HorizontalDivider()
+                            KanbanFilterRuleEditor(
+                                rule = rule,
+                                onChange = { next ->
+                                    val updated = selected.filter.children.mapIndexed { i, node ->
+                                        if (i == index) FilterNode.Rule(next) else node
+                                    }
+                                    replace(selected.copy(filter = selected.filter.copy(children = updated)))
+                                },
+                                onRemove = {
+                                    val updated = selected.filter.children.filterIndexed { i, _ -> i != index }
+                                    replace(selected.copy(filter = selected.filter.copy(children = updated)))
+                                },
+                            )
+                        }
                         TextButton(onClick = {
-                            val rule = KanbanPropertyRule(UUID.randomUUID().toString(), "", KanbanRuleTarget(KanbanRuleKind.VALUE))
-                            replace(selected.copy(rules = selected.rules + rule))
-                        }) { Text("Add rule") }
+                            val rule = FilterRule(
+                                id = UUID.randomUUID().toString(),
+                                field = FilterField.Property("status"),
+                                op = FilterOperator.EQUALS,
+                                value = FilterValue.Str(""),
+                            )
+                            replace(selected.copy(filter = selected.filter.copy(children = selected.filter.children + FilterNode.Rule(rule))))
+                        }) { Text("Add filter") }
                     }
                     TextButton(onClick = {
                         draft = draft.copy(columns = draft.columns.filterNot { it.id == selected.id })
@@ -848,25 +906,68 @@ private fun KanbanColumnOrderList(
 }
 
 @Composable
-private fun KanbanRuleEditor(
-    rule: KanbanPropertyRule,
-    onChange: (KanbanPropertyRule) -> Unit,
+private fun KanbanFilterRuleEditor(
+    rule: FilterRule,
+    onChange: (FilterRule) -> Unit,
     onRemove: () -> Unit,
 ) {
+    val fieldKinds = listOf("Property", "Assigned", "Tags", "Path")
+    val currentKind = when (rule.field) {
+        FilterField.Assigned -> "Assigned"
+        FilterField.Tags -> "Tags"
+        FilterField.Path -> "Path"
+        else -> "Property"
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        OptionMenu("Field", currentKind, fieldKinds, { it }) { kind ->
+            val nextField = when (kind) {
+                "Assigned" -> FilterField.Assigned
+                "Tags" -> FilterField.Tags
+                "Path" -> FilterField.Path
+                else -> FilterField.Property("status")
+            }
+            val nextOp = when (nextField) {
+                FilterField.Path -> FilterOperator.STARTS_WITH
+                else -> FilterOperator.EQUALS
+            }
+            onChange(rule.copy(field = nextField, op = nextOp, value = FilterValue.Str("")))
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton(onClick = onRemove) { Icon(Icons.Default.DeleteOutline, contentDescription = "Remove filter") }
+    }
+    if (rule.field is FilterField.Property) {
+        val propField = rule.field as FilterField.Property
         OutlinedTextField(
-            value = rule.key, onValueChange = { onChange(rule.copy(key = it)) },
-            label = { Text("Property") }, singleLine = true, modifier = Modifier.weight(1f),
+            value = propField.key,
+            onValueChange = { onChange(rule.copy(field = FilterField.Property(it))) },
+            label = { Text("Property") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
         )
-        IconButton(onClick = onRemove) { Icon(Icons.Default.DeleteOutline, contentDescription = "Remove rule") }
     }
-    OptionMenu("Matches", rule.target.kind, KanbanRuleKind.entries, { it.name.optionLabel() }) { kind ->
-        onChange(rule.copy(target = KanbanRuleTarget(kind)))
+    val ops = listOf(FilterOperator.EQUALS, FilterOperator.NOT_EQUALS, FilterOperator.IS_EMPTY, FilterOperator.STARTS_WITH)
+    OptionMenu("Matches", rule.op, ops, { it.label }) { op ->
+        val nextVal = if (op == FilterOperator.IS_EMPTY) FilterValue.None else rule.value
+        onChange(rule.copy(op = op, value = nextVal))
     }
-    if (rule.target.kind == KanbanRuleKind.VALUE) {
+    if (rule.op.requiresValue) {
+        val currentText = rule.value.listValue.joinToString(", ")
+        val placeholder = when (rule.field) {
+            FilterField.Assigned -> "Member name or ${ViewAssigneeToken.CURRENT_USER}"
+            FilterField.Tags -> "Tag name"
+            FilterField.Path -> "Folder path (e.g. projects/spiti)"
+            else -> "Value"
+        }
         OutlinedTextField(
-            value = rule.target.value.orEmpty(), onValueChange = { onChange(rule.copy(target = rule.target.copy(value = it))) },
-            label = { Text("Value") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            value = currentText,
+            onValueChange = { raw ->
+                val parts = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                val nextValue = if (parts.size > 1) FilterValue.StringList(parts) else FilterValue.Str(raw)
+                onChange(rule.copy(value = nextValue))
+            },
+            label = { Text(placeholder) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

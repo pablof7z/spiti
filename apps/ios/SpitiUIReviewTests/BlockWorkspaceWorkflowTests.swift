@@ -3602,4 +3602,60 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(savedTitle.waitForExistence(timeout: 8), app.debugDescription)
         capture("Inline View Opened Full View", in: app)
     }
+
+    @MainActor
+    func testClearingNewNoteTitleLeavesNoEmptyFileBehind() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "sample-workspace"
+        app.launch()
+
+        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+        let sidebarToggle = app.buttons["scope-title-button"]
+        let homeCell = app.cells["sidebar-home"].firstMatch
+
+        func openSidebarIfCompact() {
+            if isPhone {
+                XCTAssertTrue(sidebarToggle.waitForExistence(timeout: 10), app.debugDescription)
+                sidebarToggle.tap()
+            }
+            XCTAssertTrue(homeCell.waitForExistence(timeout: 10), app.debugDescription)
+        }
+
+        // 1. Start a new note, type "How abo" in the title, pause past debounce windows,
+        // then clear the title and leave — no "How abo" note may remain.
+        openSidebarIfCompact()
+        homeCell.press(forDuration: 0.7)
+        let newNoteAction = app.buttons["New Note"].firstMatch
+        XCTAssertTrue(newNoteAction.waitForExistence(timeout: 5), app.debugDescription)
+        newNoteAction.tap()
+
+        let titleField = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        XCTAssertTrue(titleField.waitForExistence(timeout: 8), app.debugDescription)
+        titleField.tap()
+        titleField.typeText("How abo")
+        XCTAssertEqual(titleField.value as? String, "How abo")
+        capture("New note draft with typed title How abo", in: app)
+
+        // Wait longer than the old 350ms + 750ms debounce timers to prove single-line title typing does not prematurely commit.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+
+        // Delete every character from the title and close/leave back to Home.
+        titleField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
+        capture("New note draft after clearing title", in: app)
+
+        openSidebarIfCompact()
+        homeCell.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        if isPhone {
+            openSidebarIfCompact()
+        }
+
+        XCTAssertFalse(
+            app.staticTexts["How abo"].exists,
+            "Clearing a new note's title before closing must not leave an empty 'How abo' file behind"
+        )
+        capture("Sidebar after leaving cleared draft — no How abo file remains", in: app)
+    }
 }

@@ -404,10 +404,7 @@ class DifferentialParityRegressionTests {
     }
 
     @Test
-    fun `CalendarDateGrid periodTitle formats week and agenda with day numbers matching iOS`() {
-        assertEquals("Dec 13 – 19, 2026", CalendarDateGrid.periodTitle(LocalDate.of(2026, 12, 16), CalendarViewLayout.WEEK))
-        assertEquals("Nov 29 – Dec 5, 2026", CalendarDateGrid.periodTitle(LocalDate.of(2026, 12, 1), CalendarViewLayout.WEEK))
-        assertEquals("Dec 27, 2026 – Jan 2, 2027", CalendarDateGrid.periodTitle(LocalDate.of(2026, 12, 30), CalendarViewLayout.WEEK))
+    fun `CalendarDateGrid periodTitle formats month and agenda with day numbers matching iOS`() {
         assertEquals("Wednesday, Dec 16, 2026", CalendarDateGrid.periodTitle(LocalDate.of(2026, 12, 16), CalendarViewLayout.AGENDA))
         assertEquals("December 2026", CalendarDateGrid.periodTitle(LocalDate.of(2026, 12, 16), CalendarViewLayout.MONTH))
     }

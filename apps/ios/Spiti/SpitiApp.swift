@@ -260,6 +260,9 @@ struct SpitiApp: App {
         #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
         SpitiReviewFixtures.configurePool(pool)
         #endif
+        if !Self.isRunningUnitTestHost && !ProcessInfo.isBenchmarkIsolated {
+            MainThreadHitchWatchdog.shared.configure(preferences: prefs)
+        }
         _pool = StateObject(wrappedValue: pool)
     }
 

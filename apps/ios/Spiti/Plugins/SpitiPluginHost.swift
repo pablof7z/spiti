@@ -333,7 +333,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
 
     func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload {
         guard let peer = store?.notes else {
-            throw FfiPluginError.NotFound(message: logicalPath)
+            throw FfiPluginError.NotFound(detail: logicalPath)
         }
         let payload = try await Task.detached(priority: .userInitiated) {
             try peer.readVirtualResource(logicalPath: logicalPath)
@@ -347,7 +347,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         payloadJSON: String
     ) async throws -> PluginActionResult {
         guard let peer = store?.notes else {
-            throw FfiPluginError.NotFound(message: logicalPath)
+            throw FfiPluginError.NotFound(detail: logicalPath)
         }
         let result = try await Task.detached(priority: .userInitiated) {
             try peer.invokeVirtualAction(

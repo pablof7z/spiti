@@ -716,6 +716,7 @@ private fun ShellMainContent(
                             onCancel = { pendingSubNote = null },
                         )
                     } else if (!isUnwritten && draftDestination == null && parsedDoc.isContact && (!editingContact || !state.canMutateGroupSettings)) {
+                        val openContext = androidx.compose.ui.platform.LocalContext.current
                         CompositionLocalProvider(LocalResolveEmbedAsset provides store::resolveEmbedAsset) {
                             ContactDetailScreen(
                                 notePath = currentPath,
@@ -730,6 +731,7 @@ private fun ShellMainContent(
                         val archiveLinkedNote: ((String) -> Unit)? = if (state.canMutateGroupSettings) {
                             { path -> store.setArchived(path, archived = true) }
                         } else null
+                        val openContext = androidx.compose.ui.platform.LocalContext.current
                         CompositionLocalProvider(
                             LocalLinkRowArchive provides archiveLinkedNote,
                             LocalResolveEmbedAsset provides store::resolveEmbedAsset,
@@ -763,7 +765,7 @@ private fun ShellMainContent(
                                     when (val resolved = store.resolveWorkspaceLink(target, currentPath)) {
                                         is ResolvedWorkspaceLink.Attachment -> {
                                             store.localAssetFile(resolved.assetPath)?.let { file ->
-                                                WorkspaceMedia.openFileWithOsViewer(context, file)
+                                                WorkspaceMedia.openFileWithOsViewer(openContext, file)
                                             }
                                         }
                                         is ResolvedWorkspaceLink.Note -> store.openNote(resolved.storagePath)
@@ -919,6 +921,7 @@ private fun WorkspaceViewContent(
         notesMap = state.notesMap,
         roster = state.roster,
         unseenPaths = state.unseenPaths,
+        groupPresenceByPath = state.groupPresenceByPath,
         sidebarNodes = state.sidebarTree,
         groupId = state.activeGroupId,
         canMutateHouseholdViews = state.canMutateGroupSettings,
