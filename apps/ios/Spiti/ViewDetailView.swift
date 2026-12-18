@@ -416,6 +416,7 @@ struct ViewDetailView: View {
                     }
                     .font(.subheadline)
                     .buttonStyle(.glassProminent)
+                    .tint(Color.spitiAccent)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)

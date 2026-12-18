@@ -292,6 +292,7 @@ private struct AddDevicePairingView: View {
                     dismiss()
                 }
                 .buttonStyle(.glassProminent)
+                .tint(Color.spitiAccent)
                 .accessibilityIdentifier("pairing-done-button")
             }
         }

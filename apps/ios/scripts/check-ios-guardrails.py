@@ -585,20 +585,22 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
                     errors,
                 )
 
-            # Every .buttonStyle(.borderedProminent) must carry an explicit .tint(...)
-            # so Dark Mode neutral AccentColor (#E5E5EA/#FFFFFF) never produces white-on-white CTAs.
-            if ".buttonStyle(.borderedProminent)" in code:
-                window = "\n".join(code_lines[idx : min(len(code_lines), idx + 5)])
-                if ".tint(" not in window:
-                    check_line_rule(
-                        rel,
-                        lineno,
-                        raw,
-                        "neutral-global-accent-color",
-                        ".buttonStyle(.borderedProminent) must specify an explicit .tint(Color.spitiAccent) because global AccentColor is neutral monochrome (#E5E5EA/#FFFFFF in Dark Mode).",
-                        today,
-                        errors,
-                    )
+            # Every .buttonStyle(.borderedProminent) or .buttonStyle(.glassProminent) must carry
+            # an explicit .tint(...) so Dark Mode neutral AccentColor (#E5E5EA/#FFFFFF) never
+            # produces white-on-white CTAs.
+            for prominent_style in (".buttonStyle(.borderedProminent)", ".buttonStyle(.glassProminent)"):
+                if prominent_style in code:
+                    window = "\n".join(code_lines[idx : min(len(code_lines), idx + 5)])
+                    if ".tint(" not in window:
+                        check_line_rule(
+                            rel,
+                            lineno,
+                            raw,
+                            "neutral-global-accent-color",
+                            f"{prominent_style} must specify an explicit .tint(Color.spitiAccent) because global AccentColor is neutral monochrome (#E5E5EA/#FFFFFF in Dark Mode).",
+                            today,
+                            errors,
+                        )
 
             # Disallow hardcoded .blue / .systemBlue in UI chrome (code syntax highlighting excluded)
             if swift_file.name != "CodeSyntaxHighlighter.swift" and blue_literal_re.search(code):

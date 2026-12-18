@@ -1416,6 +1416,7 @@ private struct FilterGroupBuilderList: View {
                         dismiss()
                     }
                     .buttonStyle(.glassProminent)
+                    .tint(Color.spitiAccent)
                     .accessibilityIdentifier("filter-builder-done")
                 }
             }
@@ -1468,6 +1469,7 @@ struct ArchivedFilterCriterionView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .buttonStyle(.glassProminent)
+                        .tint(Color.spitiAccent)
                         .accessibilityIdentifier("criterion-done-button")
                 }
             }
@@ -1705,6 +1707,7 @@ struct FilterCriterionEditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .buttonStyle(.glassProminent)
+                        .tint(Color.spitiAccent)
                         .accessibilityIdentifier("criterion-done-button")
                 }
             }

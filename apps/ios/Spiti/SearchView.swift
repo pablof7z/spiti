@@ -551,6 +551,7 @@ struct TagFilterSheet: View {
                         dismiss()
                     }
                     .buttonStyle(.glassProminent)
+                    .tint(Color.spitiAccent)
                     .accessibilityIdentifier("filter-sheet-done")
                 }
             }

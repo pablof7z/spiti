@@ -3019,6 +3019,7 @@ struct WorkspaceDocumentScreen: View {
                             isEditing = false
                         }
                         .buttonStyle(.glassProminent)
+                        .tint(Color.spitiAccent)
                         .accessibilityIdentifier("note-edit-toggle")
                     }
                     if let path = activePath {
