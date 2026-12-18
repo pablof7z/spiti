@@ -8,7 +8,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   4. single-codec-boundary: Segmented* views/sessions must go through SegmentedDocumentCodec, not MarkdownBlocks.parse.
   5. single-hashtag-parser: use WorkspaceHashtags.spans(in:) in WorkspaceIndex.swift instead of custom tag regexes.
   6. no-sync-reconcile-on-main: use WorkspaceStore.scheduleReconcileFolder() / reconcileFolderAsync() instead of synchronous reconcileFolder()/refreshFolder() from live UI/coordinator paths.
-  7. pbxproj-in-sync: every Swift source file in Spiti/ and SpitiTests/ must match apps/ios/Spiti.xcodeproj/project.pbxproj.
+  7. pbxproj-in-sync: every Swift source file in Spiti/, SpitiTests/, and SpitiUIReviewTests/ must match apps/ios/Spiti.xcodeproj/project.pbxproj.
   8. no-uitextview-sizethatfits: do not call uiView.sizeThatFits(...) inside UITextView UIViewRepresentable.sizeThatFits; use layoutManager.ensureLayout(for:) + layoutManager.usedRect(for:) + height caching.
   9. no-anyview-in-split-tree: do not use AnyView in WorkspaceSplitTreeView.swift; use the concrete recursive SplitNodeView struct.
   10. no-mirror-fullfsync: do not call .sync_all() on recoverable .md mirror files in crates/notes-peer/src/markdown.rs; SQLite WAL + file_projection.pending is authoritative.
@@ -232,7 +232,7 @@ def check_pbxproj_sync(root: pathlib.Path) -> list[str]:
     pbx_text = pbxproj.read_text(encoding="utf-8", errors="replace")
     errors: list[str] = []
 
-    for rel_dir in ("apps/ios/Spiti", "apps/ios/SpitiTests"):
+    for rel_dir in ("apps/ios/Spiti", "apps/ios/SpitiTests", "apps/ios/SpitiUIReviewTests"):
         directory = root / rel_dir
         if not directory.is_dir():
             continue
