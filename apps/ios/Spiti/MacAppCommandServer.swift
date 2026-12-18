@@ -22,6 +22,16 @@ struct MacAppNavigateCommand: Equatable, Sendable {
     }
 }
 
+struct MacAppRunCommand: Equatable, Sendable {
+    let id: String
+    let activate: Bool
+
+    init(id: String, activate: Bool = true) {
+        self.id = id
+        self.activate = activate
+    }
+}
+
 enum MacAppCommandError: LocalizedError, Equatable, Sendable {
     case unknownCommand(String)
     case invalidParameter(String)
@@ -39,6 +49,7 @@ enum MacAppCommandError: LocalizedError, Equatable, Sendable {
 enum MacAppCommand: Decodable, Equatable, Sendable {
     case ping
     case navigate(MacAppNavigateCommand)
+    case run(MacAppRunCommand)
 
     private enum CodingKeys: String, CodingKey {
         case command
@@ -49,6 +60,11 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
         let path: String?
         let group: String?
         let disposition: String?
+        let activate: Bool?
+    }
+
+    private struct RawRunParams: Decodable {
+        let id: String?
         let activate: Bool?
     }
 
@@ -104,6 +120,16 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
                 disposition: disposition,
                 activate: rawParams?.activate ?? true
             ))
+        case "run":
+            let rawParams = try container.decodeIfPresent(RawRunParams.self, forKey: .params)
+            let normalizedID = CommandID.normalize(rawParams?.id ?? "")
+            guard !normalizedID.isEmpty else {
+                throw MacAppCommandError.invalidParameter("Missing or invalid 'id' parameter.")
+            }
+            self = .run(MacAppRunCommand(
+                id: normalizedID,
+                activate: rawParams?.activate ?? true
+            ))
         default:
             throw MacAppCommandError.unknownCommand(command)
         }
@@ -113,11 +139,22 @@ enum MacAppCommand: Decodable, Equatable, Sendable {
 struct MacAppCommandResponse: Codable, Equatable, Sendable {
     let ok: Bool
     let error: String?
+    let result: String?
 
-    static let success = MacAppCommandResponse(ok: true, error: nil)
+    init(ok: Bool, error: String?, result: String? = nil) {
+        self.ok = ok
+        self.error = error
+        self.result = result
+    }
+
+    static let success = MacAppCommandResponse(ok: true, error: nil, result: nil)
+
+    static func success(result: String) -> MacAppCommandResponse {
+        MacAppCommandResponse(ok: true, error: nil, result: result)
+    }
 
     static func failure(_ message: String) -> MacAppCommandResponse {
-        MacAppCommandResponse(ok: false, error: message)
+        MacAppCommandResponse(ok: false, error: message, result: nil)
     }
 }
 

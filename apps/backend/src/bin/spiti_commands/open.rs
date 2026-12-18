@@ -17,16 +17,16 @@ use tokio::{
 use uuid::Uuid;
 
 use super::resolve_group;
-use crate::spiti_cli::OpenArgs;
+use crate::spiti_cli::{OpenArgs, RunArgs};
 
 const MAC_APP_BUNDLE_ID: &str = "app.pfer.spiti";
 const COLD_START_WAIT: Duration = Duration::from_secs(6);
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Serialize)]
-struct AppCommandRequest<'a> {
+struct AppCommandRequest<P> {
     command: &'static str,
-    params: NavigateParams<'a>,
+    params: P,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,11 +38,19 @@ struct NavigateParams<'a> {
     activate: bool,
 }
 
+#[derive(Debug, Serialize)]
+struct RunParams<'a> {
+    id: &'a str,
+    activate: bool,
+}
+
 #[derive(Debug, Deserialize)]
 struct AppCommandResponse {
     ok: bool,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    result: Option<String>,
 }
 
 pub(crate) async fn open(socket: &Path, selector: Option<&str>, args: OpenArgs) -> Result<()> {
@@ -66,7 +74,27 @@ pub(crate) async fn open(socket: &Path, selector: Option<&str>, args: OpenArgs) 
             activate: !args.background,
         },
     };
-    send_app_command(&request, args.background).await
+    let _ = send_app_command(&request, args.background, "open").await?;
+    Ok(())
+}
+
+pub(crate) async fn run_app_command(args: RunArgs) -> Result<()> {
+    let command_id = args.command.trim();
+    if command_id.is_empty() {
+        bail!("command ID cannot be empty");
+    }
+    let request = AppCommandRequest {
+        command: "run",
+        params: RunParams {
+            id: command_id,
+            activate: !args.background,
+        },
+    };
+    let response = send_app_command(&request, args.background, "run").await?;
+    if let Some(result) = response.result {
+        writeln!(stdout().lock(), "{result}")?;
+    }
+    Ok(())
 }
 
 fn disposition_query_value(args: &OpenArgs) -> Option<&'static str> {
@@ -196,7 +224,11 @@ async fn send_once(sock_path: &Path, payload: &[u8]) -> std::io::Result<AppComma
 }
 
 #[cfg(target_os = "macos")]
-async fn send_app_command(request: &AppCommandRequest<'_>, background: bool) -> Result<()> {
+async fn send_app_command<P: Serialize>(
+    request: &AppCommandRequest<P>,
+    background: bool,
+    verb: &str,
+) -> Result<AppCommandResponse> {
     let sock_path = resolve_app_socket_path()?;
     let mut payload = serde_json::to_vec(request)?;
     payload.push(b'\n');
@@ -256,15 +288,19 @@ async fn send_app_command(request: &AppCommandRequest<'_>, background: bool) -> 
             "{}",
             response
                 .error
-                .unwrap_or_else(|| "Spiti+ rejected the open command".to_owned())
+                .unwrap_or_else(|| format!("Spiti+ rejected the {verb} command"))
         );
     }
-    Ok(())
+    Ok(response)
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn send_app_command(_request: &AppCommandRequest<'_>, _background: bool) -> Result<()> {
-    bail!("`spiti open` requires macOS (pass --print-url to print the deep link)");
+async fn send_app_command<P: Serialize>(
+    _request: &AppCommandRequest<P>,
+    _background: bool,
+    verb: &str,
+) -> Result<AppCommandResponse> {
+    bail!("`spiti {verb}` requires macOS");
 }
 
 #[cfg(test)]

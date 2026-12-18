@@ -294,6 +294,18 @@ pub(crate) enum Command {
     )]
     Open(OpenArgs),
 
+    /// Run a Command Palette command in the Spiti+ Mac app
+    #[command(
+        display_order = 109,
+        long_about = "Execute a Command Palette command ID in the running Spiti+ Mac app over local IPC.\n\nCommands that produce output (such as `app.add-device`, which starts a device pairing offer) print their result to stdout.",
+        after_long_help = styled_examples(&[
+            "spiti run app.add-device --background",
+            "spiti run workspace.new-note",
+            "spiti run app.settings",
+        ])
+    )]
+    Run(RunArgs),
+
     /// Manage groups (list, create, invite, join, leave)
     #[command(
         display_order = 201,
@@ -447,6 +459,17 @@ pub(crate) struct OpenArgs {
 
     #[command(flatten)]
     pub(crate) socket: SocketArgs,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct RunArgs {
+    /// Command Palette command ID (e.g. `app.add-device`, `workspace.new-note`)
+    #[arg(value_name = "COMMAND_ID")]
+    pub(crate) command: String,
+
+    /// Run without bringing Spiti+ to the foreground
+    #[arg(long)]
+    pub(crate) background: bool,
 }
 
 #[derive(Debug, Args)]

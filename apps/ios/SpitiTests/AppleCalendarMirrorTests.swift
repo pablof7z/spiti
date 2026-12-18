@@ -419,6 +419,25 @@ final class AppleCalendarMirrorTests: XCTestCase {
 
         XCTAssertEqual(response, .success)
     }
+
+    func testMacAppRunCommandDecodingAndRegistry() throws {
+        let decoded = try JSONDecoder().decode(
+            MacAppCommand.self,
+            from: Data(#"{"command":"run","params":{"id":"  App.Add-Device ","activate":false}}"#.utf8)
+        )
+        XCTAssertEqual(decoded, .run(MacAppRunCommand(id: CommandID.addDevice, activate: false)))
+
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            MacAppCommand.self,
+            from: Data(#"{"command":"run","params":{"id":"   "}}"#.utf8)
+        ))
+
+        let encoded = try JSONEncoder().encode(MacAppCommandResponse.success(result: "spiti://pair/abc"))
+        let roundTripped = try JSONDecoder().decode(MacAppCommandResponse.self, from: encoded)
+        XCTAssertEqual(roundTripped, .success(result: "spiti://pair/abc"))
+
+        XCTAssertTrue(CommandRegistry.builtIns.contains(where: { $0.id == CommandID.addDevice }))
+    }
     #endif
 
     // MARK: - Reconciliation

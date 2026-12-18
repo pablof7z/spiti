@@ -477,6 +477,7 @@ private struct WorkspaceWindowHost: View {
     @State private var pendingDeepLink: SpitiNoteDeepLink?
     @State private var activeLocation: WorkspaceLocation = .legacyRoot
     @State private var showingSettings = false
+    @State private var showingAddDevice = false
 
     private var storageDirectory: URL { pool.storageDirectory }
     private var profileStore: UserProfileStore { pool.profileStore }
@@ -778,10 +779,23 @@ private struct WorkspaceWindowHost: View {
                     applySession(created)
                 },
                 openSettings: openSettings,
+                openAddDevice: { showingAddDevice = true },
                 closeSettings: closeSettings
             )
             .environment(session.calendarMirror)
             .id(ObjectIdentifier(sync))
+            .sheet(isPresented: $showingAddDevice) {
+                NavigationStack {
+                    AddDevicePairingView(
+                        sync: sync,
+                        joinedGroups: pool.groupRegistry.sortedGroups,
+                        activeGroupLocation: activeLocation,
+                        displayName: sync.store.displayName,
+                        avatarData: sync.store.avatarData,
+                        pairingCoordinator: pool.pairingCoordinator
+                    )
+                }
+            }
             .sheet(isPresented: $showingSettings) {
                 SettingsView(
                     store: sync.store,
@@ -1167,6 +1181,7 @@ private struct SpitiRoot: View {
     let pair: (DevicePairingLink) async throws -> Int
     let create: (String, String) async throws -> Void
     let openSettings: () -> Void
+    var openAddDevice: (() -> Void)? = nil
     let closeSettings: () -> Void
     @State private var joining = false
     @State private var alertState: RootAlert?
@@ -1201,6 +1216,7 @@ private struct SpitiRoot: View {
                     activeGroupLocation: activeGroupLocation,
                     switchGroup: switchGroup,
                     openSettings: openSettings,
+                    openAddDevice: openAddDevice,
                     openGroupInNewWindow: openGroupInNewWindow,
                     windowSceneID: windowSceneID,
                     pendingDeepLink: $pendingDeepLink,

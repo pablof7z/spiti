@@ -75,6 +75,8 @@ final class WorkspacePool: ObservableObject {
         let activate: Bool
     }
     @Published private(set) var pendingDetachedOpen: PendingDetachedOpen?
+    private var activeCliPairingHost: DevicePairingHost?
+    private var activeCliPairingTask: Task<Void, Never>?
     #endif
 
     let storageDirectory: URL
@@ -406,6 +408,83 @@ final class WorkspacePool: ObservableObject {
             return .success
         case .navigate(let navigate):
             return await handleNavigateCommand(navigate)
+        case .run(let run):
+            return await handleRunCommand(run)
+        }
+    }
+
+    private func handleRunCommand(_ command: MacAppRunCommand) async -> MacAppCommandResponse {
+        if command.id == CommandID.addDevice {
+            return await startHeadlessDevicePairingOffer(activate: command.activate)
+        }
+
+        let result = WorkspaceCommandRouter.shared.dispatch(CommandTarget.globalCommand(command.id))
+        switch result {
+        case .executed:
+            if command.activate {
+                MacAppCommandServer.activateApplication()
+            }
+            return .success
+        case .unavailable(let reason):
+            return .failure(reason)
+        case .staleTarget(let label):
+            return .failure("Stale command target: \(label)")
+        }
+    }
+
+    private func startHeadlessDevicePairingOffer(activate: Bool) async -> MacAppCommandResponse {
+        let targetLocation = focusedLocation ?? lastActiveLocation
+        let session: WorkspaceSession
+        if let warm = cachedSession(for: targetLocation) {
+            session = warm
+        } else {
+            do {
+                session = try await openSession(for: targetLocation, priority: .userInitiated)
+            } catch {
+                return .failure("Failed to open active workspace: \(error.localizedDescription)")
+            }
+        }
+
+        activeCliPairingTask?.cancel()
+        activeCliPairingHost?.cancel()
+        activeCliPairingTask = nil
+        activeCliPairingHost = nil
+
+        do {
+            let started = try await pairingCoordinator.startPairingHost(
+                activeSync: session.coordinator,
+                activeLocation: targetLocation,
+                joinedGroups: groupRegistry.sortedGroups,
+                displayName: session.store.displayName,
+                avatarData: session.store.avatarData,
+                localFixture: false
+            )
+            let link = try DevicePairingLink(token: started.pairingToken())
+            activeCliPairingHost = started
+            activeCliPairingTask = Task { @MainActor [weak self, weak session] in
+                defer {
+                    if let self, self.activeCliPairingHost === started {
+                        self.activeCliPairingHost = nil
+                        self.activeCliPairingTask = nil
+                    }
+                }
+                do {
+                    _ = try await withTaskCancellationHandler {
+                        try await started.waitForPairing()
+                    } onCancel: {
+                        started.cancel()
+                    }
+                    try? session?.coordinator.store.reload()
+                } catch {
+                    // Offer timed out, failed, or was cancelled by a subsequent offer.
+                }
+            }
+            if activate {
+                MacAppCommandServer.activateApplication()
+            }
+            return .success(result: link.link.absoluteString)
+        } catch {
+            return .failure("Failed to create device pairing offer: \(error.localizedDescription)")
         }
     }
 

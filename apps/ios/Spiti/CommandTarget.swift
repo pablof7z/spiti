@@ -11,6 +11,7 @@ enum CommandID {
     static let newView = "workspace.new-view"
     static let saveNote = "note.save"
     static let settings = "app.settings"
+    static let addDevice = "app.add-device"
     static let close = "window.close"
     static let newWindow = "window.new"
     static let openInNewWindow = "window.open-in-new"

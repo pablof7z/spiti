@@ -541,6 +541,12 @@ enum CommandRegistry {
             iPadDefault: HotkeyBinding(key: .character(","), modifiers: .command)
         ),
         BuiltInCommandDefinition(
+            id: CommandID.addDevice, title: "Add a Device", subtitle: "Create a pairing link for another device",
+            category: .general, scope: .global, host: .menuBar, isMacOnly: false,
+            macDefault: nil,
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
             id: CommandID.close, title: "Close", subtitle: "Pane, tab, or window",
             category: .general, scope: .global, host: .menuBar, isMacOnly: true,
             macDefault: HotkeyBinding(key: .character("w"), modifiers: .command),

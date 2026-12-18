@@ -211,7 +211,7 @@ struct DevicesSettingsView: View {
     }
 }
 
-private struct AddDevicePairingView: View {
+struct AddDevicePairingView: View {
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?

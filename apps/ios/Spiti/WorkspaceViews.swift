@@ -316,6 +316,7 @@ struct WorkspaceRootView: View {
     let activeGroupLocation: WorkspaceLocation
     let switchGroup: (JoinedGroupEntry) async throws -> Void
     let openSettings: () -> Void
+    var openAddDevice: (() -> Void)? = nil
     var openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil
     var windowSceneID: String? = nil
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
@@ -332,6 +333,7 @@ struct WorkspaceRootView: View {
         activeGroupLocation: WorkspaceLocation,
         switchGroup: @escaping (JoinedGroupEntry) async throws -> Void,
         openSettings: @escaping () -> Void,
+        openAddDevice: (() -> Void)? = nil,
         openGroupInNewWindow: ((JoinedGroupEntry) -> Void)? = nil,
         windowSceneID: String? = nil,
         pendingDeepLink: Binding<SpitiNoteDeepLink?> = .constant(nil),
@@ -346,6 +348,7 @@ struct WorkspaceRootView: View {
         self.activeGroupLocation = activeGroupLocation
         self.switchGroup = switchGroup
         self.openSettings = openSettings
+        self.openAddDevice = openAddDevice
         self.openGroupInNewWindow = openGroupInNewWindow
         self.windowSceneID = windowSceneID
         self._pendingDeepLink = pendingDeepLink
@@ -2095,6 +2098,14 @@ struct WorkspaceRootView: View {
                 : ["settings", "preferences", "sync", "account"],
             footerVerb: "open")
 
+        if openAddDevice != nil {
+            addDispatched(CommandID.addDevice, title: "Add a Device",
+                subtitle: "Create a pairing link for another device",
+                category: .settings, systemImage: "qrcode",
+                keywords: ["device", "pair", "pairing", "link", "offer", "qr", "android", "iphone", "ipad", "mac", "sync"],
+                footerVerb: "open")
+        }
+
         if showsSidebar {
             for entry in joinedGroups where entry.location != activeGroupLocation {
                 add("switch-group-\(entry.id)", title: "Switch Group: \(entry.name)",
@@ -2348,6 +2359,10 @@ struct WorkspaceRootView: View {
                 return .executed
             case CommandID.settings:
                 openSettings()
+                return .executed
+            case CommandID.addDevice:
+                guard let openAddDevice else { return .unavailable(reason: "Device pairing unavailable") }
+                openAddDevice()
                 return .executed
             case CommandID.back:
                 guard canGoBack else { return .unavailable(reason: "Cannot go back") }
