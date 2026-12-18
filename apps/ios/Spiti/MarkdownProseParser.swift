@@ -312,7 +312,7 @@ enum MarkdownProseParser {
     static func parseInlineNodes(_ markdown: String, roster: HouseholdRoster? = nil) -> [MarkdownInlineNode] {
         guard !markdown.isEmpty else { return [] }
 
-        let prepared = prepare(markdown)
+        let prepared = prepare(escapeLeadingBlockMarker(in: markdown))
         let normalizedSource = prepared.parsedSource
         let document = prepared.document
         let mapper = prepared.mapper
@@ -572,7 +572,7 @@ enum MarkdownProseParser {
         let wikiText = wikiInput.text
         if wikiText.contains("](") {
             let wikiNS = wikiText as NSString
-            let spacedMatches = spacedMarkdownLinkRegex.matches(
+            let spacedMatches = spacedMarkdownLinkOpenRegex.matches(
                 in: wikiText,
                 range: NSRange(location: 0, length: wikiNS.length)
             )
@@ -642,12 +642,65 @@ enum MarkdownProseParser {
         return (ParserInput(source, replacements: replacements), linksByToken)
     }
 
-    private static let spacedMarkdownLinkRegex = try! NSRegularExpression(
-        pattern: #"(?<!!)\[([^\]\r\n]+)\]\(([^()\r\n<>\"']+\s[^()\r\n<>\"']+)\)"#
+    private static let leadingBlockMarkerRegex = try! NSRegularExpression(
+        pattern: #"^([ \t]{0,3})(?:(\d{1,9})([.)])|([>*+\-])|(#{1,6}))(?=[ \t])"#
     )
 
-    /// Wraps relative Markdown link destinations containing unencoded spaces (e.g. `[This week](this week.md)`)
-    /// in CommonMark angle brackets (`<this week.md>`) outside code blocks/spans so `cmark-gfm` parses them as links.
+    /// Escapes a single leading CommonMark block prefix so single-line inline renderers
+    /// keep items like `1. Review [Spec](spec.md)` as inline nodes instead of dropping them.
+    private static func escapeLeadingBlockMarker(in markdown: String) -> String {
+        let ns = markdown as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        guard let match = leadingBlockMarkerRegex.firstMatch(in: markdown, range: range) else {
+            return markdown
+        }
+        let indent = ns.substring(with: match.range(at: 1))
+        let rest = ns.substring(from: NSMaxRange(match.range))
+        if match.range(at: 2).location != NSNotFound {
+            let digits = ns.substring(with: match.range(at: 2))
+            let punct = ns.substring(with: match.range(at: 3))
+            return "\(indent)\(digits)\\\(punct)\(rest)"
+        }
+        if match.range(at: 4).location != NSNotFound {
+            let marker = ns.substring(with: match.range(at: 4))
+            return "\(indent)\\\(marker)\(rest)"
+        }
+        if match.range(at: 5).location != NSNotFound {
+            let hashes = ns.substring(with: match.range(at: 5))
+            return "\(indent)\\\(hashes)\(rest)"
+        }
+        return markdown
+    }
+
+    private static let spacedMarkdownLinkOpenRegex = try! NSRegularExpression(
+        pattern: #"(?<!!)\[([^\]\r\n]+)\]\("#
+    )
+
+    private static func balancedLinkDestinationEnd(after destStart: Int, in ns: NSString) -> Int? {
+        var depth = 1
+        var idx = destStart
+        while idx < ns.length {
+            let ch = ns.character(at: idx)
+            // Reject line breaks, angle brackets, and quotes matching the original destination guard.
+            if ch == 13 || ch == 10 || ch == 60 || ch == 62 || ch == 34 || ch == 39 {
+                return nil
+            }
+            if ch == 40 { // '('
+                depth += 1
+            } else if ch == 41 { // ')'
+                depth -= 1
+                if depth == 0 {
+                    return idx
+                }
+            }
+            idx += 1
+        }
+        return nil
+    }
+
+    /// Wraps relative Markdown link destinations containing unencoded spaces (e.g. `[This week](this week.md)`
+    /// or `[Spec](docs/spec (v2).md)`) in CommonMark angle brackets outside code blocks/spans so `cmark-gfm`
+    /// parses them as links.
     private static func normalizeSpacedLinkDestinationsOutsideCode(
         in source: String,
         matches: [NSTextCheckingResult],
@@ -656,11 +709,18 @@ enum MarkdownProseParser {
         let ns = source as NSString
         var replacements: [ParserInput.Replacement] = []
         for match in matches {
-            if isEscaped(at: match.range.location, in: ns)
-                || intersectsAnySortedRange(codeRanges, range: match.range) {
+            if isEscaped(at: match.range.location, in: ns) {
                 continue
             }
-            let destRange = match.range(at: 2)
+            let destStart = NSMaxRange(match.range)
+            guard let destEnd = balancedLinkDestinationEnd(after: destStart, in: ns) else {
+                continue
+            }
+            let fullRange = NSRange(location: match.range.location, length: destEnd + 1 - match.range.location)
+            if intersectsAnySortedRange(codeRanges, range: fullRange) {
+                continue
+            }
+            let destRange = NSRange(location: destStart, length: destEnd - destStart)
             let dest = ns.substring(with: destRange)
             let trimmed = dest.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, trimmed.contains(" ") else { continue }

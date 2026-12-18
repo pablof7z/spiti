@@ -837,18 +837,23 @@ enum SegmentedDocumentCodec {
         return inner
     }
 
+    private static let exactWikilinkRegex = try! NSRegularExpression(pattern: #"^\\?\[\\?\[([^\[\]\r\n]+?)\\?\]\\?\]$"#)
+
     static func parseExactWikilink(_ text: String) -> (target: String, label: String?)? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("[["), trimmed.hasSuffix("]]") else { return nil }
-        let inner = String(trimmed.dropFirst(2).dropLast(2))
-        guard !inner.isEmpty, !inner.contains("[["), !inner.contains("]]") else { return nil }
+        let ns = trimmed as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        guard let match = exactWikilinkRegex.firstMatch(in: trimmed, range: range) else { return nil }
+        let inner = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !inner.isEmpty, !inner.contains("["), !inner.contains("]") else { return nil }
         if let bar = inner.firstIndex(of: "|") {
             let target = String(inner[..<bar]).trimmingCharacters(in: .whitespacesAndNewlines)
             let label = String(inner[inner.index(after: bar)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !target.isEmpty else { return nil }
+            guard !target.isEmpty, !target.contains(":") else { return nil }
             return (target, label.isEmpty ? nil : label)
         }
-        return (inner.trimmingCharacters(in: .whitespacesAndNewlines), nil)
+        guard !inner.contains(":") else { return nil }
+        return (inner, nil)
     }
 
     static func parseExactMarkdownLink(_ text: String) -> (title: String, href: String)? {

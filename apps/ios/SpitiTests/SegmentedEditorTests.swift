@@ -3504,6 +3504,8 @@ final class SegmentedEditorTests: XCTestCase {
 
     @MainActor
     func testMarkdownInlineTextCacheKeyDistinguishesVisualAndRoutingAxes() {
+        let storeA = NSObject()
+        let storeB = NSObject()
         let base = MarkdownInlineTextCache.Key(
             markdown: "[Spec](spec.md) #urgent",
             textStyleRaw: UIFont.TextStyle.body.rawValue,
@@ -3514,6 +3516,7 @@ final class SegmentedEditorTests: XCTestCase {
             accentRGBA: 0x0000_00FF,
             rosterMembers: [],
             linkMetadataTick: 1,
+            storeID: ObjectIdentifier(storeA),
             sourcePath: "projects/a.md",
             hasTagHandler: false
         )
@@ -3528,6 +3531,7 @@ final class SegmentedEditorTests: XCTestCase {
             accentRGBA: base.accentRGBA,
             rosterMembers: base.rosterMembers,
             linkMetadataTick: base.linkMetadataTick,
+            storeID: base.storeID,
             sourcePath: base.sourcePath,
             hasTagHandler: base.hasTagHandler
         )
@@ -3541,6 +3545,7 @@ final class SegmentedEditorTests: XCTestCase {
             accentRGBA: base.accentRGBA,
             rosterMembers: base.rosterMembers,
             linkMetadataTick: base.linkMetadataTick,
+            storeID: base.storeID,
             sourcePath: base.sourcePath,
             hasTagHandler: base.hasTagHandler
         )
@@ -3554,6 +3559,7 @@ final class SegmentedEditorTests: XCTestCase {
             accentRGBA: base.accentRGBA,
             rosterMembers: base.rosterMembers,
             linkMetadataTick: base.linkMetadataTick,
+            storeID: base.storeID,
             sourcePath: base.sourcePath,
             hasTagHandler: base.hasTagHandler
         )
@@ -3567,6 +3573,7 @@ final class SegmentedEditorTests: XCTestCase {
             accentRGBA: base.accentRGBA,
             rosterMembers: base.rosterMembers,
             linkMetadataTick: base.linkMetadataTick,
+            storeID: base.storeID,
             sourcePath: "projects/b.md",
             hasTagHandler: base.hasTagHandler
         )
@@ -3580,13 +3587,166 @@ final class SegmentedEditorTests: XCTestCase {
             accentRGBA: base.accentRGBA,
             rosterMembers: base.rosterMembers,
             linkMetadataTick: base.linkMetadataTick,
+            storeID: base.storeID,
             sourcePath: base.sourcePath,
             hasTagHandler: true
         )
+        let differentStore = MarkdownInlineTextCache.Key(
+            markdown: base.markdown,
+            textStyleRaw: base.textStyleRaw,
+            weightRaw: base.weightRaw,
+            isStrikethrough: base.isStrikethrough,
+            bodyFont: base.bodyFont,
+            fontSize: base.fontSize,
+            accentRGBA: base.accentRGBA,
+            rosterMembers: base.rosterMembers,
+            linkMetadataTick: base.linkMetadataTick,
+            storeID: ObjectIdentifier(storeB),
+            sourcePath: base.sourcePath,
+            hasTagHandler: base.hasTagHandler
+        )
 
         let keys: Set<MarkdownInlineTextCache.Key> = [
-            base, differentStyle, differentWeight, differentStrike, differentSource, differentTagHandler
+            base, differentStyle, differentWeight, differentStrike, differentSource, differentTagHandler, differentStore
         ]
-        XCTAssertEqual(keys.count, 6)
+        XCTAssertEqual(keys.count, 7)
+    }
+
+    @MainActor
+    func testRawInlineChecklistEditsNeverOverwriteTargetH1OrDoubleWrap() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SpitiRawInlineEditTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("audit.md", text: "# Audit Target\n")
+        store.edit("spec.md", text: "# Spec Target\n")
+        store.edit("wiki.md", text: "# Wiki Target\n")
+        store.edit("child.md", text: "# Child Target\n")
+        let initialTasks = """
+        # Tasks
+
+        - [ ] [Audit](audit.md) — P0
+        - [ ] Plain
+        - [ ] [Self](tasks.md)
+        - [ ] [Child](child.md)
+        """
+        store.edit("tasks.md", text: initialTasks + "\n")
+
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = "tasks.md"
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 0
+        session.onEdit = { _, updated in
+            store.edit("tasks.md", text: updated)
+            return true
+        }
+        session.loadFromBody(store.text(for: "tasks.md"))
+
+        guard case .checklist(_, let items) = session.parsed.blocks[0] else {
+            return XCTFail("Expected checklist block")
+        }
+        let auditID = items[0].id
+        let plainID = items[1].id
+        let selfID = items[2].id
+        let childID = items[3].id
+
+        // Focused raw-inline row temporarily shrinking to an exact link must not overwrite target H1
+        session.activateChecklistFocus(itemID: auditID)
+        session.updateItemTitle(blockIndex: 0, itemID: auditID, newTitle: "[Audit](audit.md) ")
+        session.updateItemTitle(blockIndex: 0, itemID: auditID, newTitle: "[Audit](audit.md) — P1")
+        session.dismissEditing()
+        XCTAssertEqual(store.text(for: "audit.md"), "# Audit Target\n")
+        XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [Audit](audit.md) — P1"))
+        XCTAssertFalse(store.text(for: "tasks.md").contains("[[Audit]("))
+
+        // Headless keystrokes without activateChecklistFocus must also stay in raw inline mode
+        session.updateItemTitle(blockIndex: 0, itemID: plainID, newTitle: "[Spec](spec.md)")
+        session.updateItemTitle(blockIndex: 0, itemID: plainID, newTitle: "[Spec](spec.md) v")
+        XCTAssertEqual(store.text(for: "spec.md"), "# Spec Target\n")
+        XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [Spec](spec.md) v"))
+
+        // Wikilink typed inside the same raw-inline edit must not overwrite wiki.md H1
+        session.updateItemTitle(blockIndex: 0, itemID: plainID, newTitle: "[[wiki]]")
+        session.updateItemTitle(blockIndex: 0, itemID: plainID, newTitle: "[[wiki]] extra")
+        XCTAssertEqual(store.text(for: "wiki.md"), "# Wiki Target\n")
+        XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [[wiki]] extra"))
+        session.dismissEditing()
+
+        // Self-link is never treated as a child note and must not overwrite parent H1 or double-wrap
+        XCTAssertNil(session.resolvedChildPath(for: items[2]))
+        session.activateChecklistFocus(itemID: selfID)
+        session.updateItemTitle(blockIndex: 0, itemID: selfID, newTitle: "[Self](tasks.md) — P0")
+        session.dismissEditing()
+        XCTAssertTrue(store.text(for: "tasks.md").hasPrefix("# Tasks\n"))
+        XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [Self](tasks.md) — P0"))
+        XCTAssertFalse(store.text(for: "tasks.md").contains("[[Self]("))
+
+        // Legitimate resolved child-note rename still updates the child note's H1
+        session.activateChecklistFocus(itemID: childID)
+        session.updateItemTitle(blockIndex: 0, itemID: childID, newTitle: "Child Renamed")
+        session.dismissEditing()
+        XCTAssertTrue(store.text(for: "child.md").contains("# Child Renamed"))
+    }
+
+    @MainActor
+    func testFocusingAndDismissingExternalLinkWithMentionPreservesURLAndCreatesNoChildNote() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SpitiExternalMentionTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let pabloID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        store.setReviewRoster(HouseholdRoster(
+            currentMemberID: pabloID,
+            members: [HouseholdMember(id: pabloID, name: "Pablo", detail: nil, active: true)]
+        ))
+        let initialTasks = "# Tasks\n\n- [ ] [Ask @Pablo about deploy](https://example.com/deploy)\n"
+        store.edit("tasks.md", text: initialTasks)
+        let pathsBefore = Set(store.paths)
+
+        let session = SegmentedEditorSession()
+        session.store = store
+        session.path = "tasks.md"
+        session.allowsEditing = true
+        session.persistDebounceNanoseconds = 0
+        session.onEdit = { _, updated in
+            store.edit("tasks.md", text: updated)
+            return true
+        }
+        session.loadFromBody(store.text(for: "tasks.md"))
+
+        guard case .checklist(_, let items) = session.parsed.blocks[0] else {
+            return XCTFail("Expected checklist block")
+        }
+        session.activateChecklistFocus(itemID: items[0].id)
+        session.dismissEditing()
+
+        XCTAssertEqual(Set(store.paths), pathsBefore)
+        XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [Ask @Pablo about deploy](https://example.com/deploy)"))
+    }
+
+    func testChecklistRowContentMayContainInlineLinksDetectsEmailsAndDomains() {
+        XCTAssertTrue(ChecklistRowContent.inlineMarkdown("Email alice@example.com").mayContainInlineLinks)
+        XCTAssertTrue(ChecklistRowContent.inlineMarkdown("Visit example.com").mayContainInlineLinks)
+        XCTAssertFalse(ChecklistRowContent.linkedNoteTitle("Visit example.com").mayContainInlineLinks)
+        XCTAssertFalse(ChecklistRowContent.inlineMarkdown("Buy milk").mayContainInlineLinks)
+    }
+
+    func testMarkdownProseParserParseInlineNodesHandlesBlockPrefixesAndBalancedParenLinks() {
+        let orderedNodes = MarkdownProseParser.parseInlineNodes("1. Review [Spec](spec.md)")
+        XCTAssertTrue(orderedNodes.contains {
+            if case .link(let target, let label, _, _, _) = $0 {
+                return target == "spec.md" && label == "Spec"
+            }
+            return false
+        }, "Expected clickable link inside ordered-list-prefixed inline line: \(orderedNodes)")
+
+        let balancedNodes = MarkdownProseParser.parseInlineNodes("Review [Spec](docs/spec (v2).md) — P0")
+        XCTAssertTrue(balancedNodes.contains {
+            if case .link(let target, let label, _, _, _) = $0 {
+                return target == "docs/spec (v2).md" && label == "Spec"
+            }
+            return false
+        }, "Expected clickable link with balanced parens in spaced destination: \(balancedNodes)")
     }
 }

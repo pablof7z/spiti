@@ -14,7 +14,11 @@ enum ChecklistRowContent: Equatable {
         case .linkedNoteTitle:
             return false
         case .inlineMarkdown(let markdown):
-            return markdown.contains("[") || markdown.contains("://") || markdown.contains("www.")
+            return markdown.contains("[")
+                || markdown.contains("://")
+                || markdown.contains("www.")
+                || markdown.contains("@")
+                || markdown.contains(".")
         }
     }
 }
@@ -31,6 +35,7 @@ enum MarkdownInlineTextCache {
         let accentRGBA: UInt32
         let rosterMembers: [String]
         let linkMetadataTick: Int
+        let storeID: ObjectIdentifier?
         let sourcePath: String
         let hasTagHandler: Bool
     }
@@ -76,6 +81,7 @@ struct MarkdownInlineTextView: View {
     let appearance: AppearanceSettings
     let accentColor: Color
     let roster: HouseholdRoster?
+    var storeID: ObjectIdentifier? = nil
     let sourcePath: String
     let linkMetadataTick: Int
     let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
@@ -146,6 +152,7 @@ struct MarkdownInlineTextView: View {
             accentRGBA: MarkdownInlineTextCache.rgbaKey(for: accentColor),
             rosterMembers: roster?.choices.map { "\($0.id.uuidString)|\($0.name)" } ?? [],
             linkMetadataTick: linkMetadataTick,
+            storeID: storeID,
             sourcePath: sourcePath,
             hasTagHandler: onOpenTag != nil
         )
@@ -312,6 +319,7 @@ struct ChecklistRowTextView: View {
     let appearance: AppearanceSettings
     let accentColor: Color
     let roster: HouseholdRoster?
+    var storeID: ObjectIdentifier? = nil
     let sourcePath: String
     let linkMetadataTick: Int
     let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
@@ -349,6 +357,7 @@ struct ChecklistRowTextView: View {
                 appearance: appearance,
                 accentColor: accentColor,
                 roster: roster,
+                storeID: storeID,
                 sourcePath: sourcePath,
                 linkMetadataTick: linkMetadataTick,
                 resolveLinkedEntry: resolveLinkedEntry,

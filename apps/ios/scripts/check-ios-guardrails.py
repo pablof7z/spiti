@@ -1074,25 +1074,26 @@ def check_no_saved_view_terminology(root: pathlib.Path) -> list[str]:
 
 def check_no_duplicate_workspace_link_routing(root: pathlib.Path) -> list[str]:
     """Rule 29: route all UI workspace link opening through WorkspaceNavigator.openWorkspaceLink."""
-    spiti_dir = root / "apps" / "ios" / "Spiti"
-    if not spiti_dir.is_dir():
-        return []
     allowed = {"WorkspaceNavigator.swift", "WorkspacePath.swift"}
     pattern = re.compile(r"\.resolveWorkspaceLink\(")
+    today = datetime.date.today()
     errors: list[str] = []
-    for path in sorted(spiti_dir.rglob("*.swift")):
+    for path in iter_ios_swift_files(root):
         if path.name in allowed:
             continue
         rel = path.relative_to(root)
         for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-            stripped = line.lstrip()
-            if stripped.startswith("//"):
-                continue
-            if pattern.search(line):
-                errors.append(
-                    f"{rel}:{lineno}: [no-duplicate-workspace-link-routing] "
+            code = strip_line_comment(line)
+            if pattern.search(code):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    line,
+                    "no-duplicate-workspace-link-routing",
                     "Do not call resolveWorkspaceLink directly in UI views; route link opening through "
-                    "`WorkspaceNavigator.openWorkspaceLink(...)` in apps/ios/Spiti/WorkspaceNavigator.swift."
+                    "`WorkspaceNavigator.openWorkspaceLink(...)` in apps/ios/Spiti/WorkspaceNavigator.swift.",
+                    today,
+                    errors,
                 )
     return errors
 

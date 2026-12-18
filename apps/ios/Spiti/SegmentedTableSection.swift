@@ -7,6 +7,7 @@ struct SegmentedTableSection: View {
     let appearance: AppearanceSettings
     let accentColor: Color
     let roster: HouseholdRoster?
+    var storeID: ObjectIdentifier? = nil
     let workspaceRevisionTick: Int
     let allowsEditing: Bool
     var sourcePath: String = ""
@@ -162,6 +163,7 @@ struct SegmentedTableSection: View {
                     appearance: appearance,
                     accentColor: accentColor,
                     roster: roster,
+                    storeID: storeID,
                     sourcePath: sourcePath,
                     linkMetadataTick: workspaceRevisionTick,
                     resolveLinkedEntry: resolveLinkedEntry,

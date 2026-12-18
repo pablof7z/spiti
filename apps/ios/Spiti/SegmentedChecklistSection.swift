@@ -63,6 +63,7 @@ struct SegmentedChecklistSection: View {
                     dueDate: due,
                     assignedReference: assignedReference,
                     roster: store.roster,
+                    storeID: ObjectIdentifier(store),
                     preview: preview,
                     accent: accent,
                     appearance: appearance,
@@ -240,6 +241,7 @@ private struct SegmentedChecklistRow: View {
     let dueDate: Date?
     let assignedReference: String?
     let roster: HouseholdRoster?
+    let storeID: ObjectIdentifier
     let preview: String?
     let accent: Color
     var appearance: AppearanceSettings = .default
@@ -375,6 +377,7 @@ private struct SegmentedChecklistRow: View {
                     appearance: appearance,
                     accentColor: accent,
                     roster: roster,
+                    storeID: storeID,
                     sourcePath: parentPath,
                     linkMetadataTick: linkMetadataTick,
                     resolveLinkedEntry: resolveLinkedEntry,

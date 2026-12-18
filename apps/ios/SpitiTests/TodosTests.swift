@@ -602,5 +602,13 @@ final class TodosTests: XCTestCase {
         let memberLine = "[@Pablo](household-member:abc-123)"
         XCTAssertNil(MarkdownBlocks.parseItemLink(memberLine).target)
         XCTAssertNil(SegmentedDocumentCodec.parseChecklistLine("- [ ] " + memberLine)?.linkTarget)
+
+        // Malformed or colon-bearing wikilinks are rejected by both layers and round-trip verbatim
+        for invalid in ["[[   ]]", "[[foo:bar]]", "[[a]b]]", "[[https://example.com]]"] {
+            XCTAssertNil(MarkdownBlocks.parseItemLink(invalid).target, "Expected nil for \(invalid)")
+            let parsed = try XCTUnwrap(SegmentedDocumentCodec.parseChecklistLine("- [ ] " + invalid))
+            XCTAssertNil(parsed.linkTarget, "Expected nil linkTarget for \(invalid)")
+            XCTAssertEqual(parsed.toMarkdownLine(), "- [ ] " + invalid)
+        }
     }
 }

@@ -776,6 +776,7 @@ struct SegmentedInlineViewSection: View {
                     appearance: appearance,
                     accentColor: accentColor,
                     roster: store.roster,
+                    storeID: ObjectIdentifier(store),
                     sourcePath: item.pagePath,
                     linkMetadataTick: store.linkMetadataTick,
                     resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },

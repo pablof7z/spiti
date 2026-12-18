@@ -708,6 +708,7 @@ struct TodosView: View {
                     appearance: appearance,
                     accentColor: Color.spitiAccent,
                     roster: store.roster,
+                    storeID: ObjectIdentifier(store),
                     sourcePath: item.pagePath,
                     linkMetadataTick: store.linkMetadataTick,
                     resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
@@ -914,6 +915,7 @@ private struct TodoUnfocusedTextBody: View {
     let itemDueLabel: (text: String, isOverdue: Bool, isToday: Bool)?
     let appearance: AppearanceSettings
     let roster: HouseholdRoster?
+    let storeID: ObjectIdentifier
     let linkMetadataTick: Int
     let accessibilityValue: String
     let accessibilityHint: String
@@ -930,6 +932,7 @@ private struct TodoUnfocusedTextBody: View {
                 appearance: appearance,
                 accentColor: Color.spitiAccent,
                 roster: roster,
+                storeID: storeID,
                 sourcePath: row.item.pagePath,
                 linkMetadataTick: linkMetadataTick,
                 resolveLinkedEntry: resolveLinkedEntry,
@@ -1268,6 +1271,7 @@ private struct TodoUnfocusedItemRow: View {
                 itemDueLabel: itemDueLabel,
                 appearance: appearance,
                 roster: store.roster,
+                storeID: ObjectIdentifier(store),
                 linkMetadataTick: store.linkMetadataTick,
                 accessibilityValue: [
                     row.parentTitle.map { "Child of \($0)" },
@@ -1380,7 +1384,7 @@ private struct TodoFlatItemRow: View {
             onOpenDetails: onOpenRow
         ) {
             if isFocused && editable {
-                TextField("To-do", text: $editingRowText)
+                TextField("To-do", text: $editingRowText, axis: .vertical)
                     .font(.body)
                     .foregroundStyle(item.isChecked ? .secondary : .primary)
                     .strikethrough(item.isChecked)
@@ -1405,6 +1409,7 @@ private struct TodoFlatItemRow: View {
                     itemDueLabel: itemDueLabel,
                     appearance: appearance,
                     roster: store.roster,
+                    storeID: ObjectIdentifier(store),
                     linkMetadataTick: store.linkMetadataTick,
                     accessibilityValue: [
                         row.parentTitle.map { "Child of \($0)" },

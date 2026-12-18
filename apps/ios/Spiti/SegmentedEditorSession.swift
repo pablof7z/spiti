@@ -128,6 +128,9 @@ final class SegmentedEditorSession {
             }
         }
     }
+    /// Tracks checklist rows currently edited as raw inline Markdown so keystrokes that temporarily
+    /// or permanently match a note link never overwrite the target note's `# H1` title mid-edit.
+    @ObservationIgnored private var rawInlineEditingItemID: UUID?
     var focusedProseID: UUID? {
         didSet {
             if focusedProseID != oldValue {
@@ -694,6 +697,7 @@ final class SegmentedEditorSession {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             activeFocus = nil
             focusedItemID = nil
+            rawInlineEditingItemID = nil
             focusedProseID = nil
             duePickerItemID = nil
             linkListFocusRequest = nil
@@ -788,7 +792,9 @@ final class SegmentedEditorSession {
     func resolvedChildPath(for item: SegmentedChecklistItem) -> String? {
         guard let target = item.linkTarget, !target.isEmpty else { return nil }
         let catalog = store?.pathCatalog ?? .empty
-        return catalog.resolveNoteLink(target, from: path)
+        guard let resolved = catalog.resolveNoteLink(target, from: path),
+              resolved != path else { return nil }
+        return resolved
     }
 
     func displayTitle(for item: SegmentedChecklistItem) -> String {
@@ -897,6 +903,8 @@ final class SegmentedEditorSession {
               case .checklist(_, let items) = parsed.blocks[blockIndex],
               let item = items.first(where: { $0.id == itemID }) else { return }
 
+        if item.linkTarget != nil && resolvedChildPath(for: item) == nil { return }
+
         let currentTitle = displayTitle(for: item)
         guard let extracted = SegmentedDocumentCodec.extractingMemberMention(from: currentTitle, roster: roster),
               !extracted.cleanedText.isEmpty else { return }
@@ -995,6 +1003,7 @@ final class SegmentedEditorSession {
                let item = items.first(where: { $0.id == itemID }) {
                 childPath = resolvedChildPath(for: item)
             }
+            rawInlineEditingItemID = (childPath == nil) ? itemID : nil
             let baseline = childPath.flatMap { path in
                 store.map { SegmentedDocumentCodec.extractLeadNoteText(from: $0.text(for: path)) }
             } ?? ""
@@ -1867,7 +1876,13 @@ final class SegmentedEditorSession {
               case .checklist(let id, var items) = parsed.blocks[blockIndex],
               let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
 
-        if let store, let childPath = resolvedChildPath(for: items[idx]), store.exists(childPath) {
+        let existing = items[idx]
+        let hasRawLinkDelimiters = newTitle.contains("](") || newTitle.contains("[[")
+        if rawInlineEditingItemID != itemID,
+           !hasRawLinkDelimiters,
+           let store,
+           let childPath = resolvedChildPath(for: existing),
+           store.exists(childPath) {
             let currentSource = store.text(for: childPath)
             let updatedSource = SegmentedDocumentCodec.updatingLeadingTitle(in: currentSource, to: newTitle)
             store.edit(childPath, text: updatedSource)
@@ -1877,7 +1892,7 @@ final class SegmentedEditorSession {
                 persist(scope: .checklist)
             }
         } else {
-            let existing = items[idx]
+            rawInlineEditingItemID = itemID
             let sanitized = newTitle
                 .replacingOccurrences(of: "\r\n", with: " ")
                 .replacingOccurrences(of: "\n", with: " ")
@@ -1931,6 +1946,7 @@ final class SegmentedEditorSession {
             items.insert(next, at: idx + 1)
             parsed.blocks[blockIndex] = .checklist(id: id, items: items)
             focusedItemID = next.id
+            rawInlineEditingItemID = next.id
             quickNoteBaseline = QuickNoteBaseline(itemID: next.id, childPath: nil, text: "")
             quickNoteDraft = ""
             itemFocusTokens[next.id, default: 0] += 1

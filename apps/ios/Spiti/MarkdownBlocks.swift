@@ -54,7 +54,6 @@ enum MarkdownBlocks {
     private static let checklistRegex = try! NSRegularExpression(pattern: #"^([ \t]*)([-+*])([ \t]+)\[([ xX])\](?:([ \t]+)(.*)|())$"#)
     private static let bulletRegex = try! NSRegularExpression(pattern: #"^([ \t]*)([-+*])([ \t]+)(.*)$"#)
     private static let orderedRegex = try! NSRegularExpression(pattern: #"^([ \t]*)(\d+)([.)])([ \t]+)(.*)$"#)
-    private static let wikilinkFullRegex = try! NSRegularExpression(pattern: #"^\\?\[\\?\[([^\[\]\r\n]+?)\\?\]\\?\]$"#)
     private static let anyMarkdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
     private static let anyBareFileLinkRegex = try! NSRegularExpression(pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#, options: .caseInsensitive)
     private static let anyWikilinkRegex = try! NSRegularExpression(pattern: #"(?<!\\)\[\[([^\[\]\r\n]+?)\]\]"#)
@@ -282,8 +281,6 @@ enum MarkdownBlocks {
 
     static func parseItemLink(_ content: String) -> (label: String, target: String?, isExternal: Bool) {
         let trimmed = content.trimmingCharacters(in: .whitespaces)
-        let ns = trimmed as NSString
-        let range = NSRange(location: 0, length: ns.length)
 
         if let mdLink = SegmentedDocumentCodec.parseExactMarkdownLink(trimmed) {
             if mdLink.href.lowercased().hasPrefix("household-member:") {
@@ -296,10 +293,8 @@ enum MarkdownBlocks {
             return (WorkspacePath.displayName(for: target), target, false)
         }
 
-        if let match = wikilinkFullRegex.firstMatch(in: trimmed, range: range) {
-            let inner = ns.substring(with: match.range(at: 1))
-            let parts = inner.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-            let rawTarget = String(parts[0])
+        if let wiki = SegmentedDocumentCodec.parseExactWikilink(trimmed) {
+            let rawTarget = wiki.target
                 .split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first
                 .map(String.init)?
                 .trimmingCharacters(in: .whitespaces) ?? ""
@@ -310,13 +305,7 @@ enum MarkdownBlocks {
             } else {
                 target = "\(rawTarget).md"
             }
-            let label: String
-            if parts.count == 2 {
-                let explicitLabel = String(parts[1]).trimmingCharacters(in: .whitespaces)
-                label = explicitLabel.isEmpty ? WorkspacePath.displayName(for: target) : explicitLabel
-            } else {
-                label = WorkspacePath.displayName(for: target)
-            }
+            let label = wiki.label ?? WorkspacePath.displayName(for: target)
             return (label, target, false)
         }
 

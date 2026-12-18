@@ -633,6 +633,7 @@ struct SegmentedNoteEditor: View {
                                     appearance: appearance,
                                     accentColor: accent,
                                     roster: store.roster,
+                                    storeID: ObjectIdentifier(store),
                                     workspaceRevisionTick: store.linkMetadataTick,
                                     allowsEditing: allowsEditing,
                                     sourcePath: path,
