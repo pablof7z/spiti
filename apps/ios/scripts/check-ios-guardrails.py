@@ -527,8 +527,13 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
                         "Use Color.spitiAccent explicitly on primary action buttons (e.g. Save, Retry)."
                     )
 
-    theme_file = root / "apps" / "ios" / "Spiti" / "SpitiTheme.swift"
-    if theme_file.is_file():
+    theme_files = [
+        root / "apps" / "ios" / "Spiti" / "SpitiTheme.swift",
+        root / "apps" / "ios" / "SpitiPluginKit" / "Sources" / "SpitiPluginKit" / "SpitiPlugin.swift",
+    ]
+    for theme_file in theme_files:
+        if not theme_file.is_file():
+            continue
         rel = theme_file.relative_to(root)
         theme_code = "\n".join(
             strip_line_comment(l)
@@ -536,8 +541,8 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
         )
         if re.search(r"\.(?:systemBlue|blue)\b|\bColor\.blue\b|\bUIColor\.systemBlue\b", theme_code):
             errors.append(
-                f"{rel}: [neutral-global-accent-color] blue color detected in SpitiTheme.swift; "
-                "use Hearth Terracotta for Color.spitiAccent."
+                f"{rel}: [neutral-global-accent-color] blue color detected in {theme_file.name}; "
+                "use Hearth Terracotta for Color.spitiAccent / SpitiPluginTheme.primaryActionTint."
             )
         for m in re.finditer(
             r"red:\s*([0-9.]+)\s*,\s*green:\s*([0-9.]+)\s*,\s*blue:\s*([0-9.]+)",
@@ -547,7 +552,7 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
             if b_val > r_val + 0.15:
                 errors.append(
                     f"{rel}: [neutral-global-accent-color] blue RGB literal ({m.group(0)}) detected in "
-                    "SpitiTheme.swift; use Hearth Terracotta for Color.spitiAccent."
+                    f"{theme_file.name}; use Hearth Terracotta for Color.spitiAccent / SpitiPluginTheme.primaryActionTint."
                 )
 
     spiti_dir = root / "apps" / "ios" / "Spiti"

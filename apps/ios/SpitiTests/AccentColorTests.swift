@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -73,6 +74,17 @@ final class AccentColorTests: XCTestCase {
         )
         let capRatio = contrastRatio((lightNormal.0, lightNormal.1, lightNormal.2), capBg)
         XCTAssertGreaterThanOrEqual(capRatio, 4.5, "Light linkText on 14% capsule contrast \(capRatio) < 4.5")
+
+        // Verify SpitiPluginTheme.primaryActionUIColor shares the exact same adaptive values
+        for style: UIUserInterfaceStyle in [.light, .dark] {
+            for contrast: UIAccessibilityContrast in [.normal, .high] {
+                let appRGB = rgba(.spitiAccent, style: style, contrast: contrast)
+                let pluginRGB = rgba(SpitiPluginTheme.primaryActionUIColor, style: style, contrast: contrast)
+                XCTAssertEqual(pluginRGB.0, appRGB.0, accuracy: 0.001)
+                XCTAssertEqual(pluginRGB.1, appRGB.1, accuracy: 0.001)
+                XCTAssertEqual(pluginRGB.2, appRGB.2, accuracy: 0.001)
+            }
+        }
     }
 
     func testProseLinksUseSpitiAccentNotSystemBlue() throws {
