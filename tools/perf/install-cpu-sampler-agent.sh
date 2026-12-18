@@ -24,7 +24,7 @@ cat >"$PLIST_PATH" <<PLIST
 		<key>HOME</key>
 		<string>${HOME}</string>
 		<key>PATH</key>
-		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 	</dict>
 	<key>KeepAlive</key>
 	<true/>
@@ -54,6 +54,12 @@ cat >"$PLIST_PATH" <<PLIST
 PLIST
 
 launchctl bootout "gui/${UID_NUM}/${LABEL}" >/dev/null 2>&1 || true
+for _ in 1 2 3 4 5; do
+    if ! launchctl print "gui/${UID_NUM}/${LABEL}" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.5
+done
 launchctl bootstrap "gui/${UID_NUM}" "$PLIST_PATH"
 launchctl kickstart -k "gui/${UID_NUM}/${LABEL}"
 
