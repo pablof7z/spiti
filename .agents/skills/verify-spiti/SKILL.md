@@ -21,7 +21,7 @@ Spiti+ does not run a long-lived dev server; verification builds the app and tes
 2. **Isolate app state for live UI launches (DEBUG only):**
    Spiti+ isolates both `UserDefaults` (`SpitiUIReview.<UUID>`) and its local storage directory (`NSTemporaryDirectory()/SpitiUIReview/<UUID>/`) when `SPITI_UI_REVIEW_ID` is set to a valid UUID in a `Debug` build on iOS Simulator or Mac Catalyst (`apps/ios/Spiti/SpitiApp.swift`).
    - Always pass a fresh UUID: `SPITI_UI_REVIEW_ID="$(uuidgen)"`. If the value is not a valid UUID, Spiti+ falls back to `Application Support/Spiti`.
-   - Select a synthetic seed scenario with `SPITI_UI_REVIEW_SCENARIO` (e.g. `sample-workspace`, `unified-home-showcase`, `wysiwyg-markdown`, `gfm-showcase`, `sidebar-showcase`, `checklist-quick-add`).
+   - Select a synthetic seed scenario with `SPITI_UI_REVIEW_SCENARIO` (e.g. `sample-workspace`, `unified-home-showcase`, `wysiwyg-markdown`, `gfm-showcase`, `sidebar-showcase`, `checklist-quick-add`, `checklist-inline-links`).
 3. **Never touch the live household container:**
    Never read-write or point an app run at `~/Library/Containers/app.pfer.spiti/`. When benchmarking against a large real workspace database, take a read-only SQLite backup into `/tmp/verify-spiti-scratch-*` first:
    ```sh
@@ -116,6 +116,8 @@ Proof standards:
 - Exercise the real UIKit/SwiftUI view hierarchy (`UITextView`, `WorkspaceSplitTreeView`, `WorkspaceTabStripView`, `SegmentedNoteEditor`, `WorkspaceSidebarOutlineView`) rather than calling internal setters alone.
 - Record the action, the resulting observable state (rendered text/attributes, view hierarchy, persisted Markdown), and any `PERF_BENCHMARK_*` metrics.
 - For UI review runs, export screenshots from `.xcresult` via `xcrun xcresulttool export attachments --path <xcresult> --output-path /tmp/verify-spiti-evidence/<run>/attachments` and inspect them in light and dark appearance.
+- For Mac Catalyst XCTest visual snapshots, write PNGs inside `FileManager.default.temporaryDirectory` (the app sandbox container) and print the resolved path; writes to workspace paths or `~/.gemini/` fail with `EPERM`.
+- When visually verifying inline editor blocks or expanded viewers, render them inside a realistic note-column width (~580–640pt) and their real presentation container (`.fullScreenCover` / `.sheet`), not only as an unconstrained standalone canvas.
 - Use only synthetic data or isolated read-only SQLite snapshots in captured evidence.
 
 ## Cleanup
