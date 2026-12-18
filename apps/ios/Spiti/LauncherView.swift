@@ -1231,17 +1231,17 @@ private struct LauncherRowView: View {
                 HStack(spacing: 4) {
                     Text(recordingHint ?? "Type shortcut…")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(recordingHint == nil ? Color.accentColor : Color.orange)
+                        .foregroundStyle(recordingHint == nil ? Color.primary : Color.orange)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.12))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.accentColor, lineWidth: 1)
+                        .fill(
+                            recordingHint == nil
+                                ? Color(uiColor: .secondarySystemFill)
+                                : Color.orange.opacity(0.16)
+                        )
                 )
                 .accessibilityIdentifier("launcher-row-recording-pill")
             } else if let shortcutText, !shortcutText.isEmpty {

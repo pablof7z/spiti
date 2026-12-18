@@ -526,10 +526,10 @@ struct HotkeysSettingsView: View {
                     if isRecording {
                         Text("Type shortcut…")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(.primary)
                         Image(systemName: "xmark.circle.fill")
                             .font(.caption)
-                            .foregroundStyle(Color.accentColor.opacity(0.75))
+                            .foregroundStyle(.secondary)
                     } else if let binding {
                         Text(binding.displayString)
                             .font(.subheadline.weight(.medium).monospaced())
@@ -547,15 +547,15 @@ struct HotkeysSettingsView: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(
                             isRecording
-                                ? Color.accentColor.opacity(0.12)
+                                ? Color(uiColor: .secondarySystemFill)
                                 : Color(uiColor: .tertiarySystemFill)
                         )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(
-                            isRecording ? Color.accentColor : Color(uiColor: .separator).opacity(0.6),
-                            lineWidth: isRecording ? 1.5 : 0.5
+                            isRecording ? Color.clear : Color(uiColor: .separator).opacity(0.6),
+                            lineWidth: 0.5
                         )
                 )
             }
