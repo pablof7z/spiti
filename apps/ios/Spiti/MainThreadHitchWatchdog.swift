@@ -1,0 +1,468 @@
+import Darwin
+import Foundation
+import os
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// Opt-in, low-overhead main-thread hitch detector.
+///
+/// Disabled by default (`isEnabled == false`). When disabled, no timer or background
+/// queue work is scheduled. When enabled, a `.utility` timer pings the main runloop
+/// periodically; if a ping stays pending past `thresholdMs`, the watchdog briefly
+/// suspends the main thread (microseconds), walks its ARM64 frame-pointer stack
+/// within validated stack bounds, resumes it immediately, and writes a symbolicated
+/// hitch report to `Library/Logs/SpitiHitches/`.
+final class MainThreadHitchWatchdog: @unchecked Sendable {
+    static let shared = MainThreadHitchWatchdog()
+
+    static let enabledDefaultsKey = "spiti.diagnostics.hitchWatchdogEnabled"
+    static let defaultThresholdMs: Int = 150
+    static let defaultPollIntervalMs: Int = 75
+    static let defaultCooldownSeconds: TimeInterval = 5.0
+    static let maxRetainedReports: Int = 50
+
+    struct HitchReport: Codable, Equatable {
+        let timestamp: String
+        let durationMs: Int
+        let thresholdMs: Int
+        let appVersion: String
+        let buildNumber: String
+        let platform: String
+        let frames: [String]
+    }
+
+    private struct State {
+        var isEnabled: Bool = false
+        var isSuspendedForBackground: Bool = false
+        var pendingPingID: UInt64 = 0
+        var pendingPingSentNs: UInt64?
+        var capturedForCurrentPing: Bool = false
+        var lastCaptureUptimeNs: UInt64 = 0
+        var lastTickUptimeNs: UInt64 = 0
+        var mainMachThread: mach_port_t = 0
+        var mainStackTop: UInt64 = 0
+        var mainStackBottom: UInt64 = 0
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+    private let queue = DispatchQueue(label: "app.pfer.spiti.hitch-watchdog", qos: .utility)
+    private let thresholdMs: Int
+    private let pollIntervalMs: Int
+    private let cooldownNs: UInt64
+    private let maxReports: Int
+    private let reportsDirectoryProvider: () -> URL
+
+    private var preferences: UserDefaults
+    private var timer: DispatchSourceTimer?
+    private var observers: [NSObjectProtocol] = []
+
+    init(
+        preferences: UserDefaults = .standard,
+        thresholdMs: Int = MainThreadHitchWatchdog.defaultThresholdMs,
+        pollIntervalMs: Int = MainThreadHitchWatchdog.defaultPollIntervalMs,
+        cooldownSeconds: TimeInterval = MainThreadHitchWatchdog.defaultCooldownSeconds,
+        maxReports: Int = MainThreadHitchWatchdog.maxRetainedReports,
+        reportsDirectoryProvider: @escaping () -> URL = MainThreadHitchWatchdog.defaultReportsDirectory
+    ) {
+        self.preferences = preferences
+        self.thresholdMs = max(20, thresholdMs)
+        self.pollIntervalMs = max(10, pollIntervalMs)
+        self.cooldownNs = UInt64(max(0.1, cooldownSeconds) * 1_000_000_000)
+        self.maxReports = max(1, maxReports)
+        self.reportsDirectoryProvider = reportsDirectoryProvider
+    }
+
+    deinit {
+        stopInternal()
+    }
+
+    static func defaultReportsDirectory() -> URL {
+        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? URL.temporaryDirectory
+        return library
+            .appendingPathComponent("Logs", isDirectory: true)
+            .appendingPathComponent("SpitiHitches", isDirectory: true)
+    }
+
+    var reportsDirectoryURL: URL {
+        reportsDirectoryProvider()
+    }
+
+    var isEnabled: Bool {
+        lock.withLock { $0.isEnabled }
+    }
+
+    /// Configures the watchdog with the resolved app `UserDefaults` and starts it
+    /// only if the user explicitly opted in.
+    func configure(preferences: UserDefaults) {
+        self.preferences = preferences
+        let optedIn = preferences.bool(forKey: Self.enabledDefaultsKey)
+        setEnabled(optedIn, persist: false)
+    }
+
+    func setEnabled(_ enabled: Bool, persist: Bool = true) {
+        if persist {
+            preferences.set(enabled, forKey: Self.enabledDefaultsKey)
+        }
+        let changed = lock.withLock { state -> Bool in
+            if state.isEnabled == enabled { return false }
+            state.isEnabled = enabled
+            if !enabled {
+                state.pendingPingSentNs = nil
+                state.capturedForCurrentPing = false
+            }
+            return true
+        }
+        guard changed else { return }
+        if enabled {
+            startInternal()
+        } else {
+            stopInternal()
+        }
+    }
+
+    func reportFiles() -> [URL] {
+        let dir = reportsDirectoryProvider()
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return urls
+            .filter { $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    func clearReports() {
+        let dir = reportsDirectoryProvider()
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        for url in urls {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    private func startInternal() {
+        captureMainThreadMetadata()
+        installLifecycleObservers()
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard self.timer == nil else { return }
+            let now = DispatchTime.now().uptimeNanoseconds
+            self.lock.withLock {
+                $0.lastTickUptimeNs = now
+                $0.pendingPingSentNs = nil
+                $0.capturedForCurrentPing = false
+            }
+            let source = DispatchSource.makeTimerSource(queue: self.queue)
+            source.schedule(
+                deadline: .now() + .milliseconds(self.pollIntervalMs),
+                repeating: .milliseconds(self.pollIntervalMs),
+                leeway: .milliseconds(min(25, self.pollIntervalMs / 2))
+            )
+            source.setEventHandler { [weak self] in
+                self?.handleTick()
+            }
+            self.timer = source
+            source.resume()
+        }
+    }
+
+    private func stopInternal() {
+        removeLifecycleObservers()
+        queue.sync {
+            timer?.cancel()
+            timer = nil
+        }
+    }
+
+    private func captureMainThreadMetadata() {
+        let record: () -> Void = { [weak self] in
+            guard let self else { return }
+            let pthread = pthread_self()
+            let machPort = pthread_mach_thread_np(pthread)
+            let stackTop = UInt64(UInt(bitPattern: pthread_get_stackaddr_np(pthread)))
+            let stackSize = UInt64(pthread_get_stacksize_np(pthread))
+            let stackBottom = stackTop >= stackSize ? stackTop - stackSize : 0
+            self.lock.withLock {
+                $0.mainMachThread = machPort
+                $0.mainStackTop = stackTop
+                $0.mainStackBottom = stackBottom
+            }
+        }
+        if Thread.isMainThread {
+            record()
+        } else {
+            DispatchQueue.main.async(execute: record)
+        }
+    }
+
+    private func installLifecycleObservers() {
+        #if canImport(UIKit)
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        let bg = center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.lock.withLock {
+                $0.isSuspendedForBackground = true
+                $0.pendingPingSentNs = nil
+                $0.capturedForCurrentPing = false
+            }
+        }
+        let fg = center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.lock.withLock {
+                $0.isSuspendedForBackground = false
+                $0.pendingPingSentNs = nil
+                $0.capturedForCurrentPing = false
+                $0.lastTickUptimeNs = DispatchTime.now().uptimeNanoseconds
+            }
+        }
+        observers = [bg, fg]
+        #endif
+    }
+
+    private func removeLifecycleObservers() {
+        for token in observers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        observers.removeAll()
+    }
+
+    // MARK: - Polling & Hitch Detection
+
+    private func handleTick() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let maxGapForSleepNs: UInt64 = 5_000_000_000 // 5s timer jump implies system sleep or debugger pause
+        let thresholdNs = UInt64(thresholdMs) * 1_000_000
+
+        enum TickAction {
+            case ignore
+            case sendPing(UInt64)
+            case captureHitch(durationMs: Int, thread: mach_port_t, stackBottom: UInt64, stackTop: UInt64)
+        }
+
+        let action: TickAction = lock.withLock { state in
+            guard state.isEnabled, !state.isSuspendedForBackground else {
+                return .ignore
+            }
+            if state.lastTickUptimeNs > 0, now > state.lastTickUptimeNs,
+               (now - state.lastTickUptimeNs) > maxGapForSleepNs {
+                // System woke from sleep or was paused in a debugger; reset without false positive.
+                state.lastTickUptimeNs = now
+                state.pendingPingSentNs = nil
+                state.capturedForCurrentPing = false
+                return .ignore
+            }
+            state.lastTickUptimeNs = now
+
+            if let sentNs = state.pendingPingSentNs {
+                guard now >= sentNs else { return .ignore }
+                let elapsedNs = now - sentNs
+                if elapsedNs >= thresholdNs,
+                   !state.capturedForCurrentPing,
+                   (state.lastCaptureUptimeNs == 0 || now &- state.lastCaptureUptimeNs >= cooldownNs),
+                   state.mainMachThread != 0 {
+                    state.capturedForCurrentPing = true
+                    state.lastCaptureUptimeNs = now
+                    return .captureHitch(
+                        durationMs: Int(elapsedNs / 1_000_000),
+                        thread: state.mainMachThread,
+                        stackBottom: state.mainStackBottom,
+                        stackTop: state.mainStackTop
+                    )
+                }
+                return .ignore
+            } else {
+                state.pendingPingID &+= 1
+                state.pendingPingSentNs = now
+                state.capturedForCurrentPing = false
+                return .sendPing(state.pendingPingID)
+            }
+        }
+
+        switch action {
+        case .ignore:
+            break
+        case .sendPing(let pingID):
+            DispatchQueue.main.async { [weak self] in
+                self?.lock.withLock { state in
+                    if state.pendingPingID == pingID {
+                        state.pendingPingSentNs = nil
+                        state.capturedForCurrentPing = false
+                    }
+                }
+            }
+        case .captureHitch(let durationMs, let thread, let stackBottom, let stackTop):
+            let pcs = Self.captureCallStackAddresses(
+                machThread: thread,
+                stackBottom: stackBottom,
+                stackTop: stackTop
+            )
+            let frames = Self.symbolicate(addresses: pcs)
+            writeReport(durationMs: durationMs, frames: frames)
+        }
+    }
+
+    // MARK: - Main-Thread Stack Sampling
+
+    private static func captureCallStackAddresses(
+        machThread: mach_port_t,
+        stackBottom: UInt64,
+        stackTop: UInt64,
+        maxFrames: Int = 48
+    ) -> [UInt64] {
+        #if arch(arm64)
+        guard thread_suspend(machThread) == KERN_SUCCESS else {
+            return []
+        }
+        defer {
+            _ = thread_resume(machThread)
+        }
+
+        var state = arm_thread_state64_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<natural_t>.size
+        )
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &state) { ptr in
+            ptr.withMemoryRebound(to: natural_t.self, capacity: Int(count)) { rebound in
+                thread_get_state(machThread, ARM_THREAD_STATE64, rebound, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else {
+            return []
+        }
+
+        var pcs: [UInt64] = []
+        pcs.reserveCapacity(maxFrames)
+
+        let pc = stripPAC(state.__pc)
+        if pc != 0 {
+            pcs.append(pc)
+        }
+        let lr = stripPAC(state.__lr)
+        if lr != 0, lr != pc {
+            pcs.append(lr)
+        }
+
+        var fp = stripPAC(state.__fp)
+        while pcs.count < maxFrames,
+              fp != 0,
+              fp % 8 == 0,
+              stackTop > stackBottom,
+              fp >= stackBottom,
+              fp <= stackTop - 16 {
+            guard let ptr = UnsafePointer<UInt64>(bitPattern: UInt(fp)) else { break }
+            let nextFP = stripPAC(ptr[0])
+            let savedLR = stripPAC(ptr[1])
+            if savedLR != 0 {
+                pcs.append(savedLR)
+            }
+            // Frame pointers must strictly advance up the stack within a sane frame size.
+            if nextFP <= fp || (nextFP - fp) > 1_048_576 {
+                break
+            }
+            fp = nextFP
+        }
+        return pcs
+        #else
+        return []
+        #endif
+    }
+
+    /// Strips ARM64e pointer authentication bits (upper tag bits on 48-bit user VA).
+    @inline(__always)
+    private static func stripPAC(_ address: UInt64) -> UInt64 {
+        address & 0x0000_FFFF_FFFF_FFFF
+    }
+
+    private static func symbolicate(addresses: [UInt64]) -> [String] {
+        addresses.enumerated().map { index, addr in
+            var info = Dl_info()
+            if let ptr = UnsafeRawPointer(bitPattern: UInt(addr)), dladdr(ptr, &info) != 0 {
+                let image = info.dli_fname.map { URL(fileURLWithPath: String(cString: $0)).lastPathComponent } ?? "???"
+                let symbol = info.dli_sname.map { String(cString: $0) } ?? "<unsymbolicated>"
+                let baseAddr = info.dli_saddr.map { UInt64(UInt(bitPattern: $0)) }
+                    ?? info.dli_fbase.map { UInt64(UInt(bitPattern: $0)) }
+                    ?? 0
+                let offset = addr >= baseAddr ? addr - baseAddr : 0
+                return String(format: "%2d %-28@ 0x%012llx %@ + %llu", index, image as NSString, addr, symbol, offset)
+            }
+            return String(format: "%2d %-28@ 0x%012llx", index, "???" as NSString, addr)
+        }
+    }
+
+    // MARK: - Persistence
+
+    private func writeReport(durationMs: Int, frames: [String]) {
+        let dir = reportsDirectoryProvider()
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            return
+        }
+
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let timestamp = iso.string(from: now)
+
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        #if targetEnvironment(macCatalyst)
+        let platform = "macCatalyst"
+        #else
+        let platform = "iOS"
+        #endif
+
+        let report = HitchReport(
+            timestamp: timestamp,
+            durationMs: durationMs,
+            thresholdMs: thresholdMs,
+            appVersion: version,
+            buildNumber: build,
+            platform: platform,
+            frames: frames
+        )
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let stem = "hitch-\(formatter.string(from: now))-\(durationMs)ms"
+        let jsonURL = dir.appendingPathComponent("\(stem).json")
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(report) {
+            try? data.write(to: jsonURL, options: [.atomic])
+        }
+
+        pruneOldReports(in: dir)
+    }
+
+    private func pruneOldReports(in dir: URL) {
+        let files = reportFiles()
+        guard files.count > maxReports else { return }
+        for stale in files.dropFirst(maxReports) {
+            try? FileManager.default.removeItem(at: stale)
+        }
+    }
+}

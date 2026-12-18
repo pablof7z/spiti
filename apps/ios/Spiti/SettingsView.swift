@@ -27,6 +27,7 @@ enum SettingsDestination: Hashable {
     case groups
     case devices
     case storage // Mac Catalyst only
+    case advanced
 }
 
 struct SettingsView: View {
@@ -160,6 +161,15 @@ struct SettingsView: View {
                         }
                         .accessibilityIdentifier("settings-storage-row")
                     }
+
+                    NavigationLink(value: SettingsDestination.advanced) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "gearshape.2.fill", color: Color(.secondaryLabel), size: 24)
+                            Text("Advanced")
+                                .foregroundStyle(Color(.label))
+                        }
+                    }
+                    .accessibilityIdentifier("settings-advanced-row")
                 }
             }
             .listStyle(.sidebar)
@@ -220,6 +230,8 @@ struct SettingsView: View {
             )
         case .storage:
             StorageSettingsView(store: store, changeFolder: changeFolder)
+        case .advanced:
+            AdvancedSettingsView()
         }
     }
 
@@ -347,6 +359,20 @@ struct SettingsView: View {
                         }
                         .accessibilityIdentifier("settings-hotkeys-row")
                     }
+
+                    NavigationLink {
+                        AdvancedSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemImage: "gearshape.2.fill", color: Color(.secondaryLabel))
+                            Text("Advanced")
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .padding(.vertical, 2)
+                        }
+                    }
+                    .accessibilityIdentifier("settings-advanced-row")
                 }
             }
             .listStyle(.insetGrouped)
@@ -692,6 +718,70 @@ struct StorageSettingsView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(folderError ?? "")
+        }
+    }
+}
+
+// MARK: - App Advanced Settings
+
+struct AdvancedSettingsView: View {
+    @State private var hitchWatchdogEnabled: Bool = MainThreadHitchWatchdog.shared.isEnabled
+    @State private var reportCount: Int = MainThreadHitchWatchdog.shared.reportFiles().count
+    @State private var copiedLogsPath = false
+
+    private var logsPath: String {
+        MainThreadHitchWatchdog.shared.reportsDirectoryURL.path
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Main-Thread Hitch Watchdog", isOn: $hitchWatchdogEnabled)
+                    .accessibilityIdentifier("advanced-hitch-watchdog-toggle")
+                    .onChange(of: hitchWatchdogEnabled) { _, enabled in
+                        MainThreadHitchWatchdog.shared.setEnabled(enabled)
+                        reportCount = MainThreadHitchWatchdog.shared.reportFiles().count
+                    }
+
+                if hitchWatchdogEnabled || reportCount > 0 {
+                    LabeledContent("Captured Hitches", value: "\(reportCount)")
+                        .accessibilityIdentifier("advanced-hitch-count")
+
+                    if DevicePlatform.isMac {
+                        Button {
+                            UIPasteboard.general.string = logsPath
+                            copiedLogsPath = true
+                        } label: {
+                            LabeledContent("Hitch Logs") {
+                                Text(copiedLogsPath ? "Copied Path" : "Copy Path")
+                                    .foregroundStyle(HighContrastTint.secondaryText)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("advanced-copy-hitch-logs-path")
+                    }
+
+                    if reportCount > 0 {
+                        Button("Clear Hitch Logs", role: .destructive) {
+                            MainThreadHitchWatchdog.shared.clearReports()
+                            reportCount = 0
+                        }
+                        .accessibilityIdentifier("advanced-clear-hitch-logs")
+                    }
+                }
+            } header: {
+                Text("Diagnostics")
+            } footer: {
+                Text("Monitors main-thread responsiveness and saves a stack snapshot whenever the UI stalls for more than \(MainThreadHitchWatchdog.defaultThresholdMs) ms. Disabled by default.")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Advanced")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            hitchWatchdogEnabled = MainThreadHitchWatchdog.shared.isEnabled
+            reportCount = MainThreadHitchWatchdog.shared.reportFiles().count
+            copiedLogsPath = false
         }
     }
 }
