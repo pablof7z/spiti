@@ -492,24 +492,8 @@ enum ViewEvaluator {
         let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
 
-        if KanbanPropertyRule.isAssigneeKey(key) {
-            // Prefer canonical "assigned to" deterministically before checking aliases.
-            let candidateValue: String? = entry.frontmatterProperties["assigned to"]
-                ?? entry.frontmatterProperties
-                    .sorted(by: { $0.key < $1.key })
-                    .first(where: { KanbanPropertyRule.isAssigneeKey($0.key) })?
-                    .value
-            guard let raw = candidateValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty else {
-                return nil
-            }
-            if let memberID = HouseholdMember.id(for: raw),
-               let member = roster?.members.first(where: { $0.id == memberID }) {
-                return member.name
-            }
-            let fallback = HouseholdMember.fallbackName(for: raw)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return fallback.isEmpty ? raw : fallback
+        if NoteDocument.isAssigneePropertyKey(key) {
+            return NoteDocument.resolveAssigneeDisplayName(in: entry.frontmatterProperties, roster: roster)
         }
 
         guard let raw = frontmatterPropertyValue(forKey: key, in: entry)?
@@ -622,7 +606,7 @@ enum ViewEvaluator {
     private static func assigneePropertyValues(in entry: WorkspaceEntrySummary) -> [String] {
         var values: [String] = []
         for (existingKey, value) in entry.frontmatterProperties {
-            if KanbanPropertyRule.isAssigneeKey(existingKey) {
+            if NoteDocument.isAssigneePropertyKey(existingKey) {
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     values.append(trimmed)

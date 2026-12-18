@@ -243,10 +243,11 @@ struct NoteDocument {
         }
 
         static func isReserved(_ key: String) -> Bool {
-            PersonField.contains(key: key) || [
-                "due", "date", "date-range", "icon", "pinned", "archived", "views",
-                "created_at", "created_by", "created by", "updated_at", "updated_by", "updated by",
-            ].contains(NoteDocument.normalizedKey(key))
+            PersonField.contains(key: key)
+                || isDueKey(key)
+                || isDateKey(key)
+                || isDateRangeKey(key)
+                || NoteDocument.isNonWritableReservedPropertyKey(key)
         }
     }
 
@@ -1091,6 +1092,53 @@ struct NoteDocument {
 
     static func normalizedKey(_ key: String) -> String {
         key.precomposedStringWithCanonicalMapping.trimmingCharacters(in: keyWhitespace).lowercased()
+    }
+
+    static func canonicalPropertyKey(_ rawKey: String) -> String {
+        normalizedKey(rawKey)
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "-", with: " ")
+    }
+
+    static func isAssigneePropertyKey(_ rawKey: String) -> Bool {
+        canonicalPropertyKey(rawKey) == "assigned to"
+    }
+
+    static func isNonWritableReservedPropertyKey(_ rawKey: String) -> Bool {
+        switch canonicalPropertyKey(rawKey) {
+        case "created at", "created by", "updated at", "updated by",
+             "pinned", "icon", "views", "archived":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func resolveAssigneeDisplayName(
+        in frontmatterProperties: [String: String],
+        roster: HouseholdRoster?
+    ) -> String? {
+        // Prefer canonical "assigned to" deterministically before checking alias keys in sorted order.
+        var candidates: [String] = []
+        if let canonical = frontmatterProperties["assigned to"] {
+            candidates.append(canonical)
+        }
+        for (key, value) in frontmatterProperties.sorted(by: { $0.key < $1.key })
+        where key != "assigned to" && isAssigneePropertyKey(key) {
+            candidates.append(value)
+        }
+        for raw in candidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let memberID = HouseholdMember.id(for: trimmed),
+               let member = roster?.members.first(where: { $0.id == memberID }) {
+                return member.name
+            }
+            let fallback = HouseholdMember.fallbackName(for: trimmed)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return fallback.isEmpty ? trimmed : fallback
+        }
+        return nil
     }
 
     static func isValidKey(_ key: String) -> Bool {

@@ -939,18 +939,7 @@ struct ViewResultsView<FilterBar: View>: View {
         for entry: WorkspaceEntrySummary,
         roster: HouseholdRoster?
     ) -> String? {
-        for (key, value) in entry.frontmatterProperties where KanbanPropertyRule.isAssigneeKey(key) {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if let memberID = HouseholdMember.id(for: trimmed),
-               let member = roster?.members.first(where: { $0.id == memberID }) {
-                return member.name
-            }
-            let fallback = HouseholdMember.fallbackName(for: trimmed)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return fallback.isEmpty ? trimmed : fallback
-        }
-        return nil
+        NoteDocument.resolveAssigneeDisplayName(in: entry.frontmatterProperties, roster: roster)
     }
 
     private var notesCardsBody: some View {

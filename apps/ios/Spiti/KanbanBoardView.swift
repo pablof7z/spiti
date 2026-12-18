@@ -1,10 +1,44 @@
 import SwiftUI
 
+struct KanbanColumnIssueAlert: Equatable {
+    let title: String
+    let message: String
+}
+
+struct KanbanBoardInteractionState {
+    var foldedByBucketID: [String: Bool] = [:]
+    var lastDefaultStartsFolded: [String: Bool] = [:]
+    var expandedCardChildrenIDs: Set<String> = []
+    var composingColumnID: String? = nil
+    var activeIssueAlert: KanbanColumnIssueAlert? = nil
+
+    func isFolded(_ bucket: KanbanColumnBucket) -> Bool {
+        foldedByBucketID[bucket.id] ?? bucket.startsFolded
+    }
+
+    mutating func syncDefaults(for buckets: [KanbanColumnBucket]) {
+        guard !buckets.isEmpty else { return }
+        let validIDs = Set(buckets.map(\.id))
+        var next = foldedByBucketID.filter { validIDs.contains($0.key) }
+        var nextDefaults: [String: Bool] = [:]
+        for bucket in buckets {
+            nextDefaults[bucket.id] = bucket.startsFolded
+            let defaultChanged = lastDefaultStartsFolded[bucket.id] != nil
+                && lastDefaultStartsFolded[bucket.id] != bucket.startsFolded
+            if next[bucket.id] == nil || defaultChanged {
+                next[bucket.id] = bucket.startsFolded
+            }
+        }
+        foldedByBucketID = next
+        lastDefaultStartsFolded = nextDefaults
+    }
+}
+
 /// Adaptive Fizzy-style Kanban board view.
 /// - Wide screens (Mac / iPad): horizontal `ScrollView` with Fizzy-style folded vertical strips
 ///   and per-column native `SwiftUI.List` containers supporting drag-and-drop.
 /// - Compact screens (iPhone): full-width native `SwiftUI.List` (`.insetGrouped`) with collapsible
-///   `SwiftUI.Section(isExpanded:)` sections and one-tap "Move to…" actions.
+///   `SwiftUI.Section` headers and one-tap "Move to…" actions.
 struct KanbanBoardView<FilterBar: View>: View {
     let board: KanbanBoardResult
     let explicitColumns: [KanbanColumn]
@@ -23,46 +57,68 @@ struct KanbanBoardView<FilterBar: View>: View {
     @ViewBuilder let filterBar: () -> FilterBar
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var interaction = KanbanBoardInteractionState()
 
     var body: some View {
-        if board.buckets.isEmpty {
-            emptyStateContainer {
-                zeroColumnsEmptyView
+        Group {
+            if board.buckets.isEmpty {
+                emptyStateContainer {
+                    zeroColumnsEmptyView
+                }
+            } else if board.totalVisibleCount == 0 {
+                emptyStateContainer {
+                    zeroMatchingNotesEmptyView
+                }
+            } else if horizontalSizeClass == .compact {
+                KanbanCompactBoardView(
+                    board: board,
+                    explicitColumns: explicitColumns,
+                    editableTitle: editableTitle,
+                    showsFilterBar: showsFilterBar,
+                    assigneeLabel: assigneeLabel,
+                    onOpenPage: onOpenPage,
+                    onMoveCard: onMoveCard,
+                    onCreateCard: onCreateCard,
+                    supportsSplitOpen: supportsSplitOpen,
+                    columnValidationIssues: columnValidationIssues,
+                    onToggleColumnFolded: onToggleColumnFolded,
+                    interaction: $interaction,
+                    filterBar: filterBar
+                )
+            } else {
+                KanbanWideBoardView(
+                    board: board,
+                    explicitColumns: explicitColumns,
+                    editableTitle: editableTitle,
+                    showsFilterBar: showsFilterBar,
+                    assigneeLabel: assigneeLabel,
+                    onOpenPage: onOpenPage,
+                    onMoveCard: onMoveCard,
+                    onCreateCard: onCreateCard,
+                    supportsSplitOpen: supportsSplitOpen,
+                    columnValidationIssues: columnValidationIssues,
+                    onToggleColumnFolded: onToggleColumnFolded,
+                    interaction: $interaction,
+                    filterBar: filterBar
+                )
             }
-        } else if board.totalVisibleCount == 0 {
-            emptyStateContainer {
-                zeroMatchingNotesEmptyView
-            }
-        } else if horizontalSizeClass == .compact {
-            KanbanCompactBoardView(
-                board: board,
-                explicitColumns: explicitColumns,
-                editableTitle: editableTitle,
-                showsFilterBar: showsFilterBar,
-                assigneeLabel: assigneeLabel,
-                onOpenPage: onOpenPage,
-                onMoveCard: onMoveCard,
-                onCreateCard: onCreateCard,
-                supportsSplitOpen: supportsSplitOpen,
-                columnValidationIssues: columnValidationIssues,
-                onToggleColumnFolded: onToggleColumnFolded,
-                filterBar: filterBar
+        }
+        .onAppear {
+            interaction.syncDefaults(for: board.buckets)
+        }
+        .onChange(of: board.buckets.map { "\($0.id):\($0.startsFolded)" }) { _, _ in
+            interaction.syncDefaults(for: board.buckets)
+        }
+        .alert(
+            interaction.activeIssueAlert?.title ?? "Column Conflict",
+            isPresented: Binding(
+                get: { interaction.activeIssueAlert != nil },
+                set: { if !$0 { interaction.activeIssueAlert = nil } }
             )
-        } else {
-            KanbanWideBoardView(
-                board: board,
-                explicitColumns: explicitColumns,
-                editableTitle: editableTitle,
-                showsFilterBar: showsFilterBar,
-                assigneeLabel: assigneeLabel,
-                onOpenPage: onOpenPage,
-                onMoveCard: onMoveCard,
-                onCreateCard: onCreateCard,
-                supportsSplitOpen: supportsSplitOpen,
-                columnValidationIssues: columnValidationIssues,
-                onToggleColumnFolded: onToggleColumnFolded,
-                filterBar: filterBar
-            )
+        ) {
+            Button("OK", role: .cancel) { interaction.activeIssueAlert = nil }
+        } message: {
+            Text(interaction.activeIssueAlert?.message ?? "")
         }
     }
 
@@ -122,7 +178,7 @@ struct KanbanBoardView<FilterBar: View>: View {
 }
 
 /// Compact iPhone Kanban layout backed by a real `SwiftUI.List` (`.insetGrouped`) with native
-/// collapsible `SwiftUI.Section(isExpanded:)` headers.
+/// collapsible `SwiftUI.Section` headers.
 struct KanbanCompactBoardView<FilterBar: View>: View {
     let board: KanbanBoardResult
     let explicitColumns: [KanbanColumn]
@@ -135,13 +191,8 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
+    @Binding var interaction: KanbanBoardInteractionState
     @ViewBuilder let filterBar: () -> FilterBar
-
-    @State private var expandedByBucketID: [String: Bool] = [:]
-    @State private var lastDefaultStartsFolded: [String: Bool] = [:]
-    @State private var expandedCardChildrenIDs: Set<String> = []
-    @State private var composingColumnID: String? = nil
-    @State private var activeIssueAlert: (title: String, message: String)? = nil
 
     var body: some View {
         List {
@@ -161,15 +212,15 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
             }
 
             ForEach(board.buckets) { bucket in
-                let isExpanded = expandedByBucketID[bucket.id] ?? !bucket.startsFolded
+                let isExpanded = !interaction.isFolded(bucket)
                 Section {
                     HStack(spacing: 8) {
                         Button {
-                            let nextExpanded = !isExpanded
+                            let nextFolded = isExpanded
                             withAnimation(.snappy(duration: 0.2)) {
-                                expandedByBucketID[bucket.id] = nextExpanded
+                                interaction.foldedByBucketID[bucket.id] = nextFolded
                             }
-                            onToggleColumnFolded?(bucket.id, !nextExpanded)
+                            onToggleColumnFolded?(bucket.id, nextFolded)
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
@@ -198,150 +249,42 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                         .accessibilityHint(isExpanded ? "Collapse column" : "Expand column")
                         .accessibilityIdentifier("kanban-compact-toggle-\(bucket.id)")
 
-                        if let issue = columnValidationIssues[bucket.id] {
-                            Button {
-                                activeIssueAlert = (bucket.title, issue)
-                            } label: {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.orange)
-                                    .frame(minWidth: 24, minHeight: 24)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(issue)
-                            .accessibilityLabel("\(bucket.title) filter conflict")
-                            .accessibilityIdentifier("kanban-column-conflict-\(bucket.id)")
-                        } else if bucket.column != nil, onCreateCard != nil {
-                            Button {
-                                let wasCollapsed = !(expandedByBucketID[bucket.id] ?? !bucket.startsFolded)
-                                expandedByBucketID[bucket.id] = true
-                                if wasCollapsed {
+                        KanbanColumnHeaderActionButton(
+                            bucket: bucket,
+                            validationIssue: columnValidationIssues[bucket.id],
+                            canCreateCard: onCreateCard != nil,
+                            onShowIssue: { issue in
+                                interaction.activeIssueAlert = KanbanColumnIssueAlert(title: bucket.title, message: issue)
+                            },
+                            onStartComposing: {
+                                let wasFolded = interaction.isFolded(bucket)
+                                interaction.foldedByBucketID[bucket.id] = false
+                                if wasFolded {
                                     onToggleColumnFolded?(bucket.id, false)
                                 }
-                                composingColumnID = bucket.id
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(minWidth: 24, minHeight: 24)
-                                    .contentShape(Rectangle())
+                                interaction.composingColumnID = bucket.id
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("New card in \(bucket.title)")
-                            .accessibilityIdentifier("kanban-new-card-\(bucket.id)")
-                        }
+                        )
                     }
 
                     if isExpanded {
-                        if let column = bucket.column, composingColumnID == bucket.id, let onCreateCard {
-                            KanbanInlineCardComposer(
-                                columnTitle: bucket.title,
-                                accentColor: bucket.color.swiftUIColor,
-                                supportsSplitOpen: supportsSplitOpen,
-                                onSubmit: { title, description, openInSplit in
-                                    composingColumnID = nil
-                                    onCreateCard(column, title, description, openInSplit)
-                                },
-                                onCancel: {
-                                    composingColumnID = nil
-                                }
-                            )
-                        }
-                        if bucket.cards.isEmpty && composingColumnID != bucket.id {
-                            Text("No cards")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(bucket.cards) { card in
-                                KanbanCardView(
-                                    entry: card.entry,
-                                    currentColumnID: bucket.id,
-                                    moveTargets: explicitColumns,
-                                    assigneeLabel: assigneeLabel(card.entry),
-                                    onOpen: { onOpenPage(card.entry.path) },
-                                    onMove: { target in onMoveCard(card.entry.path, target) }
-                                )
-
-                                let isShowingAll = expandedCardChildrenIDs.contains(card.id)
-                                let visibleChildren = isShowingAll
-                                    ? card.children[...]
-                                    : card.children.prefix(KanbanCardView.maxCollapsedChildCount)
-                                let hiddenCount = max(0, card.children.count - KanbanCardView.maxCollapsedChildCount)
-
-                                ForEach(visibleChildren) { child in
-                                    KanbanChildRowView(
-                                        child: child,
-                                        parentPath: card.entry.path,
-                                        isCompactIndented: true,
-                                        onOpen: { onOpenPage(child.entry.path) }
-                                    )
-                                }
-
-                                if hiddenCount > 0 {
-                                    Button {
-                                        withAnimation(.snappy(duration: 0.18)) {
-                                            if isShowingAll {
-                                                expandedCardChildrenIDs.remove(card.id)
-                                            } else {
-                                                expandedCardChildrenIDs.insert(card.id)
-                                            }
-                                        }
-                                    } label: {
-                                        Text(isShowingAll ? "Show less" : "Show \(hiddenCount) more")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.leading, 12)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityIdentifier("kanban-card-children-toggle-\(card.entry.path)")
-                                }
-                            }
-                        }
+                        KanbanColumnCardsContent(
+                            bucket: bucket,
+                            explicitColumns: explicitColumns,
+                            isCompact: true,
+                            supportsSplitOpen: supportsSplitOpen,
+                            assigneeLabel: assigneeLabel,
+                            onOpenPage: onOpenPage,
+                            onMoveCard: onMoveCard,
+                            onCreateCard: onCreateCard,
+                            expandedCardChildrenIDs: $interaction.expandedCardChildrenIDs,
+                            composingColumnID: $interaction.composingColumnID
+                        )
                     }
                 }
             }
         }
         .listStyle(.insetGrouped)
-        .onAppear {
-            seedCompactExpansionIfNeeded()
-        }
-        .onChange(of: board.buckets.map { "\($0.id):\($0.startsFolded)" }) { _, _ in
-            seedCompactExpansionIfNeeded()
-        }
-        .alert(
-            activeIssueAlert?.title ?? "Column Conflict",
-            isPresented: Binding(
-                get: { activeIssueAlert != nil },
-                set: { if !$0 { activeIssueAlert = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) { activeIssueAlert = nil }
-        } message: {
-            Text(activeIssueAlert?.message ?? "")
-        }
-    }
-
-    private func seedCompactExpansionIfNeeded() {
-        guard !board.buckets.isEmpty else { return }
-        var next: [String: Bool] = [:]
-        var nextDefaults: [String: Bool] = [:]
-        for bucket in board.buckets {
-            nextDefaults[bucket.id] = bucket.startsFolded
-            let defaultChanged = lastDefaultStartsFolded[bucket.id] != nil
-                && lastDefaultStartsFolded[bucket.id] != bucket.startsFolded
-            if defaultChanged {
-                next[bucket.id] = !bucket.startsFolded
-            } else if let existing = expandedByBucketID[bucket.id] {
-                next[bucket.id] = existing
-            } else {
-                next[bucket.id] = !bucket.startsFolded
-            }
-        }
-        expandedByBucketID = next
-        lastDefaultStartsFolded = nextDefaults
     }
 }
 
@@ -359,14 +302,10 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
+    @Binding var interaction: KanbanBoardInteractionState
     @ViewBuilder let filterBar: () -> FilterBar
 
-    @State private var foldedByBucketID: [String: Bool] = [:]
-    @State private var lastDefaultStartsFolded: [String: Bool] = [:]
-    @State private var expandedCardChildrenIDs: Set<String> = []
     @State private var targetedDropColumnID: String?
-    @State private var composingColumnID: String? = nil
-    @State private var activeIssueAlert: (title: String, message: String)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -385,7 +324,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(board.buckets) { bucket in
-                        if isFolded(bucket) {
+                        if interaction.isFolded(bucket) {
                             foldedColumnStrip(for: bucket)
                         } else {
                             expandedColumnView(for: bucket)
@@ -397,44 +336,6 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                 .frame(maxHeight: .infinity, alignment: .topLeading)
             }
         }
-        .onAppear {
-            syncFoldedDefaults()
-        }
-        .onChange(of: board.buckets.map { "\($0.id):\($0.startsFolded)" }) { _, _ in
-            syncFoldedDefaults()
-        }
-        .alert(
-            activeIssueAlert?.title ?? "Column Conflict",
-            isPresented: Binding(
-                get: { activeIssueAlert != nil },
-                set: { if !$0 { activeIssueAlert = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) { activeIssueAlert = nil }
-        } message: {
-            Text(activeIssueAlert?.message ?? "")
-        }
-    }
-
-    private func isFolded(_ bucket: KanbanColumnBucket) -> Bool {
-        foldedByBucketID[bucket.id] ?? bucket.startsFolded
-    }
-
-    private func syncFoldedDefaults() {
-        var next = foldedByBucketID
-        var nextDefaults: [String: Bool] = [:]
-        let validIDs = Set(board.buckets.map(\.id))
-        next = next.filter { validIDs.contains($0.key) }
-        for bucket in board.buckets {
-            nextDefaults[bucket.id] = bucket.startsFolded
-            let defaultChanged = lastDefaultStartsFolded[bucket.id] != nil
-                && lastDefaultStartsFolded[bucket.id] != bucket.startsFolded
-            if next[bucket.id] == nil || defaultChanged {
-                next[bucket.id] = bucket.startsFolded
-            }
-        }
-        foldedByBucketID = next
-        lastDefaultStartsFolded = nextDefaults
     }
 
     @ViewBuilder
@@ -442,7 +343,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
         let isTargeted = targetedDropColumnID == bucket.id
         Button {
             withAnimation(.snappy(duration: 0.2)) {
-                foldedByBucketID[bucket.id] = false
+                interaction.foldedByBucketID[bucket.id] = false
             }
             onToggleColumnFolded?(bucket.id, false)
         } label: {
@@ -493,16 +394,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
         .accessibilityIdentifier("kanban-folded-strip-\(bucket.id)")
         .modifier(KanbanDropModifier(
             column: bucket.column,
-            isTargeted: Binding(
-                get: { targetedDropColumnID == bucket.id },
-                set: { active in
-                    if active {
-                        targetedDropColumnID = bucket.id
-                    } else if targetedDropColumnID == bucket.id {
-                        targetedDropColumnID = nil
-                    }
-                }
-            ),
+            isTargeted: dropTargetBinding(for: bucket.id),
             onDropPath: { path, target in onMoveCard(path, target) }
         ))
     }
@@ -532,41 +424,23 @@ struct KanbanWideBoardView<FilterBar: View>: View {
 
                 Spacer(minLength: 4)
 
-                if let issue = columnValidationIssues[bucket.id] {
-                    Button {
-                        activeIssueAlert = (bucket.title, issue)
-                    } label: {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.orange)
-                            .frame(minWidth: 24, minHeight: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(issue)
-                    .accessibilityLabel("\(bucket.title) filter conflict")
-                    .accessibilityIdentifier("kanban-column-conflict-\(bucket.id)")
-                } else if bucket.column != nil, onCreateCard != nil {
-                    Button {
+                KanbanColumnHeaderActionButton(
+                    bucket: bucket,
+                    validationIssue: columnValidationIssues[bucket.id],
+                    canCreateCard: onCreateCard != nil,
+                    onShowIssue: { issue in
+                        interaction.activeIssueAlert = KanbanColumnIssueAlert(title: bucket.title, message: issue)
+                    },
+                    onStartComposing: {
                         withAnimation(.snappy(duration: 0.18)) {
-                            composingColumnID = bucket.id
+                            interaction.composingColumnID = bucket.id
                         }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 24, minHeight: 24)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .tint(.secondary)
-                    .accessibilityLabel("New card in \(bucket.title)")
-                    .accessibilityIdentifier("kanban-new-card-\(bucket.id)")
-                }
+                )
 
                 Button {
                     withAnimation(.snappy(duration: 0.2)) {
-                        foldedByBucketID[bucket.id] = true
+                        interaction.foldedByBucketID[bucket.id] = true
                     }
                     onToggleColumnFolded?(bucket.id, true)
                 } label: {
@@ -587,81 +461,18 @@ struct KanbanWideBoardView<FilterBar: View>: View {
             Divider()
 
             List {
-                if let column = bucket.column, composingColumnID == bucket.id, let onCreateCard {
-                    Section {
-                        KanbanInlineCardComposer(
-                            columnTitle: bucket.title,
-                            accentColor: bucket.color.swiftUIColor,
-                            supportsSplitOpen: supportsSplitOpen,
-                            onSubmit: { title, description, openInSplit in
-                                composingColumnID = nil
-                                onCreateCard(column, title, description, openInSplit)
-                            },
-                            onCancel: {
-                                composingColumnID = nil
-                            }
-                        )
-                    }
-                    .listRowBackground(Color(.secondarySystemGroupedBackground))
-                }
-                if bucket.cards.isEmpty && composingColumnID != bucket.id {
-                    Text(bucket.isCatchAll ? "No untriaged cards" : "Drop a card here")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 24)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                } else {
-                    ForEach(bucket.cards) { card in
-                        Section {
-                            KanbanCardView(
-                                entry: card.entry,
-                                currentColumnID: bucket.id,
-                                moveTargets: explicitColumns,
-                                assigneeLabel: assigneeLabel(card.entry),
-                                onOpen: { onOpenPage(card.entry.path) },
-                                onMove: { target in onMoveCard(card.entry.path, target) }
-                            )
-
-                            let isShowingAll = expandedCardChildrenIDs.contains(card.id)
-                            let visibleChildren = isShowingAll
-                                ? card.children[...]
-                                : card.children.prefix(KanbanCardView.maxCollapsedChildCount)
-                            let hiddenCount = max(0, card.children.count - KanbanCardView.maxCollapsedChildCount)
-
-                            ForEach(visibleChildren) { child in
-                                KanbanChildRowView(
-                                    child: child,
-                                    parentPath: card.entry.path,
-                                    isCompactIndented: false,
-                                    onOpen: { onOpenPage(child.entry.path) }
-                                )
-                            }
-
-                            if hiddenCount > 0 {
-                                Button {
-                                    withAnimation(.snappy(duration: 0.18)) {
-                                        if isShowingAll {
-                                            expandedCardChildrenIDs.remove(card.id)
-                                        } else {
-                                            expandedCardChildrenIDs.insert(card.id)
-                                        }
-                                    }
-                                } label: {
-                                    Text(isShowingAll ? "Show less" : "Show \(hiddenCount) more")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("kanban-card-children-toggle-\(card.entry.path)")
-                            }
-                        }
-                        .listRowBackground(Color(.secondarySystemGroupedBackground))
-                    }
-                }
+                KanbanColumnCardsContent(
+                    bucket: bucket,
+                    explicitColumns: explicitColumns,
+                    isCompact: false,
+                    supportsSplitOpen: supportsSplitOpen,
+                    assigneeLabel: assigneeLabel,
+                    onOpenPage: onOpenPage,
+                    onMoveCard: onMoveCard,
+                    onCreateCard: onCreateCard,
+                    expandedCardChildrenIDs: $interaction.expandedCardChildrenIDs,
+                    composingColumnID: $interaction.composingColumnID
+                )
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(8)
@@ -685,18 +496,171 @@ struct KanbanWideBoardView<FilterBar: View>: View {
         .accessibilityIdentifier("kanban-expanded-column-\(bucket.id)")
         .modifier(KanbanDropModifier(
             column: bucket.column,
-            isTargeted: Binding(
-                get: { targetedDropColumnID == bucket.id },
-                set: { active in
-                    if active {
-                        targetedDropColumnID = bucket.id
-                    } else if targetedDropColumnID == bucket.id {
-                        targetedDropColumnID = nil
-                    }
-                }
-            ),
+            isTargeted: dropTargetBinding(for: bucket.id),
             onDropPath: { path, target in onMoveCard(path, target) }
         ))
+    }
+
+    private func dropTargetBinding(for bucketID: String) -> Binding<Bool> {
+        Binding(
+            get: { targetedDropColumnID == bucketID },
+            set: { active in
+                if active {
+                    targetedDropColumnID = bucketID
+                } else if targetedDropColumnID == bucketID {
+                    targetedDropColumnID = nil
+                }
+            }
+        )
+    }
+}
+
+private struct KanbanColumnHeaderActionButton: View {
+    let bucket: KanbanColumnBucket
+    let validationIssue: String?
+    let canCreateCard: Bool
+    let onShowIssue: (String) -> Void
+    let onStartComposing: () -> Void
+
+    var body: some View {
+        if let issue = validationIssue {
+            Button {
+                onShowIssue(issue)
+            } label: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(issue)
+            .accessibilityLabel("\(bucket.title) filter conflict")
+            .accessibilityIdentifier("kanban-column-conflict-\(bucket.id)")
+        } else if bucket.column != nil, canCreateCard {
+            Button(action: onStartComposing) {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .tint(.secondary)
+            .accessibilityLabel("New card in \(bucket.title)")
+            .accessibilityIdentifier("kanban-new-card-\(bucket.id)")
+        }
+    }
+}
+
+private struct KanbanColumnCardsContent: View {
+    let bucket: KanbanColumnBucket
+    let explicitColumns: [KanbanColumn]
+    let isCompact: Bool
+    let supportsSplitOpen: Bool
+    let assigneeLabel: (WorkspaceEntrySummary) -> String?
+    let onOpenPage: (String) -> Void
+    let onMoveCard: (String, KanbanColumn) -> Void
+    let onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)?
+    @Binding var expandedCardChildrenIDs: Set<String>
+    @Binding var composingColumnID: String?
+
+    var body: some View {
+        if let column = bucket.column, composingColumnID == bucket.id, let onCreateCard {
+            let composer = KanbanInlineCardComposer(
+                columnTitle: bucket.title,
+                accentColor: bucket.color.swiftUIColor,
+                supportsSplitOpen: supportsSplitOpen,
+                onSubmit: { title, description, openInSplit in
+                    composingColumnID = nil
+                    onCreateCard(column, title, description, openInSplit)
+                },
+                onCancel: {
+                    composingColumnID = nil
+                }
+            )
+            if isCompact {
+                composer
+            } else {
+                Section { composer }
+                    .listRowBackground(Color(.secondarySystemGroupedBackground))
+            }
+        }
+
+        if bucket.cards.isEmpty && composingColumnID != bucket.id {
+            if isCompact {
+                Text("No cards")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(bucket.isCatchAll ? "No untriaged cards" : "Drop a card here")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 24)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+        } else {
+            ForEach(bucket.cards) { card in
+                if isCompact {
+                    cardAndChildrenRows(for: card)
+                } else {
+                    Section {
+                        cardAndChildrenRows(for: card)
+                    }
+                    .listRowBackground(Color(.secondarySystemGroupedBackground))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cardAndChildrenRows(for card: KanbanCardItem) -> some View {
+        KanbanCardView(
+            entry: card.entry,
+            currentColumnID: bucket.id,
+            moveTargets: explicitColumns,
+            assigneeLabel: assigneeLabel(card.entry),
+            onOpen: { onOpenPage(card.entry.path) },
+            onMove: { target in onMoveCard(card.entry.path, target) }
+        )
+
+        let isShowingAll = expandedCardChildrenIDs.contains(card.id)
+        let visibleChildren = isShowingAll
+            ? card.children[...]
+            : card.children.prefix(KanbanCardView.maxCollapsedChildCount)
+        let hiddenCount = max(0, card.children.count - KanbanCardView.maxCollapsedChildCount)
+
+        ForEach(visibleChildren) { child in
+            KanbanChildRowView(
+                child: child,
+                parentPath: card.entry.path,
+                isCompactIndented: isCompact,
+                onOpen: { onOpenPage(child.entry.path) }
+            )
+        }
+
+        if hiddenCount > 0 {
+            Button {
+                withAnimation(.snappy(duration: 0.18)) {
+                    if isShowingAll {
+                        expandedCardChildrenIDs.remove(card.id)
+                    } else {
+                        expandedCardChildrenIDs.insert(card.id)
+                    }
+                }
+            } label: {
+                Text(isShowingAll ? "Show less" : "Show \(hiddenCount) more")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, isCompact ? 12 : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("kanban-card-children-toggle-\(card.entry.path)")
+        }
     }
 }
 

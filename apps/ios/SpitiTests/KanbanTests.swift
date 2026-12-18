@@ -340,6 +340,7 @@ final class KanbanTests: XCTestCase {
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
             onToggleColumnFolded: { id, folded in toggled.append((id, folded)) },
+            interaction: .constant(KanbanBoardInteractionState()),
             filterBar: { EmptyView() }
         )
         let (window, host) = mountInWindow(view, size: CGSize(width: 390, height: 844))
@@ -620,6 +621,7 @@ final class KanbanTests: XCTestCase {
             assigneeLabel: { _ in nil },
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
+            interaction: .constant(KanbanBoardInteractionState()),
             filterBar: { EmptyView() }
         )
         let (window, host) = mountInWindow(view, size: CGSize(width: 390, height: 844))
@@ -641,6 +643,7 @@ final class KanbanTests: XCTestCase {
             assigneeLabel: { _ in nil },
             onOpenPage: { _ in },
             onMoveCard: { _, _ in },
+            interaction: .constant(KanbanBoardInteractionState()),
             filterBar: { EmptyView() }
         )
         let (window, host) = mountInWindow(view, size: CGSize(width: 1024, height: 768))

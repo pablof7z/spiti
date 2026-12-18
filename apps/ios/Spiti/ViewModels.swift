@@ -145,26 +145,11 @@ struct KanbanPropertyRule: Codable, Equatable, Hashable, Identifiable, Sendable 
     }
 
     static func isNonWritableReservedKey(_ key: String) -> Bool {
-        let normalized = key
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: "-", with: " ")
-        switch normalized {
-        case "created at", "created by", "pinned", "icon":
-            return true
-        default:
-            return false
-        }
+        NoteDocument.isNonWritableReservedPropertyKey(key)
     }
 
     static func isAssigneeKey(_ key: String) -> Bool {
-        let normalized = key
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: "-", with: " ")
-        return normalized == "assigned to"
+        NoteDocument.isAssigneePropertyKey(key)
     }
 
     var isAssigneeRule: Bool {
