@@ -106,12 +106,6 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
         return (startMin, endMin)
     }
 
-    func isEffectivelyAllDay(on day: Date, calendar: Calendar = .current) -> Bool {
-        if isAllDay { return true }
-        guard let segment = timedSegment(on: day, calendar: calendar) else { return false }
-        return segment.startMinute == 0 && segment.endMinute == 1440
-    }
-
     func isOverdue(relativeTo now: Date = Date(), calendar: Calendar = .current) -> Bool {
         kind == .due && calendar.startOfDay(for: startDate) < calendar.startOfDay(for: now)
     }
@@ -187,16 +181,6 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
     }
 }
 
-struct CalendarTimedBlockLayout: Equatable, Identifiable {
-    let item: WorkspaceCalendarItem
-    let startMinute: Int
-    let endMinute: Int
-    let column: Int
-    let columnCount: Int
-
-    var id: String { item.id }
-}
-
 struct CalendarAgendaSection: Identifiable {
     let day: Date
     let items: [WorkspaceCalendarItem]
@@ -262,80 +246,6 @@ struct WorkspaceCalendarSnapshot: Equatable {
         return items
             .map { calendar.startOfDay(for: $0.startDate) }
             .max()
-    }
-
-    static func overlapLayout(
-        for timedItems: [WorkspaceCalendarItem],
-        on day: Date,
-        calendar: Calendar = .current
-    ) -> [CalendarTimedBlockLayout] {
-        struct SegmentEntry {
-            let item: WorkspaceCalendarItem
-            let startMinute: Int
-            let endMinute: Int
-        }
-
-        let entries: [SegmentEntry] = timedItems.compactMap { item in
-            guard let seg = item.timedSegment(on: day, calendar: calendar) else { return nil }
-            return SegmentEntry(item: item, startMinute: seg.startMinute, endMinute: seg.endMinute)
-        }.sorted { lhs, rhs in
-            if lhs.startMinute != rhs.startMinute { return lhs.startMinute < rhs.startMinute }
-            if lhs.endMinute != rhs.endMinute { return lhs.endMinute > rhs.endMinute }
-            return lhs.item.id < rhs.item.id
-        }
-
-        guard !entries.isEmpty else { return [] }
-
-        // Group overlapping entries into connected clusters, then assign columns greedily inside each cluster.
-        var clusters: [[SegmentEntry]] = []
-        var currentCluster: [SegmentEntry] = []
-        var clusterMaxEnd = -1
-
-        for entry in entries {
-            if currentCluster.isEmpty || entry.startMinute < clusterMaxEnd {
-                currentCluster.append(entry)
-                clusterMaxEnd = max(clusterMaxEnd, entry.endMinute)
-            } else {
-                clusters.append(currentCluster)
-                currentCluster = [entry]
-                clusterMaxEnd = entry.endMinute
-            }
-        }
-        if !currentCluster.isEmpty {
-            clusters.append(currentCluster)
-        }
-
-        var layouts: [CalendarTimedBlockLayout] = []
-        layouts.reserveCapacity(entries.count)
-
-        for cluster in clusters {
-            var columnEndMinutes: [Int] = []
-            var assignments: [(entry: SegmentEntry, column: Int)] = []
-
-            for entry in cluster {
-                if let colIndex = columnEndMinutes.firstIndex(where: { $0 <= entry.startMinute }) {
-                    columnEndMinutes[colIndex] = entry.endMinute
-                    assignments.append((entry, colIndex))
-                } else {
-                    let colIndex = columnEndMinutes.count
-                    columnEndMinutes.append(entry.endMinute)
-                    assignments.append((entry, colIndex))
-                }
-            }
-
-            let totalColumns = max(1, columnEndMinutes.count)
-            for assigned in assignments {
-                layouts.append(CalendarTimedBlockLayout(
-                    item: assigned.entry.item,
-                    startMinute: assigned.entry.startMinute,
-                    endMinute: assigned.entry.endMinute,
-                    column: assigned.column,
-                    columnCount: totalColumns
-                ))
-            }
-        }
-
-        return layouts
     }
 }
 
@@ -434,11 +344,6 @@ enum CalendarDateGrid {
         return calendar.date(byAdding: .day, value: -delta, to: dayStart) ?? dayStart
     }
 
-    static func weekDays(containing date: Date, calendar: Calendar = .current) -> [Date] {
-        let start = startOfWeek(containing: date, calendar: calendar)
-        return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
-    }
-
     static func startOfMonth(containing date: Date, calendar: Calendar = .current) -> Date {
         let comps = calendar.dateComponents([.year, .month], from: date)
         return calendar.date(from: comps) ?? calendar.startOfDay(for: date)
@@ -448,7 +353,7 @@ enum CalendarDateGrid {
         let monthStart = startOfMonth(containing: date, calendar: calendar)
         guard let dayRange = calendar.range(of: .day, in: .month, for: monthStart),
               let lastDayOfMonth = calendar.date(byAdding: .day, value: dayRange.count - 1, to: monthStart) else {
-            return weekDays(containing: date, calendar: calendar)
+            return [monthStart]
         }
         let gridStart = startOfWeek(containing: monthStart, calendar: calendar)
         let lastWeekStart = startOfWeek(containing: lastDayOfMonth, calendar: calendar)
@@ -472,8 +377,6 @@ enum CalendarDateGrid {
 
     static func shifted(_ date: Date, mode: CalendarViewLayout, delta: Int, calendar: Calendar = .current) -> Date {
         switch mode {
-        case .week:
-            return calendar.date(byAdding: .day, value: delta * 7, to: date) ?? date
         case .agenda:
             return calendar.date(byAdding: .day, value: delta, to: date) ?? date
         case .month:
@@ -488,29 +391,6 @@ enum CalendarDateGrid {
             return focusedDate.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().year())
         case .month:
             return focusedDate.formatted(.dateTime.year().month(.wide))
-        case .week:
-            let days = weekDays(containing: focusedDate, calendar: calendar)
-            guard let first = days.first, let last = days.last else {
-                return focusedDate.formatted(.dateTime.month(.abbreviated).day().year())
-            }
-            let sameMonth = calendar.isDate(first, equalTo: last, toGranularity: .month)
-            let sameYear = calendar.isDate(first, equalTo: last, toGranularity: .year)
-            if sameMonth {
-                let startMonth = first.formatted(.dateTime.month(.abbreviated))
-                let firstDay = calendar.component(.day, from: first)
-                let lastDay = calendar.component(.day, from: last)
-                let year = calendar.component(.year, from: last)
-                return "\(startMonth) \(firstDay) – \(lastDay), \(year)"
-            } else if sameYear {
-                let firstStr = first.formatted(.dateTime.month(.abbreviated).day())
-                let lastStr = last.formatted(.dateTime.month(.abbreviated).day())
-                let year = calendar.component(.year, from: last)
-                return "\(firstStr) – \(lastStr), \(year)"
-            } else {
-                let firstStr = first.formatted(.dateTime.month(.abbreviated).day().year())
-                let lastStr = last.formatted(.dateTime.month(.abbreviated).day().year())
-                return "\(firstStr) – \(lastStr)"
-            }
         }
     }
 }

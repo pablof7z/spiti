@@ -6,16 +6,10 @@ struct CalendarRegularMonthGridView: View {
     let selectedDate: Date
     let showingDayInspector: Bool
     let nonMatchingItemIDs: Set<String>
-    let isDragEnabled: Bool
     let now: Date
     let calendar: Calendar
     let onSelectDayForInspector: (Date) -> Void
     let onOpenPage: (String) -> Void
-    let onCreateDayRangeEvent: (_ startDay: Date, _ endDay: Date, _ anchorRect: CGRect?) -> Void
-
-    @State private var cellFrames: [Date: CGRect] = [:]
-    @State private var cellRootFrames: [Date: CGRect] = [:]
-    @GestureState private var activeDrag: CalendarEventDragSelection?
 
     var body: some View {
         let weekdays = CalendarDateGrid.weekdaySymbols(calendar: calendar)
@@ -40,7 +34,6 @@ struct CalendarRegularMonthGridView: View {
             GeometryReader { geo in
                 let colWidth = max(30, (geo.size.width - 6) / 7)
                 let rowHeight = max(108, geo.size.height / CGFloat(max(1, rows.count)))
-                let visibleFrames = CalendarEventDragMath.prunedFrames(cellFrames, keeping: days, calendar: calendar)
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, weekRow in
@@ -49,22 +42,11 @@ struct CalendarRegularMonthGridView: View {
                                     let dayKey = calendar.startOfDay(for: day)
                                     regularMonthCell(
                                         day: day,
-                                        items: buckets[dayKey] ?? [],
-                                        isDragHighlighted: CalendarEventDragMath.isDayHighlighted(dayKey, in: activeDrag, calendar: calendar)
+                                        items: buckets[dayKey] ?? []
                                     )
                                     .frame(width: colWidth, alignment: .topLeading)
                                     .frame(minHeight: rowHeight, alignment: .topLeading)
                                     .id(dayKey)
-                                    .onGeometryChange(for: CGRect.self) { proxy in
-                                        proxy.frame(in: .named("regular-month-grid"))
-                                    } action: { rect in
-                                        cellFrames[dayKey] = rect
-                                    }
-                                    .onGeometryChange(for: CGRect.self) { proxy in
-                                        proxy.frame(in: .named("calendar-root-space"))
-                                    } action: { rect in
-                                        cellRootFrames[dayKey] = rect
-                                    }
                                     if colIndex < weekRow.count - 1 {
                                         Divider()
                                     }
@@ -75,45 +57,14 @@ struct CalendarRegularMonthGridView: View {
                             }
                         }
                     }
-                    .coordinateSpace(name: "regular-month-grid")
-                    .calendarDragToCreate(
-                        in: .named("regular-month-grid"),
-                        isEnabled: isDragEnabled,
-                        updating: $activeDrag,
-                        selection: { startLocation, location in
-                            guard let startDay = CalendarEventDragMath.dayContaining(point: startLocation, in: visibleFrames),
-                                  let currentDay = CalendarEventDragMath.dayContaining(point: location, in: visibleFrames) else {
-                                return nil
-                            }
-                            return .days(anchorDay: startDay, currentDay: currentDay)
-                        },
-                        onEnded: { startLocation, location in
-                            guard let anchorDay = CalendarEventDragMath.dayContaining(point: startLocation, in: visibleFrames),
-                                  let currentDay = CalendarEventDragMath.dayContaining(point: location, in: visibleFrames) else {
-                                return
-                            }
-                            let normalized = CalendarEventDragMath.normalizedDayRange(
-                                anchorDay: anchorDay,
-                                currentDay: currentDay,
-                                calendar: calendar
-                            )
-                            let anchor = cellRootFrames[normalized.endDay] ?? cellRootFrames[normalized.startDay]
-                            onCreateDayRangeEvent(normalized.startDay, normalized.endDay, anchor)
-                        }
-                    )
                 }
             }
-        }
-        .onChange(of: days) { _, visibleDays in
-            cellFrames = CalendarEventDragMath.prunedFrames(cellFrames, keeping: visibleDays, calendar: calendar)
-            cellRootFrames = CalendarEventDragMath.prunedFrames(cellRootFrames, keeping: visibleDays, calendar: calendar)
         }
     }
 
     private func regularMonthCell(
         day: Date,
-        items: [WorkspaceCalendarItem],
-        isDragHighlighted: Bool
+        items: [WorkspaceCalendarItem]
     ) -> some View {
         let isInMonth = calendar.isDate(day, equalTo: selectedDate, toGranularity: .month)
         let isToday = calendar.isDate(day, inSameDayAs: now)
@@ -185,20 +136,16 @@ struct CalendarRegularMonthGridView: View {
         }
         .padding(5)
         .background(
-            isDragHighlighted
-                ? Color.spitiAccent.opacity(0.18)
-                : (isSelected && showingDayInspector
-                    ? Color.spitiAccent.opacity(0.08)
-                    : (!isInMonth
-                        ? Color(.secondarySystemBackground).opacity(0.55)
-                        : (isWeekend ? Color(.secondarySystemBackground).opacity(0.32) : Color(.systemBackground))))
+            isSelected && showingDayInspector
+                ? Color.spitiAccent.opacity(0.08)
+                : (!isInMonth
+                    ? Color(.secondarySystemBackground).opacity(0.55)
+                    : (isWeekend ? Color(.secondarySystemBackground).opacity(0.32) : Color(.systemBackground)))
         )
         .overlay(
             Rectangle()
                 .stroke(
-                    isDragHighlighted
-                        ? Color.spitiAccent
-                        : (isSelected && showingDayInspector ? Color.spitiAccent.opacity(0.55) : Color.clear),
+                    isSelected && showingDayInspector ? Color.spitiAccent.opacity(0.55) : Color.clear,
                     lineWidth: 1.5
                 )
         )
@@ -217,24 +164,19 @@ struct CalendarCompactMonthView: View {
     let allItemsEmpty: Bool
     let selectedDate: Date
     let nonMatchingItemIDs: Set<String>
-    let isDragEnabled: Bool
     let now: Date
     let calendar: Calendar
     let onSelectDate: (Date) -> Void
     let onStepDay: (Int) -> Void
     let onOpenPage: (String) -> Void
-    let onCreateDayRangeEvent: (_ startDay: Date, _ endDay: Date, _ anchorRect: CGRect?) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var cellFrames: [Date: CGRect] = [:]
-    @GestureState private var activeDrag: CalendarEventDragSelection?
 
     var body: some View {
         let selectedDayKey = calendar.startOfDay(for: selectedDate)
         let selectedItems = buckets[selectedDayKey] ?? []
         let weekdays = CalendarDateGrid.veryShortWeekdaySymbols(calendar: calendar)
         let rows = stride(from: 0, to: days.count, by: 7).map { days[$0..<min($0 + 7, days.count)] }
-        let visibleFrames = CalendarEventDragMath.prunedFrames(cellFrames, keeping: days, calendar: calendar)
 
         VStack(alignment: .leading, spacing: 12) {
             if typeSize.isAccessibilitySize {
@@ -263,45 +205,12 @@ struct CalendarCompactMonthView: View {
                                     items: buckets[dayKey] ?? [],
                                     isInMonth: calendar.isDate(day, equalTo: selectedDate, toGranularity: .month),
                                     isToday: calendar.isDate(day, inSameDayAs: now),
-                                    isSelected: calendar.isDate(day, inSameDayAs: selectedDate),
-                                    isDragHighlighted: CalendarEventDragMath.isDayHighlighted(day, in: activeDrag, calendar: calendar)
+                                    isSelected: calendar.isDate(day, inSameDayAs: selectedDate)
                                 )
-                                .onGeometryChange(for: CGRect.self) { proxy in
-                                    proxy.frame(in: .named("compact-month-grid"))
-                                } action: { rect in
-                                    cellFrames[dayKey] = rect
-                                }
                             }
                         }
                     }
                 }
-                .coordinateSpace(name: "compact-month-grid")
-                .calendarDragToCreate(
-                    in: .named("compact-month-grid"),
-                    isEnabled: isDragEnabled,
-                    alwaysRequireLongPress: true,
-                    longPressDuration: 0.22,
-                    updating: $activeDrag,
-                    selection: { startLocation, location in
-                        guard let startDay = CalendarEventDragMath.dayContaining(point: startLocation, in: visibleFrames),
-                              let currentDay = CalendarEventDragMath.dayContaining(point: location, in: visibleFrames) else {
-                            return nil
-                        }
-                        return .days(anchorDay: startDay, currentDay: currentDay)
-                    },
-                    onEnded: { startLocation, location in
-                        guard let anchorDay = CalendarEventDragMath.dayContaining(point: startLocation, in: visibleFrames),
-                              let currentDay = CalendarEventDragMath.dayContaining(point: location, in: visibleFrames) else {
-                            return
-                        }
-                        let normalized = CalendarEventDragMath.normalizedDayRange(
-                            anchorDay: anchorDay,
-                            currentDay: currentDay,
-                            calendar: calendar
-                        )
-                        onCreateDayRangeEvent(normalized.startDay, normalized.endDay, nil)
-                    }
-                )
                 .padding(.horizontal, 8)
             }
 
@@ -327,9 +236,6 @@ struct CalendarCompactMonthView: View {
             .padding(.horizontal, 16)
         }
         .padding(.bottom, 16)
-        .onChange(of: days) { _, visibleDays in
-            cellFrames = CalendarEventDragMath.prunedFrames(cellFrames, keeping: visibleDays, calendar: calendar)
-        }
     }
 
     private func compactDayCell(
@@ -337,8 +243,7 @@ struct CalendarCompactMonthView: View {
         items: [WorkspaceCalendarItem],
         isInMonth: Bool,
         isToday: Bool,
-        isSelected: Bool,
-        isDragHighlighted: Bool
+        isSelected: Bool
     ) -> some View {
         let dayNum = calendar.component(.day, from: day)
         let dotItems = Array(items.prefix(3))
@@ -380,10 +285,6 @@ struct CalendarCompactMonthView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isDragHighlighted ? Color.spitiAccent.opacity(0.18) : Color.clear)
-            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -425,5 +326,53 @@ struct CalendarAccessibleDayStepper: View {
         .buttonStyle(.plain)
         .accessibilityLabel(delta < 0 ? "Previous day" : "Next day")
         .accessibilityIdentifier(delta < 0 ? "calendar-prev-day" : "calendar-next-day")
+    }
+}
+
+struct CalendarEventPillView: View {
+    let item: WorkspaceCalendarItem
+    let day: Date
+    let now: Date
+    let calendar: Calendar
+    let nonMatchingItemIDs: Set<String>
+    let onOpenPage: (String) -> Void
+
+    var body: some View {
+        let isOverdue = item.isOverdue(relativeTo: now, calendar: calendar)
+        let tintColor = CalendarItemStyling.pillBackgroundColor(for: item, isOverdue: isOverdue)
+        let textColor = CalendarItemStyling.pillForegroundColor(for: item, isOverdue: isOverdue)
+
+        Button {
+            onOpenPage(item.pagePath)
+        } label: {
+            HStack(spacing: 4) {
+                CalendarItemStyling.itemKindSymbol(for: item, isOverdue: isOverdue)
+                    .font(.caption2)
+                if let timeStr = item.shortTimeLabel(for: day, calendar: calendar), !item.isAllDay {
+                    Text(timeStr)
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                Text(item.title)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(textColor)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(tintColor)
+            )
+            .contentShape(Rectangle())
+            .opacity(nonMatchingItemIDs.contains(item.id) ? ViewStickyRetention.nonMatchingOpacity : 1.0)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.accessibilityDescription(for: day, relativeTo: now, calendar: calendar))
+        .accessibilityHint("Opens page")
+        .accessibilityIdentifier("calendar-event-\(item.id)")
     }
 }

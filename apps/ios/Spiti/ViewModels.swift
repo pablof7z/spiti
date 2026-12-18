@@ -419,7 +419,6 @@ enum TodoViewLayout: String, Codable, CaseIterable, Identifiable, Hashable, Send
 
 enum CalendarViewLayout: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case month
-    case week
     case agenda
 
     var id: String { rawValue }
@@ -427,7 +426,6 @@ enum CalendarViewLayout: String, Codable, CaseIterable, Identifiable, Hashable, 
     var label: String {
         switch self {
         case .month: return "Month"
-        case .week: return "Week"
         case .agenda: return "Agenda"
         }
     }

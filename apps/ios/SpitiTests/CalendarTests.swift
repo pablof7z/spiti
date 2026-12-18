@@ -202,64 +202,10 @@ final class CalendarTests: XCTestCase {
         XCTAssertFalse(item.overlaps(rangeStart: date(2027, 2, 1), rangeEndExclusive: date(2027, 3, 1), calendar: calendar))
     }
 
-    // MARK: - Overlap Layout
-
-    func testOverlapLayoutAssignsSideBySideColumns() {
-        func timedItem(_ id: String, _ startH: Int, _ endH: Int) -> WorkspaceCalendarItem {
-            WorkspaceCalendarItem(
-                id: id,
-                pagePath: "\(id).md",
-                title: id,
-                icon: nil,
-                isContact: false,
-                directoryLabel: nil,
-                topLevelFolder: nil,
-                updatedAt: Date(),
-                dueDate: nil,
-                kind: .dateRange,
-                startDate: date(2026, 12, 15, startH, 0),
-                endDate: date(2026, 12, 15, endH, 0),
-                isAllDay: false,
-                effectiveTags: [],
-                assignedMemberIDs: [],
-                mentionedMemberIDs: [],
-                mentionedFallbackNames: [],
-                frontmatterProperties: [:]
-            )
-        }
-
-        let day = date(2026, 12, 15)
-        let layouts = WorkspaceCalendarSnapshot.overlapLayout(
-            for: [
-                timedItem("a", 9, 11),
-                timedItem("b", 10, 12),
-                timedItem("c", 14, 15),
-            ],
-            on: day,
-            calendar: calendar
-        )
-
-        XCTAssertEqual(layouts.count, 3)
-        let a = layouts.first { $0.id == "a" }!
-        let b = layouts.first { $0.id == "b" }!
-        let c = layouts.first { $0.id == "c" }!
-        XCTAssertEqual(a.columnCount, 2)
-        XCTAssertEqual(b.columnCount, 2)
-        XCTAssertNotEqual(a.column, b.column)
-        XCTAssertEqual(c.columnCount, 1)
-        XCTAssertEqual(c.column, 0)
-    }
-
     // MARK: - Grid Helpers
 
-    func testMonthAndWeekGridRespectFirstWeekday() {
+    func testMonthGridRespectsFirstWeekday() {
         let dec15 = date(2026, 12, 15) // Tuesday
-        let week = CalendarDateGrid.weekDays(containing: dec15, calendar: calendar)
-        XCTAssertEqual(week.count, 7)
-        XCTAssertEqual(calendar.component(.weekday, from: week.first!), 2) // Monday
-        XCTAssertEqual(calendar.component(.day, from: week.first!), 14)
-        XCTAssertEqual(calendar.component(.day, from: week.last!), 20)
-
         let monthGrid = CalendarDateGrid.monthGridDays(containing: dec15, calendar: calendar)
         XCTAssertEqual(monthGrid.count % 7, 0)
         XCTAssertGreaterThanOrEqual(monthGrid.count, 35)

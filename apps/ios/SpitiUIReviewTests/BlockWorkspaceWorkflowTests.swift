@@ -1026,15 +1026,9 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.navigationBars["New Contact"].buttons["Cancel"].tap()
 
         openSidebarView("calendar", in: app)
-        let newEvent = app.buttons["calendar-empty-new-event"]
-        XCTAssertTrue(newEvent.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["calendar-empty-open-home"].exists)
+        XCTAssertTrue(app.staticTexts["calendar-empty-status"].waitForExistence(timeout: 5))
         capture("Empty Calendar", in: app)
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "date-range")).firstMatch.exists)
-        newEvent.tap()
-        let eventTitle = app.textFields.matching(identifier: "calendar-event-creation-sheet").firstMatch
-        XCTAssertTrue(eventTitle.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(eventTitle.placeholderValue, "New Event")
     }
 
     @MainActor
@@ -2861,27 +2855,13 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         capture("Calendar Agenda later dates", in: app)
         today.tap()
         XCTAssertTrue(dinner.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
-
-        selectCalendarLayout("Week", from: "Agenda", in: app)
-        let ten = app.staticTexts["calendar-hour-10"]
-        let eleven = app.staticTexts["calendar-hour-11"]
-        XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(plumber.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertGreaterThan(plumber.frame.minX, ten.frame.minX)
-        let hourHeight = eleven.frame.minY - ten.frame.minY
-        XCTAssertGreaterThan(hourHeight, 0)
-        capture("Calendar Week timeline", in: app)
-        let expectedEventCenter = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
-            dx: plumber.frame.midX - app.frame.minX,
-            dy: ten.frame.minY + hourHeight / 2 - app.frame.minY
-        ))
-        expectedEventCenter.tap()
+        plumber.tap()
         XCTAssertTrue(app.navigationBars["Plumber Visit"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Check kitchen faucet #home"].exists)
         app.buttons["nav-back-button"].tap()
-        XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
 
-        selectCalendarLayout("Month", from: "Week", in: app)
+        selectCalendarLayout("Month", from: "Agenda", in: app)
         let filter = app.buttons["saved-view-filter-button"]
         XCTAssertTrue(filter.waitForExistence(timeout: 5), app.debugDescription)
         filter.tap()
@@ -2907,20 +2887,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         selectCalendarLayout("Agenda", from: "Month", in: app)
         XCTAssertTrue(app.staticTexts["calendar-empty-agenda-date"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["calendar-empty-status"].label, "No matching items")
-
-        selectCalendarLayout("Week", from: "Agenda", in: app)
-        XCTAssertTrue(ten.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(plumber.exists)
-        capture("Calendar Week with no matching events", in: app)
-
-        app.buttons["calendar-new-event-button"].tap()
-        let eventEditor = app.navigationBars["New Event"]
-        XCTAssertTrue(eventEditor.waitForExistence(timeout: 5), app.debugDescription)
-        let cancelEvent = app.buttons["Cancel"].firstMatch
-        for _ in 0..<5 where !cancelEvent.isHittable { app.swipeUp() }
-        XCTAssertTrue(cancelEvent.isHittable, app.debugDescription)
-        cancelEvent.tap()
-        XCTAssertTrue(eventEditor.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
@@ -2939,12 +2905,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(inspector.waitForExistence(timeout: 5), app.debugDescription)
         capture("Calendar Month with Day sidebar", in: app)
         app.buttons["calendar-inspector-close"].tap()
-
-        selectCalendarLayout("Week", from: "Month", in: app)
-        XCTAssertTrue(app.staticTexts["calendar-hour-10"].waitForExistence(timeout: 5), app.debugDescription)
-        let plumber = app.buttons["calendar-event-meetings/plumber-visit.md#date-range"].firstMatch
-        XCTAssertTrue(plumber.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
-        capture("Calendar Week at regular width", in: app)
     }
 
     private var calendarReviewTodayISO: String {

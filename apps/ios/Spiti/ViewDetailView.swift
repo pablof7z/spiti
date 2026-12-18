@@ -31,7 +31,6 @@ struct ViewDetailView: View {
     @State private var appleCalendarErrorMessage: String?
     @State private var appleCalendarNeedsSettings = false
     @State private var showingDisableAppleCalendarDialog = false
-    @State private var calendarNewEventTrigger = 0
     @State private var calendarRenameTitle = ""
     @State private var isRenamingCalendar = false
     @Environment(\.openURL) private var openURL
@@ -443,16 +442,6 @@ struct ViewDetailView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if draftView.viewAs == .calendar {
-                    Button {
-                        calendarNewEventTrigger += 1
-                    } label: {
-                        Label("New Event", systemImage: "plus")
-                    }
-                    .disabled(store.folderUnavailable)
-                    .accessibilityIdentifier("calendar-new-event-button")
-                }
-
                 Button {
                     if horizontalSizeClass == .compact {
                         compactFilterEditor = .builder
@@ -599,7 +588,6 @@ struct ViewDetailView: View {
             resolved: resolved,
             hasActiveFilters: !activeView.filter.isEmpty || !inlineSearchQuery.isEmpty,
             calendarLayout: $draftView.calendarLayout,
-            calendarNewEventTrigger: calendarNewEventTrigger,
             editableTitle: editableTitle,
             onOpenPage: onOpenPage,
             onOpenSubNote: onOpenSubNote,
@@ -778,7 +766,6 @@ struct ViewResultsView<FilterBar: View>: View {
     let resolved: ViewStickyRetention.Resolved
     let hasActiveFilters: Bool
     @Binding var calendarLayout: CalendarViewLayout
-    var calendarNewEventTrigger: Int = 0
     var editableTitle: ViewInlineTitle? = nil
     var emptyNotesTitle: String = "No Matching Notes"
     var emptyNotesSearchText: String? = nil
@@ -830,9 +817,7 @@ struct ViewResultsView<FilterBar: View>: View {
                     nonMatchingItemIDs: resolved.nonMatchingCalendarItemIDs,
                     hasFilters: hasActiveFilters,
                     layout: $calendarLayout,
-                    onOpenPage: onOpenPage,
-                    newEventTrigger: calendarNewEventTrigger,
-                    defaultDestinationDirectory: Self.defaultCalendarDestinationDirectory(from: activeView.filter)
+                    onOpenPage: onOpenPage
                 )
                 .id(activeView.id)
             } else {
@@ -1053,25 +1038,6 @@ struct ViewResultsView<FilterBar: View>: View {
         case .updatedAt, .createdAt:
             return sort.direction == .ascending ? .oldestFirst : .mostRecent
         }
-    }
-
-    static func defaultCalendarDestinationDirectory(from filter: FilterGroup) -> String {
-        guard filter.match == .all else { return "" }
-        let positivePathRules = filter.children.compactMap { node -> FilterRule? in
-            guard case .rule(let rule) = node,
-                  rule.field == .path,
-                  rule.op == .equals || rule.op == .inList || rule.op == .startsWith
-            else { return nil }
-            return rule
-        }
-        guard positivePathRules.count == 1 else { return "" }
-        let nonWhitespace = positivePathRules[0].value.listValue
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard nonWhitespace.count == 1 else { return "" }
-        let trimmed = nonWhitespace[0].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return "" }
-        return CalendarDestinationPickerModel.normalizeDestinationDirectory(trimmed) ?? ""
     }
 }
 
