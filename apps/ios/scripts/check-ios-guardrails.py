@@ -28,6 +28,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   24. no-legacy-view-concepts: views are ordinary notes at paths (type: view), not "Saved Views" or attached overlays. Do not re-introduce SavedView*, AttachedViewSpec, SavedViewOverlay, attachedViewID, PersonalViewsStore, defaultTodosPath/defaultCalendarPath/defaultContactsPath/defaultViewPaths, or Kind.savedView.
   25. no-adhoc-view-path-normalization: do not add normalizedViewPath or ad-hoc .md-appending path normalization; resolve paths through LogicalPathCatalog / WorkspaceStore.notePath(_:).
   26. toolbar-buttons-use-label: toolbar buttons and menus must use `Label("<Title>", systemImage: ...)` instead of bare `Image(systemName:)` so Mac Catalyst's `>>` toolbar overflow menu never renders blank rows.
+  27. no-tracked-bytecode: do not commit Python bytecode (`*.pyc` or `__pycache__`).
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -39,6 +40,7 @@ import datetime
 import json
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -64,6 +66,30 @@ def is_allowed(line: str, rule: str, today: datetime.date) -> tuple[bool, str | 
     if not match.group(3).strip():
         return False, f"missing human approver in guardrail-allow({rule})"
     return True, None
+
+
+def iter_ios_swift_files(root: pathlib.Path) -> list[pathlib.Path]:
+    """Return all app, plugin-kit, and plugin Swift source files under root."""
+    files: list[pathlib.Path] = []
+    skip_dirs = {"build", ".build", ".swiftpm"}
+    roots: list[pathlib.Path] = [
+        root / "apps" / "ios" / "Spiti",
+        root / "apps" / "ios" / "SpitiPluginKit",
+    ]
+    plugins_dir = root / "plugins"
+    if plugins_dir.is_dir():
+        for sources_dir in sorted(plugins_dir.glob("*/ios/Sources")):
+            if sources_dir.is_dir():
+                roots.append(sources_dir)
+    for scan_root in roots:
+        if not scan_root.is_dir():
+            continue
+        for swift_file in sorted(scan_root.rglob("*.swift")):
+            rel_parts = swift_file.relative_to(root).parts
+            if any(part in skip_dirs for part in rel_parts):
+                continue
+            files.append(swift_file)
+    return files
 
 
 def check_swift_files(root: pathlib.Path) -> list[str]:
@@ -161,7 +187,7 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
         ),
     ]
 
-    for swift_file in sorted(spiti_dir.rglob("*.swift")):
+    for swift_file in iter_ios_swift_files(root):
         rel = swift_file.relative_to(root)
         lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
         for lineno, line in enumerate(lines, start=1):
@@ -210,11 +236,12 @@ def check_pbxproj_sync(root: pathlib.Path) -> list[str]:
         directory = root / rel_dir
         if not directory.is_dir():
             continue
-        for swift_file in sorted(directory.glob("*.swift")):
+        for swift_file in sorted(directory.rglob("*.swift")):
             name = swift_file.name
+            rel_path = swift_file.relative_to(root).as_posix()
             if f"/* {name} */" not in pbx_text and f"path = {name};" not in pbx_text:
                 errors.append(
-                    f"{rel_dir}/{name}: [pbxproj-in-sync] Swift file is missing from apps/ios/Spiti.xcodeproj/project.pbxproj; run `xcodegen generate --spec apps/ios/project.yml`."
+                    f"{rel_path}: [pbxproj-in-sync] Swift file is missing from apps/ios/Spiti.xcodeproj/project.pbxproj; run `xcodegen generate --spec apps/ios/project.yml`."
                 )
 
     return errors
@@ -255,7 +282,7 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
         "layoutManager.usedRect(for:) with height caching instead."
     )
     if spiti_dir.is_dir():
-        for swift_file in sorted(spiti_dir.rglob("*.swift")):
+        for swift_file in iter_ios_swift_files(root):
             rel = swift_file.relative_to(root)
             lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
             always_check = swift_file.name in {
@@ -393,7 +420,7 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
         "content height and schedule async invalidateIntrinsicContentSize() from layoutSubviews()."
     )
     if spiti_dir.is_dir():
-        for swift_file in sorted(spiti_dir.rglob("*.swift")):
+        for swift_file in iter_ios_swift_files(root):
             text = swift_file.read_text(encoding="utf-8", errors="replace")
             if "UIHostingConfiguration" not in text:
                 continue
@@ -531,7 +558,7 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
     blue_literal_re = re.compile(
         r"(?:\.tint\(\s*(?:[^)]*\.)?blue\b|SettingsIconBadge\([^)]*color:\s*(?:[^,)]*\.)?blue\b|\bColor\.blue\b|\bUIColor\.systemBlue\b|\.systemBlue\b)"
     )
-    for swift_file in sorted(spiti_dir.rglob("*.swift")):
+    for swift_file in iter_ios_swift_files(root):
         rel = swift_file.relative_to(root)
         raw_lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
         code_lines = [strip_line_comment(l) for l in raw_lines]
@@ -593,26 +620,30 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     today = datetime.date.today()
     errors: list[str] = []
 
-    # Rule 17 (Rust): no-note-lock-mode in crates/notes-peer/src/ (code only, comments stripped)
+    # Rule 17 (Rust): no-note-lock-mode in crates/notes-peer/src/ and plugins/*/rust/src/ (code only, comments stripped)
     rust_lock_re = re.compile(
         r"\"(?:locked_by|locked by)\"|\bhas_frontmatter_lock\b|\b(?:canon(?:\.as_str\(\))?|canonical_property_key\([^)]*\))\s*==\s*\"lock\""
     )
-    notes_peer_src = root / "crates" / "notes-peer" / "src"
-    if notes_peer_src.is_dir():
-        for rs_file in sorted(notes_peer_src.rglob("*.rs")):
-            rel = rs_file.relative_to(root)
-            for lineno, raw in enumerate(rs_file.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-                code = strip_line_comment(raw)
-                if rust_lock_re.search(code):
-                    check_line_rule(
-                        rel,
-                        lineno,
-                        raw,
-                        "no-note-lock-mode",
-                        "Note/path lock mode was completely removed as YAGNI (2fe95a5); do not hardcode or re-introduce lock keys.",
-                        today,
-                        errors,
-                    )
+    rust_lock_roots: list[pathlib.Path] = [root / "crates" / "notes-peer" / "src"]
+    plugins_dir = root / "plugins"
+    if plugins_dir.is_dir():
+        rust_lock_roots.extend(sorted(p for p in plugins_dir.glob("*/rust/src") if p.is_dir()))
+    for rust_src in rust_lock_roots:
+        if rust_src.is_dir():
+            for rs_file in sorted(rust_src.rglob("*.rs")):
+                rel = rs_file.relative_to(root)
+                for lineno, raw in enumerate(rs_file.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                    code = strip_line_comment(raw)
+                    if rust_lock_re.search(code):
+                        check_line_rule(
+                            rel,
+                            lineno,
+                            raw,
+                            "no-note-lock-mode",
+                            "Note/path lock mode was completely removed as YAGNI (2fe95a5); do not hardcode or re-introduce lock keys.",
+                            today,
+                            errors,
+                        )
 
     # Rule 18: no-hardcoded-property-skips inside extract_metadata() in crates/notes-peer/src/search_index.rs
     search_index = root / "crates" / "notes-peer" / "src" / "search_index.rs"
@@ -646,11 +677,10 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
                         errors,
                     )
 
-    # Rule 19: no-new-legacy-compat — per-file ceiling ratchet across Swift, Rust, and backend.
+    # Rule 19: no-new-legacy-compat — per-file ceiling ratchet across Swift, Rust, plugins, and backend.
     # Ceiling counts may only decrease (delete legacy shims on sight; never add new ones).
     legacy_re = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
     legacy_ceilings: dict[str, int] = {
-        "apps/backend/search-engine/Tests/SavedQueryTests.swift": 3,
         "apps/ios/Spiti/AgentStore.swift": 20,
         "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
         "apps/ios/Spiti/DevicePairingCoordinator.swift": 3,
@@ -658,7 +688,6 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
         "apps/ios/Spiti/SpitiApp.swift": 1,
         "apps/ios/Spiti/UserProfile.swift": 3,
         "apps/ios/Spiti/WorkspacePool.swift": 10,
-        "apps/ios/Spiti/WorkspaceSearchIndex.swift": 1,
         "apps/ios/Spiti/WorkspaceStore.swift": 1,
         "crates/notes-peer/src/history.rs": 4,
         "crates/notes-peer/src/pairing.rs": 3,
@@ -668,7 +697,8 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     }
     skip_dirs = {"build", ".build", "target", ".gradle", ".swiftpm", "node_modules", ".git"}
     source_exts = {".swift", ".rs", ".c", ".h", ".m", ".mm"}
-    for rel_root in ("apps/ios/Spiti", "crates", "apps/backend"):
+    seen_files: set[str] = set()
+    for rel_root in ("apps/ios/Spiti", "apps/ios/SpitiPluginKit", "crates", "apps/backend", "plugins"):
         scan_root = root / rel_root
         if not scan_root.is_dir():
             continue
@@ -678,6 +708,7 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
             rel_str = src_file.relative_to(root).as_posix()
             if any(part in skip_dirs for part in pathlib.PurePosixPath(rel_str).parts):
                 continue
+            seen_files.add(rel_str)
             hits: list[tuple[int, str]] = []
             for lineno, line in enumerate(src_file.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
                 if legacy_re.search(line):
@@ -693,6 +724,18 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
                     f"{rel_str}:{sample_line}: [no-new-legacy-compat] "
                     f"Found {len(hits)} legacy/backwards-compat reference(s) (ceiling {ceiling}). "
                     "Spiti+ has ZERO backwards compatibility — migrate callers to the canonical representation and delete legacy shims instead of adding compat code."
+                )
+            elif len(hits) < ceiling:
+                errors.append(
+                    f"{rel_str}: [no-new-legacy-compat] "
+                    f"Ratchet slack: lower ceiling for {rel_str} from {ceiling} to {len(hits)}"
+                )
+    if (root / "crates").is_dir():
+        for rel_str, ceiling in sorted(legacy_ceilings.items()):
+            if rel_str not in seen_files:
+                errors.append(
+                    f"{rel_str}: [no-new-legacy-compat] "
+                    f"Ratchet slack: lower ceiling for {rel_str} from {ceiling} to 0"
                 )
 
     # Rule 21: no-outer-inspector-on-navigation in WorkspaceSplitView.swift
@@ -733,49 +776,66 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
             if body_depth <= 0:
                 in_body = False
 
-    # Rule 26: toolbar-buttons-use-label across apps/ios/Spiti/*.swift
+    # Rule 26: toolbar-buttons-use-label across apps/ios/Spiti, SpitiPluginKit, and plugins/*/ios/Sources
     # SwiftUI toolbar buttons/menus with bare Image(systemName:) leave NSToolbarItem.label empty,
     # rendering blank rows in Mac Catalyst's `>>` toolbar overflow menu.
-    spiti_dir = root / "apps" / "ios" / "Spiti"
-    if spiti_dir.is_dir():
-        for path in sorted(spiti_dir.rglob("*.swift")):
-            rel = path.relative_to(root)
-            raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            in_scope = False
-            scope_depth = 0
-            label_icon_depth: int | None = None
-            for lineno, raw in enumerate(raw_lines, start=1):
-                code = strip_line_comment(raw)
-                if not in_scope and (
-                    (".toolbar" in code and "{" in code)
-                    or re.search(r"\bfunc\s+editingToolbarControls\b", code)
-                ):
-                    in_scope = True
-                    scope_depth = code.count("{") - code.count("}")
-                    label_icon_depth = None
-                    continue
-                if not in_scope:
-                    continue
-                if label_icon_depth is None and re.search(r"\bicon\s*:\s*\{", code):
-                    before_icon = code.split("icon", 1)[0]
-                    label_icon_depth = scope_depth + before_icon.count("{") - before_icon.count("}")
-                if "Image(systemName:" in code and not re.search(r"\bLabel\s*\(", code) and label_icon_depth is None:
-                    check_line_rule(
-                        rel,
-                        lineno,
-                        raw,
-                        "toolbar-buttons-use-label",
-                        "Use Label(\"<Title>\", systemImage: ...) instead of bare Image(systemName:) inside SwiftUI .toolbar controls; bare icons produce blank rows in Mac Catalyst's >> toolbar overflow menu.",
-                        today,
-                        errors,
-                    )
-                scope_depth += code.count("{") - code.count("}")
-                if label_icon_depth is not None and scope_depth <= label_icon_depth:
-                    label_icon_depth = None
-                if scope_depth <= 0:
-                    in_scope = False
+    for path in iter_ios_swift_files(root):
+        rel = path.relative_to(root)
+        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        in_scope = False
+        scope_depth = 0
+        label_icon_depth: int | None = None
+        for lineno, raw in enumerate(raw_lines, start=1):
+            code = strip_line_comment(raw)
+            if not in_scope and (
+                (".toolbar" in code and "{" in code)
+                or re.search(r"\bfunc\s+editingToolbarControls\b", code)
+            ):
+                in_scope = True
+                scope_depth = code.count("{") - code.count("}")
+                label_icon_depth = None
+                continue
+            if not in_scope:
+                continue
+            if label_icon_depth is None and re.search(r"\bicon\s*:\s*\{", code):
+                before_icon = code.split("icon", 1)[0]
+                label_icon_depth = scope_depth + before_icon.count("{") - before_icon.count("}")
+            if "Image(systemName:" in code and not re.search(r"\bLabel\s*\(", code) and label_icon_depth is None:
+                check_line_rule(
+                    rel,
+                    lineno,
+                    raw,
+                    "toolbar-buttons-use-label",
+                    "Use Label(\"<Title>\", systemImage: ...) instead of bare Image(systemName:) inside SwiftUI .toolbar controls; bare icons produce blank rows in Mac Catalyst's >> toolbar overflow menu.",
+                    today,
+                    errors,
+                )
+            scope_depth += code.count("{") - code.count("}")
+            if label_icon_depth is not None and scope_depth <= label_icon_depth:
+                label_icon_depth = None
+            if scope_depth <= 0:
+                in_scope = False
 
     return errors
+
+
+def check_no_tracked_bytecode(root: pathlib.Path) -> list[str]:
+    """Rule 27: fail if git tracks any *.pyc or __pycache__ files."""
+    if not (root / ".git").exists():
+        return []
+    result = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "*.pyc", "*__pycache__*"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    tracked = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    return [
+        f"{path}: [no-tracked-bytecode] Remove tracked Python bytecode (`git rm --cached {path}`); __pycache__/ and *.pyc belong in .gitignore."
+        for path in tracked
+    ]
 
 
 def main(argv: list[str]) -> int:
@@ -786,6 +846,7 @@ def main(argv: list[str]) -> int:
         + check_accent_color_guardrail(root)
         + check_architecture_guardrails(root)
         + check_pbxproj_sync(root)
+        + check_no_tracked_bytecode(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

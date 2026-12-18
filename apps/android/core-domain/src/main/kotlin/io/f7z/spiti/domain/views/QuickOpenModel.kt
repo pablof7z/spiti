@@ -200,7 +200,7 @@ object QuickOpenPathFormatting {
     private const val ILLEGAL_CHARS = "\\:*?\"<>|\u0000"
 
     fun stripMarkdownExtension(path: String): String =
-        if (path.lowercase(Locale.ROOT).endsWith(".md")) path.dropLast(3) else path
+        WorkspacePath.stripMarkdownExtension(path)
 
     fun splitNotePath(notePath: String): SplitPath {
         val stripped = stripMarkdownExtension(notePath)

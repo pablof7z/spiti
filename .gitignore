@@ -19,3 +19,5 @@ apps/android/core-peer/src/main/jniLibs/
 apps/android/local.properties
 *.iml
 .idea/
+__pycache__/
+*.pyc

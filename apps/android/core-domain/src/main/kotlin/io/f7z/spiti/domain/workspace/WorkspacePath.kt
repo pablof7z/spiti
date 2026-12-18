@@ -88,6 +88,17 @@ object WorkspacePath {
         return last.equals("README.md", ignoreCase = true)
     }
 
+    fun folderReadmePath(directory: String): String {
+        val trimmed = directory.trim('/')
+        return if (trimmed.isEmpty()) ROOT_README else "$trimmed/$ROOT_README"
+    }
+
+    fun stripMarkdownExtension(path: String): String =
+        if (path.lowercase(Locale.ROOT).endsWith(".md")) path.dropLast(3) else path
+
+    fun wikilinkTarget(relativeLink: String, targetPath: String): String =
+        if (isReadme(targetPath)) relativeLink else stripMarkdownExtension(relativeLink)
+
     fun parentDirectory(path: String): String {
         val slash = path.lastIndexOf('/')
         return if (slash < 0) "" else path.substring(0, slash)

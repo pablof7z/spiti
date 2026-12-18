@@ -377,7 +377,7 @@ object EditorAutocompleteProvider {
             .take(limit)
             .map { entry ->
                 val rel = WorkspacePath.relativeLink(from = currentNotePath, to = entry.path)
-                val wiki = if (WorkspacePath.isReadme(entry.path)) rel else rel.removeSuffix(".md")
+                val wiki = WorkspacePath.wikilinkTarget(rel, entry.path)
                 EditorAutocompleteItem.Page(
                     path = entry.path,
                     title = entry.title,

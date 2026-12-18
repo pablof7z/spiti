@@ -24,12 +24,15 @@ on:
       - apps/backend/scripts/build-search-engine.sh
       - apps/backend/deploy/**
       - apps/ios/Spiti/**
+      - apps/ios/SpitiPluginKit/**
       - apps/ios/SpitiTests/**
       - apps/ios/Spiti.xcodeproj/**
       - apps/ios/scripts/build-notes-peer.sh
       - apps/ios/scripts/check-ios-guardrails.py
       - apps/ios/project.yml
       - apps/android/**
+      - plugins/**
+      - plugins.yaml
       - tests/fixtures/**
       - .github/workflows/notes-peer.yml
   workflow_dispatch:

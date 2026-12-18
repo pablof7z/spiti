@@ -416,7 +416,7 @@ cmd_drive() {
     tree-and-view-switching)
       only_testing=(
         "-only-testing:SpitiTests/WorkspaceSidebarTreeTests"
-        "-only-testing:SpitiTests/SavedViewsTests"
+        "-only-testing:SpitiTests/ViewsTests"
         "-only-testing:SpitiTests/KanbanTests"
         "-only-testing:SpitiTests/TodosTests"
         "-only-testing:SpitiTests/CalendarTests"

@@ -131,10 +131,11 @@ def check_no_new_legacy_compat(errors: list[str]) -> None:
     legacy_re = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
     ceilings: dict[str, int] = {
         "apps/android/app/src/main/kotlin/io/f7z/spiti/state/WorkspaceStore.kt": 4,
-        "apps/android/core-domain/src/test/kotlin/io/f7z/spiti/domain/KanbanParityTests.kt": 4,
     }
+    seen_files: set[str] = set()
     for kt in iter_kotlin_files(ANDROID_ROOT):
         rel = kt.relative_to(REPO_ROOT).as_posix()
+        seen_files.add(rel)
         hits = [
             idx
             for idx, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), start=1)
@@ -146,6 +147,44 @@ def check_no_new_legacy_compat(errors: list[str]) -> None:
                 f"[no-new-legacy-compat] {rel}:{hits[-1]} has {len(hits)} legacy/backwards-compat reference(s) "
                 f"(ceiling {ceiling}); Spiti+ has ZERO backwards compatibility — migrate callers and delete shims instead"
             )
+        elif len(hits) < ceiling:
+            errors.append(
+                f"[no-new-legacy-compat] {rel}: Ratchet slack: lower ceiling for {rel} from {ceiling} to {len(hits)}"
+            )
+    for rel, ceiling in sorted(ceilings.items()):
+        if rel not in seen_files:
+            errors.append(
+                f"[no-new-legacy-compat] {rel}: Ratchet slack: lower ceiling for {rel} from {ceiling} to 0"
+            )
+
+
+def check_path_layer_guardrails(errors: list[str]) -> None:
+    readme_re = re.compile(r"README\.md|\bfun\s+isReadme\b")
+    remove_md_re = re.compile(r"\.removeSuffix\(\s*\"\.md\"\s*\)")
+    for kt in iter_kotlin_files(ANDROID_ROOT):
+        if "test" in kt.parts or "androidTest" in kt.parts or kt.name == "WorkspacePath.kt":
+            continue
+        rel = kt.relative_to(REPO_ROOT).as_posix()
+        lines = kt.read_text(encoding="utf-8").splitlines()
+        for idx, line in enumerate(lines):
+            code = line.split("//", 1)[0]
+            if readme_re.search(code):
+                errors.append(
+                    f"[no-readme-outside-path-layer] {rel}:{idx + 1}: keep README.md special-casing strictly inside "
+                    "WorkspacePath.kt; use WorkspacePath.ROOT_README, WorkspacePath.folderReadmePath(...), or WorkspacePath.Catalog instead"
+                )
+            if remove_md_re.search(code):
+                errors.append(
+                    f"[no-manual-md-stripping] {rel}:{idx + 1}: do not manually strip '.md' via .removeSuffix(\".md\"); "
+                    "use WorkspacePath.stripMarkdownExtension(...) or WorkspacePath.wikilinkTarget(...) instead"
+                )
+            elif ".dropLast(" in code:
+                window = "\n".join(lines[max(0, idx - 2) : min(len(lines), idx + 2)])
+                if '.endsWith(".md"' in window or '.dropLast(".md".length)' in code:
+                    errors.append(
+                        f"[no-manual-md-stripping] {rel}:{idx + 1}: do not manually strip '.md' via .endsWith(\".md\") + .dropLast(...); "
+                        "use WorkspacePath.stripMarkdownExtension(...) or WorkspacePath.Catalog instead"
+                    )
 
 
 def check_no_deleted_attached_views(errors: list[str]) -> None:
@@ -224,6 +263,7 @@ def main() -> int:
     check_no_deleted_attached_views(errors)
     check_no_frontmatter_filesystem_metadata(errors)
     check_no_legacy_view_debt(errors)
+    check_path_layer_guardrails(errors)
 
     if errors:
         print("Android guardrails FAILED:", file=sys.stderr)

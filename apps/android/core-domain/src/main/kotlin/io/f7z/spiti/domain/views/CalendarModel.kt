@@ -981,8 +981,7 @@ object CalendarDestinationPickerModel {
         val replaced = raw.replace('>', '/').replace('\\', '/')
         val rawSegments = replaced.split('/')
             .map { seg ->
-                val trimmed = seg.trim()
-                if (trimmed.lowercase(Locale.ROOT).endsWith(".md")) trimmed.dropLast(3) else trimmed
+                WorkspacePath.stripMarkdownExtension(seg.trim())
             }
             .filter { it.isNotEmpty() }
         if (rawSegments.isEmpty()) return null

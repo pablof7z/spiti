@@ -15,22 +15,14 @@ You are running the mandatory `after_implement` / `after_converge` verification-
 ## Non-Negotiable Rules
 
 1. Never pause to ask "should I update `verify-spiti`?". Decide deterministically from the diff: skip in one line if unaffected, or run maintenance and commit the updates automatically before `ship-verify` lands the branch.
-2. **Zero Backwards Compatibility (Immediate Legacy Cleanup):** Spiti+ **NEVER** keeps backwards-compatibility shims, legacy decoders, old-format fallbacks, or deprecated wrappers. Before handing off to `ship-verify`, **always** run the legacy check (even if no `verify-spiti` UI surface changed):
-   - If the branch diff introduces **any** `legacy` / `backward(s)-compat` / `compat-shim` line, or if any touched file still carries a `legacy` compatibility shim (e.g. `LegacyKeys`, `LegacyNode`, pre-canonical decoders, old persisted-state fallbacks), **do not pass to `ship-verify` and do not leave it as a follow-up** — migrate callers and delete it immediately, then re-verify.
-
-## Step 0: Mandatory Immediate Legacy Cleanup Gate (Always Runs)
-
-Run on EVERY branch before Step 1:
-- Inspect `git diff origin/master...HEAD` (and working tree) plus any touched source files under `apps/ios/Spiti`, `apps/android`, `crates`, and `apps/backend` for `legacy`, `backward(s)-compat`, or `compat-shim` (case-insensitive).
-- `verify-spiti.sh doctor` enforces this automatically and exits non-zero if any new `legacy`/compat line was added.
-- If ANY match exists in the diff or in touched files: **trigger immediate cleanup** — migrate callers/data to the canonical representation, delete the legacy shim completely, run tests, and re-run `verify-spiti.sh doctor` until clean.
+2. **Zero Backwards Compatibility:** Spiti+ has zero backwards compatibility. Before Step 1, run `verify-spiti.sh doctor` (and inspect touched source files under `apps/ios/Spiti`, `apps/android`, `crates`, `apps/backend`, and `plugins`) — if any new or touched `legacy` / `backward(s)-compat` / `compat-shim` code exists, migrate callers, delete the shim, and re-verify before handing off to `ship-verify`.
 
 ## Step 1: Deterministic Relevance Gate
 
 Inspect the changed files in this branch (`git diff --name-only origin/master...HEAD`, or `git diff --name-only HEAD~1..HEAD` if already on `master`):
 
 - **Trigger maintenance** if ANY changed file matches:
-  1. `apps/ios/Spiti/*.swift` (any UI screen, editor, parser, sidebar, saved view, split pane, or store hot path)
+  1. `apps/ios/Spiti/*.swift` (any UI screen, editor, parser, sidebar, view, split pane, or store hot path)
   2. `apps/ios/project.yml` or `apps/ios/scripts/check-ios-guardrails.py`
   3. `crates/notes-peer/src/markdown.rs`, `folder.rs`, or `ffi.rs`
   4. Any new top-level user-facing feature/view not yet listed in `.agents/skills/verify-spiti/features/README.md`
@@ -45,7 +37,7 @@ When triggered:
 3. Map the diff to the affected feature(s) in `.agents/skills/verify-spiti/features/`:
    - `prose-typing`: `SegmentedProseTextView.swift`, `MarkdownProseParser.swift`, `MarkdownEditingProjection.swift`, `SegmentedEditorSession.swift`, `WorkspaceStore.swift`, `crates/notes-peer/src/markdown.rs`
    - `code-block-typing`: `CodeSyntaxHighlighter.swift`, `CodeBlockEditEngine.swift`, `SegmentedProseTextView.swift`
-   - `tree-and-view-switching`: `TodosView.swift`, `SavedViewDetailView.swift`, `WorkspaceViews.swift`, `WorkspaceSidebarOutlineView.swift`, `WorkspaceSidebarTree.swift`, `NoteSummary.swift`
+   - `tree-and-view-switching`: `TodosView.swift`, `WorkspaceViews.swift`, `WorkspaceSidebarOutlineView.swift`, `WorkspaceSidebarTree.swift`, `NoteSummary.swift`
    - `split-panes`: `WorkspaceSplitView.swift`, `WorkspaceSplitTreeView.swift`, `WorkspaceLayoutController.swift`, `WorkspaceLayoutModels.swift`, `WorkspaceStore.swift`
    - **New user-facing surface** (e.g., a new view mode, tab, or screen not yet mapped): add a new `<feature>.md` under `.agents/skills/verify-spiti/features/` (using the four required H2s: `Sub-features`, `How to get to it (user POV)`, `Driving it with verify-spiti`, `Gotchas`), register it in `features/README.md`, and add its `drive <feature>` case to `scripts/verify-spiti.sh` if it has a runnable test/probe suite.
 4. Drive each affected feature with `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive <feature> --platform mac --config Release` (or `--platform ios` when iOS-only paths changed), inspect `summary.json`, and run `verify-spiti.sh cleanup`.

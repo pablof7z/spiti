@@ -3,6 +3,7 @@ package io.f7z.spiti.ui.commands
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.views.PathQuickActions
 import io.f7z.spiti.domain.views.ResolvedQuickAction
+import io.f7z.spiti.domain.workspace.WorkspacePath
 import io.f7z.spiti.state.NewNoteDraft
 import io.f7z.spiti.state.WorkspaceUiState
 
@@ -18,7 +19,7 @@ fun prepareQuickActionDraft(
     val anchorTitle = if (anchor.isEmpty()) {
         state.activeGroupName.trim().ifEmpty { "Home" }
     } else {
-        listOf("$anchor/README.md", "$anchor.md").firstNotNullOfOrNull { path ->
+        listOf(WorkspacePath.folderReadmePath(anchor), "$anchor.md").firstNotNullOfOrNull { path ->
             markdownAt(path)?.let(::NoteDocument)?.title?.takeIf(String::isNotBlank)
         } ?: anchorSlug
     }

@@ -75,7 +75,6 @@ internal object MarkdownPathUtil {
     private val EXTERNAL_SCHEMES = setOf(
         "http", "https", "mailto", "tel", "sms", "household-member", "spiti",
     )
-    private val LEADING_ISO_DATE_PATTERN = Regex("""^(\d{4}-\d{2}(?:-\d{2})?)(?:[-_]+(.*))?$""")
 
     fun isExternalUrl(target: String): Boolean {
         val trimmed = target.trim()
@@ -85,37 +84,7 @@ internal object MarkdownPathUtil {
         return scheme in EXTERNAL_SCHEMES
     }
 
-    fun isReadme(path: String): Boolean {
-        val last = path.substringAfterLast('/')
-        return last.equals("README.md", ignoreCase = true)
-    }
-
-    fun parentDirectory(path: String): String {
-        val slash = path.lastIndexOf('/')
-        return if (slash < 0) "" else path.substring(0, slash)
-    }
-
-    fun displayName(path: String): String {
-        if (path.equals("README.md", ignoreCase = true)) return "Notes"
-        val parts = path.split('/').filter { it.isNotEmpty() }
-        val stem = if (isReadme(path) && parts.size >= 2) {
-            parts[parts.size - 2]
-        } else {
-            val last = parts.lastOrNull() ?: path
-            if (last.lowercase(Locale.ROOT).endsWith(".md")) last.dropLast(3) else last
-        }
-        val match = LEADING_ISO_DATE_PATTERN.matchEntire(stem)
-        if (match != null) {
-            val datePart = match.groupValues[1]
-            val restRaw = match.groupValues[2]
-            if (restRaw.isEmpty()) return datePart
-            val rest = restRaw.replace('-', ' ').replace('_', ' ').trim()
-            return if (rest.isEmpty()) datePart else "$datePart $rest"
-        }
-        val spaced = stem.replace('-', ' ').replace('_', ' ')
-        if (spaced.isEmpty()) return "Untitled"
-        return spaced.first().uppercaseChar() + spaced.substring(1)
-    }
+    fun displayName(path: String): String = WorkspacePath.displayName(path)
 
     private fun normalizeNotePath(raw: String): String? {
         val trimmed = raw.trim().trimStart('/')

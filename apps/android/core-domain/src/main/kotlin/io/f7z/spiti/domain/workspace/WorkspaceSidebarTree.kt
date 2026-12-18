@@ -58,7 +58,7 @@ data class WorkspaceSidebarNode(
         get() {
             val dir = childDirectory.trim('/')
             if (dir.isNotEmpty()) return "/$dir"
-            val stem = if (notePath.endsWith(".md")) notePath.dropLast(3) else notePath
+            val stem = WorkspacePath.stripMarkdownExtension(notePath)
             val cleaned = stem.trim('/')
             return if (cleaned.isEmpty()) "/" else "/$cleaned"
         }
@@ -446,7 +446,7 @@ object WorkspaceSidebarTree {
 
     fun normalizeFilterPath(raw: String): String {
         val trimmed = raw.trim().trim('/').lowercase(Locale.ROOT)
-        val stem = if (trimmed.endsWith(".md")) trimmed.dropLast(3) else trimmed
+        val stem = WorkspacePath.stripMarkdownExtension(trimmed)
         return if (stem.isEmpty()) "/" else "/$stem"
     }
 
@@ -689,7 +689,7 @@ object WorkspaceSidebarTree {
 
         for ((key, subfolder) in bucket.subfolders) {
             if (key in absorbedSubfolders) continue
-            val fallbackReadmePath = "${subfolder.fullDirPath}/README.md"
+            val fallbackReadmePath = WorkspacePath.folderReadmePath(subfolder.fullDirPath)
             val notePath = subfolder.readmeEntry?.path ?: fallbackReadmePath
             val title = subfolder.readmeEntry?.title ?: WorkspacePath.displayName(fallbackReadmePath)
             val nodeId = subfolder.readmeEntry?.path ?: "dir:${subfolder.fullDirPath}"

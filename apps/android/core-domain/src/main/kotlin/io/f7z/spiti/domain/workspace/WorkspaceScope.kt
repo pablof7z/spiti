@@ -71,7 +71,7 @@ data class WorkspaceScope(val rootPath: String) {
             runningPath = if (runningPath.isEmpty()) segment else "$runningPath/$segment"
             if (idx < prefixLength) continue
             val title = inIndex.entry("$runningPath.md")?.title
-                ?: inIndex.entry("$runningPath/README.md")?.title
+                ?: inIndex.entry(WorkspacePath.folderReadmePath(runningPath))?.title
                 ?: WorkspacePath.displayName("$runningPath.md")
             titles.add(title)
         }
