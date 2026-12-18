@@ -229,7 +229,7 @@ object ViewDocument {
             val title = raw.string("title") ?: ""
             val color = raw.decode<KanbanColumnColor>("color") ?: KanbanColumnColor.BLUE
             val startsFolded = raw.flexibleBoolean("startsFolded")
-            val filter = if (fallback) FilterGroup() else ViewQueryWire.decodeFilter(raw["filter"])
+            val filter = if (fallback) FilterGroup(id = "where") else ViewQueryWire.decodeFilter(raw["filter"])
             val childPropertyKey = raw.string("childPropertyKey")?.trim()?.takeIf(String::isNotEmpty)
             KanbanColumn(
                 id = id,
