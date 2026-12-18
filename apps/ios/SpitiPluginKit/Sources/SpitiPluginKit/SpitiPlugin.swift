@@ -350,15 +350,41 @@ public struct PluginPathSettingsSection: Identifiable {
     }
 }
 
+/// Stable group member identity exposed to plugins for assignment & roster integration.
+public struct PluginGroupMember: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let detail: String?
+    public let active: Bool
+    public let hidden: Bool
+
+    public init(
+        id: String,
+        name: String,
+        detail: String? = nil,
+        active: Bool = true,
+        hidden: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.detail = detail
+        self.active = active
+        self.hidden = hidden
+    }
+}
+
 /// Generic host capabilities exposed to compiled UI plugins (zero plugin-specific methods).
 @MainActor
 public protocol PluginHostContext: AnyObject {
     var selectedLogicalPath: String? { get }
+    var groupMembers: [PluginGroupMember] { get }
     func pathExists(_ logicalPath: String) -> Bool
     func mountPoints(for pluginID: String) -> [PluginMountPoint]
     func mountBindings(for pluginID: String) -> [PluginMountBinding]
     func upsertMount(_ binding: PluginMountBinding) throws
     func removeMount(id: String) throws
+    func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember
+    func removeGroupMember(id: String) throws
     func presentSheet(_ view: AnyView)
     func dismissSheet()
     func noteProperties(for logicalPath: String) -> [String: String]
@@ -371,10 +397,15 @@ public protocol PluginHostContext: AnyObject {
 
 public extension PluginHostContext {
     var selectedLogicalPath: String? { nil }
+    var groupMembers: [PluginGroupMember] { [] }
     func pathExists(_ logicalPath: String) -> Bool { false }
     func mountBindings(for pluginID: String) -> [PluginMountBinding] { [] }
     func upsertMount(_ binding: PluginMountBinding) throws {}
     func removeMount(id: String) throws {}
+    func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember {
+        PluginGroupMember(id: stableKey, name: name, detail: detail)
+    }
+    func removeGroupMember(id: String) throws {}
     func presentSheet(_ view: AnyView) {}
     func dismissSheet() {}
 }

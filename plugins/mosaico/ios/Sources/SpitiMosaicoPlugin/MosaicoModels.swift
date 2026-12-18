@@ -58,16 +58,56 @@ public struct MosaicoPermanentAgent: Identifiable, Hashable, Codable, Sendable {
     public let slug: String
     public let harness: String
     public let useCriteria: String
+    public let sourceKind: String?
+    public let description: String?
 
     enum CodingKeys: String, CodingKey {
-        case slug, harness
+        case slug, harness, description
         case useCriteria = "use_criteria"
+        case sourceKind = "source_kind"
     }
 
-    public init(slug: String, harness: String, useCriteria: String = "") {
+    public init(
+        slug: String,
+        harness: String,
+        useCriteria: String = "",
+        sourceKind: String? = nil,
+        description: String? = nil
+    ) {
         self.slug = slug
         self.harness = harness
         self.useCriteria = useCriteria
+        self.sourceKind = sourceKind
+        self.description = description
+    }
+
+    public var stableIdentityKey: String {
+        "mosaico:agent:\(slug.lowercased())"
+    }
+
+    public var identityDetail: String {
+        let trimmedHarness = harness.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedHarness.isEmpty ? "Mosaico agent" : "Mosaico · \(trimmedHarness)"
+    }
+
+    public var displayDescription: String {
+        if let description, !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return description
+        }
+        if !useCriteria.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return useCriteria
+        }
+        switch sourceKind {
+        case "configured":
+            return "Configured agent"
+        case "native_profile":
+            return "Native agent profile"
+        case "generic":
+            let label = harness.isEmpty ? "Mosaico" : harness.capitalized
+            return "Generic \(label) agent"
+        default:
+            return harness.isEmpty ? "Mosaico agent" : harness
+        }
     }
 }
 

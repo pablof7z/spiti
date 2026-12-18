@@ -395,6 +395,89 @@ pub fn set_member_hidden(
     Ok(())
 }
 
+/// Derives a stable, deterministic RFC 9562 UUIDv8 for a virtual (peerless) group member
+/// scoped to `group_id` and `stable_key`, so concurrent additions converge in Loro.
+pub fn deterministic_virtual_member_id(group_id: Uuid, stable_key: &str) -> Uuid {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"spiti:virtual-member:v1:");
+    hasher.update(group_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(stable_key.trim().as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest.as_bytes()[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x80; // version 8
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122/9562 variant
+    Uuid::from_bytes(bytes)
+}
+
+/// Creates or updates a peerless (virtual) group member identity in `PEOPLE_ROOM`
+/// (e.g. a non-session agent profile that can be assigned work and mentioned across devices).
+pub fn upsert_virtual_member(
+    store: &mut CheckpointStore,
+    issuer: EndpointId,
+    stable_key: &str,
+    name: &str,
+    detail: Option<&str>,
+) -> Result<GroupPerson> {
+    let key = stable_key.trim();
+    ensure!(!key.is_empty(), "virtual member stable key cannot be empty");
+    let trimmed_name = label(name)?.to_owned();
+    let trimmed_detail = detail
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| label(s).map(str::to_owned))
+        .transpose()?;
+    ensure!(
+        store.contains(PEOPLE_ROOM)?,
+        "this device is not linked to a group"
+    );
+    let checkpoint = store.load(PEOPLE_ROOM)?;
+    let roster = People::load(&checkpoint.document)?;
+    ensure!(
+        roster.is_active_peer(&issuer),
+        "only an active group member can add a virtual member"
+    );
+
+    let deterministic_id = deterministic_virtual_member_id(roster.group.id, key);
+
+    let person_id = if roster.is_active_person(&deterministic_id) {
+        deterministic_id
+    } else if let Some(existing) = roster.people.values().find(|p| {
+        roster.is_active_person(&p.id)
+            && p.name.eq_ignore_ascii_case(&trimmed_name)
+            && p.detail == trimmed_detail
+    }) {
+        existing.id
+    } else if roster.revoked_people.contains(&deterministic_id) {
+        // Respect monotonic revocation tombstones: if the deterministic ID was previously
+        // removed, allocate a fresh non-revoked UUID when explicitly re-added.
+        Uuid::new_v4()
+    } else {
+        deterministic_id
+    };
+
+    let person = GroupPerson {
+        id: person_id,
+        name: trimmed_name,
+        detail: trimmed_detail,
+    };
+    if roster.people.get(&person_id) == Some(&person) && !roster.hidden_people.contains(&person_id)
+    {
+        return Ok(person);
+    }
+    People::put_person(&checkpoint.document, &person)?;
+    if roster.hidden_people.contains(&person_id) {
+        checkpoint
+            .document
+            .get_map(HIDDEN_PEOPLE)
+            .insert(&person_id.to_string(), LoroValue::from(false))?;
+        checkpoint.document.commit();
+    }
+    store.save(PEOPLE_ROOM, &checkpoint)?;
+    Ok(person)
+}
+
 /// Prepares a new device credential (`GroupPeer`) bound to the issuer's existing `GroupPerson`
 /// in this group without persisting it to `store` yet, returning the group metadata, new secret
 /// key, and full `PEOPLE_ROOM` Loro snapshot so a caller can transfer the bundle before committing.
@@ -1293,5 +1376,74 @@ mod peer_id_list {
                 PeerIdRepr::String(text) => text.parse::<u64>().map_err(de::Error::custom),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod virtual_member_tests {
+    use super::*;
+    use crate::checkpoint::CheckpointStore;
+
+    #[test]
+    fn upsert_virtual_member_is_deterministic_idempotent_and_readdable_after_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = CheckpointStore::open(&dir.path().join("state.sqlite")).unwrap();
+        let issuer = SecretKey::generate().public();
+        let _group = create(&mut store, "Personal", issuer, "Pablo").unwrap();
+
+        let first = upsert_virtual_member(
+            &mut store,
+            issuer,
+            "mosaico:agent:dev-pi",
+            "dev-pi",
+            Some("Mosaico · pi"),
+        )
+        .unwrap();
+        let second = upsert_virtual_member(
+            &mut store,
+            issuer,
+            "mosaico:agent:dev-pi",
+            "dev-pi",
+            Some("Mosaico · pi"),
+        )
+        .unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(first.name, "dev-pi");
+        assert_eq!(first.detail.as_deref(), Some("Mosaico · pi"));
+
+        let roster = People::load(&store.load(PEOPLE_ROOM).unwrap().document).unwrap();
+        assert!(roster.is_active_person(&first.id));
+        assert!(roster.peers.values().all(|p| p.person != Some(first.id)));
+
+        // Remove and re-add: respects monotonic revocation by allocating a fresh UUID.
+        remove_member(&mut store, issuer, first.id).unwrap();
+        let roster_after_remove = People::load(&store.load(PEOPLE_ROOM).unwrap().document).unwrap();
+        assert!(!roster_after_remove.is_active_person(&first.id));
+
+        let readded = upsert_virtual_member(
+            &mut store,
+            issuer,
+            "mosaico:agent:dev-pi",
+            "dev-pi",
+            Some("Mosaico · pi"),
+        )
+        .unwrap();
+        assert_ne!(readded.id, first.id);
+        let roster_after_readd = People::load(&store.load(PEOPLE_ROOM).unwrap().document).unwrap();
+        assert!(roster_after_readd.is_active_person(&readded.id));
+        roster_after_remove
+            .validate_successor(&roster_after_readd)
+            .unwrap();
+
+        // Calling again after re-add matches existing active person instead of duplicating.
+        let readded_again = upsert_virtual_member(
+            &mut store,
+            issuer,
+            "mosaico:agent:dev-pi",
+            "dev-pi",
+            Some("Mosaico · pi"),
+        )
+        .unwrap();
+        assert_eq!(readded_again.id, readded.id);
     }
 }

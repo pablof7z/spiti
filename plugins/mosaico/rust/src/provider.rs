@@ -175,6 +175,10 @@ pub struct MosaicoPermanentAgentDto {
     pub slug: String,
     pub harness: String,
     pub use_criteria: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,18 +314,42 @@ impl MosaicoPathProvider {
             if slug.is_empty() {
                 continue;
             }
+            let harness = a
+                .get("harness")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let use_criteria = a
+                .get("use_criteria")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let (source_kind, fallback_desc) = match a.get("source") {
+                Some(Value::Object(map)) if map.contains_key("Durable") => {
+                    ("configured".to_string(), "Configured agent".to_string())
+                }
+                Some(Value::Object(map)) if map.contains_key("DetectedProfile") => (
+                    "native_profile".to_string(),
+                    "Native agent profile".to_string(),
+                ),
+                Some(Value::String(s)) if s == "DetectedHarness" => (
+                    "generic".to_string(),
+                    format!("Generic {} agent", display_harness_name(&harness)),
+                ),
+                _ => ("agent".to_string(), "Mosaico agent".to_string()),
+            };
+            let description = if use_criteria.is_empty() {
+                fallback_desc
+            } else {
+                use_criteria.clone()
+            };
             out.push(MosaicoPermanentAgentDto {
                 slug: slug.to_string(),
-                harness: a
-                    .get("harness")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                use_criteria: a
-                    .get("use_criteria")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
+                harness,
+                use_criteria,
+                source_kind,
+                description,
             });
         }
         Ok(out)
@@ -844,6 +872,22 @@ impl PathProvider for MosaicoPathProvider {
                 "unsupported Mosaico action: {other}"
             ))),
         }
+    }
+}
+
+fn display_harness_name(harness: &str) -> String {
+    match harness.to_ascii_lowercase().as_str() {
+        "agy" => "AGY".to_string(),
+        "codex" => "Codex".to_string(),
+        "goose" => "Goose".to_string(),
+        "grok" => "Grok".to_string(),
+        "pi" => "Pi".to_string(),
+        "claude" | "claude_code" | "claudecode" => "Claude".to_string(),
+        "opencode" => "OpenCode".to_string(),
+        "hermes" => "Hermes".to_string(),
+        "kimi" => "Kimi".to_string(),
+        other if !other.is_empty() => other.to_string(),
+        _ => "Mosaico".to_string(),
     }
 }
 

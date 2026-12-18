@@ -22,8 +22,25 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var openedPaths: [String] = []
     var invokedActions: [(String, String, String)] = []
     var upsertedMounts: [PluginMountBinding] = []
+    var groupMembers: [PluginGroupMember] = []
+    var upsertedMembers: [(String, String, String?)] = []
+    var removedMemberIDs: [String] = []
     var presentedSheetCount = 0
     var dismissedSheetCount = 0
+
+    func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember {
+        upsertedMembers.append((stableKey, name, detail))
+        let member = PluginGroupMember(id: stableKey, name: name, detail: detail)
+        if !groupMembers.contains(where: { $0.id == member.id }) {
+            groupMembers.append(member)
+        }
+        return member
+    }
+
+    func removeGroupMember(id: String) throws {
+        removedMemberIDs.append(id)
+        groupMembers.removeAll { $0.id == id }
+    }
 
     func pathExists(_ logicalPath: String) -> Bool {
         existingPaths.contains(logicalPath)
@@ -278,5 +295,53 @@ final class MosaicoPluginTests: XCTestCase {
         let views = collectSubviews(in: controller.view)
         XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView })
         XCTAssertTrue(views.contains { $0 is UITextField })
+    }
+
+    func testPermanentAgentIdentitiesAddSingleAndAddAllIdempotently() throws {
+        let ctx = MockMosaicoHostContext()
+        let devPi = MosaicoPermanentAgent(
+            slug: "dev-pi",
+            harness: "pi",
+            sourceKind: "native_profile",
+            description: "Native agent profile"
+        )
+        let agy = MosaicoPermanentAgent(
+            slug: "agy",
+            harness: "agy",
+            sourceKind: "generic",
+            description: "Generic AGY agent"
+        )
+        XCTAssertEqual(devPi.stableIdentityKey, "mosaico:agent:dev-pi")
+        XCTAssertEqual(devPi.identityDetail, "Mosaico · pi")
+        XCTAssertEqual(devPi.displayDescription, "Native agent profile")
+
+        let added = try MosaicoAgentIdentityActions.addIdentity(for: devPi, context: ctx)
+        XCTAssertEqual(added.name, "dev-pi")
+        XCTAssertNotNil(MosaicoAgentIdentityActions.matchingMember(for: devPi, in: ctx.groupMembers))
+        XCTAssertNil(MosaicoAgentIdentityActions.matchingMember(for: agy, in: ctx.groupMembers))
+
+        // Add all adds only missing agents (agy) without duplicating dev-pi.
+        let batch = try MosaicoAgentIdentityActions.addAllMissingIdentities(for: [devPi, agy], context: ctx)
+        XCTAssertEqual(batch.map(\.name), ["agy"])
+        XCTAssertEqual(ctx.groupMembers.count, 2)
+
+        // Launcher command presents Agent Identities sheet.
+        let plugin = MosaicoUIPlugin()
+        let cmd = plugin.launcherCommands(context: ctx).first { $0.id == "mosaico.manage-agent-identities" }
+        XCTAssertNotNil(cmd)
+        XCTAssertEqual(cmd?.perform(nil), .handled)
+        XCTAssertEqual(ctx.presentedSheetCount, 1)
+
+        // Sheet mounts native List.
+        let (window, controller) = hostInWindow(
+            MosaicoAgentIdentitiesSheet(
+                mountLogicalPath: "/projects/spiti/mosaico",
+                context: ctx,
+                initialAgents: [devPi, agy],
+                onDismiss: {}
+            )
+        )
+        defer { window.isHidden = true }
+        XCTAssertTrue(collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView })
     }
 }

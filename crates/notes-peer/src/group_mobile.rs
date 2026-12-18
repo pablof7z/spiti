@@ -430,6 +430,16 @@ impl GroupMobile {
         group::set_member_hidden(store, self.endpoint_id(), person_id, hidden)
     }
 
+    pub fn upsert_virtual_member(
+        &self,
+        store: &mut CheckpointStore,
+        stable_key: &str,
+        name: &str,
+        detail: Option<&str>,
+    ) -> Result<group::GroupPerson> {
+        group::upsert_virtual_member(store, self.endpoint_id(), stable_key, name, detail)
+    }
+
     pub fn current_person_id(&self, store: &CheckpointStore) -> Result<Option<Uuid>> {
         let Some(roster) = Self::people(store)? else {
             return Ok(None);

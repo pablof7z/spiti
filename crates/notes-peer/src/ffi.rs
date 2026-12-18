@@ -821,6 +821,29 @@ impl LocalNotes {
         Ok(())
     }
 
+    pub fn upsert_virtual_member(
+        &self,
+        stable_key: String,
+        name: String,
+        detail: Option<String>,
+    ) -> Result<PeerPerson, WorkspaceError> {
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        let person = self
+            .peer
+            .upsert_virtual_member(&mut store, &stable_key, &name, detail.as_deref())
+            .map_err(|_| WorkspaceError::Save)?;
+        self.peer.nudge_sync();
+        Ok(PeerPerson {
+            id: person.id.to_string(),
+            name: person.name,
+            detail: person.detail,
+            active: true,
+            hidden: false,
+            avatar: None,
+            endpoints: Vec::new(),
+        })
+    }
+
     pub fn current_person_id(&self) -> Result<Option<String>, WorkspaceError> {
         let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
         self.peer

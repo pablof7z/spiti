@@ -200,6 +200,26 @@ public final class MosaicoUIPlugin: SpitiUIPlugin {
                     }
                 )
             )
+            commands.append(
+                PluginLauncherCommand(
+                    id: "mosaico.manage-agent-identities",
+                    title: "Manage Agent Identities",
+                    subtitle: "Add Mosaico agents as assignable group members",
+                    systemImage: "person.badge.plus",
+                    perform: { _ in
+                        context.presentSheet(
+                            AnyView(
+                                MosaicoAgentIdentitiesSheet(
+                                    mountLogicalPath: primary.logicalPath,
+                                    context: context,
+                                    onDismiss: { context.dismissSheet() }
+                                )
+                            )
+                        )
+                        return .handled
+                    }
+                )
+            )
         }
         commands.append(
             PluginLauncherCommand(

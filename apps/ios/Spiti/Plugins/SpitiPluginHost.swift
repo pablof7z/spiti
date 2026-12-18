@@ -385,6 +385,53 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         openPathHandler?(logicalPath)
     }
 
+    var groupMembers: [PluginGroupMember] {
+        (store?.roster?.members ?? []).map {
+            PluginGroupMember(
+                id: $0.id.uuidString.lowercased(),
+                name: $0.name,
+                detail: $0.detail,
+                active: $0.active,
+                hidden: $0.hidden
+            )
+        }
+    }
+
+    func upsertGroupMember(
+        stableKey: String,
+        name: String,
+        detail: String?
+    ) throws -> PluginGroupMember {
+        guard let store else {
+            throw WorkspaceError.Save
+        }
+        let person = try store.notes.upsertVirtualMember(
+            stableKey: stableKey,
+            name: name,
+            detail: detail
+        )
+        try? store.reload()
+        store.notes.nudgeSync()
+        objectWillChange.send()
+        return PluginGroupMember(
+            id: person.id.lowercased(),
+            name: person.name,
+            detail: person.detail,
+            active: person.active,
+            hidden: person.hidden
+        )
+    }
+
+    func removeGroupMember(id: String) throws {
+        guard let store else {
+            throw WorkspaceError.Save
+        }
+        try store.notes.removeMember(personId: id)
+        try? store.reload()
+        store.notes.nudgeSync()
+        objectWillChange.send()
+    }
+
     private static func mapBinding(_ b: FfiMountBinding) -> PluginMountBinding {
         PluginMountBinding(
             id: b.id,
