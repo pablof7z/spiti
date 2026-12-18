@@ -1,23 +1,154 @@
 import Foundation
 
+public enum MosaicoQuestionKind: String, Hashable, Codable, Sendable {
+    case singleChoice = "single_choice"
+    case multipleChoice = "multiple_choice"
+    case freeform = "freeform"
+}
+
+public struct MosaicoQuestionOption: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let title: String
+    public let description: String?
+
+    public init(id: String, title: String, description: String? = nil) {
+        self.id = id
+        self.title = title
+        self.description = description
+    }
+}
+
+public struct MosaicoQuestion: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let kind: MosaicoQuestionKind
+    public let shortTitle: String
+    public let title: String
+    public let description: String?
+    public let options: [MosaicoQuestionOption]
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, description, options
+        case shortTitle = "short_title"
+    }
+
+    public init(
+        id: String,
+        kind: MosaicoQuestionKind,
+        shortTitle: String = "",
+        title: String,
+        description: String? = nil,
+        options: [MosaicoQuestionOption] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.shortTitle = shortTitle
+        self.title = title
+        self.description = description
+        self.options = options
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.kind = try c.decode(MosaicoQuestionKind.self, forKey: .kind)
+        self.shortTitle = try c.decodeIfPresent(String.self, forKey: .shortTitle) ?? ""
+        self.title = try c.decode(String.self, forKey: .title)
+        self.description = try c.decodeIfPresent(String.self, forKey: .description)
+        self.options = try c.decodeIfPresent([MosaicoQuestionOption].self, forKey: .options) ?? []
+    }
+
+    public var displayShortTitle: String {
+        let trimmed = shortTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? title : trimmed
+    }
+}
+
+public struct MosaicoQuestionAnswer: Hashable, Codable, Sendable {
+    public let questionId: String
+    public let values: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case questionId = "question_id"
+        case values
+    }
+
+    public init(questionId: String, values: [String]) {
+        self.questionId = questionId
+        self.values = values
+    }
+}
+
+public struct MosaicoAnswerSummary: Hashable, Codable, Sendable {
+    public let eventId: String
+    public let author: String
+    public let createdAt: UInt64
+    public let answers: [MosaicoQuestionAnswer]
+
+    enum CodingKeys: String, CodingKey {
+        case eventId = "event_id"
+        case author
+        case createdAt = "created_at"
+        case answers
+    }
+
+    public init(
+        eventId: String,
+        author: String,
+        createdAt: UInt64,
+        answers: [MosaicoQuestionAnswer]
+    ) {
+        self.eventId = eventId
+        self.author = author
+        self.createdAt = createdAt
+        self.answers = answers
+    }
+}
+
 public struct MosaicoMessage: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let from: String
     public let recipients: [String]
     public let body: String
     public let createdAt: UInt64
+    public let questions: [MosaicoQuestion]
+    public let answer: MosaicoAnswerSummary?
 
     enum CodingKeys: String, CodingKey {
-        case id, from, recipients, body
+        case id, from, recipients, body, questions, answer
         case createdAt = "created_at"
     }
 
-    public init(id: String, from: String, recipients: [String], body: String, createdAt: UInt64) {
+    public init(
+        id: String,
+        from: String,
+        recipients: [String],
+        body: String,
+        createdAt: UInt64,
+        questions: [MosaicoQuestion] = [],
+        answer: MosaicoAnswerSummary? = nil
+    ) {
         self.id = id
         self.from = from
         self.recipients = recipients
         self.body = body
         self.createdAt = createdAt
+        self.questions = questions
+        self.answer = answer
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.from = try c.decode(String.self, forKey: .from)
+        self.recipients = try c.decodeIfPresent([String].self, forKey: .recipients) ?? []
+        self.body = try c.decode(String.self, forKey: .body)
+        self.createdAt = try c.decode(UInt64.self, forKey: .createdAt)
+        self.questions = try c.decodeIfPresent([MosaicoQuestion].self, forKey: .questions) ?? []
+        self.answer = try c.decodeIfPresent(MosaicoAnswerSummary.self, forKey: .answer)
+    }
+
+    public var hasUnansweredQuestions: Bool {
+        !questions.isEmpty && answer == nil
     }
 }
 

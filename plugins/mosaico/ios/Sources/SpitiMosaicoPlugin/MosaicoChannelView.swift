@@ -44,7 +44,7 @@ public struct MosaicoChannelView: View {
                         } else {
                             Section(payload.channel) {
                                 ForEach(payload.messages) { msg in
-                                    MosaicoMessageRow(message: msg)
+                                    MosaicoMessageRow(message: msg, onAnswer: answerQuestion)
                                 }
                             }
                         }
@@ -96,19 +96,14 @@ public struct MosaicoChannelView: View {
                 lastCursor = nil
                 await reload()
             }
-            while !Task.isCancelled && payload != nil {
-                if let delta = try? await context.pollVirtualDelta(
-                    at: logicalPath,
-                    sinceCursor: lastCursor,
-                    timeoutMs: 3000
-                ) {
-                    lastCursor = delta.cursor
-                    if let updated = delta.payload,
-                       let decoded = try? JSONDecoder().decode(MosaicoChannelPayload.self, from: updated.bytes) {
-                        payload = decoded
-                    }
-                } else {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if payload != nil {
+                await MosaicoDeltaPoller.pollLoop(
+                    context: context,
+                    logicalPath: logicalPath,
+                    currentCursor: { lastCursor }
+                ) { (decoded: MosaicoChannelPayload, cursor: String) in
+                    lastCursor = cursor
+                    payload = decoded
                 }
             }
         }
@@ -147,10 +142,31 @@ public struct MosaicoChannelView: View {
             if let updated = result.updatedPayload,
                let decoded = try? JSONDecoder().decode(MosaicoChannelPayload.self, from: updated.bytes) {
                 payload = decoded
+                if let cursor = updated.cursor {
+                    lastCursor = cursor
+                }
             }
             return result.ok ? nil : (result.message ?? "Send failed")
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func answerQuestion(
+        questionEventID: String,
+        answers: [MosaicoQuestionAnswer]
+    ) async -> String? {
+        await MosaicoDeltaPoller.invokeAnswerQuestion(
+            context: context,
+            logicalPath: logicalPath,
+            questionEventID: questionEventID,
+            answers: answers
+        ) { (decoded: MosaicoChannelPayload, cursor: String?) in
+            payload = decoded
+            if let cursor {
+                lastCursor = cursor
+            }
         }
     }
 }

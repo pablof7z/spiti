@@ -454,4 +454,240 @@ final class MosaicoPluginTests: XCTestCase {
         defer { window.isHidden = true }
         XCTAssertTrue(collectSubviews(in: controller.view).contains { $0 is UICollectionView || $0 is UITableView })
     }
+
+    func testMosaicoQuestionModelsDecodeWithAndWithoutQuestions() throws {
+        // Plain message fixture without questions/answer decodes cleanly with defaults.
+        let plainJSON = #"{"id":"m1","from":"quill-964-agy","recipients":[],"body":"hello","created_at":100}"#
+        let plain = try JSONDecoder().decode(MosaicoMessage.self, from: Data(plainJSON.utf8))
+        XCTAssertTrue(plain.questions.isEmpty)
+        XCTAssertNil(plain.answer)
+        XCTAssertFalse(plain.hasUnansweredQuestions)
+
+        // Structured question + winning answer JSON matches Rust nip29-questions wire format.
+        let structuredJSON = """
+        {
+          "id": "q1",
+          "from": "quill-964-agy",
+          "recipients": [],
+          "body": "Ship it?",
+          "created_at": 101,
+          "questions": [
+            {
+              "id": "deploy",
+              "kind": "single_choice",
+              "short_title": "Deploy",
+              "title": "Ship to TestFlight?",
+              "description": "Build 42 passed.",
+              "options": [
+                { "id": "yes", "title": "Ship now", "description": "Upload immediately" },
+                { "id": "no", "title": "Hold" }
+              ]
+            }
+          ],
+          "answer": {
+            "event_id": "a1",
+            "author": "pablo",
+            "created_at": 105,
+            "answers": [
+              { "question_id": "deploy", "values": ["yes"] }
+            ]
+          }
+        }
+        """
+        let msg = try JSONDecoder().decode(MosaicoMessage.self, from: Data(structuredJSON.utf8))
+        XCTAssertEqual(msg.questions.count, 1)
+        XCTAssertEqual(msg.questions[0].kind, .singleChoice)
+        XCTAssertEqual(msg.questions[0].displayShortTitle, "Deploy")
+        XCTAssertEqual(msg.questions[0].options.count, 2)
+        XCTAssertEqual(msg.answer?.author, "pablo")
+        XCTAssertEqual(msg.answer?.answers.first?.values, ["yes"])
+        XCTAssertFalse(msg.hasUnansweredQuestions)
+    }
+
+    func testMosaicoQuestionCardViewMountsNativeControlsAcrossModes() {
+        let singleQuestion = MosaicoQuestion(
+            id: "deploy",
+            kind: .singleChoice,
+            shortTitle: "Deploy",
+            title: "Ship to TestFlight?",
+            description: "Build 42 is ready.",
+            options: [
+                MosaicoQuestionOption(id: "yes", title: "Ship now", description: "Upload to TestFlight"),
+                MosaicoQuestionOption(id: "no", title: "Hold"),
+            ]
+        )
+
+        // 1. 1-click single-choice renders native UIButtons.
+        let (w1, c1) = hostInWindow(
+            MosaicoQuestionCardView(
+                questionEventID: "ev1",
+                questions: [singleQuestion],
+                answer: nil,
+                onAnswer: { _, _ in nil }
+            )
+        )
+        defer { w1.isHidden = true }
+        let v1 = collectSubviews(in: c1.view)
+        XCTAssertFalse(v1.isEmpty)
+        XCTAssertGreaterThan(c1.view.bounds.width, 0)
+        XCTAssertGreaterThan(c1.sizeThatFits(in: CGSize(width: 400, height: 600)).height, 0)
+
+        // 2. Multi-question form renders native UISegmentedControl + Submit button.
+        let multiQuestion = MosaicoQuestion(
+            id: "targets",
+            kind: .multipleChoice,
+            shortTitle: "Targets",
+            title: "Which targets?",
+            options: [
+                MosaicoQuestionOption(id: "mac", title: "Mac"),
+                MosaicoQuestionOption(id: "ios", title: "iPhone"),
+            ]
+        )
+        let (w2, c2) = hostInWindow(
+            MosaicoQuestionCardView(
+                questionEventID: "ev2",
+                questions: [singleQuestion, multiQuestion],
+                answer: nil,
+                onAnswer: { _, _ in nil }
+            )
+        )
+        defer { w2.isHidden = true }
+        let v2 = collectSubviews(in: c2.view)
+        XCTAssertTrue(v2.contains { $0 is UISegmentedControl })
+        XCTAssertGreaterThan(c2.sizeThatFits(in: CGSize(width: 400, height: 600)).height, 0)
+
+        // 3. Freeform question renders native text input + Submit button.
+        let freeformQuestion = MosaicoQuestion(
+            id: "notes",
+            kind: .freeform,
+            shortTitle: "Notes",
+            title: "Release notes?"
+        )
+        let (w3, c3) = hostInWindow(
+            MosaicoQuestionCardView(
+                questionEventID: "ev3",
+                questions: [freeformQuestion],
+                answer: nil,
+                onAnswer: { _, _ in nil }
+            )
+        )
+        defer { w3.isHidden = true }
+        let v3 = collectSubviews(in: c3.view)
+        XCTAssertTrue(v3.contains { $0 is UITextView || $0 is UITextField })
+        XCTAssertGreaterThan(c3.sizeThatFits(in: CGSize(width: 400, height: 600)).height, 0)
+
+        // 4. Answered state renders cleanly without interactive form buttons.
+        let answered = MosaicoAnswerSummary(
+            eventId: "ans1",
+            author: "pablo",
+            createdAt: 120,
+            answers: [MosaicoQuestionAnswer(questionId: "deploy", values: ["yes"])]
+        )
+        let (w4, c4) = hostInWindow(
+            MosaicoQuestionCardView(
+                questionEventID: "ev1",
+                questions: [singleQuestion],
+                answer: answered,
+                onAnswer: { _, _ in nil }
+            )
+        )
+        defer { w4.isHidden = true }
+        let v4 = collectSubviews(in: c4.view)
+        XCTAssertFalse(v4.isEmpty)
+        XCTAssertFalse(v4.contains { $0 is UISegmentedControl })
+    }
+
+    func testMosaicoInspectorViewMountsNeedsYourInputSectionForUnansweredQuestions() {
+        let ctx = MockMosaicoHostContext()
+        let question = MosaicoQuestion(
+            id: "deploy",
+            kind: .singleChoice,
+            shortTitle: "Deploy",
+            title: "Ship to TestFlight?",
+            options: [
+                MosaicoQuestionOption(id: "yes", title: "Ship now"),
+                MosaicoQuestionOption(id: "no", title: "Hold"),
+            ]
+        )
+        let session = MosaicoSessionPayload(
+            handle: "quill-964-agy",
+            agent: "agy",
+            state: "working",
+            title: "Plugins",
+            channels: ["#household"],
+            messages: [
+                MosaicoMessage(
+                    id: "q-ev-1",
+                    from: "quill-964-agy",
+                    recipients: [],
+                    body: "Ready for release",
+                    createdAt: 100,
+                    questions: [question],
+                    answer: nil
+                )
+            ]
+        )
+        let (window, controller) = hostInWindow(
+            MosaicoInspectorView(
+                noteLogicalPath: "/projects/spiti/ideas/plugins",
+                context: ctx,
+                initialSession: session
+            )
+        )
+        defer { window.isHidden = true }
+        let views = collectSubviews(in: controller.view)
+        XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView })
+        XCTAssertTrue(views.contains { $0 is UITextField })
+    }
+
+    func testMosaicoSessionDetailViewRendersExactlyOneInteractiveCardForUnansweredMultiQuestion() {
+        let q1 = MosaicoQuestion(
+            id: "deploy",
+            kind: .singleChoice,
+            shortTitle: "Deploy",
+            title: "Ship to TestFlight?",
+            options: [
+                MosaicoQuestionOption(id: "yes", title: "Ship now"),
+                MosaicoQuestionOption(id: "no", title: "Hold"),
+            ]
+        )
+        let q2 = MosaicoQuestion(
+            id: "targets",
+            kind: .multipleChoice,
+            shortTitle: "Targets",
+            title: "Which targets?",
+            options: [
+                MosaicoQuestionOption(id: "mac", title: "Mac"),
+                MosaicoQuestionOption(id: "ios", title: "iPhone"),
+            ]
+        )
+        let session = MosaicoSessionPayload(
+            handle: "quill-964-agy",
+            agent: "agy",
+            state: "working",
+            title: "Release",
+            channels: ["#household"],
+            messages: [
+                MosaicoMessage(
+                    id: "multi-q-1",
+                    from: "quill-964-agy",
+                    recipients: [],
+                    body: "Confirm release options",
+                    createdAt: 100,
+                    questions: [q1, q2],
+                    answer: nil
+                )
+            ]
+        )
+        let (window, controller) = hostInWindow(
+            MosaicoSessionDetailView(
+                session: session,
+                onSend: { _, _ in nil },
+                onAnswer: { _, _ in nil }
+            )
+        )
+        defer { window.isHidden = true }
+        let segmentedControls = collectSubviews(in: controller.view).filter { $0 is UISegmentedControl }
+        XCTAssertEqual(segmentedControls.count, 1)
+    }
 }

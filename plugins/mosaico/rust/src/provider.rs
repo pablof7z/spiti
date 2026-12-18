@@ -169,6 +169,10 @@ pub struct MosaicoMessageDto {
     pub recipients: Vec<String>,
     pub body: String,
     pub created_at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<nip29_questions::Question>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<nip29_questions::AnswerBundle>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -622,17 +626,30 @@ impl MosaicoPathProvider {
         group_id: &str,
         limit: usize,
         profiles: &HashMap<PublicKey, DecodedProfile>,
-    ) -> Result<Vec<MosaicoMessageDto>, PluginError> {
+    ) -> Result<(Vec<MosaicoMessageDto>, RawFeedCursor), PluginError> {
         let events = self
             .client
             .fetch_channel_messages(opts.relay.as_deref(), group_id, limit)?;
+        let mut raw_cursor = RawFeedCursor::default();
+        for ev in &events {
+            raw_cursor.observe(ev.created_at.as_secs(), &ev.id.to_hex());
+        }
         let backend_pks: HashSet<PublicKey> = profiles
             .iter()
             .filter(|(_, p)| p.is_backend)
             .map(|(pk, _)| *pk)
             .collect();
 
-        let mut out = Vec::new();
+        struct PendingMessage {
+            dto: MosaicoMessageDto,
+            answer_root_id: Option<String>,
+        }
+
+        let mut pending: Vec<PendingMessage> = Vec::new();
+        let mut answers_by_root: HashMap<String, Vec<nip29_questions::AnswerBundle>> =
+            HashMap::new();
+        let mut question_msg_ids: HashSet<String> = HashSet::new();
+
         for ev in events {
             if backend_pks.contains(&ev.pubkey) {
                 continue;
@@ -646,6 +663,8 @@ impl MosaicoPathProvider {
             if targets_backend {
                 continue;
             }
+            let event_id = ev.id.to_hex();
+            let created_at = ev.created_at.as_secs();
             let from = resolve_handle_for_pubkey(&ev.pubkey, profiles);
             let recipients = p_tags
                 .into_iter()
@@ -655,16 +674,62 @@ impl MosaicoPathProvider {
                         .unwrap_or(hex_pk)
                 })
                 .collect();
-            out.push(MosaicoMessageDto {
-                id: ev.id.to_hex(),
-                from,
-                recipients,
-                body: rewrite_nostr_mentions(&ev.content, profiles),
-                created_at: ev.created_at.as_secs(),
+
+            let rows = event_tag_rows(&ev);
+            let questions = nip29_questions::parse_questions(&rows).unwrap_or_default();
+            if !questions.is_empty() {
+                question_msg_ids.insert(event_id.clone());
+            }
+
+            let mut answer_root_id = None;
+            if nip29_questions::has_answer_rows(&rows) {
+                if let Ok(contribution) =
+                    nip29_questions::AnswerContribution::from_rows(&ev.content, &rows)
+                {
+                    let root_id = contribution.root_event_id().to_string();
+                    answers_by_root.entry(root_id.clone()).or_default().push(
+                        nip29_questions::AnswerBundle {
+                            event_id: event_id.clone(),
+                            author: from.clone(),
+                            created_at,
+                            answers: contribution.answers().to_vec(),
+                        },
+                    );
+                    answer_root_id = Some(root_id);
+                }
+            }
+
+            pending.push(PendingMessage {
+                dto: MosaicoMessageDto {
+                    id: event_id,
+                    from,
+                    recipients,
+                    body: rewrite_nostr_mentions(&ev.content, profiles),
+                    created_at,
+                    questions,
+                    answer: None,
+                },
+                answer_root_id,
             });
         }
-        out.sort_by_key(|m| m.created_at);
-        Ok(out)
+
+        let mut out = Vec::with_capacity(pending.len());
+        for mut item in pending {
+            if let Some(root_id) = &item.answer_root_id {
+                if question_msg_ids.contains(root_id) {
+                    continue;
+                }
+            }
+            if !item.dto.questions.is_empty() {
+                if let Some(candidates) = answers_by_root.remove(&item.dto.id) {
+                    item.dto.answer =
+                        nip29_questions::select_answer(&item.dto.questions, candidates);
+                }
+            }
+            out.push(item.dto);
+        }
+        out.sort_by(|a, b| (a.created_at, a.id.as_str()).cmp(&(b.created_at, b.id.as_str())));
+        Ok((out, raw_cursor))
     }
 }
 
@@ -849,7 +914,7 @@ impl PathProvider for MosaicoPathProvider {
                 .find(|c| c.group_id == group_id)
                 .map(|c| c.about.clone())
                 .unwrap_or_default();
-            let messages =
+            let (messages, raw_cursor) =
                 self.fetch_channel_message_dtos(&opts, &group_id, CHAT_BACKFILL_LIMIT, &profiles)?;
             let sessions = self
                 .load_sessions(&opts, &profiles, &channels)
@@ -865,8 +930,7 @@ impl PathProvider for MosaicoPathProvider {
                 })
                 .map(|s| s.dto)
                 .collect();
-            let last_ts = messages.last().map(|m| m.created_at).unwrap_or(0);
-            let last_id = messages.last().map(|m| m.id.clone()).unwrap_or_default();
+            let cursor_token = raw_cursor.format_token();
             let dto = MosaicoChannelPayloadDto {
                 channel: channel_display,
                 about,
@@ -879,7 +943,7 @@ impl PathProvider for MosaicoPathProvider {
                 resource_kind: "mosaico.channel".to_string(),
                 content_type: "application/json".to_string(),
                 bytes,
-                cursor: Some(format!("{last_ts}:{last_id}")),
+                cursor: Some(cursor_token),
                 capabilities: NodeCapabilities {
                     readable: true,
                     streamable: true,
@@ -901,13 +965,15 @@ impl PathProvider for MosaicoPathProvider {
                 .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))?;
             let mut seen_ids = HashSet::new();
             let mut messages = Vec::new();
+            let mut combined_raw_cursor = RawFeedCursor::default();
             for gid in &found.group_ids {
-                if let Ok(ch_msgs) = self.fetch_channel_message_dtos(
+                if let Ok((ch_msgs, raw_cursor)) = self.fetch_channel_message_dtos(
                     &session_opts,
                     gid,
                     CHAT_BACKFILL_LIMIT,
                     &profiles,
                 ) {
+                    combined_raw_cursor.merge(&raw_cursor);
                     for m in ch_msgs {
                         let mentions_session = m.from.eq_ignore_ascii_case(&found.dto.handle)
                             || m.recipients
@@ -920,12 +986,14 @@ impl PathProvider for MosaicoPathProvider {
                     }
                 }
             }
-            messages.sort_by_key(|m| m.created_at);
-            let last_ts = messages.last().map(|m| m.created_at).unwrap_or(0);
-            let last_id = messages.last().map(|m| m.id.clone()).unwrap_or_default();
+            messages
+                .sort_by(|a, b| (a.created_at, a.id.as_str()).cmp(&(b.created_at, b.id.as_str())));
             let session_cursor = format!(
-                "{last_ts}:{last_id}:{}:{}:{}",
-                found.dto.state, found.dto.title, found.dto.activity
+                "{}:{}:{}:{}",
+                combined_raw_cursor.format_token(),
+                found.dto.state,
+                found.dto.title,
+                found.dto.activity
             );
             let dto = MosaicoSessionPayloadDto {
                 handle: found.dto.handle,
@@ -1242,11 +1310,176 @@ impl PathProvider for MosaicoPathProvider {
                     updated_payload: None,
                 })
             }
+            "answer_question" => {
+                let question_event_id = payload
+                    .get("question_event_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        PluginError::InvalidAction("missing question_event_id".to_string())
+                    })?;
+                let answers_val = payload
+                    .get("answers")
+                    .ok_or_else(|| PluginError::InvalidAction("missing answers".to_string()))?;
+                let answers: Vec<nip29_questions::QuestionAnswer> =
+                    serde_json::from_value(answers_val.clone()).map_err(|e| {
+                        PluginError::InvalidAction(format!("invalid answers payload: {e}"))
+                    })?;
+
+                let mut session_opts = opts.clone();
+                session_opts.include_stopped_sessions = true;
+                let channels = self.load_channels(&session_opts)?;
+                let profiles = self.load_profiles(&session_opts)?;
+
+                let candidate_group_ids: Vec<String> =
+                    if let Some(slug) = rel.strip_prefix("channels/") {
+                        let gid = self.resolve_group_id(slug, &channels).ok_or_else(|| {
+                            PluginError::NotFound(format!("channel {}", ensure_hash_prefix(slug)))
+                        })?;
+                        vec![gid]
+                    } else if let Some(raw_handle) = rel.strip_prefix("sessions/") {
+                        let handle = raw_handle.trim_start_matches('@');
+                        let sessions = self.load_sessions(&session_opts, &profiles, &channels)?;
+                        let found = sessions
+                            .into_iter()
+                            .find(|s| s.dto.handle.eq_ignore_ascii_case(handle))
+                            .ok_or_else(|| PluginError::NotFound(format!("session @{handle}")))?;
+                        found.group_ids
+                    } else {
+                        return Err(PluginError::InvalidAction(
+                            "answer_question requires a channel or session path".to_string(),
+                        ));
+                    };
+
+                let mut matched: Option<(String, Arc<Event>)> = None;
+                for gid in &candidate_group_ids {
+                    let events = self.client.fetch_channel_messages(
+                        opts.relay.as_deref(),
+                        gid,
+                        CHAT_BACKFILL_LIMIT,
+                    )?;
+                    if let Some(ev) = events
+                        .into_iter()
+                        .find(|ev| ev.id.to_hex() == question_event_id)
+                    {
+                        matched = Some((gid.clone(), ev));
+                        break;
+                    }
+                }
+                let (target_group_id, question_event) = matched.ok_or_else(|| {
+                    PluginError::NotFound(format!(
+                        "question event {question_event_id} not found in channel cache"
+                    ))
+                })?;
+
+                let rows = event_tag_rows(&question_event);
+                let questions = nip29_questions::parse_questions(&rows).unwrap_or_default();
+                if questions.is_empty() {
+                    return Err(PluginError::InvalidAction(format!(
+                        "event {question_event_id} does not contain valid structured questions"
+                    )));
+                }
+                if !nip29_questions::valid_question_answers(&questions, &answers) {
+                    return Err(PluginError::InvalidAction(
+                        "answers failed validation against question schema".to_string(),
+                    ));
+                }
+
+                let formatted = nip29_questions::format_answer_content(&questions, &answers);
+                let author_handle = profiles
+                    .get(&question_event.pubkey)
+                    .map(|p| p.handle.as_str())
+                    .filter(|h| !h.is_empty());
+                let raw_content = match author_handle {
+                    Some(handle) => format!("@{handle} {formatted}"),
+                    None => formatted,
+                };
+                let content = truncate_chars(&raw_content, nip29_questions::MAX_CONTENT_CHARS);
+
+                let contribution =
+                    nip29_questions::AnswerContribution::new(question_event_id, content, answers)
+                        .map_err(|e| PluginError::InvalidAction(e.to_string()))?;
+
+                let mut draft = EventBuilder::new()
+                    .kind(KIND_CHAT)
+                    .set_content(contribution.content().to_string())
+                    .tag(custom_tag("p", [question_event.pubkey.to_hex()]));
+                for row in contribution.ordered_rows() {
+                    if let Some((tag_name, rest)) = row.split_first() {
+                        draft = draft.tag(custom_tag(tag_name, rest.iter().cloned()));
+                    }
+                }
+
+                let event_id = self.client.publish_group_event(
+                    opts.relay.as_deref(),
+                    &target_group_id,
+                    draft,
+                )?;
+                let updated = self.read(ctx, rel).ok();
+                Ok(ProviderActionResult {
+                    ok: true,
+                    message: Some(format!("Answered question ({event_id})")),
+                    updated_payload: updated,
+                })
+            }
             other => Err(PluginError::InvalidAction(format!(
                 "unsupported Mosaico action: {other}"
             ))),
         }
     }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct RawFeedCursor {
+    max_ts: u64,
+    max_id: String,
+    count: usize,
+    id_digest: u64,
+}
+
+impl RawFeedCursor {
+    fn observe(&mut self, created_at: u64, event_id: &str) {
+        if (created_at, event_id) > (self.max_ts, self.max_id.as_str()) {
+            self.max_ts = created_at;
+            self.max_id = event_id.to_string();
+        }
+        self.count += 1;
+        self.id_digest ^= fnv1a_64(event_id.as_bytes());
+    }
+
+    fn merge(&mut self, other: &Self) {
+        if (other.max_ts, other.max_id.as_str()) > (self.max_ts, self.max_id.as_str()) {
+            self.max_ts = other.max_ts;
+            self.max_id = other.max_id.clone();
+        }
+        self.count += other.count;
+        self.id_digest ^= other.id_digest;
+    }
+
+    fn format_token(&self) -> String {
+        format!(
+            "{}:{}:{}:{:016x}",
+            self.max_ts, self.max_id, self.count, self.id_digest
+        )
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x00000100000001b3);
+    }
+    hash
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}
+
+fn event_tag_rows(event: &Event) -> Vec<Vec<String>> {
+    event.tags.iter().map(|t| t.as_slice().to_vec()).collect()
 }
 
 fn now_unix_secs() -> u64 {
@@ -1538,7 +1771,7 @@ mod tests {
     fn lists_channels_sessions_messages_and_publishes_via_fava2_mock_relay() {
         let relay_url = "wss://nip29.test.local";
         let relay = RelayUrl::parse(relay_url).unwrap();
-        let transport = MockTransport::new();
+        let transport = Arc::new(MockTransport::new());
         let mock_relay = transport.relay(&relay);
 
         let relay_signer = LocalSigner::generate();
@@ -1629,7 +1862,7 @@ mod tests {
                 relay: Some(relay_url.to_string()),
                 nsec: Some(operator_nsec),
             },
-            Arc::new(transport),
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
         ));
         let provider = MosaicoPathProvider::new(client);
         let ctx = ProviderContext {
@@ -1686,5 +1919,639 @@ mod tests {
         assert_eq!(catalog.channels[1].path, "#household/android");
         assert_eq!(catalog.channels[1].workspace, "household");
         assert_eq!(catalog.channels[1].about, "Android parity");
+    }
+
+    fn build_question_event(
+        signer: &LocalSigner,
+        group_id: &str,
+        created_at: u64,
+        content: &str,
+        questions: &[nip29_questions::Question],
+    ) -> Event {
+        let mut draft = EventBuilder::new()
+            .kind(KIND_CHAT)
+            .created_at(Timestamp::from_secs(created_at))
+            .set_content(content.to_string())
+            .tag(custom_tag("h", [group_id]));
+        for row in nip29_questions::encode_questions(questions).unwrap() {
+            let (tag_name, rest) = row.split_first().unwrap();
+            draft = draft.tag(custom_tag(tag_name, rest.iter().cloned()));
+        }
+        sign_event(signer, draft)
+    }
+
+    fn build_answer_event(
+        signer: &LocalSigner,
+        group_id: &str,
+        created_at: u64,
+        target_pk: &PublicKey,
+        root_event_id: &str,
+        content: &str,
+        answers: Vec<nip29_questions::QuestionAnswer>,
+    ) -> Event {
+        let contribution =
+            nip29_questions::AnswerContribution::new(root_event_id, content, answers).unwrap();
+        let mut draft = EventBuilder::new()
+            .kind(KIND_CHAT)
+            .created_at(Timestamp::from_secs(created_at))
+            .set_content(contribution.content().to_string())
+            .tag(custom_tag("h", [group_id]))
+            .tag(custom_tag("p", [target_pk.to_hex()]));
+        for row in contribution.ordered_rows() {
+            let (tag_name, rest) = row.split_first().unwrap();
+            draft = draft.tag(custom_tag(tag_name, rest.iter().cloned()));
+        }
+        sign_event(signer, draft)
+    }
+
+    fn sample_single_choice_question() -> nip29_questions::Question {
+        nip29_questions::Question {
+            id: "deploy".to_string(),
+            kind: nip29_questions::QuestionKind::SingleChoice,
+            short_title: "Deploy".to_string(),
+            title: "Ship to TestFlight?".to_string(),
+            description: Some("Build 42 passed all checks.".to_string()),
+            options: vec![
+                nip29_questions::QuestionOption {
+                    id: "yes".to_string(),
+                    title: "Ship now".to_string(),
+                    description: Some("Upload to TestFlight".to_string()),
+                },
+                nip29_questions::QuestionOption {
+                    id: "no".to_string(),
+                    title: "Hold".to_string(),
+                    description: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn projects_questions_folds_answers_deterministically_and_advances_pre_folding_cursor() {
+        let relay_url = "wss://nip29.questions.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let agent_signer = LocalSigner::generate();
+        let operator_signer = LocalSigner::generate();
+        let operator_nsec =
+            fava_nip19::encode(&Nip19::Nsec(operator_signer.private_key_bytes())).unwrap();
+
+        let q1 = build_question_event(
+            &agent_signer,
+            "household",
+            100,
+            "Ready to ship?",
+            &[sample_single_choice_question()],
+        );
+        let q1_id = q1.id.to_hex();
+        let later_msg = sign_event(
+            &agent_signer,
+            EventBuilder::new()
+                .kind(KIND_CHAT)
+                .created_at(Timestamp::from_secs(105))
+                .set_content("Still standing by")
+                .tag(custom_tag("h", ["household"])),
+        );
+        let orphan_root = "a".repeat(64);
+        let orphan_answer = build_answer_event(
+            &operator_signer,
+            "household",
+            106,
+            &agent_signer.public_key(),
+            &orphan_root,
+            "@quill-964-agy Deploy: Hold",
+            vec![nip29_questions::QuestionAnswer {
+                question_id: "deploy".to_string(),
+                values: vec!["no".to_string()],
+            }],
+        );
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(90))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(90))
+                    .set_content(r#"{"name":"quill-964-agy"}"#),
+            ),
+            sign_event(
+                &operator_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(90))
+                    .set_content(r#"{"name":"pablo"}"#),
+            ),
+            q1,
+            later_msg,
+            orphan_answer,
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: Some(operator_nsec),
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+        let ctx = ProviderContext {
+            group_id: "g1".to_string(),
+            mount_id: "m1".to_string(),
+            options_json: r#"{"workspace":"household"}"#.to_string(),
+        };
+
+        // Initial read: q1 is unanswered, orphan answer remains visible.
+        let initial = provider.read(&ctx, "channels/household").unwrap();
+        let initial_cursor = initial.cursor.clone().unwrap();
+        let dto: MosaicoChannelPayloadDto = serde_json::from_slice(&initial.bytes).unwrap();
+        assert_eq!(dto.messages.len(), 3);
+        assert_eq!(dto.messages[0].id, q1_id);
+        assert_eq!(dto.messages[0].questions.len(), 1);
+        assert!(dto.messages[0].answer.is_none());
+
+        // Publish two answers for the non-latest question q1 (ts 110 and ts 120).
+        let ans_early = build_answer_event(
+            &operator_signer,
+            "household",
+            110,
+            &agent_signer.public_key(),
+            &q1_id,
+            "@quill-964-agy Deploy: Hold",
+            vec![nip29_questions::QuestionAnswer {
+                question_id: "deploy".to_string(),
+                values: vec!["no".to_string()],
+            }],
+        );
+        let ans_late = build_answer_event(
+            &operator_signer,
+            "household",
+            120,
+            &agent_signer.public_key(),
+            &q1_id,
+            "@quill-964-agy Deploy: Ship now",
+            vec![nip29_questions::QuestionAnswer {
+                question_id: "deploy".to_string(),
+                values: vec!["yes".to_string()],
+            }],
+        );
+        let ans_late_id = ans_late.id.to_hex();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            mock_relay.push(ans_early).await;
+            mock_relay.push(ans_late).await;
+        });
+
+        // Pre-folding cursor must advance so poll_delta returns Some(...) even though answers fold.
+        let delta = provider
+            .poll_delta(
+                &ctx,
+                "channels/household",
+                Some(&initial_cursor),
+                Duration::from_millis(500),
+            )
+            .unwrap()
+            .expect("poll_delta should fire when an older question is answered");
+        assert_ne!(delta.cursor, initial_cursor);
+        assert!(delta.cursor.starts_with("120:"));
+
+        let updated: MosaicoChannelPayloadDto =
+            serde_json::from_slice(&delta.payload.unwrap().bytes).unwrap();
+        // Both answers are folded onto q1, so visible message count stays 3.
+        assert_eq!(updated.messages.len(), 3);
+        let winner = updated.messages[0]
+            .answer
+            .as_ref()
+            .expect("winning answer should be projected onto q1");
+        assert_eq!(winner.event_id, ans_late_id);
+        assert_eq!(winner.author, "pablo");
+        assert_eq!(winner.created_at, 120);
+        assert_eq!(winner.answers[0].values, vec!["yes".to_string()]);
+    }
+
+    #[test]
+    fn answer_question_routes_to_exact_group_in_channels_and_multi_channel_sessions_and_validates()
+    {
+        let relay_url = "wss://nip29.answer.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let agent_signer = LocalSigner::generate();
+        let operator_signer = LocalSigner::generate();
+        let operator_nsec =
+            fava_nip19::encode(&Nip19::Nsec(operator_signer.private_key_bytes())).unwrap();
+
+        let q_root = build_question_event(
+            &agent_signer,
+            "household",
+            100,
+            "Root question",
+            &[sample_single_choice_question()],
+        );
+        let q_root_id = q_root.id.to_hex();
+
+        let q_android = build_question_event(
+            &agent_signer,
+            "household.android",
+            101,
+            "Android question",
+            &[sample_single_choice_question()],
+        );
+        let q_android_id = q_android.id.to_hex();
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(90))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(90))
+                    .tag(custom_tag("d", ["household.android"]))
+                    .tag(custom_tag("name", ["android"]))
+                    .tag(custom_tag("parent", ["household"])),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(90))
+                    .set_content(r#"{"name":"quill-964-agy"}"#),
+            ),
+            sign_event(
+                &operator_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(90))
+                    .set_content(r#"{"name":"pablo"}"#),
+            ),
+            // Session belongs to BOTH #household (first) and #household/android (second).
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_STATUS)
+                    .created_at(Timestamp::from_secs(95))
+                    .set_content("Working")
+                    .tag(custom_tag("d", ["status"]))
+                    .tag(custom_tag("h", ["household"]))
+                    .tag(custom_tag("h", ["household.android"]))
+                    .tag(custom_tag("title", ["Multi-channel"]))
+                    .tag(custom_tag("state", ["working"])),
+            ),
+            q_root,
+            q_android,
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: Some(operator_nsec),
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+        let ctx = ProviderContext {
+            group_id: "g1".to_string(),
+            mount_id: "m1".to_string(),
+            options_json: r#"{"workspace":"household"}"#.to_string(),
+        };
+
+        // 1. Validation failures: invalid option ID and duplicate question ID.
+        let bad_option = provider.invoke(
+            &ctx,
+            "channels/household",
+            ProviderAction {
+                action_id: "answer_question".to_string(),
+                payload_json: serde_json::json!({
+                    "question_event_id": q_root_id,
+                    "answers": [{"question_id": "deploy", "values": ["bogus"]}]
+                })
+                .to_string(),
+            },
+        );
+        assert!(matches!(bad_option, Err(PluginError::InvalidAction(_))));
+
+        let dup_question = provider.invoke(
+            &ctx,
+            "channels/household",
+            ProviderAction {
+                action_id: "answer_question".to_string(),
+                payload_json: serde_json::json!({
+                    "question_event_id": q_root_id,
+                    "answers": [
+                        {"question_id": "deploy", "values": ["yes"]},
+                        {"question_id": "deploy", "values": ["no"]}
+                    ]
+                })
+                .to_string(),
+            },
+        );
+        assert!(matches!(dup_question, Err(PluginError::InvalidAction(_))));
+
+        // 2. Answer from channels/household.
+        let ch_res = provider
+            .invoke(
+                &ctx,
+                "channels/household",
+                ProviderAction {
+                    action_id: "answer_question".to_string(),
+                    payload_json: serde_json::json!({
+                        "question_event_id": q_root_id,
+                        "answers": [{"question_id": "deploy", "values": ["yes"]}]
+                    })
+                    .to_string(),
+                },
+            )
+            .unwrap();
+        assert!(ch_res.ok);
+        let ch_dto: MosaicoChannelPayloadDto =
+            serde_json::from_slice(&ch_res.updated_payload.unwrap().bytes).unwrap();
+        assert_eq!(
+            ch_dto.messages[0].answer.as_ref().unwrap().answers[0].values,
+            vec!["yes".to_string()]
+        );
+
+        // 3. Answer question living in the SECOND channel (#household/android) via sessions/quill-964-agy.
+        let sess_res = provider
+            .invoke(
+                &ctx,
+                "sessions/quill-964-agy",
+                ProviderAction {
+                    action_id: "answer_question".to_string(),
+                    payload_json: serde_json::json!({
+                        "question_event_id": q_android_id,
+                        "answers": [{"question_id": "deploy", "values": ["no"]}]
+                    })
+                    .to_string(),
+                },
+            )
+            .unwrap();
+        assert!(sess_res.ok);
+        let sess_dto: MosaicoSessionPayloadDto =
+            serde_json::from_slice(&sess_res.updated_payload.unwrap().bytes).unwrap();
+        let android_msg = sess_dto
+            .messages
+            .iter()
+            .find(|m| m.id == q_android_id)
+            .expect("android question should be present in session");
+        assert_eq!(
+            android_msg.answer.as_ref().unwrap().answers[0].values,
+            vec!["no".to_string()]
+        );
+
+        // Inspect published events on the mock transport to verify exact tags and zero tts29 marker.
+        let published: Vec<Event> = transport.events().into_iter().map(|(_, ev)| ev).collect();
+        assert_eq!(published.len(), 2);
+
+        let root_ans_ev = &published[0];
+        assert_eq!(first_tag_value(root_ans_ev, "h"), Some("household"));
+        assert_eq!(
+            first_tag_value(root_ans_ev, "p"),
+            Some(agent_signer.public_key().to_hex().as_str())
+        );
+        assert_eq!(root_ans_ev.content, "@quill-964-agy Deploy: Ship now");
+        assert!(!has_tag(root_ans_ev, "tts29"));
+
+        let android_ans_ev = &published[1];
+        assert_eq!(
+            first_tag_value(android_ans_ev, "h"),
+            Some("household.android")
+        );
+        assert_eq!(
+            first_tag_value(android_ans_ev, "p"),
+            Some(agent_signer.public_key().to_hex().as_str())
+        );
+        assert_eq!(android_ans_ev.content, "@quill-964-agy Deploy: Hold");
+        assert!(!has_tag(android_ans_ev, "tts29"));
+        let rows = event_tag_rows(android_ans_ev);
+        assert!(rows.contains(&vec![
+            "e".to_string(),
+            q_android_id,
+            String::new(),
+            "root".to_string(),
+        ]));
+        assert!(rows.contains(&vec![
+            "answer".to_string(),
+            "deploy".to_string(),
+            "no".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn answer_question_truncates_content_after_mention_prefix_for_long_freeform_answer() {
+        let relay_url = "wss://nip29.freeform.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let agent_signer = LocalSigner::generate();
+        let operator_signer = LocalSigner::generate();
+        let operator_nsec =
+            fava_nip19::encode(&Nip19::Nsec(operator_signer.private_key_bytes())).unwrap();
+
+        let freeform_q = nip29_questions::Question {
+            id: "notes".to_string(),
+            kind: nip29_questions::QuestionKind::Freeform,
+            short_title: "Notes".to_string(),
+            title: "Release notes?".to_string(),
+            description: None,
+            options: vec![],
+        };
+        let q_ev = build_question_event(
+            &agent_signer,
+            "household",
+            100,
+            "Need release notes",
+            &[freeform_q],
+        );
+        let q_id = q_ev.id.to_hex();
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(90))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(90))
+                    .set_content(r#"{"name":"quill-964-agy"}"#),
+            ),
+            q_ev,
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: Some(operator_nsec),
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+        let ctx = ProviderContext {
+            group_id: "g1".to_string(),
+            mount_id: "m1".to_string(),
+            options_json: r#"{"workspace":"household"}"#.to_string(),
+        };
+
+        let long_answer = "x".repeat(3_995);
+        let res = provider
+            .invoke(
+                &ctx,
+                "channels/household",
+                ProviderAction {
+                    action_id: "answer_question".to_string(),
+                    payload_json: serde_json::json!({
+                        "question_event_id": q_id,
+                        "answers": [{"question_id": "notes", "values": [long_answer]}]
+                    })
+                    .to_string(),
+                },
+            )
+            .expect("3,995-char freeform answer should succeed with truncated content");
+        assert!(res.ok);
+
+        let published: Vec<Event> = transport.events().into_iter().map(|(_, ev)| ev).collect();
+        assert_eq!(published.len(), 1);
+        assert!(published[0].content.starts_with("@quill-964-agy Notes: "));
+        assert_eq!(
+            published[0].content.chars().count(),
+            nip29_questions::MAX_CONTENT_CHARS
+        );
+    }
+
+    #[test]
+    fn poll_delta_fires_when_answer_arrives_with_earlier_timestamp_than_latest_message() {
+        let relay_url = "wss://nip29.skew.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let agent_signer = LocalSigner::generate();
+        let operator_signer = LocalSigner::generate();
+        let operator_nsec =
+            fava_nip19::encode(&Nip19::Nsec(operator_signer.private_key_bytes())).unwrap();
+
+        let q1 = build_question_event(
+            &agent_signer,
+            "household",
+            100,
+            "Ready to ship?",
+            &[sample_single_choice_question()],
+        );
+        let q1_id = q1.id.to_hex();
+        let later_msg = sign_event(
+            &agent_signer,
+            EventBuilder::new()
+                .kind(KIND_CHAT)
+                .created_at(Timestamp::from_secs(105))
+                .set_content("Standing by")
+                .tag(custom_tag("h", ["household"])),
+        );
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(90))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(90))
+                    .set_content(r#"{"name":"quill-964-agy"}"#),
+            ),
+            sign_event(
+                &operator_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(90))
+                    .set_content(r#"{"name":"pablo"}"#),
+            ),
+            q1,
+            later_msg,
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: Some(operator_nsec),
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+        let ctx = ProviderContext {
+            group_id: "g1".to_string(),
+            mount_id: "m1".to_string(),
+            options_json: r#"{"workspace":"household"}"#.to_string(),
+        };
+
+        let initial = provider.read(&ctx, "channels/household").unwrap();
+        let initial_cursor = initial.cursor.clone().unwrap();
+
+        // Answer arrives with ts=104 (< latest message ts=105, simulating clock skew).
+        let skewed_answer = build_answer_event(
+            &operator_signer,
+            "household",
+            104,
+            &agent_signer.public_key(),
+            &q1_id,
+            "@quill-964-agy Deploy: Ship now",
+            vec![nip29_questions::QuestionAnswer {
+                question_id: "deploy".to_string(),
+                values: vec!["yes".to_string()],
+            }],
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            mock_relay.push(skewed_answer).await;
+        });
+
+        let delta = provider
+            .poll_delta(
+                &ctx,
+                "channels/household",
+                Some(&initial_cursor),
+                Duration::from_millis(500),
+            )
+            .unwrap()
+            .expect("poll_delta must fire even when answer timestamp < latest message timestamp");
+        assert_ne!(delta.cursor, initial_cursor);
+
+        let updated: MosaicoChannelPayloadDto =
+            serde_json::from_slice(&delta.payload.unwrap().bytes).unwrap();
+        assert_eq!(
+            updated.messages[0].answer.as_ref().unwrap().answers[0].values,
+            vec!["yes".to_string()]
+        );
     }
 }

@@ -11,6 +11,7 @@ public struct MosaicoInspectorView: View {
     @State private var errorMessage: String?
     @State private var isLoading: Bool
     @State private var loadedNotePath: String?
+    @State private var lastCursor: String?
 
     public init(
         noteLogicalPath: String,
@@ -34,7 +35,8 @@ public struct MosaicoInspectorView: View {
                 MosaicoSessionDetailView(
                     session: session,
                     errorMessage: errorMessage,
-                    onSend: sendReply
+                    onSend: sendReply,
+                    onAnswer: answerQuestion
                 )
             } else {
                 ContentUnavailableView(
@@ -48,12 +50,24 @@ public struct MosaicoInspectorView: View {
             }
         }
         .task(id: noteLogicalPath) {
-            guard loadedNotePath != noteLogicalPath else { return }
-            loadedNotePath = noteLogicalPath
-            session = nil
-            sessionLogicalPath = nil
-            errorMessage = nil
-            await reload()
+            if loadedNotePath != noteLogicalPath {
+                loadedNotePath = noteLogicalPath
+                session = nil
+                sessionLogicalPath = nil
+                errorMessage = nil
+                lastCursor = nil
+                await reload()
+            }
+            if let targetPath = sessionLogicalPath, session != nil {
+                await MosaicoDeltaPoller.pollLoop(
+                    context: context,
+                    logicalPath: targetPath,
+                    currentCursor: { lastCursor }
+                ) { (decoded: MosaicoSessionPayload, cursor: String) in
+                    lastCursor = cursor
+                    session = decoded
+                }
+            }
         }
     }
 
@@ -77,6 +91,7 @@ public struct MosaicoInspectorView: View {
         do {
             let artifact = try await context.readVirtualResource(at: targetPath)
             session = try JSONDecoder().decode(MosaicoSessionPayload.self, from: artifact.bytes)
+            lastCursor = artifact.cursor
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -101,10 +116,34 @@ public struct MosaicoInspectorView: View {
             if let updated = result.updatedPayload,
                let decoded = try? JSONDecoder().decode(MosaicoSessionPayload.self, from: updated.bytes) {
                 session = decoded
+                if let cursor = updated.cursor {
+                    lastCursor = cursor
+                }
             }
             return result.ok ? nil : (result.message ?? "Send failed")
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func answerQuestion(
+        questionEventID: String,
+        answers: [MosaicoQuestionAnswer]
+    ) async -> String? {
+        guard let targetPath = sessionLogicalPath else {
+            return "No mounted Mosaico session path."
+        }
+        return await MosaicoDeltaPoller.invokeAnswerQuestion(
+            context: context,
+            logicalPath: targetPath,
+            questionEventID: questionEventID,
+            answers: answers
+        ) { (decoded: MosaicoSessionPayload, cursor: String?) in
+            session = decoded
+            if let cursor {
+                lastCursor = cursor
+            }
         }
     }
 }

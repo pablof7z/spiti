@@ -3080,6 +3080,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nip29-questions"
+version = "0.1.0"
+source = "git+https://github.com/pablof7z/mosaico.git?branch=master#dfcae7e6a548a0bc67ed1ca7dd24cf2fa4b3f0a2"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4592,6 +4600,7 @@ dependencies = [
  "fava-transport-mock",
  "fava-transport-websocket",
  "libc",
+ "nip29-questions",
  "serde",
  "serde_json",
  "spiti-plugin-api",
