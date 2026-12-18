@@ -41,6 +41,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 spiti-plugin-mosaico = { path = "../../plugins/mosaico/rust" }
+spiti-plugin-pad = { path = "../../plugins/pad/rust" }
 
 [dev-dependencies]
 spiti-plugin-echo-test = { path = "../../plugins/echo-test/rust" }

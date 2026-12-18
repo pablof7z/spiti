@@ -26,6 +26,7 @@
 		14C624E56CC99DF366DCA24B /* InviteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBC3E3CC8981A1040FA60017 /* InviteViews.swift */; };
 		152A78290E0333F9303A0B96 /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = 99BEE0AAC9495E55830F8CEB /* Yams */; };
 		161D99136D7E13D2550BD14A /* MacHookFailureBannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AF14DC41A9376A04C1D4CB1 /* MacHookFailureBannerTests.swift */; };
+		1A2449D92B8FB6100CCC9488 /* SpitiPadPlugin in Frameworks */ = {isa = PBXBuildFile; productRef = 8F14748B65457CB7E85542B6 /* SpitiPadPlugin */; };
 		1B2FAEB26DC25BA810BED0DA /* LauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60DE0B8B58E7A0740537CB5 /* LauncherTests.swift */; };
 		1D25160666DA560D012C785E /* PathMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44AEE8B846F8C83CA7AC89E5 /* PathMetadata.swift */; };
 		1EAEF36EAED4FCF9D9E01B13 /* CalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5B1AB2F247C3B28BE6778B0 /* CalendarView.swift */; };
@@ -160,6 +161,7 @@
 		C6BE43E14E9F58C7A87DD616 /* WorkspaceLayoutController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46C97D11AB19400DF4A5A2A3 /* WorkspaceLayoutController.swift */; };
 		C7922DE7A858104B31B30B54 /* WorkspaceNavigatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0899D8081C593940573C9A41 /* WorkspaceNavigatorTests.swift */; };
 		C83E640C433A59BBAECE8920 /* PathShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = F34CEC808334DD7E95FE1F7A /* PathShell.swift */; };
+		C987B885ACDA8A93B2D6C2DF /* SpitiPadPlugin in Frameworks */ = {isa = PBXBuildFile; productRef = 0414B90173FDBC92133DFA3F /* SpitiPadPlugin */; };
 		C99D1FAAAF7571D90086D6D1 /* CalendarModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80EB13071114008CBB9B80D0 /* CalendarModel.swift */; };
 		CB9158AFA8A35F02CD7A81AB /* TodosModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FCB61FFC5E93E2CBB5D9570 /* TodosModel.swift */; };
 		CBAD9DDD6F35B6FFA3A1AA87 /* RecentSearchesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A1DBBFD385CEEDB949DBE1 /* RecentSearchesStore.swift */; };
@@ -263,6 +265,7 @@
 		301E2270CE200AA50463E1E9 /* PluginPlainTextFallbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginPlainTextFallbackView.swift; sourceTree = "<group>"; };
 		310BF0B855DAEFC2CB9C0040 /* ViewFilterEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewFilterEditor.swift; sourceTree = "<group>"; };
 		31932E979ED65904A4E71C4B /* WorkspaceSplitHierarchyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSplitHierarchyTests.swift; sourceTree = "<group>"; };
+		32CA4A1DD281031C9612035F /* SpitiPadPlugin */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SpitiPadPlugin; path = ../../plugins/pad/SpitiPadPlugin; sourceTree = SOURCE_ROOT; };
 		340866F5E2A2EA127920BDF2 /* ViewModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModels.swift; sourceTree = "<group>"; };
 		341515A2F1CC8E7BF4F77931 /* SpitiCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpitiCommands.swift; sourceTree = "<group>"; };
 		36367F7EB6C4B685AFC860D2 /* MacRestartCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRestartCoordinatorTests.swift; sourceTree = "<group>"; };
@@ -411,6 +414,7 @@
 				0CFCCB2AF65A652D9B547E99 /* NotesPeer in Frameworks */,
 				850C7288BAA81B6881B5FBA7 /* SpitiPluginKit in Frameworks */,
 				50F83E19CDFF56699A3D1DE5 /* SpitiMosaicoPlugin in Frameworks */,
+				1A2449D92B8FB6100CCC9488 /* SpitiPadPlugin in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -423,6 +427,7 @@
 				2CFBF0A8E203B09873080C4C /* NotesPeer in Frameworks */,
 				7323A24DAB1EAC6F50D84396 /* SpitiPluginKit in Frameworks */,
 				77D3FEFBB5B280DCD2507E63 /* SpitiMosaicoPlugin in Frameworks */,
+				C987B885ACDA8A93B2D6C2DF /* SpitiPadPlugin in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -620,6 +625,7 @@
 			children = (
 				CAB55AA2A6A6621B37DF44A1 /* ios */,
 				1CDC828467C96D6D3E5A38AD /* NotesPeer */,
+				32CA4A1DD281031C9612035F /* SpitiPadPlugin */,
 				478126BF3FD2F91A94B2CF92 /* SpitiPluginKit */,
 			);
 			name = Packages;
@@ -700,6 +706,7 @@
 				56359749C7CBA6D24AD18AAE /* NotesPeer */,
 				EF9E4B226F9DCC518E3EAAB3 /* SpitiPluginKit */,
 				9E3F5D3FFB4832AA6D1901AB /* SpitiMosaicoPlugin */,
+				0414B90173FDBC92133DFA3F /* SpitiPadPlugin */,
 			);
 			productName = Spiti;
 			productReference = 9D382C6FF387AAA08081A4A1 /* Spiti.app */;
@@ -722,6 +729,7 @@
 				150F9A4FD15FC9EF85C4AA4E /* NotesPeer */,
 				A2A96629B5C5E5A330060A99 /* SpitiPluginKit */,
 				2D4ADD78E973ECB354EE6A40 /* SpitiMosaicoPlugin */,
+				8F14748B65457CB7E85542B6 /* SpitiPadPlugin */,
 			);
 			productName = SpitiTests;
 			productReference = 92A64512A4D81B9678E0026F /* SpitiTests.xctest */;
@@ -779,6 +787,7 @@
 				B7DCDC4F882E18AF113FF99B /* XCRemoteSwiftPackageReference "swift-markdown" */,
 				3C1BE83C831BB429041C28E0 /* XCLocalSwiftPackageReference "../../build/notes-peer/NotesPeer" */,
 				A5EFA98DB6C508F2A59B105B /* XCLocalSwiftPackageReference "../../plugins/mosaico/ios" */,
+				20484C80723BCE5FFF6CA691 /* XCLocalSwiftPackageReference "../../plugins/pad/SpitiPadPlugin" */,
 				F4F719AF7B1456774D25E50B /* XCLocalSwiftPackageReference "SpitiPluginKit" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -1310,6 +1319,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		20484C80723BCE5FFF6CA691 /* XCLocalSwiftPackageReference "../../plugins/pad/SpitiPadPlugin" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../plugins/pad/SpitiPadPlugin;
+		};
 		3C1BE83C831BB429041C28E0 /* XCLocalSwiftPackageReference "../../build/notes-peer/NotesPeer" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "../../build/notes-peer/NotesPeer";
@@ -1344,6 +1357,10 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		0414B90173FDBC92133DFA3F /* SpitiPadPlugin */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SpitiPadPlugin;
+		};
 		150F9A4FD15FC9EF85C4AA4E /* NotesPeer */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = NotesPeer;
@@ -1360,6 +1377,10 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B7DCDC4F882E18AF113FF99B /* XCRemoteSwiftPackageReference "swift-markdown" */;
 			productName = Markdown;
+		};
+		8F14748B65457CB7E85542B6 /* SpitiPadPlugin */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SpitiPadPlugin;
 		};
 		99BEE0AAC9495E55830F8CEB /* Yams */ = {
 			isa = XCSwiftPackageProductDependency;

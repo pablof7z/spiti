@@ -39,6 +39,7 @@ impl SpitiRustPlugin for EchoTestPlugin {
                 provides_paths: true,
                 supports_write_back: true,
                 provides_hooks: true,
+                provides_note_actions: false,
             },
         }
     }

@@ -2863,6 +2863,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var isEditorFocused = false
     @AppStorage("spiti.notePropertiesInspectorOpen") private var persistedInspectorOpen = false
     @State private var localPropertiesOpen = false
+    @State private var compactInspectorTabID = "info"
     @Environment(WorkspacePropertiesInspectorController.self) private var workspaceInspectorController: WorkspacePropertiesInspectorController?
     @State private var showsIconEditor = false
     @State private var showsPageSettings = false
@@ -3251,22 +3252,37 @@ struct WorkspaceDocumentScreen: View {
             }
         }
         .sheet(isPresented: compactPropertiesSheetBinding) {
-            NotePropertiesInspectorView(
+            let logicalPath = store.pathCatalog.logicalPath(forStorage: effectivePath)
+            InspectorTabHostView(
+                store: store,
+                logicalPath: logicalPath,
+                storagePath: effectivePath,
                 source: document.propertiesSource,
-                roster: store.roster,
                 isContact: documentIsContact,
                 allowsArchiving: !WorkspacePath.isRoot(effectivePath),
                 pageIcon: document.icon,
                 pageIconImage: pageIconImage,
-                workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
-                readOnlyMetadataFields: store.readOnlyMetadataFields(for: effectivePath),
                 isSheetPresentation: true,
+                selectedTabID: Binding(
+                    get: { workspaceInspectorController?.selectedTabID ?? compactInspectorTabID },
+                    set: { next in
+                        compactInspectorTabID = next
+                        workspaceInspectorController?.selectedTabID = next
+                    }
+                ),
                 onSaveIcon: handleIconSave,
                 onChange: handlePropertyChange,
                 onDismiss: {
                     setPropertiesPresented(false)
                 }
             )
+        }
+        .onChange(of: workspaceInspectorController?.openRequestTick ?? 0) { _, _ in
+            guard !usesNativeWindowInspector, isActivePane, canShowPropertiesInspector else { return }
+            if let tabID = workspaceInspectorController?.selectedTabID {
+                compactInspectorTabID = tabID
+            }
+            setPropertiesPresented(true)
         }
         .onAppear {
             publishInspectorTarget()
@@ -3883,6 +3899,7 @@ struct WorkspaceDocumentScreen: View {
             sync: sync,
             path: effectivePath,
             bodyText: editorBody,
+            bodySourceOffsetUTF16: document.bodyOffset,
             allowsEditing: true,
             autoFocus: autoFocus,
             focusTitleTrigger: focusTitleTrigger,

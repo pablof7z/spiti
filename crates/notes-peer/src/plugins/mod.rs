@@ -10,6 +10,7 @@
 pub mod config;
 pub mod ffi;
 pub mod generated_registry;
+pub mod note_data;
 pub mod router;
 
 use std::collections::HashMap;

@@ -396,6 +396,212 @@ public struct PluginAppSettingsEntry: Identifiable {
     }
 }
 
+/// Stable CRDT text anchor (point or range) into a note's Markdown content.
+public struct PluginTextAnchor: Hashable, Codable, Sendable {
+    public let startCursor: Data
+    public let endCursor: Data
+    public let exact: String
+    public let prefix: String
+    public let suffix: String
+    public let hintUTF16Start: UInt32
+
+    public init(
+        startCursor: Data,
+        endCursor: Data,
+        exact: String,
+        prefix: String,
+        suffix: String,
+        hintUTF16Start: UInt32
+    ) {
+        self.startCursor = startCursor
+        self.endCursor = endCursor
+        self.exact = exact
+        self.prefix = prefix
+        self.suffix = suffix
+        self.hintUTF16Start = hintUTF16Start
+    }
+}
+
+public enum PluginResolvedAnchorStatus: String, Hashable, Codable, Sendable {
+    case resolved
+    case fallback
+    case orphaned
+}
+
+public struct PluginResolvedTextAnchor: Hashable, Codable, Sendable {
+    public let status: PluginResolvedAnchorStatus
+    public let utf16Start: UInt32?
+    public let utf16End: UInt32?
+    public let exact: String
+
+    public init(
+        status: PluginResolvedAnchorStatus,
+        utf16Start: UInt32?,
+        utf16End: UInt32?,
+        exact: String
+    ) {
+        self.status = status
+        self.utf16Start = utf16Start
+        self.utf16End = utf16End
+        self.exact = exact
+    }
+}
+
+public struct PluginNoteEntry: Hashable, Codable, Sendable {
+    public let key: String
+    public let valueJSON: String
+
+    public init(key: String, valueJSON: String) {
+        self.key = key
+        self.valueJSON = valueJSON
+    }
+}
+
+public struct PluginNoteActionResult: Hashable, Codable, Sendable {
+    public let ok: Bool
+    public let payloadJSON: String
+
+    public init(ok: Bool, payloadJSON: String) {
+        self.ok = ok
+        self.payloadJSON = payloadJSON
+    }
+}
+
+/// Visual style for a non-destructive inline editor decoration painted by
+/// `SegmentedPillLayoutManager` without mutating `NSTextStorage` or triggering relayout.
+public enum PluginEditorDecorationStyle: Equatable, Sendable {
+    case highlight(Color)
+    case caretMarker(Color)
+}
+
+public struct PluginEditorDecoration: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let pluginID: String
+    public let utf16SourceRange: Range<Int>
+    public let style: PluginEditorDecorationStyle
+    public let accessibilityLabel: String
+
+    public init(
+        id: String,
+        pluginID: String,
+        utf16SourceRange: Range<Int>,
+        style: PluginEditorDecorationStyle,
+        accessibilityLabel: String
+    ) {
+        self.id = id
+        self.pluginID = pluginID
+        self.utf16SourceRange = utf16SourceRange
+        self.style = style
+        self.accessibilityLabel = accessibilityLabel
+    }
+}
+
+/// Snapshot of the focused editor's current selection or collapsed caret insertion point.
+public struct PluginEditorSelection: Equatable, Sendable {
+    public let logicalPath: String
+    public let utf16SourceRange: Range<Int>
+    public let selectedText: String
+
+    public var isCollapsed: Bool { utf16SourceRange.isEmpty }
+
+    public init(logicalPath: String, utf16SourceRange: Range<Int>, selectedText: String) {
+        self.logicalPath = logicalPath
+        self.utf16SourceRange = utf16SourceRange
+        self.selectedText = selectedText
+    }
+}
+
+/// Contextual action contributed by a plugin to the native editor selection menu.
+public struct PluginEditorSelectionAction: Identifiable {
+    public let id: String
+    public let title: String
+    public let systemImage: String
+    public let perform: @MainActor () -> Void
+
+    public init(
+        id: String,
+        title: String,
+        systemImage: String,
+        perform: @escaping @MainActor () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.systemImage = systemImage
+        self.perform = perform
+    }
+}
+
+/// Focused sub-protocol for per-note plugin CRDT storage and Loro `TextAnchor`s.
+@MainActor
+public protocol PluginNoteDataHost: AnyObject {
+    var dataRevision: Int { get }
+    func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry]
+    func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws
+    func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool
+    func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor
+    func resolveTextAnchors(for logicalPath: String, anchors: [PluginTextAnchor]) throws -> [PluginResolvedTextAnchor]
+    func invokeNoteAction(
+        for logicalPath: String,
+        pluginID: String,
+        actionID: String,
+        payloadJSON: String,
+        author: String,
+        role: String
+    ) throws -> PluginNoteActionResult
+}
+
+/// Focused sub-protocol for window-scoped editor selection, decorations, Inspector, and history.
+@MainActor
+public protocol PluginEditorHost: AnyObject {
+    var currentSelection: PluginEditorSelection? { get }
+    var currentUserName: String { get }
+    var inspectorFocusRevision: Int { get }
+    func openInspector(tabID: String, focusPayload: String?)
+    func inspectorFocusPayload(for tabID: String) -> String?
+    func clearInspectorFocusPayload(for tabID: String)
+    func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool)
+    func openNoteHistory(logicalPath: String)
+    func invalidateDecorations(for logicalPath: String)
+}
+
+/// No-op default implementations so test doubles and non-editor hosts stay lightweight.
+@MainActor
+public final class NoopPluginNoteDataHost: PluginNoteDataHost {
+    public var dataRevision: Int { 0 }
+    public init() {}
+    public func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] { [] }
+    public func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {}
+    public func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool { false }
+    public func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor {
+        PluginTextAnchor(startCursor: Data(), endCursor: Data(), exact: "", prefix: "", suffix: "", hintUTF16Start: utf16Start)
+    }
+    public func resolveTextAnchors(for logicalPath: String, anchors: [PluginTextAnchor]) throws -> [PluginResolvedTextAnchor] { [] }
+    public func invokeNoteAction(
+        for logicalPath: String,
+        pluginID: String,
+        actionID: String,
+        payloadJSON: String,
+        author: String,
+        role: String
+    ) throws -> PluginNoteActionResult {
+        PluginNoteActionResult(ok: false, payloadJSON: "{}")
+    }
+}
+
+@MainActor
+public final class NoopPluginEditorHost: PluginEditorHost {
+    public var currentSelection: PluginEditorSelection? { nil }
+    public var currentUserName: String { "User" }
+    public var inspectorFocusRevision: Int { 0 }
+    public init() {}
+    public func openInspector(tabID: String, focusPayload: String?) {}
+    public func inspectorFocusPayload(for tabID: String) -> String? { nil }
+    public func clearInspectorFocusPayload(for tabID: String) {}
+    public func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {}
+    public func openNoteHistory(logicalPath: String) {}
+    public func invalidateDecorations(for logicalPath: String) {}
+}
+
 /// Generic host capabilities exposed to compiled UI plugins (zero plugin-specific methods).
 @MainActor
 public protocol PluginHostContext: AnyObject {
@@ -420,11 +626,15 @@ public protocol PluginHostContext: AnyObject {
     func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult
     func pollVirtualDelta(at logicalPath: String, sinceCursor: String?, timeoutMs: UInt32) async throws -> PluginProviderDelta?
     func openPath(_ logicalPath: String)
+    var noteData: any PluginNoteDataHost { get }
+    var editor: any PluginEditorHost { get }
 }
 
 public extension PluginHostContext {
     var selectedLogicalPath: String? { nil }
     var groupMembers: [PluginGroupMember] { [] }
+    var noteData: any PluginNoteDataHost { NoopPluginNoteDataHost() }
+    var editor: any PluginEditorHost { NoopPluginEditorHost() }
     func isPluginEnabled(_ pluginID: String) -> Bool { false }
     func setPluginEnabled(_ pluginID: String, enabled: Bool) throws {}
     func setPluginLocalConfig(pluginID: String, configJSON: String) throws {}
@@ -495,6 +705,22 @@ public protocol SpitiUIPlugin: AnyObject {
         logicalPath: String,
         context: any PluginHostContext
     ) -> [PluginPathSettingsSection]
+
+    func editorDecorations(
+        for logicalPath: String,
+        context: any PluginHostContext
+    ) -> [PluginEditorDecoration]
+
+    func onEditorDecorationTapped(
+        decorationID: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    )
+
+    func editorSelectionActions(
+        selection: PluginEditorSelection,
+        context: any PluginHostContext
+    ) -> [PluginEditorSelectionAction]
 }
 
 public extension SpitiUIPlugin {
@@ -546,4 +772,20 @@ public extension SpitiUIPlugin {
         logicalPath: String,
         context: any PluginHostContext
     ) -> [PluginPathSettingsSection] { [] }
+
+    func editorDecorations(
+        for logicalPath: String,
+        context: any PluginHostContext
+    ) -> [PluginEditorDecoration] { [] }
+
+    func onEditorDecorationTapped(
+        decorationID: String,
+        logicalPath: String,
+        context: any PluginHostContext
+    ) {}
+
+    func editorSelectionActions(
+        selection: PluginEditorSelection,
+        context: any PluginHostContext
+    ) -> [PluginEditorSelectionAction] { [] }
 }

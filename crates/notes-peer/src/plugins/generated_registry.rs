@@ -10,5 +10,7 @@ pub fn compiled_rust_plugins() -> Vec<Arc<dyn SpitiRustPlugin>> {
     plugins.push(Arc::new(spiti_plugin_echo_test::EchoTestPlugin::new()));
     #[cfg(not(target_os = "android"))]
     plugins.push(Arc::new(spiti_plugin_mosaico::MosaicoPlugin::new()));
+    #[cfg(not(target_os = "android"))]
+    plugins.push(Arc::new(spiti_plugin_pad::PadPlugin::new()));
     plugins
 }

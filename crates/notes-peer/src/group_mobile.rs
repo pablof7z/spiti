@@ -23,6 +23,10 @@ use crate::{
     checkpoint::{CheckpointStore, RoomCheckpoint, RoomDelta, RoomStore},
     ffi::{PeerNoteDownload, WorkspaceError},
     group::{self, Group, GroupInvite, PEOPLE_ROOM, People},
+    plugins::note_data::{
+        PLUGIN_DATA_ROOM, PLUGIN_DATA_ROOM_PREFIX, PluginDataCatalog, parse_plugin_data_room,
+        plugin_data_room,
+    },
     presence::{self, Presence},
     session::{RoomDeclined, accept_join, accept_next_join, exchange, receive_document},
     transport::{ALPN, BLOB_ALPN, PeerNetwork},
@@ -908,6 +912,32 @@ async fn catch_up(
         }
         Err(err) => return Err(err),
     }
+    match exchange(conn, PLUGIN_DATA_ROOM, auth, true, &mut rooms).await {
+        Ok(()) => {
+            let note_ids = {
+                let catalog = rooms.load_room(PLUGIN_DATA_ROOM)?;
+                let notes_catalog = rooms.load_room(CATALOG_ROOM)?;
+                PluginDataCatalog::active_note_ids(&catalog.document)
+                    .into_iter()
+                    .filter(|id| Catalog::contains_active(&notes_catalog.document, *id))
+                    .collect::<Vec<_>>()
+            };
+            for note_id in note_ids {
+                if let Err(err) =
+                    exchange(conn, &plugin_data_room(note_id), auth, true, &mut rooms).await
+                {
+                    if is_approval_required(&err) {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Err(err) if is_approval_required(&err) => {
+            // Remote peer is an older version that does not know PLUGIN_DATA_ROOM yet.
+        }
+        Err(err) => return Err(err),
+    }
     Ok(())
 }
 
@@ -944,12 +974,25 @@ async fn push_rooms(
                 continue;
             }
         }
+        if let Some(id) = parse_plugin_data_room(room) {
+            let active = {
+                let storage = lock(store)?;
+                storage.contains(CATALOG_ROOM)?
+                    && Catalog::contains_active(&storage.load(CATALOG_ROOM)?.document, id)
+            };
+            if !active {
+                continue;
+            }
+        }
         let confirm = room != PEOPLE_ROOM;
         if let Err(err) = exchange(conn, room, auth, confirm, &mut rooms).await {
             if is_approval_required(&err)
-                && (room == SETTINGS_ROOM || room.starts_with("settings/"))
+                && (room == SETTINGS_ROOM
+                    || room.starts_with("settings/")
+                    || room == PLUGIN_DATA_ROOM
+                    || room.starts_with(PLUGIN_DATA_ROOM_PREFIX))
             {
-                // Older peers reject SETTINGS_ROOM; tombstoned settings/<uuid> rooms are skipped.
+                // Older peers reject SETTINGS_ROOM / PLUGIN_DATA_ROOM; tombstoned rooms are skipped.
                 continue;
             }
             return Err(err);
@@ -1598,7 +1641,12 @@ fn room_permission(
     {
         return Ok(None);
     }
-    if room == PEOPLE_ROOM || room == CATALOG_ROOM || room == ASSETS_ROOM || room == SETTINGS_ROOM {
+    if room == PEOPLE_ROOM
+        || room == CATALOG_ROOM
+        || room == ASSETS_ROOM
+        || room == SETTINGS_ROOM
+        || room == PLUGIN_DATA_ROOM
+    {
         return Ok(Some(Permission::Write));
     }
     if let Some(id) = room
@@ -1622,6 +1670,12 @@ fn room_permission(
         }
         return Ok(
             SettingsCatalog::contains_active(&storage.load(SETTINGS_ROOM)?.document, id)
+                .then_some(Permission::Write),
+        );
+    }
+    if let Some(id) = parse_plugin_data_room(room) {
+        return Ok(
+            Catalog::contains_active(&storage.load(CATALOG_ROOM)?.document, id)
                 .then_some(Permission::Write),
         );
     }

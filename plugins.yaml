@@ -19,3 +19,12 @@ plugins:
       home_relative_read_write: ["/.mosaico/"]
       home_relative_read_only: ["/.spiti/daemon/"]
     test_only: false
+
+  - id: pad
+    rust_crate: plugins/pad/rust
+    rust_ident: spiti_plugin_pad::PadPlugin
+    swift_package: plugins/pad/SpitiPadPlugin
+    swift_module: SpitiPadPlugin
+    swift_class: PadUIPlugin
+    platforms: [macos, ios, daemon]
+    test_only: false

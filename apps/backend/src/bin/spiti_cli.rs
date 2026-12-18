@@ -379,6 +379,16 @@ pub(crate) enum Command {
         action: PresenceCommand,
     },
 
+    /// Invoke a note-scoped action on a compiled Spiti+ plugin
+    #[command(
+        display_order = 304,
+        after_long_help = styled_examples(&[
+            "spiti plugin pad list --path /projects/spiti/work/plugins/pad-plugin -g personal",
+            "spiti plugin pad reply --path /projects/spiti/work/plugins/pad-plugin --payload '{\"thread_id\":\"t1\",\"body\":\"Looks good\"}' -g personal",
+        ])
+    )]
+    Plugin(PluginActionArgs),
+
     /// Generate shell completion scripts
     #[command(
         display_order = 401,
@@ -1017,6 +1027,39 @@ pub(crate) struct GroupLeaveArgs {
 
     #[command(flatten)]
     pub(crate) daemon: DaemonArgs,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PluginActionArgs {
+    /// Compiled plugin ID (e.g. pad)
+    #[arg(value_name = "PLUGIN_ID")]
+    pub(crate) plugin_id: String,
+
+    /// Action name supported by the plugin (e.g. list, create, reply, resolve)
+    #[arg(value_name = "ACTION")]
+    pub(crate) action: String,
+
+    /// Logical path of the target note
+    #[arg(long, value_name = "PATH")]
+    pub(crate) path: String,
+
+    /// Optional JSON payload for the action (defaults to "{}")
+    #[arg(long, value_name = "JSON")]
+    pub(crate) payload: Option<String>,
+
+    /// Optional author identity (defaults to SPITI_SESSION_ID or "agent")
+    #[arg(long, value_name = "AUTHOR")]
+    pub(crate) author: Option<String>,
+
+    /// Optional author role ("human" or "agent"; defaults to "agent")
+    #[arg(long, value_name = "ROLE")]
+    pub(crate) role: Option<String>,
+
+    #[command(flatten)]
+    pub(crate) group: GroupArgs,
+
+    #[command(flatten)]
+    pub(crate) socket: SocketArgs,
 }
 
 #[derive(Debug, Subcommand)]

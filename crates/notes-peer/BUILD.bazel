@@ -17,6 +17,7 @@ rust_library(
     deps = [
         "//crates/spiti-plugin-api:lib",
         "//plugins/mosaico/rust:lib",
+        "//plugins/pad/rust:lib",
     ] + all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )
@@ -35,6 +36,7 @@ rust_static_library(
     deps = [
         "//crates/spiti-plugin-api:lib",
         "//plugins/mosaico/rust:lib",
+        "//plugins/pad/rust:lib",
     ] + all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )

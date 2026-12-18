@@ -236,14 +236,10 @@ struct WorkspaceSplitView: View {
             Text(switchGroupErrorMessage ?? "")
         }
         .onAppear {
-            store.pluginHost.attach(store: store) { nextPath in
-                onSelectHistoryTarget(.note(path: nextPath))
-            }
+            attachPluginHost()
         }
         .onChange(of: store.groupID) { _, _ in
-            store.pluginHost.attach(store: store) { nextPath in
-                onSelectHistoryTarget(.note(path: nextPath))
-            }
+            attachPluginHost()
         }
         .onChange(of: expandedNodeIDs) { _, updated in
             for id in updated {
@@ -251,6 +247,41 @@ struct WorkspaceSplitView: View {
                     store.pluginHost.loadVirtualChildrenIfNeeded(for: virtualPath)
                 }
             }
+        }
+    }
+
+    private func attachPluginHost() {
+        store.pluginHost.attach(store: store) { nextPath in
+            onSelectHistoryTarget(.note(path: nextPath))
+        }
+        store.pluginHost.openInspectorHandler = { tabID, focusPayload in
+            propertiesInspector.open(tabID: tabID, focusPayload: focusPayload)
+        }
+        store.pluginHost.inspectorFocusPayloadProvider = { tabID in
+            propertiesInspector.focusPayload(for: tabID)
+        }
+        store.pluginHost.clearInspectorFocusPayloadHandler = { tabID in
+            propertiesInspector.clearFocusPayload(for: tabID)
+        }
+        store.pluginHost.openNoteHistoryHandler = { logicalPath in
+            let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath)
+                ?? String(logicalPath.drop(while: { $0 == "/" }))
+            let noteTitle = store.index.entries.first(where: { $0.path == storagePath })?.title
+                ?? WorkspacePath.displayName(for: storagePath)
+            let sheet = NavigationStack {
+                NoteChangesView(store: store, path: storagePath, noteTitle: noteTitle) { restored in
+                    try store.restoreVersion(of: storagePath, markdown: restored)
+                    store.pluginHost.dismissSheet()
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            store.pluginHost.dismissSheet()
+                        }
+                    }
+                }
+            }
+            store.pluginHost.presentSheet(AnyView(sheet))
         }
     }
 
@@ -264,48 +295,30 @@ struct WorkspaceSplitView: View {
         )
     }
 
-    @State private var selectedInspectorTabID: String = "info"
-
     @ViewBuilder
     private var propertiesInspectorContent: some View {
         if let target = propertiesInspector.activeTarget {
             let logicalPath = store.pathCatalog.logicalPath(forStorage: target.path)
-            let pluginTabs = store.pluginHost.inspectorTabs(for: logicalPath)
-            VStack(spacing: 0) {
-                if !pluginTabs.isEmpty {
-                    Picker("Inspector", selection: $selectedInspectorTabID) {
-                        Text("Info").tag("info")
-                        ForEach(pluginTabs) { tab in
-                            Text(tab.title).tag(tab.id)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    Divider()
+            InspectorTabHostView(
+                store: store,
+                logicalPath: logicalPath,
+                storagePath: target.path,
+                source: target.source,
+                isContact: target.isContact,
+                allowsArchiving: target.allowsArchiving,
+                pageIcon: target.pageIcon,
+                pageIconImage: target.pageIconImage,
+                isSheetPresentation: false,
+                selectedTabID: Binding(
+                    get: { propertiesInspector.selectedTabID },
+                    set: { propertiesInspector.selectedTabID = $0 }
+                ),
+                onSaveIcon: target.onSaveIcon,
+                onChange: target.onChange,
+                onDismiss: {
+                    propertiesInspector.setPresented(false)
                 }
-                if selectedInspectorTabID != "info",
-                   let activeTab = pluginTabs.first(where: { $0.id == selectedInspectorTabID }) {
-                    activeTab.content
-                } else {
-                    NotePropertiesInspectorView(
-                        source: target.source,
-                        roster: store.roster,
-                        isContact: target.isContact,
-                        allowsArchiving: target.allowsArchiving,
-                        pageIcon: target.pageIcon,
-                        pageIconImage: target.pageIconImage,
-                        workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
-                        readOnlyMetadataFields: store.readOnlyMetadataFields(for: target.path),
-                        isSheetPresentation: false,
-                        onSaveIcon: target.onSaveIcon,
-                        onChange: target.onChange,
-                        onDismiss: {
-                            propertiesInspector.setPresented(false)
-                        }
-                    )
-                }
-            }
+            )
             .inspectorColumnWidth(
                 min: typeSize.isAccessibilitySize ? 280 : 250,
                 ideal: typeSize.isAccessibilitySize ? 330 : 300,
@@ -2197,6 +2210,9 @@ final class WorkspacePropertiesInspectorController {
 
     var isPresented: Bool = false
     var activeTarget: Target?
+    var selectedTabID: String = "info"
+    var focusPayloadByTabID: [String: String] = [:]
+    var openRequestTick: Int = 0
 
     @ObservationIgnored private var onPersist: ((Bool) -> Void)?
     @ObservationIgnored private var hasConfiguredPersistence = false
@@ -2220,6 +2236,25 @@ final class WorkspacePropertiesInspectorController {
         onPersist?(presented)
     }
 
+    func open(tabID: String, focusPayload: String?) {
+        selectedTabID = tabID
+        if let focusPayload {
+            focusPayloadByTabID[tabID] = focusPayload
+        } else {
+            focusPayloadByTabID.removeValue(forKey: tabID)
+        }
+        setPresented(true)
+        openRequestTick &+= 1
+    }
+
+    func focusPayload(for tabID: String) -> String? {
+        focusPayloadByTabID[tabID]
+    }
+
+    func clearFocusPayload(for tabID: String) {
+        focusPayloadByTabID.removeValue(forKey: tabID)
+    }
+
     func update(target: Target) {
         activeTarget = target
     }
@@ -2227,6 +2262,76 @@ final class WorkspacePropertiesInspectorController {
     func clear(token: UUID) {
         if activeTarget?.token == token {
             activeTarget = nil
+        }
+    }
+}
+
+struct InspectorTabHostView: View {
+    @ObservedObject var store: WorkspaceStore
+    let logicalPath: String
+    let storagePath: String
+    let source: String
+    let isContact: Bool
+    let allowsArchiving: Bool
+    let pageIcon: String?
+    let pageIconImage: UIImage?
+    let isSheetPresentation: Bool
+    @Binding var selectedTabID: String
+    let onSaveIcon: (String?) throws -> Void
+    let onChange: (NotePropertiesView.Change) throws -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let pluginTabs = store.pluginHost.inspectorTabs(for: logicalPath)
+        let activeTab = selectedTabID == "info"
+            ? nil
+            : pluginTabs.first(where: { $0.id == selectedTabID })
+        let content = VStack(spacing: 0) {
+            if !pluginTabs.isEmpty {
+                Picker("Inspector", selection: $selectedTabID) {
+                    Text("Info").tag("info")
+                    ForEach(pluginTabs) { tab in
+                        Text(tab.title).tag(tab.id)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                Divider()
+            }
+            if let activeTab {
+                activeTab.content
+            } else {
+                NotePropertiesInspectorView(
+                    source: source,
+                    roster: store.roster,
+                    isContact: isContact,
+                    allowsArchiving: allowsArchiving,
+                    pageIcon: pageIcon,
+                    pageIconImage: pageIconImage,
+                    workspacePropertyKeys: store.linkMetadataAllPropertyKeys,
+                    readOnlyMetadataFields: store.readOnlyMetadataFields(for: storagePath),
+                    isSheetPresentation: false,
+                    onSaveIcon: onSaveIcon,
+                    onChange: onChange,
+                    onDismiss: onDismiss
+                )
+            }
+        }
+
+        if isSheetPresentation {
+            NavigationStack {
+                content
+                    .navigationTitle(activeTab?.title ?? "Info")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done", action: onDismiss)
+                        }
+                    }
+            }
+        } else {
+            content
         }
     }
 }

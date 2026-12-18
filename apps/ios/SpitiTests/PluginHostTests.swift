@@ -196,4 +196,126 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(store.pluginHost.pathExists("/projects/spiti/mosaico"))
         XCTAssertFalse(store.pluginHost.pathExists("/projects/spiti/brand-new-mount"))
     }
+
+    func testPadPluginCreatesResolvesDecoratesAndOpensInspector() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-pad-plugin-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+        try store.pluginHost.setPluginEnabled("pad", enabled: true)
+
+        let markdown = "# Review Note\n\n🚀 Launch plan needs review.\n"
+        try store.notes.saveNote(path: "review.md", markdown: markdown)
+        try store.reload()
+        let logicalPath = store.pathCatalog.logicalPath(forStorage: "review.md")
+
+        // Create a range-anchored thread on "Launch plan"
+        let fullText = markdown
+        let nsFull = fullText as NSString
+        let targetRange = nsFull.range(of: "Launch plan")
+        XCTAssertNotEqual(targetRange.location, NSNotFound)
+
+        let createPayload = """
+        {"body":"Should we stage rollout?","utf16_start":\(targetRange.location),"utf16_end":\(NSMaxRange(targetRange))}
+        """
+        let created = try store.pluginHost.noteData.invokeNoteAction(
+            for: logicalPath,
+            pluginID: "pad",
+            actionID: "create",
+            payloadJSON: createPayload,
+            author: "Pablo",
+            role: "human"
+        )
+        XCTAssertTrue(created.ok)
+
+        // Editor decorations should include a .highlight for the open thread without bumping revision
+        let revBeforeList = store.pluginHost.noteData.dataRevision
+        let decorations = store.pluginHost.editorDecorations(for: logicalPath)
+        XCTAssertEqual(store.pluginHost.noteData.dataRevision, revBeforeList, "Read-only list action must not bump noteDataRevision")
+        XCTAssertEqual(decorations.count, 1)
+        XCTAssertEqual(decorations[0].pluginID, "pad")
+        XCTAssertEqual(decorations[0].utf16SourceRange, targetRange.location..<NSMaxRange(targetRange))
+        if case .highlight = decorations[0].style {
+            // expected
+        } else {
+            XCTFail("Expected .highlight decoration for range-anchored thread")
+        }
+
+        // Tapping the decoration opens the Pad inspector tab focused on that thread
+        var openedTabID: String?
+        var openedPayload: String?
+        store.pluginHost.openInspectorHandler = { tabID, payload in
+            openedTabID = tabID
+            openedPayload = payload
+        }
+        store.pluginHost.handleEditorDecorationTap(
+            pluginID: decorations[0].pluginID,
+            decorationID: decorations[0].id,
+            logicalPath: logicalPath
+        )
+        XCTAssertEqual(openedTabID, "pad")
+        XCTAssertEqual(openedPayload, "thread:\(decorations[0].id)")
+
+        // Selection actions contribute "Comment on Selection" for ranges and "Comment Here" for collapsed carets
+        let rangeActions = store.pluginHost.editorSelectionActions(
+            for: PluginEditorSelection(
+                logicalPath: logicalPath,
+                utf16SourceRange: targetRange.location..<NSMaxRange(targetRange),
+                selectedText: "Launch plan"
+            )
+        )
+        XCTAssertTrue(rangeActions.contains { $0.title == "Comment on Selection" })
+
+        let caretActions = store.pluginHost.editorSelectionActions(
+            for: PluginEditorSelection(
+                logicalPath: logicalPath,
+                utf16SourceRange: targetRange.location..<targetRange.location,
+                selectedText: ""
+            )
+        )
+        XCTAssertTrue(caretActions.contains { $0.title == "Comment Here" })
+
+        // Inspector tab mounts cleanly
+        let tabs = store.pluginHost.inspectorTabs(for: logicalPath)
+        XCTAssertTrue(tabs.contains { $0.id == "pad" && $0.title == "Pad" })
+    }
+
+    func testSegmentedPillLayoutManagerSideTableShiftsWithoutMutatingStorage() {
+        let storage = NSTextStorage(string: "Hello world, this is a note.")
+        let lm = SegmentedPillLayoutManager()
+        storage.addLayoutManager(lm)
+        let container = NSTextContainer(size: CGSize(width: 400, height: 400))
+        lm.addTextContainer(container)
+
+        let beforeString = storage.string
+        lm.setSideTableDecorations([
+            SideTableDecoration(
+                id: "b",
+                pluginID: "pad",
+                displayRange: NSRange(location: 18, length: 0),
+                style: .caretMarker(.systemOrange)
+            ),
+            SideTableDecoration(
+                id: "a",
+                pluginID: "pad",
+                displayRange: NSRange(location: 6, length: 5),
+                style: .highlight(.systemYellow)
+            ),
+        ])
+        XCTAssertEqual(storage.string, beforeString)
+        XCTAssertEqual(lm.sideTableDecorations.map(\.id), ["a", "b"])
+
+        // Insert 4 characters at location 0 -> both shift by +4
+        lm.shiftSideTableDecorations(afterDisplayRange: NSRange(location: 0, length: 0), delta: 4)
+        XCTAssertEqual(lm.sideTableDecorations[0].displayRange, NSRange(location: 10, length: 5))
+        XCTAssertEqual(lm.sideTableDecorations[1].displayRange, NSRange(location: 22, length: 0))
+
+        // Insert 3 characters inside "a" (at location 12) -> "a" expands by +3, "b" shifts by +3
+        lm.shiftSideTableDecorations(afterDisplayRange: NSRange(location: 12, length: 0), delta: 3)
+        XCTAssertEqual(lm.sideTableDecorations[0].displayRange, NSRange(location: 10, length: 8))
+        XCTAssertEqual(lm.sideTableDecorations[1].displayRange, NSRange(location: 25, length: 0))
+    }
 }

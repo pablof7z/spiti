@@ -32,6 +32,10 @@ pub enum HookEvent {
     #[serde(rename = "note.deleted")]
     #[value(name = "note.deleted")]
     NoteDeleted,
+    /// Triggered when a note's per-plugin CRDT sidecar data changes
+    #[serde(rename = "plugin.updated")]
+    #[value(name = "plugin.updated")]
+    PluginUpdated,
 }
 
 impl HookEvent {
@@ -41,6 +45,7 @@ impl HookEvent {
             Self::NoteUpdated => "note.updated",
             Self::NoteSaved => "note.saved",
             Self::NoteDeleted => "note.deleted",
+            Self::PluginUpdated => "plugin.updated",
         }
     }
 
@@ -50,8 +55,9 @@ impl HookEvent {
             "note.updated" => Ok(Self::NoteUpdated),
             "note.saved" => Ok(Self::NoteSaved),
             "note.deleted" => Ok(Self::NoteDeleted),
+            "plugin.updated" => Ok(Self::PluginUpdated),
             other => anyhow::bail!(
-                "unknown hook event '{other}' (expected note.created, note.updated, note.saved, or note.deleted)"
+                "unknown hook event '{other}' (expected note.created, note.updated, note.saved, note.deleted, or plugin.updated)"
             ),
         }
     }

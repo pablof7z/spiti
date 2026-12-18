@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UIKit
 
@@ -27,14 +28,115 @@ extension NSAttributedString.Key {
     static let segmentedPillColor = NSAttributedString.Key("SpitiSegmentedPillColor")
 }
 
-private final class SegmentedPillLayoutManager: NSLayoutManager {
+enum SideTableDecorationStyle: Equatable {
+    case highlight(UIColor)
+    case caretMarker(UIColor)
+}
+
+struct SideTableDecoration: Equatable {
+    let id: String
+    let pluginID: String
+    var displayRange: NSRange
+    let style: SideTableDecorationStyle
+}
+
+final class SegmentedPillLayoutManager: NSLayoutManager {
     weak var ownerTextView: UITextView?
+    private(set) var sideTableDecorations: [SideTableDecoration] = []
+
+    func setSideTableDecorations(_ next: [SideTableDecoration]) {
+        let sorted = next.sorted { lhs, rhs in
+            if lhs.displayRange.location != rhs.displayRange.location {
+                return lhs.displayRange.location < rhs.displayRange.location
+            }
+            return lhs.id < rhs.id
+        }
+        guard sorted != sideTableDecorations else { return }
+        let old = sideTableDecorations
+        sideTableDecorations = sorted
+
+        guard let storage = textStorage, storage.length > 0 else { return }
+        var dirtyMin = Int.max
+        var dirtyMax = 0
+        for item in old {
+            dirtyMin = min(dirtyMin, item.displayRange.location)
+            dirtyMax = max(dirtyMax, max(NSMaxRange(item.displayRange), item.displayRange.location + 1))
+        }
+        for item in sorted {
+            dirtyMin = min(dirtyMin, item.displayRange.location)
+            dirtyMax = max(dirtyMax, max(NSMaxRange(item.displayRange), item.displayRange.location + 1))
+        }
+        guard dirtyMin < Int.max else { return }
+        let clampedStart = max(0, min(dirtyMin, storage.length - 1))
+        let clampedEnd = max(clampedStart + 1, min(dirtyMax, storage.length))
+        invalidateDisplay(forCharacterRange: NSRange(location: clampedStart, length: clampedEnd - clampedStart))
+    }
+
+    func shiftSideTableDecorations(afterDisplayRange displayRange: NSRange, delta: Int) {
+        guard delta != 0, !sideTableDecorations.isEmpty else { return }
+        let editStart = displayRange.location
+        let editEnd = NSMaxRange(displayRange)
+        for i in sideTableDecorations.indices {
+            var r = sideTableDecorations[i].displayRange
+            if r.location >= editEnd {
+                r.location = max(0, r.location + delta)
+            } else if NSMaxRange(r) > editStart {
+                if r.location >= editStart {
+                    r.location = max(editStart, r.location + delta)
+                } else {
+                    r.length = max(0, r.length + delta)
+                }
+            }
+            sideTableDecorations[i].displayRange = r
+        }
+    }
+
+    func hitTestSideTableDecoration(
+        at charIndex: Int,
+        point: CGPoint,
+        in textContainer: NSTextContainer
+    ) -> SideTableDecoration? {
+        guard !sideTableDecorations.isEmpty else { return nil }
+        for item in sideTableDecorations {
+            if item.displayRange.location > charIndex + 1 { break }
+            switch item.style {
+            case .highlight:
+                if item.displayRange.length > 0 && NSLocationInRange(charIndex, item.displayRange) {
+                    return item
+                }
+            case .caretMarker:
+                let loc = item.displayRange.location
+                if abs(charIndex - loc) <= 1,
+                   let storage = textStorage, storage.length > 0 {
+                    let clampedLoc = min(loc, storage.length - 1)
+                    let glyphIdx = glyphIndexForCharacter(at: clampedLoc)
+                    guard glyphIdx < numberOfGlyphs else { continue }
+                    let rect = boundingRect(
+                        forGlyphRange: NSRange(location: glyphIdx, length: 1),
+                        in: textContainer
+                    )
+                    let pinX = loc >= storage.length ? rect.maxX : rect.minX
+                    let hitRect = CGRect(
+                        x: pinX - 10,
+                        y: rect.minY - 6,
+                        width: 20,
+                        height: rect.height + 12
+                    )
+                    if hitRect.contains(point) {
+                        return item
+                    }
+                }
+            }
+        }
+        return nil
+    }
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
         drawCodeBlockSurfaces(forGlyphRange: glyphsToShow, at: origin)
         drawBlockquoteBars(forGlyphRange: glyphsToShow, at: origin)
         drawThematicBreaks(forGlyphRange: glyphsToShow, at: origin)
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        drawSideTableDecorations(forGlyphRange: glyphsToShow, at: origin)
 
         guard let storage = textStorage, storage.length > 0 else { return }
         let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
@@ -60,6 +162,66 @@ private final class SegmentedPillLayoutManager: NSLayoutManager {
                 rect.size.height = targetHeight
                 resolved.withAlphaComponent(0.12).setFill()
                 UIBezierPath(roundedRect: rect.insetBy(dx: -3, dy: 0), cornerRadius: 7).fill()
+            }
+        }
+    }
+
+    private func drawSideTableDecorations(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        guard !sideTableDecorations.isEmpty,
+              let storage = textStorage,
+              storage.length > 0 else { return }
+        let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        guard visibleCharRange.location != NSNotFound else { return }
+        let visibleStart = visibleCharRange.location
+        let visibleEnd = NSMaxRange(visibleCharRange)
+        let traits = ownerTextView?.traitCollection
+        let isDark = traits?.userInterfaceStyle == .dark
+
+        // Decorations are sorted by displayRange.location (not NSMaxRange), so scan with
+        // early break once location > visibleEnd to preserve nested/enclosing highlights.
+        for item in sideTableDecorations {
+            if item.displayRange.location > visibleEnd { break }
+            let itemEnd = max(NSMaxRange(item.displayRange), item.displayRange.location + 1)
+            if itemEnd < visibleStart { continue }
+
+            switch item.style {
+            case .highlight(let color):
+                let clampedLoc = max(0, min(item.displayRange.location, storage.length))
+                let clampedEnd = max(clampedLoc, min(NSMaxRange(item.displayRange), storage.length))
+                guard clampedEnd > clampedLoc else { continue }
+                let clampedRange = NSRange(location: clampedLoc, length: clampedEnd - clampedLoc)
+                let decoGlyphRange = glyphRange(forCharacterRange: clampedRange, actualCharacterRange: nil)
+                guard decoGlyphRange.location != NSNotFound, decoGlyphRange.length > 0 else { continue }
+                let resolved = traits.map { color.resolvedColor(with: $0) } ?? color
+                let fill = resolved.withAlphaComponent(isDark ? 0.24 : 0.16)
+                let underline = resolved.withAlphaComponent(isDark ? 0.72 : 0.60)
+
+                enumerateLineFragments(forGlyphRange: decoGlyphRange) { _, _, textContainer, lineGlyphRange, _ in
+                    let clipped = NSIntersectionRange(decoGlyphRange, lineGlyphRange)
+                    guard clipped.length > 0 else { return }
+                    var rect = self.boundingRect(forGlyphRange: clipped, in: textContainer)
+                    rect.origin.x += origin.x
+                    rect.origin.y += origin.y
+                    fill.setFill()
+                    UIBezierPath(roundedRect: rect.insetBy(dx: -1.5, dy: 0), cornerRadius: 4).fill()
+                    let barRect = CGRect(x: rect.minX, y: rect.maxY - 1.5, width: rect.width, height: 1.5)
+                    underline.setFill()
+                    UIBezierPath(roundedRect: barRect, cornerRadius: 0.75).fill()
+                }
+
+            case .caretMarker(let color):
+                let resolved = traits.map { color.resolvedColor(with: $0) } ?? color
+                let loc = max(0, min(item.displayRange.location, storage.length))
+                let clampedChar = min(loc, storage.length - 1)
+                let glyphIdx = glyphIndexForCharacter(at: clampedChar)
+                guard glyphIdx < numberOfGlyphs, let container = textContainers.first else { continue }
+                var rect = boundingRect(forGlyphRange: NSRange(location: glyphIdx, length: 1), in: container)
+                let x = origin.x + (loc >= storage.length ? rect.maxX : rect.minX)
+                let topY = origin.y + rect.minY
+                let height = max(14, rect.height)
+                resolved.withAlphaComponent(0.85).setFill()
+                UIBezierPath(roundedRect: CGRect(x: x - 1, y: topY, width: 2, height: height), cornerRadius: 1).fill()
+                UIBezierPath(ovalIn: CGRect(x: x - 3, y: topY - 2, width: 6, height: 6)).fill()
             }
         }
     }
@@ -722,6 +884,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
     var roster: HouseholdRoster? = nil
     var onSourceSelection: (Range<Int>?) -> Void = { _ in }
     var autocompleteItems: (SegmentedAutocompleteTrigger) -> [SegmentedAutocompleteItem] = { _ in [] }
+    var pluginDecorations: [PluginEditorDecoration] = []
+    var onTapPluginDecoration: ((_ pluginID: String, _ decorationID: String) -> Void)? = nil
+    var pluginSelectionActions: ((_ blockSourceRange: NSRange, _ selectedText: String) -> [PluginEditorSelectionAction])? = nil
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
     #endif
@@ -909,6 +1074,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         context.coordinator.updatePresence()
+        context.coordinator.updatePluginDecorations(force: false)
 
         if actionTrigger != .none {
             let act = actionTrigger
@@ -947,6 +1113,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         var isApplyingInternalEdit = false
         var lastFocusToken: Int = 0
         private var styledLinks: [MarkdownProseStyler.StyledLinkRange] = []
+        private var lastPluginDecorations: [PluginEditorDecoration] = []
         private var headings: [(range: NSRange, level: Int, delimiters: [NSRange])] = []
         private var strongDelimiters: [MarkdownEditingProjection.Delimiters] = []
         private var styledHashtags: [(range: NSRange, tag: String)] = []
@@ -1197,6 +1364,36 @@ struct SegmentedProseTextView: UIViewRepresentable {
             }
             isApplyingInternalEdit = false
             updateTypingAttributes()
+            updatePluginDecorations(force: true)
+        }
+
+        func updatePluginDecorations(force: Bool) {
+            let incoming = parent.pluginDecorations
+            if !force && incoming == lastPluginDecorations { return }
+            lastPluginDecorations = incoming
+            guard let lm = textView?.layoutManager as? SegmentedPillLayoutManager else { return }
+            let sourceLen = projection.source.utf16.count
+            let projected: [SideTableDecoration] = incoming.compactMap { deco in
+                let start = max(0, min(deco.utf16SourceRange.lowerBound, sourceLen))
+                let end = max(start, min(deco.utf16SourceRange.upperBound, sourceLen))
+                let displayRange = projection.displayRange(
+                    forSourceRange: NSRange(location: start, length: end - start)
+                )
+                let style: SideTableDecorationStyle
+                switch deco.style {
+                case .highlight(let color):
+                    style = .highlight(UIColor(color))
+                case .caretMarker(let color):
+                    style = .caretMarker(UIColor(color))
+                }
+                return SideTableDecoration(
+                    id: deco.id,
+                    pluginID: deco.pluginID,
+                    displayRange: displayRange,
+                    style: style
+                )
+            }
+            lm.setSideTableDecorations(projected)
         }
 
         @discardableResult
@@ -1771,6 +1968,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         enum InteractiveHit {
             case link(String)
             case hashtag(String)
+            case pluginDecoration(pluginID: String, decorationID: String)
         }
 
         func interactiveHit(at point: CGPoint, in tv: UITextView) -> InteractiveHit? {
@@ -1787,14 +1985,18 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let glyph = tv.layoutManager.glyphRange(
                 forCharacterRange: NSRange(location: charIndex, length: 1), actualCharacterRange: nil
             )
-            guard tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer).contains(location) else {
-                return nil
+            let insideGlyph = tv.layoutManager.boundingRect(forGlyphRange: glyph, in: tv.textContainer).contains(location)
+            if insideGlyph {
+                for link in styledLinks where NSLocationInRange(charIndex, link.range) {
+                    return .link(link.target)
+                }
+                for tag in styledHashtags where NSLocationInRange(charIndex, tag.range) {
+                    return .hashtag(tag.tag)
+                }
             }
-            for link in styledLinks where NSLocationInRange(charIndex, link.range) {
-                return .link(link.target)
-            }
-            for tag in styledHashtags where NSLocationInRange(charIndex, tag.range) {
-                return .hashtag(tag.tag)
+            if let lm = tv.layoutManager as? SegmentedPillLayoutManager,
+               let deco = lm.hitTestSideTableDecoration(at: charIndex, point: location, in: tv.textContainer) {
+                return .pluginDecoration(pluginID: deco.pluginID, decorationID: deco.id)
             }
             return nil
         }
@@ -1828,6 +2030,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 parent.onOpenLink(target)
             case .hashtag(let tag):
                 parent.onOpenTag(tag)
+            case .pluginDecoration(let pluginID, let decorationID):
+                parent.onTapPluginDecoration?(pluginID, decorationID)
             }
         }
 
@@ -1836,11 +2040,39 @@ struct SegmentedProseTextView: UIViewRepresentable {
             editMenuForTextInRanges ranges: [NSValue],
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            guard parent.isEditable, ranges.count == 1, let range = ranges.first?.rangeValue,
-                  let link = styledLinks.first(where: { link in
-                      range.length == 0 ? NSLocationInRange(range.location, link.range)
-                          : NSIntersectionRange(range, link.range) == range
-                  }) else { return nil }
+            guard ranges.count == 1, let range = ranges.first?.rangeValue else { return nil }
+
+            let pluginMenuElements: [UIMenuElement] = {
+                guard let provider = parent.pluginSelectionActions else { return [] }
+                let blockSourceRange = projection.sourceRange(forDisplayRange: range)
+                let nsSource = projection.source as NSString
+                let clampedLoc = max(0, min(blockSourceRange.location, nsSource.length))
+                let clampedLen = max(0, min(blockSourceRange.length, nsSource.length - clampedLoc))
+                let selectedText = clampedLen > 0
+                    ? nsSource.substring(with: NSRange(location: clampedLoc, length: clampedLen))
+                    : ""
+                let actions = provider(NSRange(location: clampedLoc, length: clampedLen), selectedText)
+                guard !actions.isEmpty else { return [] }
+                let uiActions = actions.map { action in
+                    UIAction(title: action.title, image: UIImage(systemName: action.systemImage)) { _ in
+                        action.perform()
+                    }
+                }
+                return [UIMenu(options: .displayInline, children: uiActions)]
+            }()
+
+            let matchedLink = parent.isEditable
+                ? styledLinks.first(where: { link in
+                    range.length == 0 ? NSLocationInRange(range.location, link.range)
+                        : NSIntersectionRange(range, link.range) == range
+                })
+                : nil
+
+            guard let link = matchedLink else {
+                guard !pluginMenuElements.isEmpty else { return nil }
+                return UIMenu(children: pluginMenuElements + suggestedActions)
+            }
+
             let source = projection.source
             let editAction = UIAction(title: "Edit Link") { [weak self] _ in
                 self?.showLinkEditor(for: link, in: source)
@@ -1865,7 +2097,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             openLinkInSplit(webURL.absoluteString, .externalApp)
                         },
                     ]
-                    return UIMenu(children: [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
+                    return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: webActions)] + suggestedActions + [editAction])
                 } else if !WorkspacePath.isExternalURL(link.target),
                           !link.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("file:") {
                     let noteActions = [
@@ -1882,11 +2114,11 @@ struct SegmentedProseTextView: UIViewRepresentable {
                             openLinkInSplit(link.target, .newWindow)
                         },
                     ]
-                    return UIMenu(children: [UIMenu(options: .displayInline, children: noteActions)] + suggestedActions + [editAction])
+                    return UIMenu(children: pluginMenuElements + [UIMenu(options: .displayInline, children: noteActions)] + suggestedActions + [editAction])
                 }
             }
             #endif
-            return UIMenu(children: suggestedActions + [editAction])
+            return UIMenu(children: pluginMenuElements + suggestedActions + [editAction])
         }
 
         private func showLinkEditor(for link: MarkdownProseStyler.StyledLinkRange, in source: String) {
@@ -2838,6 +3070,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                     }
                 }
             }
+            (textView?.layoutManager as? SegmentedPillLayoutManager)?
+                .shiftSideTableDecorations(afterDisplayRange: displayRange, delta: delta)
 
             if !fencedCodeBlocks.isEmpty {
                 for i in fencedCodeBlocks.indices {

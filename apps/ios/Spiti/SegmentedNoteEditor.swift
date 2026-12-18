@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -12,6 +13,7 @@ struct SegmentedNoteEditor: View {
     var sync: WorkspaceSyncCoordinator? = nil
     let path: String
     let bodyText: String
+    var bodySourceOffsetUTF16: Int = 0
     let allowsEditing: Bool
     let autoFocus: Bool
     let focusTitleTrigger: Int
@@ -70,9 +72,17 @@ struct SegmentedNoteEditor: View {
         var loadedPath: String?
     }
 
+    private final class PluginSelectionBox {
+        let registrationID = UUID()
+        var latest: PluginEditorSelection?
+        var bodyOffset: Int = 0
+        var logicalPath: String = ""
+    }
+
     @State private var revealedSwipeRow: UUID?
     @State private var session = SegmentedEditorSession()
     @State private var initialLoadTracker = InitialLoadTracker()
+    @State private var pluginSelectionBox = PluginSelectionBox()
     @State private var lastInsertToken: Int = 0
     @State private var lastFocusTitleTrigger: Int = 0
     @State private var imageDropInsertionIndex: Int?
@@ -100,6 +110,35 @@ struct SegmentedNoteEditor: View {
             .frame(height: 3)
             .padding(.horizontal, 20)
             .transition(.opacity)
+    }
+
+    private func registerPluginEditorHandlers(logicalNotePath: String, proxy: ScrollViewProxy) {
+        let selectionBox = pluginSelectionBox
+        let currentSession = session
+        selectionBox.logicalPath = logicalNotePath
+        selectionBox.bodyOffset = bodySourceOffsetUTF16
+        store.pluginHost.editorSelectionProvider = {
+            selectionBox.latest
+        }
+        store.pluginHost.scrollToSourceRangeHandlers[selectionBox.registrationID] = { targetLogicalPath, fullRange, _ in
+            guard targetLogicalPath == selectionBox.logicalPath else { return }
+            let targetBodyOffset = max(0, fullRange.lowerBound - selectionBox.bodyOffset)
+            for block in currentSession.parsed.blocks {
+                guard case .prose(let blockID, _) = block,
+                      let span = currentSession.sourceRange(for: blockID) else { continue }
+                let blockEnd = NSMaxRange(span)
+                if targetBodyOffset >= span.location && targetBodyOffset <= blockEnd {
+                    let localStart = max(0, targetBodyOffset - span.location)
+                    let localEnd = max(localStart, min(span.length, (fullRange.upperBound - selectionBox.bodyOffset) - span.location))
+                    proxy.scrollTo(blockID, anchor: .center)
+                    currentSession.focusProseBlock(
+                        blockID,
+                        selection: NSRange(location: localStart, length: localEnd - localStart)
+                    )
+                    return
+                }
+            }
+        }
     }
 
     private func isDraftPromotion(from previousPath: String?, to newPath: String) -> Bool {
@@ -165,6 +204,13 @@ struct SegmentedNoteEditor: View {
     var body: some View {
         let _ = syncSessionContext()
         let _ = store.assetRevisionTick
+        let _ = store.pluginHost.editorDecorationsRevision
+        let logicalNotePath = store.pathCatalog.logicalPath(forStorage: path)
+        let _ = {
+            pluginSelectionBox.bodyOffset = bodySourceOffsetUTF16
+            pluginSelectionBox.logicalPath = logicalNotePath
+        }()
+        let noteDecorations = isDraft ? [] : store.pluginHost.editorDecorations(for: logicalNotePath)
         GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -266,6 +312,38 @@ struct SegmentedNoteEditor: View {
                             }
                             switch block {
                             case .prose(let blockID, let text):
+                                let blockSpan = session.sourceRange(for: blockID)
+                                let blockDecorations: [PluginEditorDecoration] = {
+                                    guard !noteDecorations.isEmpty, let span = blockSpan else { return [] }
+                                    let blockStartFull = bodySourceOffsetUTF16 + span.location
+                                    let blockEndFull = blockStartFull + span.length
+                                    return noteDecorations.compactMap { deco in
+                                        let r = deco.utf16SourceRange
+                                        switch deco.style {
+                                        case .caretMarker:
+                                            guard r.lowerBound >= blockStartFull && r.lowerBound <= blockEndFull else { return nil }
+                                            let localPos = r.lowerBound - blockStartFull
+                                            return PluginEditorDecoration(
+                                                id: deco.id,
+                                                pluginID: deco.pluginID,
+                                                utf16SourceRange: localPos..<localPos,
+                                                style: deco.style,
+                                                accessibilityLabel: deco.accessibilityLabel
+                                            )
+                                        case .highlight:
+                                            let clampedLower = max(r.lowerBound, blockStartFull)
+                                            let clampedUpper = min(r.upperBound, blockEndFull)
+                                            guard clampedLower < clampedUpper else { return nil }
+                                            return PluginEditorDecoration(
+                                                id: deco.id,
+                                                pluginID: deco.pluginID,
+                                                utf16SourceRange: (clampedLower - blockStartFull)..<(clampedUpper - blockStartFull),
+                                                style: deco.style,
+                                                accessibilityLabel: deco.accessibilityLabel
+                                            )
+                                        }
+                                    }
+                                }()
                                 SegmentedProseTextView(
                                     markdown: Binding(
                                         get: {
@@ -295,6 +373,8 @@ struct SegmentedNoteEditor: View {
                                     },
                                     onFocusChanged: { focused in
                                         if focused {
+                                            let selectionBox = pluginSelectionBox
+                                            store.pluginHost.editorSelectionProvider = { selectionBox.latest }
                                             session.commitQuickNoteIfNeeded()
                                             session.pruneEmptyChecklistItems(keeping: nil)
                                             session.setWidgetFocus(.prose(blockID))
@@ -362,6 +442,25 @@ struct SegmentedNoteEditor: View {
                                     },
                                     onSelectionChanged: { range in
                                         session.updateProseSelection(blockID: blockID, selection: range)
+                                        if let span = session.sourceRange(for: blockID) {
+                                            let currentText: String
+                                            if let currentBlock = session.parsed.blocks.first(where: { $0.id == blockID }),
+                                               case .prose(_, let current) = currentBlock {
+                                                currentText = current
+                                            } else {
+                                                currentText = text
+                                            }
+                                            let ns = currentText as NSString
+                                            let loc = max(0, min(range.location, ns.length))
+                                            let len = max(0, min(range.length, ns.length - loc))
+                                            let selectedText = len > 0 ? ns.substring(with: NSRange(location: loc, length: len)) : ""
+                                            let fullStart = bodySourceOffsetUTF16 + span.location + loc
+                                            pluginSelectionBox.latest = PluginEditorSelection(
+                                                logicalPath: logicalNotePath,
+                                                utf16SourceRange: fullStart..<(fullStart + len),
+                                                selectedText: selectedText
+                                            )
+                                        }
                                     },
                                     onArrowUpAtStart: {
                                         session.moveFocusAcrossBlocks(fromProseID: blockID, delta: -1)
@@ -380,6 +479,25 @@ struct SegmentedNoteEditor: View {
                                     },
                                     autocompleteItems: { trigger in
                                         SegmentedAutocompleteItem.items(for: trigger, store: store, currentPath: path)
+                                    },
+                                    pluginDecorations: blockDecorations,
+                                    onTapPluginDecoration: { pluginID, decorationID in
+                                        store.pluginHost.handleEditorDecorationTap(
+                                            pluginID: pluginID,
+                                            decorationID: decorationID,
+                                            logicalPath: logicalNotePath
+                                        )
+                                    },
+                                    pluginSelectionActions: { blockRange, selectedText in
+                                        guard !isDraft, let span = session.sourceRange(for: blockID) else { return [] }
+                                        let fullStart = bodySourceOffsetUTF16 + span.location + blockRange.location
+                                        let selection = PluginEditorSelection(
+                                            logicalPath: logicalNotePath,
+                                            utf16SourceRange: fullStart..<(fullStart + blockRange.length),
+                                            selectedText: selectedText
+                                        )
+                                        pluginSelectionBox.latest = selection
+                                        return store.pluginHost.editorSelectionActions(for: selection)
                                     }
                                 )
                                 .padding(.horizontal, 20)
@@ -965,8 +1083,17 @@ struct SegmentedNoteEditor: View {
                         proxy.scrollTo(req.id, anchor: .center)
                     }
                 }
+                .onAppear {
+                    registerPluginEditorHandlers(logicalNotePath: logicalNotePath, proxy: proxy)
+                }
+                .onDisappear {
+                    store.pluginHost.scrollToSourceRangeHandlers.removeValue(forKey: pluginSelectionBox.registrationID)
+                }
                 .onChange(of: path) { oldPath, newPath in
                     guard oldPath != newPath else { return }
+                    pluginSelectionBox.latest = nil
+                    let nextLogical = store.pathCatalog.logicalPath(forStorage: newPath)
+                    registerPluginEditorHandlers(logicalNotePath: nextLogical, proxy: proxy)
                     let promotedFromDraft = isDraftPromotion(from: oldPath, to: newPath)
                     if !promotedFromDraft {
                         revealedSwipeRow = nil

@@ -210,6 +210,10 @@ impl LocalNotes {
             .map_err(|_| "could not lock notes store".to_string())
     }
 
+    pub(crate) fn store_mutex(&self) -> &Mutex<CheckpointStore> {
+        self.store.as_ref()
+    }
+
     pub(crate) fn plugin_registry(&self) -> &crate::plugins::PluginRegistry {
         &self.plugins
     }

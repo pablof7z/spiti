@@ -1619,6 +1619,7 @@ struct PendingNote {
     deadline: tokio::time::Instant,
     saw_remote: bool,
     is_explicit_save: bool,
+    is_plugin_update: bool,
 }
 
 fn last_saved_advanced(current: Option<i64>, previous: Option<i64>) -> bool {
@@ -1851,7 +1852,7 @@ fn spawn_group_hook_watcher_with_engine(
         let plugin_subscribers =
             notes_peer::plugins::PluginRegistry::from_compiled().hook_subscribers();
         let mut change_rx = change_log.subscribe();
-        let mut pending: HashMap<(Uuid, usize), PendingNote> = HashMap::new();
+        let mut pending: HashMap<(Uuid, usize, bool), PendingNote> = HashMap::new();
 
         loop {
             let next_deadline = pending.values().map(|p| p.deadline).min();
@@ -1907,7 +1908,7 @@ fn spawn_group_hook_watcher_with_engine(
                                             now + Duration::from_secs(hook.debounce_secs)
                                         };
                                         pending
-                                            .entry((uuid, hook_idx))
+                                            .entry((uuid, hook_idx, false))
                                             .and_modify(|p| {
                                                 if fire_saved_immediately {
                                                     p.deadline = now;
@@ -1921,6 +1922,7 @@ fn spawn_group_hook_watcher_with_engine(
                                                 deadline,
                                                 saw_remote,
                                                 is_explicit_save: fire_saved_immediately,
+                                                is_plugin_update: false,
                                             });
                                     }
                                     if !plugin_subscribers.is_empty() {
@@ -1933,6 +1935,33 @@ fn spawn_group_hook_watcher_with_engine(
                                             &plugin_subscribers,
                                             &semaphore,
                                         );
+                                    }
+                                } else if let Some(uuid) =
+                                    notes_peer::plugins::note_data::parse_plugin_data_room(&room)
+                                {
+                                    let saw_remote =
+                                        change_log.has_remote_change_since(prev_cursor, &room);
+                                    for (hook_idx, hook) in hooks.iter().enumerate() {
+                                        if !hook.enabled
+                                            || !hook.events.contains(&HookEvent::PluginUpdated)
+                                        {
+                                            continue;
+                                        }
+                                        let deadline =
+                                            now + Duration::from_secs(hook.debounce_secs);
+                                        pending
+                                            .entry((uuid, hook_idx, true))
+                                            .and_modify(|p| {
+                                                p.deadline = p.deadline.min(deadline);
+                                                p.saw_remote |= saw_remote;
+                                                p.is_plugin_update = true;
+                                            })
+                                            .or_insert(PendingNote {
+                                                deadline,
+                                                saw_remote,
+                                                is_explicit_save: false,
+                                                is_plugin_update: true,
+                                            });
                                     }
                                 }
                             }
@@ -1968,7 +1997,7 @@ fn spawn_group_hook_watcher_with_engine(
                     }
                 }, if next_deadline.is_some() => {
                     let now = tokio::time::Instant::now();
-                    let ready: Vec<((Uuid, usize), PendingNote)> = pending
+                    let ready: Vec<((Uuid, usize, bool), PendingNote)> = pending
                         .iter()
                         .filter(|(_, p)| p.deadline <= now)
                         .map(|(key, p)| (*key, p.clone()))
@@ -1977,10 +2006,12 @@ fn spawn_group_hook_watcher_with_engine(
                         pending.remove(key);
                     }
                     let current_group_name = group_name.read().await.clone();
-                    for ((note_uuid, hook_idx), pending_info) in ready {
+                    for ((note_uuid, hook_idx, _), pending_info) in ready {
                         let hook = &hooks[hook_idx];
                         let emit_note_saved = pending_info.is_explicit_save
                             && hook.events.contains(&HookEvent::NoteSaved);
+                        let emit_plugin_updated = pending_info.is_plugin_update
+                            && hook.events.contains(&HookEvent::PluginUpdated);
                         let maybe_ctx = process_ready_note(
                             &workspace,
                             group_id,
@@ -1990,6 +2021,7 @@ fn spawn_group_hook_watcher_with_engine(
                             note_uuid,
                             pending_info.saw_remote,
                             emit_note_saved,
+                            emit_plugin_updated,
                             &mut hook_known[hook_idx],
                         );
                         let Ok(Some(ctx)) = maybe_ctx else {
@@ -2127,7 +2159,7 @@ fn schedule_catalog_diff(
     workspace: &FolderWorkspace,
     hooks: &[HookConfig],
     hook_known: &[HashMap<Uuid, KnownNoteState>],
-    pending: &mut HashMap<(Uuid, usize), PendingNote>,
+    pending: &mut HashMap<(Uuid, usize, bool), PendingNote>,
     now: tokio::time::Instant,
     saw_remote: bool,
     include_all_existing: bool,
@@ -2160,7 +2192,7 @@ fn schedule_catalog_diff(
                 };
             if changed {
                 pending
-                    .entry((*uuid, hook_idx))
+                    .entry((*uuid, hook_idx, false))
                     .and_modify(|p| {
                         if !p.is_explicit_save {
                             p.deadline = deadline;
@@ -2171,13 +2203,14 @@ fn schedule_catalog_diff(
                         deadline,
                         saw_remote,
                         is_explicit_save: false,
+                        is_plugin_update: false,
                     });
             }
         }
         for uuid in known_notes.keys() {
             if !catalog_map.contains_key(uuid) {
                 pending
-                    .entry((*uuid, hook_idx))
+                    .entry((*uuid, hook_idx, false))
                     .and_modify(|p| {
                         if !p.is_explicit_save {
                             p.deadline = deadline;
@@ -2188,6 +2221,7 @@ fn schedule_catalog_diff(
                         deadline,
                         saw_remote,
                         is_explicit_save: false,
+                        is_plugin_update: false,
                     });
             }
         }
@@ -2204,6 +2238,7 @@ fn process_ready_note(
     note_uuid: Uuid,
     saw_remote: bool,
     emit_note_saved: bool,
+    emit_plugin_updated: bool,
     known_notes: &mut HashMap<Uuid, KnownNoteState>,
 ) -> Result<Option<NoteEventContext>> {
     workspace.with_checkpoint(|store, _| {
@@ -2248,7 +2283,9 @@ fn process_ready_note(
         let current_last_saved_ms = note_last_saved_ms(&current_doc);
         let current_version = current_doc.oplog_vv();
         let prev_version = known_notes.get(&note_uuid).map(|prev| &prev.last_version);
-        let event = if emit_note_saved {
+        let event = if emit_plugin_updated {
+            HookEvent::PluginUpdated
+        } else if emit_note_saved {
             HookEvent::NoteSaved
         } else if known_notes.contains_key(&note_uuid) {
             HookEvent::NoteUpdated
@@ -2267,6 +2304,14 @@ fn process_ready_note(
             event,
             !saw_remote,
         )?;
+        // For plugin.updated events, the change occurred in the sibling plugin/<uuid> room,
+        // so do not inherit prose-room agent attribution or clobber known_notes prose state.
+        if emit_plugin_updated {
+            ctx.agent_session_id = None;
+            ctx.is_local_device = !saw_remote;
+            return Ok(Some(ctx));
+        }
+
         // If any commit since the hook's last known version came from a human, do not let
         // a trailing agent edit inside the same debounce window suppress the human edit.
         if ctx.agent_session_id.is_some() && has_non_agent_change_since(&current_doc, prev_version)
@@ -3614,6 +3659,7 @@ mod tests {
             note_uuid,
             true,
             false,
+            false,
             &mut known,
         )?
         .expect("context expected");
@@ -3647,6 +3693,7 @@ mod tests {
             note_uuid,
             true,
             false,
+            false,
             &mut known,
         )?
         .expect("context expected");
@@ -3674,6 +3721,7 @@ mod tests {
                 local_endpoint,
                 note_uuid,
                 true,
+                false,
                 false,
                 &mut known,
             )?
@@ -3703,6 +3751,7 @@ mod tests {
             local_endpoint,
             note_uuid,
             true,
+            false,
             false,
             &mut known,
         )?

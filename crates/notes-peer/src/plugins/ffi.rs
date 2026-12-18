@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use spiti_plugin_api::{
     ArtifactPayload, DeltaKind, NodeCapabilities, PluginCapabilities, PluginDescriptor,
-    PluginError, ProviderAction, ProviderActionResult, ProviderDelta, StatusTone,
+    PluginError, PluginNoteActionContext, PluginNoteActionResult, PluginNoteEntry, PluginNoteStore,
+    ProviderAction, ProviderActionResult, ProviderDelta, ResolvedAnchorStatus, ResolvedTextAnchor,
+    StatusTone, TextAnchor,
 };
 
 use crate::ffi::LocalNotes;
@@ -16,6 +18,7 @@ use crate::plugins::config::{
     MountBinding, MountMatcher, parse_group_config_from_map, remove_mount_in_root_json,
     set_plugin_enabled_in_root_json, upsert_mount_in_root_json,
 };
+use crate::plugins::note_data::LoroPluginNoteStore;
 use crate::plugins::router::{MountPointNode, NamespaceRouter, ResolvedPath, UnavailableReason};
 use crate::workspace::{CATALOG_ROOM, Catalog};
 use crate::workspace_path::WorkspacePath;
@@ -51,6 +54,7 @@ pub struct FfiPluginCapabilities {
     pub provides_paths: bool,
     pub supports_write_back: bool,
     pub provides_hooks: bool,
+    pub provides_note_actions: bool,
 }
 
 impl From<PluginCapabilities> for FfiPluginCapabilities {
@@ -59,6 +63,111 @@ impl From<PluginCapabilities> for FfiPluginCapabilities {
             provides_paths: c.provides_paths,
             supports_write_back: c.supports_write_back,
             provides_hooks: c.provides_hooks,
+            provides_note_actions: c.provides_note_actions,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiTextAnchor {
+    pub start_cursor: Vec<u8>,
+    pub end_cursor: Vec<u8>,
+    pub exact: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub hint_utf16_start: u32,
+}
+
+impl From<TextAnchor> for FfiTextAnchor {
+    fn from(a: TextAnchor) -> Self {
+        Self {
+            start_cursor: a.start_cursor,
+            end_cursor: a.end_cursor,
+            exact: a.exact,
+            prefix: a.prefix,
+            suffix: a.suffix,
+            hint_utf16_start: a.hint_utf16_start,
+        }
+    }
+}
+
+impl From<FfiTextAnchor> for TextAnchor {
+    fn from(a: FfiTextAnchor) -> Self {
+        Self {
+            start_cursor: a.start_cursor,
+            end_cursor: a.end_cursor,
+            exact: a.exact,
+            prefix: a.prefix,
+            suffix: a.suffix,
+            hint_utf16_start: a.hint_utf16_start,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiResolvedAnchorStatus {
+    Resolved,
+    Fallback,
+    Orphaned,
+}
+
+impl From<ResolvedAnchorStatus> for FfiResolvedAnchorStatus {
+    fn from(s: ResolvedAnchorStatus) -> Self {
+        match s {
+            ResolvedAnchorStatus::Resolved => Self::Resolved,
+            ResolvedAnchorStatus::Fallback => Self::Fallback,
+            ResolvedAnchorStatus::Orphaned => Self::Orphaned,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiResolvedTextAnchor {
+    pub status: FfiResolvedAnchorStatus,
+    pub utf16_start: Option<u32>,
+    pub utf16_end: Option<u32>,
+    pub exact: String,
+}
+
+impl From<ResolvedTextAnchor> for FfiResolvedTextAnchor {
+    fn from(r: ResolvedTextAnchor) -> Self {
+        Self {
+            status: r.status.into(),
+            utf16_start: r.utf16_start,
+            utf16_end: r.utf16_end,
+            exact: r.exact,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPluginNoteEntry {
+    pub key: String,
+    pub value_json: String,
+}
+
+impl From<PluginNoteEntry> for FfiPluginNoteEntry {
+    fn from(e: PluginNoteEntry) -> Self {
+        Self {
+            key: e.key,
+            value_json: e.value_json,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPluginNoteActionResult {
+    pub ok: bool,
+    pub payload_json: String,
+    pub did_mutate: bool,
+}
+
+impl From<PluginNoteActionResult> for FfiPluginNoteActionResult {
+    fn from(r: PluginNoteActionResult) -> Self {
+        Self {
+            ok: r.ok,
+            payload_json: r.payload_json,
+            did_mutate: false,
         }
     }
 }
@@ -647,5 +756,194 @@ impl LocalNotes {
             .ok_or_else(|| FfiPluginError::NotFound { detail: plugin_id })?;
         let bytes = plugin.query_plugin(&query_id, &params_json)?;
         Ok(bytes)
+    }
+
+    pub fn read_plugin_note_entries(
+        &self,
+        logical_path: String,
+        plugin_id: String,
+    ) -> Result<Vec<FfiPluginNoteEntry>, FfiPluginError> {
+        let (note_id, canonical_path, _, config) =
+            self.resolve_note_for_plugin_action(&logical_path)?;
+        if !config.is_enabled(&plugin_id) {
+            return Ok(Vec::new());
+        }
+        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
+        let entries = note_store.read_entries(&plugin_id)?;
+        Ok(entries.into_iter().map(Into::into).collect())
+    }
+
+    pub fn upsert_plugin_note_entry(
+        &self,
+        logical_path: String,
+        plugin_id: String,
+        key: String,
+        value_json: String,
+    ) -> Result<(), FfiPluginError> {
+        let (note_id, canonical_path, _, config) =
+            self.resolve_note_for_plugin_action(&logical_path)?;
+        if !config.is_enabled(&plugin_id) {
+            return Err(FfiPluginError::CapabilityDenied {
+                detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
+            });
+        }
+        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
+        note_store.upsert_entry(&plugin_id, &key, &value_json)?;
+        self.nudge_sync();
+        Ok(())
+    }
+
+    pub fn delete_plugin_note_entry(
+        &self,
+        logical_path: String,
+        plugin_id: String,
+        key: String,
+    ) -> Result<bool, FfiPluginError> {
+        let (note_id, canonical_path, _, config) =
+            self.resolve_note_for_plugin_action(&logical_path)?;
+        if !config.is_enabled(&plugin_id) {
+            return Err(FfiPluginError::CapabilityDenied {
+                detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
+            });
+        }
+        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
+        let deleted = note_store.delete_entry(&plugin_id, &key)?;
+        if deleted {
+            self.nudge_sync();
+        }
+        Ok(deleted)
+    }
+
+    pub fn create_text_anchor(
+        &self,
+        logical_path: String,
+        utf16_start: u32,
+        utf16_end: u32,
+    ) -> Result<FfiTextAnchor, FfiPluginError> {
+        let (note_id, canonical_path) = self.resolve_note_id_for_plugin(&logical_path)?;
+        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
+        let anchor = note_store.create_text_anchor(utf16_start, utf16_end)?;
+        Ok(anchor.into())
+    }
+
+    pub fn resolve_text_anchors(
+        &self,
+        logical_path: String,
+        anchors: Vec<FfiTextAnchor>,
+    ) -> Result<Vec<FfiResolvedTextAnchor>, FfiPluginError> {
+        let (note_id, canonical_path) = self.resolve_note_id_for_plugin(&logical_path)?;
+        let note_store = LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path);
+        let core_anchors: Vec<TextAnchor> = anchors.into_iter().map(Into::into).collect();
+        let resolved = note_store.resolve_text_anchors(&core_anchors)?;
+        Ok(resolved.into_iter().map(Into::into).collect())
+    }
+
+    pub fn invoke_plugin_note_action(
+        &self,
+        logical_path: String,
+        plugin_id: String,
+        action_id: String,
+        payload_json: String,
+        author: String,
+        role: String,
+    ) -> Result<FfiPluginNoteActionResult, FfiPluginError> {
+        let (note_id, canonical_path, group_id, config) =
+            self.resolve_note_for_plugin_action(&logical_path)?;
+        if !config.is_enabled(&plugin_id) {
+            return Err(FfiPluginError::CapabilityDenied {
+                detail: format!("Plugin `{plugin_id}` is not enabled for this group"),
+            });
+        }
+        let plugin =
+            self.plugin_registry()
+                .get(&plugin_id)
+                .ok_or_else(|| FfiPluginError::NotFound {
+                    detail: plugin_id.clone(),
+                })?;
+        if !plugin.descriptor().capabilities.provides_note_actions {
+            return Err(FfiPluginError::CapabilityDenied {
+                detail: format!("Plugin `{plugin_id}` does not support note actions"),
+            });
+        }
+        let note_store =
+            LoroPluginNoteStore::new(self.store_mutex(), note_id, canonical_path.clone());
+        let ctx = PluginNoteActionContext {
+            group_id,
+            logical_path: canonical_path,
+            author,
+            role,
+        };
+        let result = plugin.invoke_note_action(&ctx, &note_store, &action_id, &payload_json)?;
+        let did_mutate = note_store.did_mutate();
+        if did_mutate {
+            self.nudge_sync();
+        }
+        Ok(FfiPluginNoteActionResult {
+            ok: result.ok,
+            payload_json: result.payload_json,
+            did_mutate,
+        })
+    }
+}
+
+impl LocalNotes {
+    fn resolve_note_id_for_plugin(
+        &self,
+        logical_path: &str,
+    ) -> Result<(uuid::Uuid, String), FfiPluginError> {
+        let (id, path, _, _) = self.resolve_note_for_plugin_action(logical_path)?;
+        Ok((id, path))
+    }
+
+    fn resolve_note_for_plugin_action(
+        &self,
+        logical_path: &str,
+    ) -> Result<
+        (
+            uuid::Uuid,
+            String,
+            String,
+            crate::plugins::config::PluginGroupConfig,
+        ),
+        FfiPluginError,
+    > {
+        let lp = LogicalPath::parse(logical_path).map_err(|_| FfiPluginError::InvalidAction {
+            detail: format!("invalid logical path: {logical_path}"),
+        })?;
+        let store = self
+            .store_lock()
+            .map_err(|e| FfiPluginError::ProviderFailure { detail: e })?;
+        let settings_map =
+            Self::path_settings_locked(&store).map_err(|e| FfiPluginError::ProviderFailure {
+                detail: e.to_string(),
+            })?;
+        let config = parse_group_config_from_map(&settings_map);
+        let group_id = Self::group_id_locked(&store);
+        let catalog_doc =
+            store
+                .load(CATALOG_ROOM)
+                .map_err(|e| FfiPluginError::ProviderFailure {
+                    detail: e.to_string(),
+                })?;
+        let catalog =
+            Catalog::load(&catalog_doc.document).map_err(|e| FfiPluginError::ProviderFailure {
+                detail: e.to_string(),
+            })?;
+        let entries: Vec<_> = catalog.entries().collect();
+        let paths: Vec<WorkspacePath> = entries.iter().map(|e| e.path.clone()).collect();
+        let resolver = PathResolver::new(&paths);
+        let storage_path =
+            resolver
+                .resolve_existing(&lp)
+                .ok_or_else(|| FfiPluginError::NotFound {
+                    detail: format!("note not found: {}", lp.as_str()),
+                })?;
+        let entry = entries
+            .iter()
+            .find(|e| e.path == storage_path)
+            .ok_or_else(|| FfiPluginError::NotFound {
+                detail: format!("note catalog entry missing: {}", lp.as_str()),
+            })?;
+        Ok((entry.document, lp.as_str().to_string(), group_id, config))
     }
 }

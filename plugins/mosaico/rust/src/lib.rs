@@ -54,6 +54,7 @@ impl SpitiRustPlugin for MosaicoPlugin {
                 provides_paths: true,
                 supports_write_back: true,
                 provides_hooks: false,
+                provides_note_actions: false,
             },
         }
     }

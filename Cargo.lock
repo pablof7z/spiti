@@ -3187,6 +3187,7 @@ dependencies = [
  "spiti-plugin-api",
  "spiti-plugin-echo-test",
  "spiti-plugin-mosaico",
+ "spiti-plugin-pad",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4606,6 +4607,16 @@ dependencies = [
  "spiti-plugin-api",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "spiti-plugin-pad"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "spiti-plugin-api",
+ "uuid",
 ]
 
 [[package]]

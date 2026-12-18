@@ -29,6 +29,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     @Published private(set) var mounts: [FfiMountBinding] = []
     @Published private(set) var virtualChildrenByPath: [String: [PluginVirtualNode]] = [:]
     @Published var presentedSheet: IdentifiedPluginSheet?
+    @Published private(set) var noteDataRevision: Int = 0
+    @Published private(set) var editorDecorationsRevision: Int = 0
+    @Published private(set) var inspectorFocusRevision: Int = 0
 
     private let uiPlugins: [any SpitiUIPlugin]
     private weak var store: WorkspaceStore?
@@ -36,6 +39,18 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private var lastSyncedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
     var selectedLogicalPathProvider: (() -> String?)?
+    var editorSelectionProvider: (() -> PluginEditorSelection?)?
+    var openInspectorHandler: ((String, String?) -> Void)?
+    var inspectorFocusPayloadProvider: ((String) -> String?)?
+    var clearInspectorFocusPayloadHandler: ((String) -> Void)?
+    var scrollToSourceRangeHandlers: [UUID: (String, Range<Int>, Bool) -> Void] = [:]
+    var openNoteHistoryHandler: ((String) -> Void)?
+
+    private lazy var noteDataBridge: SpitiPluginNoteDataBridge = SpitiPluginNoteDataBridge(host: self)
+    private lazy var editorBridge: SpitiPluginEditorBridge = SpitiPluginEditorBridge(host: self)
+
+    var noteData: any PluginNoteDataHost { noteDataBridge }
+    var editor: any PluginEditorHost { editorBridge }
 
     init(
         store: WorkspaceStore? = nil,
@@ -121,6 +136,8 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 _ = plugin.mentionEntities(query: "", context: self)
             }
         }
+        noteDataRevision &+= 1
+        editorDecorationsRevision &+= 1
     }
 
     var enabledUIPlugins: [any SpitiUIPlugin] {
@@ -493,6 +510,42 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         objectWillChange.send()
     }
 
+    func editorDecorations(for logicalPath: String) -> [PluginEditorDecoration] {
+        var result: [PluginEditorDecoration] = []
+        for plugin in enabledUIPlugins {
+            result.append(contentsOf: plugin.editorDecorations(for: logicalPath, context: self))
+        }
+        return result
+    }
+
+    func handleEditorDecorationTap(pluginID: String, decorationID: String, logicalPath: String) {
+        guard let plugin = enabledUIPlugins.first(where: { $0.pluginID == pluginID }) else { return }
+        plugin.onEditorDecorationTapped(decorationID: decorationID, logicalPath: logicalPath, context: self)
+    }
+
+    func editorSelectionActions(for selection: PluginEditorSelection) -> [PluginEditorSelectionAction] {
+        var result: [PluginEditorSelectionAction] = []
+        for plugin in enabledUIPlugins {
+            result.append(contentsOf: plugin.editorSelectionActions(selection: selection, context: self))
+        }
+        return result
+    }
+
+    func bumpNoteDataRevision() {
+        noteDataRevision &+= 1
+        editorDecorationsRevision &+= 1
+    }
+
+    func bumpEditorDecorationsRevision() {
+        editorDecorationsRevision &+= 1
+    }
+
+    func bumpInspectorFocusRevision() {
+        inspectorFocusRevision &+= 1
+    }
+
+    fileprivate var hostStore: WorkspaceStore? { store }
+
     private static func mapBinding(_ b: FfiMountBinding) -> PluginMountBinding {
         PluginMountBinding(
             id: b.id,
@@ -535,5 +588,191 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             streamable: p.capabilities.streamable,
             writable: p.capabilities.writable
         )
+    }
+}
+
+@MainActor
+final class SpitiPluginNoteDataBridge: PluginNoteDataHost {
+    private weak var host: SpitiPluginHost?
+
+    init(host: SpitiPluginHost) {
+        self.host = host
+    }
+
+    var dataRevision: Int {
+        host?.noteDataRevision ?? 0
+    }
+
+    func readEntries(for logicalPath: String, pluginID: String) throws -> [PluginNoteEntry] {
+        guard let peer = host?.hostStore?.notes else { return [] }
+        let entries = try peer.readPluginNoteEntries(logicalPath: logicalPath, pluginId: pluginID)
+        return entries.map { PluginNoteEntry(key: $0.key, valueJSON: $0.valueJson) }
+    }
+
+    func upsertEntry(for logicalPath: String, pluginID: String, key: String, valueJSON: String) throws {
+        guard let peer = host?.hostStore?.notes else { return }
+        try peer.upsertPluginNoteEntry(
+            logicalPath: logicalPath,
+            pluginId: pluginID,
+            key: key,
+            valueJson: valueJSON
+        )
+        peer.nudgeSync()
+        host?.bumpNoteDataRevision()
+    }
+
+    func deleteEntry(for logicalPath: String, pluginID: String, key: String) throws -> Bool {
+        guard let peer = host?.hostStore?.notes else { return false }
+        let removed = try peer.deletePluginNoteEntry(
+            logicalPath: logicalPath,
+            pluginId: pluginID,
+            key: key
+        )
+        if removed {
+            peer.nudgeSync()
+            host?.bumpNoteDataRevision()
+        }
+        return removed
+    }
+
+    func createTextAnchor(for logicalPath: String, utf16Start: UInt32, utf16End: UInt32) throws -> PluginTextAnchor {
+        guard let peer = host?.hostStore?.notes else {
+            throw WorkspaceError.Save
+        }
+        let anchor = try peer.createTextAnchor(
+            logicalPath: logicalPath,
+            utf16Start: utf16Start,
+            utf16End: utf16End
+        )
+        return Self.mapAnchor(anchor)
+    }
+
+    func resolveTextAnchors(
+        for logicalPath: String,
+        anchors: [PluginTextAnchor]
+    ) throws -> [PluginResolvedTextAnchor] {
+        guard let peer = host?.hostStore?.notes, !anchors.isEmpty else { return [] }
+        let ffiAnchors = anchors.map {
+            FfiTextAnchor(
+                startCursor: $0.startCursor,
+                endCursor: $0.endCursor,
+                exact: $0.exact,
+                prefix: $0.prefix,
+                suffix: $0.suffix,
+                hintUtf16Start: $0.hintUTF16Start
+            )
+        }
+        let resolved = try peer.resolveTextAnchors(logicalPath: logicalPath, anchors: ffiAnchors)
+        return resolved.map { item in
+            let status: PluginResolvedAnchorStatus
+            switch item.status {
+            case .resolved: status = .resolved
+            case .fallback: status = .fallback
+            case .orphaned: status = .orphaned
+            }
+            return PluginResolvedTextAnchor(
+                status: status,
+                utf16Start: item.utf16Start,
+                utf16End: item.utf16End,
+                exact: item.exact
+            )
+        }
+    }
+
+    func invokeNoteAction(
+        for logicalPath: String,
+        pluginID: String,
+        actionID: String,
+        payloadJSON: String,
+        author: String,
+        role: String
+    ) throws -> PluginNoteActionResult {
+        guard let peer = host?.hostStore?.notes else {
+            throw WorkspaceError.Save
+        }
+        let result = try peer.invokePluginNoteAction(
+            logicalPath: logicalPath,
+            pluginId: pluginID,
+            actionId: actionID,
+            payloadJson: payloadJSON,
+            author: author,
+            role: role
+        )
+        if result.didMutate {
+            peer.nudgeSync()
+            host?.bumpNoteDataRevision()
+        }
+        return PluginNoteActionResult(
+            ok: result.ok,
+            payloadJSON: result.payloadJson
+        )
+    }
+
+    private static func mapAnchor(_ a: FfiTextAnchor) -> PluginTextAnchor {
+        PluginTextAnchor(
+            startCursor: Data(a.startCursor),
+            endCursor: Data(a.endCursor),
+            exact: a.exact,
+            prefix: a.prefix,
+            suffix: a.suffix,
+            hintUTF16Start: a.hintUtf16Start
+        )
+    }
+}
+
+@MainActor
+final class SpitiPluginEditorBridge: PluginEditorHost {
+    private weak var host: SpitiPluginHost?
+
+    init(host: SpitiPluginHost) {
+        self.host = host
+    }
+
+    var currentSelection: PluginEditorSelection? {
+        host?.editorSelectionProvider?()
+    }
+
+    var currentUserName: String {
+        if let memberName = host?.hostStore?.roster?.currentMember?.name.trimmingCharacters(in: .whitespacesAndNewlines),
+           !memberName.isEmpty {
+            return memberName
+        }
+        if let displayName = host?.hostStore?.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+           !displayName.isEmpty {
+            return displayName
+        }
+        return "You"
+    }
+
+    var inspectorFocusRevision: Int {
+        host?.inspectorFocusRevision ?? 0
+    }
+
+    func openInspector(tabID: String, focusPayload: String?) {
+        host?.openInspectorHandler?(tabID, focusPayload)
+        host?.bumpInspectorFocusRevision()
+    }
+
+    func inspectorFocusPayload(for tabID: String) -> String? {
+        host?.inspectorFocusPayloadProvider?(tabID)
+    }
+
+    func clearInspectorFocusPayload(for tabID: String) {
+        host?.clearInspectorFocusPayloadHandler?(tabID)
+    }
+
+    func scrollToSourceRange(logicalPath: String, range: Range<Int>, pulseHighlight: Bool) {
+        guard let handlers = host?.scrollToSourceRangeHandlers.values else { return }
+        for handler in handlers {
+            handler(logicalPath, range, pulseHighlight)
+        }
+    }
+
+    func openNoteHistory(logicalPath: String) {
+        host?.openNoteHistoryHandler?(logicalPath)
+    }
+
+    func invalidateDecorations(for logicalPath: String) {
+        host?.bumpEditorDecorationsRevision()
     }
 }

@@ -5,6 +5,7 @@ members = [
     "crates/spiti-plugin-api",
     "plugins/echo-test/rust",
     "plugins/mosaico/rust",
+    "plugins/pad/rust",
 ]
 resolver = "3"
 

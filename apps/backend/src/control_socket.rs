@@ -117,6 +117,19 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         baseline_session_id: Option<String>,
     },
+    PluginAction {
+        #[serde(default)]
+        group: Option<String>,
+        plugin_id: String,
+        action: String,
+        path: String,
+        #[serde(default)]
+        payload_json: String,
+        #[serde(default)]
+        author: String,
+        #[serde(default)]
+        role: String,
+    },
     PresenceSet {
         #[serde(default)]
         group: Option<String>,
@@ -739,6 +752,67 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                 Err(err) => ControlResponse::Error {
                     ok: false,
                     error: "invalid_request".into(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        ControlRequest::PluginAction {
+            group,
+            plugin_id,
+            action,
+            path,
+            payload_json,
+            author,
+            role,
+        } => {
+            let entry = match manager.resolve(group.as_deref()).await {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return ControlResponse::Error {
+                        ok: false,
+                        error: "group_not_found".into(),
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let workspace = entry.workspace.clone();
+            let peer = entry.peer.clone();
+            match tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+                let resolver = workspace.load_path_resolver()?;
+                let (logical, existing, hint) = resolve_existing_with_hint(&path, &resolver)?;
+                let Some(storage) = existing else {
+                    anyhow::bail!("{}", missing_note_error(&logical, hint.as_ref()));
+                };
+                let canonical_logical = resolver.logical_for_storage(&storage).as_str().to_owned();
+                let res = peer
+                    .invoke_plugin_note_action(
+                        canonical_logical.clone(),
+                        plugin_id,
+                        action,
+                        payload_json,
+                        author,
+                        role,
+                    )
+                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                let payload: serde_json::Value = serde_json::from_str(&res.payload_json)
+                    .unwrap_or_else(|_| serde_json::Value::String(res.payload_json));
+                Ok(serde_json::json!({
+                    "path": canonical_logical,
+                    "ok": res.ok,
+                    "result": payload,
+                }))
+            })
+            .await
+            {
+                Ok(Ok(body)) => ControlResponse::Ok { ok: true, body },
+                Ok(Err(err)) => ControlResponse::Error {
+                    ok: false,
+                    error: "plugin_action_failed".into(),
+                    message: err.to_string(),
+                },
+                Err(err) => ControlResponse::Error {
+                    ok: false,
+                    error: "internal_error".into(),
                     message: err.to_string(),
                 },
             }

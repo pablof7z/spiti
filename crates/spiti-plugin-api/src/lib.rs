@@ -31,6 +31,8 @@ pub struct PluginCapabilities {
     pub provides_paths: bool,
     pub supports_write_back: bool,
     pub provides_hooks: bool,
+    #[serde(default)]
+    pub provides_note_actions: bool,
 }
 
 /// Static metadata describing a compiled Rust plugin.
@@ -182,6 +184,89 @@ pub trait PluginHookSubscriber: Send + Sync {
     fn on_note_event(&self, ctx: &PluginHookContext) -> Result<(), PluginError>;
 }
 
+/// Stable CRDT text anchor (point or range) into a note's Markdown content.
+///
+/// Stores opaque Loro cursor bytes (encoded at the `notes-peer` boundary) plus
+/// a `TextQuoteSelector` fallback (`exact`, `prefix`, `suffix`, `hint_utf16_start`)
+/// so anchors survive both concurrent character edits and full-text replacements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextAnchor {
+    pub start_cursor: Vec<u8>,
+    pub end_cursor: Vec<u8>,
+    pub exact: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub hint_utf16_start: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolvedAnchorStatus {
+    Resolved,
+    Fallback,
+    Orphaned,
+}
+
+/// Live UTF-16 resolution of a `TextAnchor` against the current note text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedTextAnchor {
+    pub status: ResolvedAnchorStatus,
+    pub utf16_start: Option<u32>,
+    pub utf16_end: Option<u32>,
+    pub exact: String,
+}
+
+/// Single key/value JSON entry stored in a note's per-plugin sidecar CRDT map.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginNoteEntry {
+    pub key: String,
+    pub value_json: String,
+}
+
+/// Narrow, Loro-free storage and text-anchor interface for per-note plugin state.
+///
+/// Implemented by `notes-peer` over a sibling `plugin/<note_uuid>` CRDT room so
+/// compiled plugins never depend on `LoroDoc`, `LocalNotes`, or `LogicalPath`.
+pub trait PluginNoteStore: Send + Sync {
+    fn note_logical_path(&self) -> &str;
+
+    fn read_entries(&self, plugin_id: &str) -> Result<Vec<PluginNoteEntry>, PluginError>;
+
+    fn read_entry(&self, plugin_id: &str, key: &str) -> Result<Option<String>, PluginError>;
+
+    fn upsert_entry(&self, plugin_id: &str, key: &str, value_json: &str)
+    -> Result<(), PluginError>;
+
+    fn delete_entry(&self, plugin_id: &str, key: &str) -> Result<bool, PluginError>;
+
+    fn create_text_anchor(
+        &self,
+        utf16_start: u32,
+        utf16_end: u32,
+    ) -> Result<TextAnchor, PluginError>;
+
+    fn resolve_text_anchors(
+        &self,
+        anchors: &[TextAnchor],
+    ) -> Result<Vec<ResolvedTextAnchor>, PluginError>;
+}
+
+/// Execution context passed to `SpitiRustPlugin::invoke_note_action`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginNoteActionContext {
+    pub group_id: String,
+    pub logical_path: String,
+    pub author: String,
+    pub role: String,
+}
+
+/// Structured JSON result returned by `SpitiRustPlugin::invoke_note_action`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginNoteActionResult {
+    pub ok: bool,
+    pub payload_json: String,
+}
+
 /// Root trait implemented by every compiled Rust plugin crate.
 pub trait SpitiRustPlugin: Send + Sync {
     fn descriptor(&self) -> PluginDescriptor;
@@ -205,6 +290,20 @@ pub trait SpitiRustPlugin: Send + Sync {
     fn query_plugin(&self, query_id: &str, _params_json: &str) -> Result<Vec<u8>, PluginError> {
         Err(PluginError::NotFound(format!(
             "unsupported plugin query: {query_id}"
+        )))
+    }
+
+    /// Executes a note-scoped plugin action (for example CLI or UI calls routed
+    /// through `PluginRegistry` against a real note's `PluginNoteStore`).
+    fn invoke_note_action(
+        &self,
+        _ctx: &PluginNoteActionContext,
+        _store: &dyn PluginNoteStore,
+        action_id: &str,
+        _payload_json: &str,
+    ) -> Result<PluginNoteActionResult, PluginError> {
+        Err(PluginError::NotFound(format!(
+            "unsupported note action: {action_id}"
         )))
     }
 }

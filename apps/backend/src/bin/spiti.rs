@@ -38,8 +38,8 @@ use spiti::{
 use spiti_cli::{
     ApplyArgs, AttachArgs, Cli, Command, DeviceCommand, EditArgs, GroupCommand, GroupJoinArgs,
     GroupLeaveArgs, GroupListArgs, HookCommand, HookLogArgs, HookTestArgs, ListArgs, MoveArgs,
-    ParseOutcome, PresenceCommand, PropCommand, ReadArgs, build_cli_command, cli_styles,
-    generate_completions, parse_cli_from,
+    ParseOutcome, PluginActionArgs, PresenceCommand, PropCommand, ReadArgs, build_cli_command,
+    cli_styles, generate_completions, parse_cli_from,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -158,7 +158,34 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Hook { action } => run_hooks(action).await,
         Command::Presence { action } => run_presence(action).await,
+        Command::Plugin(args) => run_plugin_action(args).await,
     }
+}
+
+async fn run_plugin_action(args: PluginActionArgs) -> Result<()> {
+    let socket = args.socket.resolve_socket_path()?;
+    let group = args.group.resolved();
+    let payload_json = args.payload.unwrap_or_else(|| "{}".to_string());
+    let author = args
+        .author
+        .or_else(|| std::env::var("SPITI_SESSION_ID").ok())
+        .unwrap_or_else(|| "agent".to_string());
+    let role = args.role.unwrap_or_else(|| "agent".to_string());
+    let resp = rpc_call(
+        &socket,
+        &ControlRequest::PluginAction {
+            group,
+            plugin_id: args.plugin_id,
+            action: args.action,
+            path: args.path,
+            payload_json,
+            author,
+            role,
+        },
+    )
+    .await?;
+    println!("{}", serde_json::to_string_pretty(&resp)?);
+    Ok(())
 }
 
 async fn run_presence(action: PresenceCommand) -> Result<()> {
