@@ -235,6 +235,16 @@ impl Catalog {
     }
 
     pub fn insert(&self, document: &LoroDoc, id: Uuid, path: &WorkspacePath) -> Result<()> {
+        self.insert_with_message(document, id, path, None)
+    }
+
+    pub fn insert_with_message(
+        &self,
+        document: &LoroDoc,
+        id: Uuid,
+        path: &WorkspacePath,
+        commit_message: Option<&str>,
+    ) -> Result<()> {
         ensure!(
             !self.paths.contains_key(&id) && !self.tombstones.contains(&id),
             "document ID is already in use"
@@ -242,13 +252,28 @@ impl Catalog {
         document
             .get_map(PATHS)
             .insert(&id.to_string(), path.as_str())?;
+        if let Some(msg) = commit_message {
+            document.set_next_commit_message(msg);
+        }
         document.commit();
         Ok(())
     }
 
     pub fn delete(&self, document: &LoroDoc, id: Uuid) -> Result<()> {
+        self.delete_with_message(document, id, None)
+    }
+
+    pub fn delete_with_message(
+        &self,
+        document: &LoroDoc,
+        id: Uuid,
+        commit_message: Option<&str>,
+    ) -> Result<()> {
         self.paths.get(&id).context("unknown workspace document")?;
         document.get_map(TOMBSTONES).insert(&id.to_string(), true)?;
+        if let Some(msg) = commit_message {
+            document.set_next_commit_message(msg);
+        }
         document.commit();
         Ok(())
     }

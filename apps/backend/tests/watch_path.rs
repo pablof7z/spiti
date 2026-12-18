@@ -366,6 +366,95 @@ fn watch_detects_move_out_of_subtree_as_deleted() {
 }
 
 #[test]
+fn watch_ignores_agent_move_and_delete_by_default() {
+    let daemon = TestDaemon::start();
+    daemon.write_note_human("/projects/plan/child", "# Child\n");
+    daemon.write_note_human("/projects/plan/to-delete", "# To Delete\n");
+    daemon.write_note_human("/projects/plan/opt-in-child", "# Opt In\n");
+
+    // Default (`--ignore-agent-edits=true`): agent `spiti mv` and `spiti edit --delete` must be
+    // ignored and time out cleanly instead of waking.
+    let watcher = daemon.spawn_watch(&["/projects/plan", "--json", "--timeout", "2"]);
+    thread::sleep(Duration::from_millis(200));
+
+    let mv = daemon.run(
+        &[
+            "mv",
+            "/projects/plan/child",
+            "/archive/child",
+            "--force",
+            "skip-read-check",
+        ],
+        &[("SPITI_SESSION_ID", "agent-mover-1")],
+    );
+    assert!(
+        mv.status.success(),
+        "agent mv failed: {}",
+        String::from_utf8_lossy(&mv.stderr)
+    );
+
+    let del = daemon.run(
+        &[
+            "edit",
+            "/projects/plan/to-delete",
+            "--delete",
+            "--force",
+            "skip-read-check",
+        ],
+        &[("SPITI_SESSION_ID", "agent-deleter-1")],
+    );
+    assert!(
+        del.status.success(),
+        "agent delete failed: {}",
+        String::from_utf8_lossy(&del.stderr)
+    );
+
+    let out = wait_for_watch_output(watcher, Duration::from_secs(6));
+    assert_eq!(
+        out.status.code(),
+        Some(124),
+        "default watcher must ignore agent mv/delete; stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).expect("valid timeout json");
+    assert_eq!(json["status"], "timed_out");
+
+    // Opt-in (`--ignore-agent-edits=false`): agent `spiti mv` out of subtree wakes with session id.
+    let watcher = daemon.spawn_watch(&[
+        "/projects/plan",
+        "--ignore-agent-edits=false",
+        "--json",
+        "--timeout",
+        "10",
+    ]);
+    thread::sleep(Duration::from_millis(200));
+
+    let mv = daemon.run(
+        &[
+            "mv",
+            "/projects/plan/opt-in-child",
+            "/archive/opt-in-child",
+            "--force",
+            "skip-read-check",
+        ],
+        &[("SPITI_SESSION_ID", "agent-mover-2")],
+    );
+    assert!(
+        mv.status.success(),
+        "agent mv failed: {}",
+        String::from_utf8_lossy(&mv.stderr)
+    );
+
+    let out = wait_for_watch_output(watcher, Duration::from_secs(5));
+    assert_eq!(out.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&out.stdout).expect("valid watch json");
+    assert_eq!(json["event"], "deleted");
+    assert_eq!(json["path"], "/projects/plan/opt-in-child");
+    assert_eq!(json["agent_session_id"], "agent-mover-2");
+}
+
+#[test]
 fn watch_timeout_exits_with_124_without_hanging() {
     let daemon = TestDaemon::start();
 

@@ -218,7 +218,7 @@ pub(crate) fn commit_staged_writes(
                     all_deleted_created.push(created);
                 }
             }
-            catalog.delete(&catalog_doc.document, doc_id)?;
+            catalog.delete_with_message(&catalog_doc.document, doc_id, commit_message)?;
             tombstoned_docs.insert(doc_id);
             let prev_expected = store
                 .projection(&room)?
@@ -278,7 +278,11 @@ pub(crate) fn commit_staged_writes(
                     .ok()
                     .map(|cp| notes_peer::note_created_at_ms(&cp.document))
                     .filter(|c| *c > 0);
-                catalog.delete(&catalog_doc.document, entry.document)?;
+                catalog.delete_with_message(
+                    &catalog_doc.document,
+                    entry.document,
+                    commit_message,
+                )?;
                 tombstoned_docs.insert(entry.document);
                 let old_expected = store
                     .projection(&old_room)?
@@ -294,7 +298,12 @@ pub(crate) fn commit_staged_writes(
                 });
                 disk_deletes.push((entry.path.clone(), old_expected));
                 let id = Uuid::new_v4();
-                catalog.insert(&catalog_doc.document, id, write.path)?;
+                catalog.insert_with_message(
+                    &catalog_doc.document,
+                    id,
+                    write.path,
+                    commit_message,
+                )?;
                 (id, true, preserved)
             }
             None => {
@@ -308,7 +317,12 @@ pub(crate) fn commit_staged_writes(
                     })
                     .or(single_move_created_at_ms);
                 let id = Uuid::new_v4();
-                catalog.insert(&catalog_doc.document, id, write.path)?;
+                catalog.insert_with_message(
+                    &catalog_doc.document,
+                    id,
+                    write.path,
+                    commit_message,
+                )?;
                 (id, true, preserved)
             }
         };
@@ -363,11 +377,6 @@ pub(crate) fn commit_staged_writes(
             change_id,
         });
     }
-
-    if let Some(msg) = commit_message {
-        catalog_doc.document.set_next_commit_message(msg);
-    }
-    catalog_doc.document.commit();
 
     let mut cp_refs: Vec<(&str, &RoomCheckpoint)> = Vec::with_capacity(owned_checkpoints.len() + 1);
     cp_refs.push((CATALOG_ROOM, &catalog_doc));
@@ -452,7 +461,7 @@ pub(crate) fn save_live_note(
         entry.document
     } else {
         let id = Uuid::new_v4();
-        catalog.insert(&catalog_doc.document, id, path)?;
+        catalog.insert_with_message(&catalog_doc.document, id, path, commit_message)?;
         id
     };
 

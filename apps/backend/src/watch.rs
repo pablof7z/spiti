@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -166,7 +166,8 @@ impl WatcherState {
         prev_cursor: u64,
         delta: RoomDelta,
     ) -> Result<Option<WatchEvent>> {
-        let (catalog_changed, catalog_remote, note_rooms, plugin_rooms) = match delta {
+        let (catalog_changed, catalog_remote, is_full_sync, note_rooms, plugin_rooms) = match delta
+        {
             RoomDelta::Rooms { rooms, .. } => {
                 let mut catalog_changed = false;
                 let mut catalog_remote = false;
@@ -191,12 +192,20 @@ impl WatcherState {
                             .or_insert(saw_remote);
                     }
                 }
-                (catalog_changed, catalog_remote, note_rooms, plugin_rooms)
+                (
+                    catalog_changed,
+                    catalog_remote,
+                    false,
+                    note_rooms,
+                    plugin_rooms,
+                )
             }
-            RoomDelta::FullSync { .. } => (true, true, HashMap::new(), HashMap::new()),
+            RoomDelta::FullSync { .. } => (true, true, true, HashMap::new(), HashMap::new()),
         };
 
+        let note_room_ids: HashSet<Uuid> = note_rooms.keys().copied().collect();
         let mut candidate_notes: HashMap<Uuid, bool> = note_rooms;
+        let mut moved_into_watch: HashSet<Uuid> = HashSet::new();
         let mut deleted_candidates: Vec<(Uuid, LogicalPath)> = Vec::new();
         let mut new_catalog_version = self.catalog_version.clone();
         let mut catalog_agent_session: Option<String> = None;
@@ -225,12 +234,23 @@ impl WatcherState {
                         let old_matched = logical_path_matches_watch(&self.watch_path, old_path);
                         let new_matched = logical_path_matches_watch(&self.watch_path, new_path);
                         if new_matched {
+                            if !old_matched {
+                                moved_into_watch.insert(*uuid);
+                            }
                             candidate_notes
                                 .entry(*uuid)
                                 .and_modify(|r| *r |= catalog_remote)
                                 .or_insert(catalog_remote);
                         } else if old_matched {
                             deleted_candidates.push((*uuid, old_path.clone()));
+                        }
+                    }
+                    Some(_) if is_full_sync => {
+                        if logical_path_matches_watch(&self.watch_path, new_path) {
+                            candidate_notes
+                                .entry(*uuid)
+                                .and_modify(|r| *r |= catalog_remote)
+                                .or_insert(catalog_remote);
                         }
                     }
                     Some(_) => {}
@@ -295,38 +315,56 @@ impl WatcherState {
             };
             let prev_version = prev.map(|p| &p.last_version);
 
-            let latest = extract_note_changes_with_limit(
-                &doc,
-                store.author(),
-                self.local_endpoint,
-                people.as_ref(),
-                1,
-            )
-            .ok()
-            .and_then(|mut list| list.pop());
+            let note_version_unchanged = prev.is_some_and(|p| p.last_version == current_version);
+            let catalog_only_move_in = prev.is_none()
+                && !is_full_sync
+                && moved_into_watch.contains(&uuid)
+                && !note_room_ids.contains(&uuid);
+            let is_catalog_only = note_version_unchanged || catalog_only_move_in;
 
-            let (timestamp_ms, author_id, author_name, mut agent_session_id, is_local_device) =
-                if let Some(change) = latest {
+            let (timestamp_ms, author_id, author_name, agent_session_id, is_local_device) =
+                if is_catalog_only {
                     (
-                        if change.timestamp_ms > 0 {
-                            change.timestamp_ms
-                        } else {
-                            now_epoch_ms()
-                        },
-                        change.author_id,
-                        change.author_name,
-                        change.agent_session_id,
-                        !saw_remote && change.is_local_device,
+                        now_epoch_ms(),
+                        None,
+                        None,
+                        catalog_agent_session.clone(),
+                        !catalog_remote,
                     )
                 } else {
-                    (now_epoch_ms(), None, None, None, !saw_remote)
-                };
+                    let latest = extract_note_changes_with_limit(
+                        &doc,
+                        store.author(),
+                        self.local_endpoint,
+                        people.as_ref(),
+                        1,
+                    )
+                    .ok()
+                    .and_then(|mut list| list.pop());
 
-            // If any commit since our last seen version came from a human, do not let
-            // a trailing agent edit in the same batch suppress the human edit.
-            if agent_session_id.is_some() && has_non_agent_change_since(&doc, prev_version) {
-                agent_session_id = None;
-            }
+                    let (ts, aid, aname, mut sid, is_local) = if let Some(change) = latest {
+                        (
+                            if change.timestamp_ms > 0 {
+                                change.timestamp_ms
+                            } else {
+                                now_epoch_ms()
+                            },
+                            change.author_id,
+                            change.author_name,
+                            change.agent_session_id,
+                            !saw_remote && change.is_local_device,
+                        )
+                    } else {
+                        (now_epoch_ms(), None, None, None, !saw_remote)
+                    };
+
+                    // If any commit since our last seen version came from a human, do not let
+                    // a trailing agent edit in the same batch suppress the human edit.
+                    if sid.is_some() && has_non_agent_change_since(&doc, prev_version) {
+                        sid = None;
+                    }
+                    (ts, aid, aname, sid, is_local)
+                };
 
             self.known_notes.insert(
                 uuid,
@@ -373,7 +411,7 @@ impl WatcherState {
                 content_sha256: None,
                 author_id: None,
                 author_name: None,
-                agent_session_id: catalog_agent_session,
+                agent_session_id: catalog_agent_session.clone(),
                 is_local_device: !catalog_remote,
             }));
         }
@@ -622,5 +660,242 @@ mod tests {
             &root,
             &LogicalPath::parse("/anything/here").unwrap()
         ));
+    }
+
+    fn test_endpoint_id() -> EndpointId {
+        iroh::SecretKey::from_bytes(&[7u8; 32]).public()
+    }
+
+    fn create_note_in_store(
+        store: &mut CheckpointStore,
+        storage_path: &str,
+        content: &str,
+        commit_message: Option<&str>,
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        let wp = notes_peer::workspace_path::WorkspacePath::parse(storage_path).unwrap();
+        let catalog_doc = store.load(CATALOG_ROOM).unwrap();
+        let catalog = Catalog::load(&catalog_doc.document).unwrap();
+        catalog
+            .insert_with_message(&catalog_doc.document, id, &wp, commit_message)
+            .unwrap();
+        let room = format!("note/{id}");
+        let note_cp = store.load(&room).unwrap();
+        note_cp
+            .document
+            .get_text("content")
+            .update(content, Default::default())
+            .unwrap();
+        if let Some(msg) = commit_message {
+            note_cp.document.set_next_commit_message(msg);
+        }
+        note_cp.document.commit();
+        store
+            .save_with_projections(&[(CATALOG_ROOM, &catalog_doc), (&room, &note_cp)], &[])
+            .unwrap();
+        id
+    }
+
+    fn catalog_only_rename(
+        store: &mut CheckpointStore,
+        id: Uuid,
+        new_storage_path: &str,
+        commit_message: Option<&str>,
+    ) {
+        let catalog_doc = store.load(CATALOG_ROOM).unwrap();
+        catalog_doc
+            .document
+            .get_map("paths")
+            .insert(&id.to_string(), new_storage_path)
+            .unwrap();
+        if let Some(msg) = commit_message {
+            catalog_doc.document.set_next_commit_message(msg);
+        }
+        catalog_doc.document.commit();
+        store.save(CATALOG_ROOM, &catalog_doc).unwrap();
+    }
+
+    #[test]
+    fn full_sync_detects_in_place_edit_on_existing_watched_note() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut store = CheckpointStore::open(&tmp.path().join("state.db")).unwrap();
+        let watched_id = create_note_in_store(&mut store, "projects/plan.md", "# Plan\n", None);
+        let noise_id = create_note_in_store(&mut store, "other/noise.md", "# Noise\n", None);
+
+        let (mut state, change_log, _rx, prev_cursor) = WatcherState::snapshot_initial(
+            &store,
+            "g1".into(),
+            None,
+            test_endpoint_id(),
+            LogicalPath::parse("/projects/plan").unwrap(),
+            true,
+        )
+        .unwrap();
+
+        // In-place human edit on the watched note.
+        let watched_room = format!("note/{watched_id}");
+        let watched_cp = store.load(&watched_room).unwrap();
+        watched_cp
+            .document
+            .get_text("content")
+            .update("# Plan\n\nUpdated during burst\n", Default::default())
+            .unwrap();
+        watched_cp.document.commit();
+        store.save(&watched_room, &watched_cp).unwrap();
+
+        // Overflow RoomChangeLog (>256 saves) on an unrelated room so `since` returns FullSync.
+        let noise_room = format!("note/{noise_id}");
+        for i in 0..270 {
+            let noise_cp = store.load(&noise_room).unwrap();
+            noise_cp
+                .document
+                .get_text("content")
+                .update(&format!("# Noise {i}\n"), Default::default())
+                .unwrap();
+            noise_cp.document.commit();
+            store.save(&noise_room, &noise_cp).unwrap();
+        }
+
+        let delta = change_log.since(prev_cursor, None);
+        assert!(
+            matches!(delta, RoomDelta::FullSync { .. }),
+            "expected FullSync after >256 changes, got {delta:?}"
+        );
+
+        let event = state
+            .process_delta(&store, &change_log, prev_cursor, delta)
+            .unwrap()
+            .expect("FullSync must detect in-place edit on existing watched note");
+        assert_eq!(event.event, WatchEventKind::Updated);
+        assert_eq!(event.path, "/projects/plan");
+        assert!(event.agent_session_id.is_none());
+    }
+
+    #[test]
+    fn human_catalog_only_rename_of_agent_edited_note_wakes_ignore_agent_edits() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut store = CheckpointStore::open(&tmp.path().join("state.db")).unwrap();
+        let id = create_note_in_store(
+            &mut store,
+            "projects/plan/draft.md",
+            "# Draft\n",
+            Some("agent-session: agent-writer-1"),
+        );
+
+        let (mut state, change_log, _rx, prev_cursor) = WatcherState::snapshot_initial(
+            &store,
+            "g1".into(),
+            None,
+            test_endpoint_id(),
+            LogicalPath::parse("/projects/plan").unwrap(),
+            true,
+        )
+        .unwrap();
+
+        // Human renames the agent-edited note in catalog only (no note-doc commit).
+        catalog_only_rename(&mut store, id, "projects/plan/final.md", None);
+
+        let delta = change_log.since(prev_cursor, None);
+        let event = state
+            .process_delta(&store, &change_log, prev_cursor, delta)
+            .unwrap()
+            .expect("human catalog-only rename of agent-edited note must wake");
+        assert_eq!(event.event, WatchEventKind::Updated);
+        assert_eq!(event.path, "/projects/plan/final");
+        assert!(event.agent_session_id.is_none());
+    }
+
+    #[test]
+    fn agent_catalog_only_rename_of_human_edited_note_is_ignored() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut store = CheckpointStore::open(&tmp.path().join("state.db")).unwrap();
+        let id = create_note_in_store(&mut store, "projects/plan/draft.md", "# Draft\n", None);
+
+        let (mut state, change_log, _rx, prev_cursor) = WatcherState::snapshot_initial(
+            &store,
+            "g1".into(),
+            None,
+            test_endpoint_id(),
+            LogicalPath::parse("/projects/plan").unwrap(),
+            true,
+        )
+        .unwrap();
+
+        // Agent renames the human-edited note in catalog only (no note-doc commit).
+        catalog_only_rename(
+            &mut store,
+            id,
+            "projects/plan/renamed.md",
+            Some("agent-session: agent-renamer-1"),
+        );
+
+        let delta = change_log.since(prev_cursor, None);
+        let event = state
+            .process_delta(&store, &change_log, prev_cursor, delta)
+            .unwrap();
+        assert!(
+            event.is_none(),
+            "agent catalog-only rename must be ignored by default, got {event:?}"
+        );
+    }
+
+    #[test]
+    fn catalog_only_move_into_watch_uses_catalog_attribution() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut store = CheckpointStore::open(&tmp.path().join("state.db")).unwrap();
+        let agent_note_id = create_note_in_store(
+            &mut store,
+            "outside/agent-note.md",
+            "# Agent Note\n",
+            Some("agent-session: agent-writer-2"),
+        );
+        let human_note_id =
+            create_note_in_store(&mut store, "outside/human-note.md", "# Human Note\n", None);
+
+        let (mut state, change_log, _rx, mut cursor) = WatcherState::snapshot_initial(
+            &store,
+            "g1".into(),
+            None,
+            test_endpoint_id(),
+            LogicalPath::parse("/projects/plan").unwrap(),
+            true,
+        )
+        .unwrap();
+
+        // Agent moves human-edited note into watched subtree without touching note doc -> ignored.
+        catalog_only_rename(
+            &mut store,
+            human_note_id,
+            "projects/plan/agent-moved.md",
+            Some("agent-session: agent-mover-2"),
+        );
+        let delta = change_log.since(cursor, None);
+        let next_cursor = match &delta {
+            RoomDelta::Rooms { next_seq, .. } | RoomDelta::FullSync { next_seq } => *next_seq,
+        };
+        let event = state
+            .process_delta(&store, &change_log, cursor, delta)
+            .unwrap();
+        assert!(
+            event.is_none(),
+            "agent catalog-only move into watch must be ignored, got {event:?}"
+        );
+        cursor = next_cursor;
+
+        // Human moves agent-edited note into watched subtree without touching note doc -> wakes.
+        catalog_only_rename(
+            &mut store,
+            agent_note_id,
+            "projects/plan/human-moved.md",
+            None,
+        );
+        let delta = change_log.since(cursor, None);
+        let event = state
+            .process_delta(&store, &change_log, cursor, delta)
+            .unwrap()
+            .expect("human catalog-only move into watch must wake");
+        assert_eq!(event.event, WatchEventKind::Created);
+        assert_eq!(event.path, "/projects/plan/human-moved");
+        assert!(event.agent_session_id.is_none());
     }
 }
