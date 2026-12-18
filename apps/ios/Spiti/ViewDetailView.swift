@@ -14,19 +14,8 @@ struct ViewDetailView: View {
     let onOpenTagSearch: (String) -> Void
     let onOpenTreeSheet: (() -> Void)?
 
-    @State private var draftTitle: String
+    @State private var draftView: WorkspaceView
     @State private var showsIconEditor = false
-    @State private var draftFilter: FilterGroup
-    @State private var draftArchived: ArchiveFilterMode
-    @State private var draftSort: ViewSort
-    @State private var draftViewAs: ViewPresentation
-    @State private var draftNotesLayout: NotesViewLayout
-    @State private var draftTodoLayout: TodoViewLayout
-    @State private var draftCalendarLayout: CalendarViewLayout
-    @State private var draftKanbanConfig: KanbanBoardConfig
-    @State private var draftShowCount: Bool
-    @State private var draftShowUnread: Bool
-    @State private var loadedViewID: String?
     @State private var lastSyncedView: WorkspaceView?
     @State private var evalCache = EvaluationCache()
     @State private var saveErrorMessage: String?
@@ -95,18 +84,7 @@ struct ViewDetailView: View {
         self.onOpenTreeSheet = onOpenTreeSheet
 
         let initial = store.resolveView(at: path)?.resolvedView
-        _draftTitle = State(initialValue: initial?.title ?? "")
-        _draftFilter = State(initialValue: initial?.filter ?? FilterGroup(id: "where"))
-        _draftArchived = State(initialValue: initial?.archived ?? .exclude)
-        _draftSort = State(initialValue: initial?.sort ?? .defaultRecent)
-        _draftViewAs = State(initialValue: initial?.viewAs ?? .notes)
-        _draftNotesLayout = State(initialValue: initial?.notesLayout ?? .list)
-        _draftTodoLayout = State(initialValue: initial?.todoLayout ?? .nested)
-        _draftCalendarLayout = State(initialValue: initial?.calendarLayout ?? .month)
-        _draftKanbanConfig = State(initialValue: initial?.effectiveKanbanConfig ?? .fizzyDefaults)
-        _draftShowCount = State(initialValue: initial?.showMatchingCount ?? true)
-        _draftShowUnread = State(initialValue: initial?.showUnreadIndicator ?? false)
-        _loadedViewID = State(initialValue: initial?.id)
+        _draftView = State(initialValue: initial ?? WorkspaceView(id: path, title: "", filter: FilterGroup(id: "where")))
         _lastSyncedView = State(initialValue: initial)
     }
 
@@ -140,41 +118,32 @@ struct ViewDetailView: View {
         return evaluated
     }
 
+    private var draftKanbanConfigBinding: Binding<KanbanBoardConfig> {
+        Binding(
+            get: { draftView.effectiveKanbanConfig },
+            set: { draftView.kanbanConfig = $0 }
+        )
+    }
+
     private func liveDraftView(from original: WorkspaceView) -> WorkspaceView {
-        guard loadedViewID == original.id else { return original }
-        var copy = original
-        let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard lastSyncedView?.id == original.id else { return original }
+        var copy = draftView
+        copy.id = original.id
+        copy.icon = original.icon
+        copy.extendsPath = original.extendsPath
+        let trimmedTitle = draftView.title.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.title = trimmedTitle.isEmpty ? original.title : trimmedTitle
-        copy.filter = draftFilter
-        copy.archived = draftArchived
-        copy.sort = draftSort
-        copy.viewAs = draftViewAs
-        copy.notesLayout = draftNotesLayout
-        copy.todoLayout = draftTodoLayout
-        copy.calendarLayout = draftCalendarLayout
-        if draftViewAs == .kanban {
-            copy.kanbanConfig = draftKanbanConfig
-        }
-        copy.showMatchingCount = draftShowCount
-        copy.showUnreadIndicator = draftShowUnread
+        copy.kanbanConfig = copy.viewAs == .kanban ? draftView.effectiveKanbanConfig : original.kanbanConfig
         return copy
     }
 
     private func isDirty(comparedTo original: WorkspaceView) -> Bool {
-        guard loadedViewID == original.id else { return false }
-        let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let titleChanged = !trimmed.isEmpty && trimmed != original.title
-        return titleChanged
-            || draftFilter != original.filter
-            || draftArchived != original.archived
-            || draftSort != original.sort
-            || draftViewAs != original.viewAs
-            || draftNotesLayout != original.notesLayout
-            || draftTodoLayout != original.todoLayout
-            || draftCalendarLayout != original.calendarLayout
-            || (draftViewAs == .kanban && draftKanbanConfig != original.effectiveKanbanConfig)
-            || draftShowCount != original.showMatchingCount
-            || draftShowUnread != original.showUnreadIndicator
+        guard lastSyncedView?.id == original.id else { return false }
+        var normalizedOriginal = original
+        if draftView.viewAs == .kanban {
+            normalizedOriginal.kanbanConfig = original.effectiveKanbanConfig
+        }
+        return liveDraftView(from: original) != normalizedOriginal
     }
 
     var body: some View {
@@ -245,7 +214,7 @@ struct ViewDetailView: View {
                 }
                 .modifier(ViewKanbanPresentationModifier(
                     showingColumnsEditor: $showingKanbanColumnsEditor,
-                    draftKanbanConfig: $draftKanbanConfig,
+                    draftKanbanConfig: draftKanbanConfigBinding,
                     viewFilter: activeView.filter,
                     alertTitle: kanbanAlertTitle,
                     alertMessage: $kanbanAlertMessage,
@@ -256,12 +225,12 @@ struct ViewDetailView: View {
                 .compactFilterSheet(
                     item: $compactFilterEditor,
                     store: store,
-                    filter: $draftFilter,
-                    archived: $draftArchived,
+                    filter: $draftView.filter,
+                    archived: $draftView.archived,
                     onFilterChanged: showFilterPillsIfNeeded
                 )
                 .onAppear {
-                    let wasLoaded = (loadedViewID == original.id)
+                    let wasLoaded = (lastSyncedView?.id == original.id)
                     syncDraftFromStoreIfNeeded(original)
                     let seedView = wasLoaded ? activeView : original
                     let seedKey = ViewStickyRetention.ResetKey(
@@ -318,7 +287,7 @@ struct ViewDetailView: View {
                     TextField("Title", text: $calendarRenameTitle)
                     Button("Cancel", role: .cancel) {}
                     Button("Rename") {
-                        draftTitle = calendarRenameTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        draftView.title = calendarRenameTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
                     .disabled(calendarRenameTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -432,12 +401,12 @@ struct ViewDetailView: View {
         dirty: Bool
     ) -> some View {
         VStack(spacing: 0) {
-            if isShowingFilterPills && (!draftFilter.isEmpty || draftArchived != .exclude) && activeView.viewAs != .notes && activeView.viewAs != .kanban {
+            if isShowingFilterPills && (!draftView.filter.isEmpty || draftView.archived != .exclude) && activeView.viewAs != .notes && activeView.viewAs != .kanban {
                 HStack(alignment: .top, spacing: 8) {
                     ActiveFilterPillsBar(
                         store: store,
-                        filter: $draftFilter,
-                        archived: $draftArchived,
+                        filter: $draftView.filter,
+                        archived: $draftView.archived,
                         openCompactCriterion: { compactFilterEditor = .criterion($0) },
                         openCompactGroup: { compactFilterEditor = .group($0) },
                         openCompactArchived: { compactFilterEditor = .archived }
@@ -475,7 +444,7 @@ struct ViewDetailView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if draftViewAs == .calendar {
+                if draftView.viewAs == .calendar {
                     Button {
                         calendarNewEventTrigger += 1
                     } label: {
@@ -494,7 +463,7 @@ struct ViewDetailView: View {
                 } label: {
                     Label(
                         "Filters",
-                        systemImage: (draftFilter.isEmpty && draftArchived == .exclude)
+                        systemImage: (draftView.filter.isEmpty && draftView.archived == .exclude)
                             ? "line.3.horizontal.decrease.circle"
                             : "line.3.horizontal.decrease.circle.fill"
                     )
@@ -503,8 +472,8 @@ struct ViewDetailView: View {
                 .popover(isPresented: $showingFilterPopover) {
                     FilterBuilderPopover(
                         store: store,
-                        filter: $draftFilter,
-                        archived: $draftArchived,
+                        filter: $draftView.filter,
+                        archived: $draftView.archived,
                         onFilterChanged: showFilterPillsIfNeeded
                     )
                 }
@@ -575,15 +544,15 @@ struct ViewDetailView: View {
             : nil
 
         ViewDisplayToolbarControls(
-            sort: $draftSort,
-            viewAs: $draftViewAs,
-            notesLayout: $draftNotesLayout,
-            todoLayout: $draftTodoLayout,
-            calendarLayout: $draftCalendarLayout,
+            sort: $draftView.sort,
+            viewAs: $draftView.viewAs,
+            notesLayout: $draftView.notesLayout,
+            todoLayout: $draftView.todoLayout,
+            calendarLayout: $draftView.calendarLayout,
             showSidebarToggles: true,
-            showMatchingCount: $draftShowCount,
-            showUnreadIndicator: $draftShowUnread,
-            showFilterPillsToggle: !draftFilter.isEmpty,
+            showMatchingCount: $draftView.showMatchingCount,
+            showUnreadIndicator: $draftView.showUnreadIndicator,
+            showFilterPillsToggle: !draftView.filter.isEmpty,
             isShowingFilterPills: $isShowingFilterPills,
             isPinned: store.isPinned(path: path),
             onTogglePinned: {
@@ -620,7 +589,7 @@ struct ViewDetailView: View {
         evaluation: ViewEvaluationResult,
         resolved: ViewStickyRetention.Resolved
     ) -> some View {
-        let editableTitle = ViewInlineTitle(title: $draftTitle, emoji: activeView.emojiIcon) {
+        let editableTitle = ViewInlineTitle(title: $draftView.title, emoji: activeView.emojiIcon) {
             showsIconEditor = true
         }
         ViewResultsView(
@@ -630,7 +599,7 @@ struct ViewDetailView: View {
             evaluation: evaluation,
             resolved: resolved,
             hasActiveFilters: !activeView.filter.isEmpty || !inlineSearchQuery.isEmpty,
-            calendarLayout: $draftCalendarLayout,
+            calendarLayout: $draftView.calendarLayout,
             calendarNewEventTrigger: calendarNewEventTrigger,
             editableTitle: editableTitle,
             onOpenPage: onOpenPage,
@@ -663,7 +632,7 @@ struct ViewDetailView: View {
             },
             supportsKanbanSplitOpen: onOpenPageInSplit != nil,
             onToggleKanbanColumnFolded: { bucketID, isFolded in
-                var updated = draftKanbanConfig
+                var updated = draftView.effectiveKanbanConfig
                 updated.setColumnFolded(isFolded, forBucketID: bucketID)
                 applyAndPersistKanbanConfig(updated, original: original)
             },
@@ -675,12 +644,12 @@ struct ViewDetailView: View {
                     showingFilterPopover = true
                 }
             },
-            showsFilterBar: isShowingFilterPills && (!draftFilter.isEmpty || draftArchived != .exclude)
+            showsFilterBar: isShowingFilterPills && (!draftView.filter.isEmpty || draftView.archived != .exclude)
         ) {
             ActiveFilterPillsBar(
                 store: store,
-                filter: $draftFilter,
-                archived: $draftArchived,
+                filter: $draftView.filter,
+                archived: $draftView.archived,
                 openCompactCriterion: { compactFilterEditor = .criterion($0) },
                 openCompactGroup: { compactFilterEditor = .group($0) },
                 openCompactArchived: { compactFilterEditor = .archived }
@@ -689,36 +658,25 @@ struct ViewDetailView: View {
     }
 
     private func showFilterPillsIfNeeded() {
-        if !draftFilter.isEmpty || draftArchived != .exclude {
+        if !draftView.filter.isEmpty || draftView.archived != .exclude {
             isShowingFilterPills = true
         }
     }
 
     private func syncDraftFromStoreIfNeeded(_ view: WorkspaceView) {
-        guard loadedViewID != view.id else { return }
+        guard lastSyncedView?.id != view.id else { return }
         loadDraft(from: view)
     }
 
     private func loadDraft(from view: WorkspaceView) {
-        loadedViewID = view.id
         lastSyncedView = view
         isShowingFilterPills = false
-        draftTitle = view.title
-        draftFilter = view.filter
-        draftArchived = view.archived
-        draftSort = view.sort
-        draftViewAs = view.viewAs
-        draftNotesLayout = view.notesLayout
-        draftTodoLayout = view.todoLayout
-        draftCalendarLayout = view.calendarLayout
-        draftKanbanConfig = view.effectiveKanbanConfig
-        draftShowCount = view.showMatchingCount
-        draftShowUnread = view.showUnreadIndicator
+        draftView = view
     }
 
     private func applyAndPersistKanbanConfig(_ updatedConfig: KanbanBoardConfig, original: WorkspaceView) {
-        guard draftKanbanConfig != updatedConfig || original.effectiveKanbanConfig != updatedConfig else { return }
-        draftKanbanConfig = updatedConfig
+        guard draftView.effectiveKanbanConfig != updatedConfig || original.effectiveKanbanConfig != updatedConfig else { return }
+        draftView.kanbanConfig = updatedConfig
         guard original.viewAs == .kanban else { return }
         do {
             try persistKanbanConfigToCurrentLayer(updatedConfig)

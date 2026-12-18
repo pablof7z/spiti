@@ -1530,11 +1530,19 @@ enum ViewResolution: Equatable {
     }
 }
 
-/// Parses and serializes file-backed `type: view` Markdown notes and resolves 1-level `extends`.
+/// Parses and serializes `spiti-view` JSON payloads for both file-backed `type: view` notes
+/// and inline `` ```spiti-view `` blocks, and resolves 1-level `extends` inheritance.
 enum ViewDocument {
     static let fenceLanguage = "spiti-view"
 
-    private struct BlockPayload: Codable {
+    /// Canonical `spiti-view` JSON schema shared by standalone view notes and inline view blocks.
+    struct BlockPayload: Codable, Equatable, Sendable {
+        static let defaultLimit = 10
+        static let minLimit = 1
+        static let maxLimit = 100
+
+        var title: String?
+        var icon: String?
         var extendsPath: String?
         var filter: FilterGroup?
         var archived: ArchiveFilterMode?
@@ -1546,14 +1554,210 @@ enum ViewDocument {
         var kanbanConfig: KanbanBoardConfig?
         var showMatchingCount: Bool?
         var showUnreadIndicator: Bool?
+        var limit: Int?
+
+        init(
+            title: String? = nil,
+            icon: String? = nil,
+            extendsPath: String? = nil,
+            filter: FilterGroup? = nil,
+            archived: ArchiveFilterMode? = nil,
+            sort: ViewSort? = nil,
+            viewAs: ViewPresentation? = nil,
+            notesLayout: NotesViewLayout? = nil,
+            todoLayout: TodoViewLayout? = nil,
+            calendarLayout: CalendarViewLayout? = nil,
+            kanbanConfig: KanbanBoardConfig? = nil,
+            showMatchingCount: Bool? = nil,
+            showUnreadIndicator: Bool? = nil,
+            limit: Int? = nil
+        ) {
+            self.title = Self.trimmedNonEmpty(title)
+            self.icon = Self.trimmedNonEmpty(icon)
+            self.extendsPath = Self.trimmedNonEmpty(extendsPath)
+            self.filter = filter
+            self.archived = archived
+            self.sort = sort
+            self.viewAs = viewAs
+            self.notesLayout = notesLayout
+            self.todoLayout = todoLayout
+            self.calendarLayout = calendarLayout
+            self.kanbanConfig = kanbanConfig
+            self.showMatchingCount = showMatchingCount
+            self.showUnreadIndicator = showUnreadIndicator
+            self.limit = limit
+        }
+
+        init(from view: WorkspaceView) {
+            self.init(
+                extendsPath: view.extendsPath,
+                filter: view.filter,
+                archived: view.archived == .exclude ? nil : view.archived,
+                sort: view.sort,
+                viewAs: view.viewAs,
+                notesLayout: view.notesLayout,
+                todoLayout: view.todoLayout,
+                calendarLayout: view.calendarLayout,
+                kanbanConfig: view.kanbanConfig,
+                showMatchingCount: view.showMatchingCount,
+                showUnreadIndicator: view.showUnreadIndicator
+            )
+        }
 
         private enum CodingKeys: String, CodingKey {
+            case title, icon
             case extendsPath = "extends"
             case filter = "where"
             case archived
             case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
             case showMatchingCount, showUnreadIndicator
+            case limit
         }
+
+        private static func trimmedNonEmpty(_ value: String?) -> String? {
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmed?.isEmpty == false) ? trimmed : nil
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .title))
+            icon = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .icon))
+            extendsPath = Self.trimmedNonEmpty(try c.decodeIfPresent(String.self, forKey: .extendsPath))
+            if let node = try c.decodeIfPresent(FilterNode.self, forKey: .filter) {
+                switch node {
+                case .group(let group):
+                    filter = group
+                case .rule(let rule):
+                    filter = FilterGroup(id: "where", children: [.rule(rule)])
+                }
+            } else {
+                filter = nil
+            }
+            archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived)
+            sort = try c.decodeIfPresent(ViewSort.self, forKey: .sort)
+            viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs)
+            notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout)
+            todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout)
+            calendarLayout = try c.decodeIfPresent(CalendarViewLayout.self, forKey: .calendarLayout)
+            kanbanConfig = try c.decodeIfPresent(KanbanBoardConfig.self, forKey: .kanbanConfig)
+            showMatchingCount = try c.decodeIfPresent(Bool.self, forKey: .showMatchingCount)
+            showUnreadIndicator = try c.decodeIfPresent(Bool.self, forKey: .showUnreadIndicator)
+            limit = try c.decodeIfPresent(Int.self, forKey: .limit)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            if let title = Self.trimmedNonEmpty(title) {
+                try c.encode(title, forKey: .title)
+            }
+            if let icon = Self.trimmedNonEmpty(icon) {
+                try c.encode(icon, forKey: .icon)
+            }
+            if let extendsPath = Self.trimmedNonEmpty(extendsPath) {
+                try c.encode(extendsPath, forKey: .extendsPath)
+            }
+            if let filter, !filter.children.isEmpty {
+                try c.encode(filter, forKey: .filter)
+            }
+            try c.encodeIfPresent(archived, forKey: .archived)
+            try c.encodeIfPresent(sort, forKey: .sort)
+            try c.encodeIfPresent(viewAs, forKey: .viewAs)
+            try c.encodeIfPresent(notesLayout, forKey: .notesLayout)
+            try c.encodeIfPresent(todoLayout, forKey: .todoLayout)
+            try c.encodeIfPresent(calendarLayout, forKey: .calendarLayout)
+            try c.encodeIfPresent(kanbanConfig, forKey: .kanbanConfig)
+            try c.encodeIfPresent(showMatchingCount, forKey: .showMatchingCount)
+            try c.encodeIfPresent(showUnreadIndicator, forKey: .showUnreadIndicator)
+            if let limit {
+                try c.encode(Self.clampedLimit(limit), forKey: .limit)
+            }
+        }
+
+        static func clampedLimit(_ raw: Int) -> Int {
+            min(max(raw, minLimit), maxLimit)
+        }
+
+        var effectiveLimit: Int {
+            Self.clampedLimit(limit ?? Self.defaultLimit)
+        }
+
+        var hasMeaningfulConfiguration: Bool {
+            extendsPath != nil
+                || viewAs != nil
+                || (filter != nil && !(filter?.children.isEmpty ?? true))
+                || todoLayout != nil
+                || notesLayout != nil
+                || calendarLayout != nil
+                || kanbanConfig != nil
+                || sort != nil
+                || archived != nil
+                || title != nil
+        }
+    }
+
+    enum BaseLookupResult {
+        case none
+        case found(WorkspaceView)
+        case unresolvedBase(missingPath: String)
+        case chainedExtensionNotAllowed(basePath: String)
+    }
+
+    static func resolveBase(
+        extendsPath: String?,
+        hostPath: String? = nil,
+        lookupView: (String) -> WorkspaceView?,
+        resolveRelativePath: ((String, String) -> String?)? = nil
+    ) -> BaseLookupResult {
+        guard let rawExtends = extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawExtends.isEmpty else {
+            return .none
+        }
+        let normalizedExtends = WorkspacePath.normalize(rawExtends) ?? rawExtends
+        let base: WorkspaceView?
+        if let direct = lookupView(rawExtends) ?? (normalizedExtends != rawExtends ? lookupView(normalizedExtends) : nil) {
+            base = direct
+        } else if let hostPath,
+                  let rel = resolveRelativePath?(rawExtends, hostPath),
+                  let relativeBase = lookupView(rel) {
+            base = relativeBase
+        } else {
+            base = nil
+        }
+        guard let base else {
+            return .unresolvedBase(missingPath: normalizedExtends)
+        }
+        if let chained = base.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !chained.isEmpty {
+            return .chainedExtensionNotAllowed(basePath: base.id)
+        }
+        return .found(base)
+    }
+
+    static func merge(
+        base: WorkspaceView,
+        override payload: BlockPayload,
+        id: String,
+        fallbackTitle: String? = nil,
+        fallbackIcon: String? = nil,
+        inheritBaseIcon: Bool = true,
+        showUnreadIndicator: Bool? = nil
+    ) -> WorkspaceView {
+        WorkspaceView(
+            id: id,
+            title: (payload.title?.isEmpty == false ? payload.title! : (fallbackTitle ?? base.title)),
+            icon: payload.icon ?? fallbackIcon ?? (inheritBaseIcon ? base.icon : nil),
+            extendsPath: base.id,
+            filter: conjoin(base.filter, payload.filter ?? FilterGroup(id: "where")),
+            archived: payload.archived ?? base.archived,
+            sort: payload.sort ?? base.sort,
+            viewAs: payload.viewAs ?? base.viewAs,
+            notesLayout: payload.notesLayout ?? base.notesLayout,
+            todoLayout: payload.todoLayout ?? base.todoLayout,
+            calendarLayout: payload.calendarLayout ?? base.calendarLayout,
+            kanbanConfig: payload.kanbanConfig ?? base.kanbanConfig,
+            showMatchingCount: payload.showMatchingCount ?? base.showMatchingCount,
+            showUnreadIndicator: showUnreadIndicator ?? payload.showUnreadIndicator ?? base.showUnreadIndicator
+        )
     }
 
     static func extractViewBlockJSON(from body: String) -> String? {
@@ -1611,19 +1815,7 @@ enum ViewDocument {
     }
 
     static func serialize(_ view: WorkspaceView, existingMarkdown: String? = nil) -> String {
-        let payload = BlockPayload(
-            extendsPath: view.extendsPath,
-            filter: view.filter,
-            archived: view.archived == .exclude ? nil : view.archived,
-            sort: view.sort,
-            viewAs: view.viewAs,
-            notesLayout: view.notesLayout,
-            todoLayout: view.todoLayout,
-            calendarLayout: view.calendarLayout,
-            kanbanConfig: view.kanbanConfig,
-            showMatchingCount: view.showMatchingCount,
-            showUnreadIndicator: view.showUnreadIndicator
-        )
+        let payload = BlockPayload(from: view)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let jsonString: String
@@ -1689,27 +1881,24 @@ enum ViewDocument {
         _ view: WorkspaceView,
         lookupView: (String) -> WorkspaceView?
     ) -> ViewResolution {
-        guard let rawExtends = view.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawExtends.isEmpty else {
+        switch resolveBase(extendsPath: view.extendsPath, lookupView: lookupView) {
+        case .none:
             return .resolved(view: view, basePath: nil)
-        }
-        let normalizedExtends = WorkspacePath.normalize(rawExtends) ?? rawExtends
-        guard let base = lookupView(rawExtends) ?? (normalizedExtends != rawExtends ? lookupView(normalizedExtends) : nil) else {
-            return .unresolvedBase(missingPath: normalizedExtends)
-        }
-        let basePath = base.id
-        if let chained = base.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !chained.isEmpty {
+        case .unresolvedBase(let missingPath):
+            return .unresolvedBase(missingPath: missingPath)
+        case .chainedExtensionNotAllowed(let basePath):
             return .chainedExtensionNotAllowed(basePath: basePath)
+        case .found(let base):
+            let merged = merge(
+                base: base,
+                override: BlockPayload(from: view),
+                id: view.id,
+                fallbackTitle: view.title,
+                fallbackIcon: view.icon,
+                inheritBaseIcon: false
+            )
+            return .resolved(view: merged, basePath: base.id)
         }
-        var merged = view
-        merged.filter = conjoin(base.filter, view.filter)
-        if merged.archived == .exclude && base.archived != .exclude {
-            merged.archived = base.archived
-        }
-        if merged.kanbanConfig == nil {
-            merged.kanbanConfig = base.kanbanConfig
-        }
-        return .resolved(view: merged, basePath: basePath)
     }
 }
 

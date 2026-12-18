@@ -872,238 +872,72 @@ private struct MarkdownLinkCard: View {
 // MARK: - Inline Saved View Block Spec & Parser
 
 /// Declarative specification for an embedded `` ```spiti-view `` fenced block inside a note.
-/// Shares the canonical `spiti-view` JSON schema with `ViewDocument` and adds optional
-/// inline presentation fields (`title`, `icon`, `limit`).
-struct InlineViewBlockSpec: Codable, Equatable, Sendable {
-    static let defaultLimit = 10
-    static let minLimit = 1
-    static let maxLimit = 100
+/// Shares the single canonical `ViewDocument.BlockPayload` schema and `extends` inheritance logic.
+typealias InlineViewBlockSpec = ViewDocument.BlockPayload
 
-    var title: String?
-    var icon: String?
-    var extendsPath: String?
-    var filter: FilterGroup?
-    var archived: ArchiveFilterMode?
-    var sort: ViewSort?
-    var viewAs: ViewPresentation?
-    var notesLayout: NotesViewLayout?
-    var todoLayout: TodoViewLayout?
-    var calendarLayout: CalendarViewLayout?
-    var kanbanConfig: KanbanBoardConfig?
-    var limit: Int?
-
-    init(
-        title: String? = nil,
-        icon: String? = nil,
-        extendsPath: String? = nil,
-        filter: FilterGroup? = nil,
-        archived: ArchiveFilterMode? = nil,
-        sort: ViewSort? = nil,
-        viewAs: ViewPresentation? = nil,
-        notesLayout: NotesViewLayout? = nil,
-        todoLayout: TodoViewLayout? = nil,
-        calendarLayout: CalendarViewLayout? = nil,
-        kanbanConfig: KanbanBoardConfig? = nil,
-        limit: Int? = nil
-    ) {
-        self.title = title
-        self.icon = icon
-        self.extendsPath = extendsPath
-        self.filter = filter
-        self.archived = archived
-        self.sort = sort
-        self.viewAs = viewAs
-        self.notesLayout = notesLayout
-        self.todoLayout = todoLayout
-        self.calendarLayout = calendarLayout
-        self.kanbanConfig = kanbanConfig
-        self.limit = limit
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case title, icon
-        case extendsPath = "extends"
-        case filter = "where"
-        case archived
-        case sort, viewAs, notesLayout, todoLayout, calendarLayout, kanbanConfig
-        case limit
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawTitle = try c.decodeIfPresent(String.self, forKey: .title)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        title = (rawTitle?.isEmpty == false) ? rawTitle : nil
-        let rawIcon = try c.decodeIfPresent(String.self, forKey: .icon)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        icon = (rawIcon?.isEmpty == false) ? rawIcon : nil
-        let rawExtends = try c.decodeIfPresent(String.self, forKey: .extendsPath)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        extendsPath = (rawExtends?.isEmpty == false) ? rawExtends : nil
-        if c.contains(.filter) {
-            switch try c.decode(FilterNode.self, forKey: .filter) {
-            case .group(let group):
-                filter = group
-            case .rule(let rule):
-                filter = FilterGroup(id: "where", children: [.rule(rule)])
-            }
-        } else {
-            filter = nil
-        }
-        archived = try c.decodeIfPresent(ArchiveFilterMode.self, forKey: .archived)
-        sort = try c.decodeIfPresent(ViewSort.self, forKey: .sort)
-        viewAs = try c.decodeIfPresent(ViewPresentation.self, forKey: .viewAs)
-        notesLayout = try c.decodeIfPresent(NotesViewLayout.self, forKey: .notesLayout)
-        todoLayout = try c.decodeIfPresent(TodoViewLayout.self, forKey: .todoLayout)
-        calendarLayout = try c.decodeIfPresent(CalendarViewLayout.self, forKey: .calendarLayout)
-        kanbanConfig = try c.decodeIfPresent(KanbanBoardConfig.self, forKey: .kanbanConfig)
-        limit = try c.decodeIfPresent(Int.self, forKey: .limit)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-            try c.encode(title, forKey: .title)
-        }
-        if let icon = icon?.trimmingCharacters(in: .whitespacesAndNewlines), !icon.isEmpty {
-            try c.encode(icon, forKey: .icon)
-        }
-        if let extendsPath = extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines), !extendsPath.isEmpty {
-            try c.encode(extendsPath, forKey: .extendsPath)
-        }
-        if let filter, !filter.children.isEmpty {
-            try c.encode(filter, forKey: .filter)
-        }
-        try c.encodeIfPresent(archived, forKey: .archived)
-        try c.encodeIfPresent(sort, forKey: .sort)
-        try c.encodeIfPresent(viewAs, forKey: .viewAs)
-        try c.encodeIfPresent(notesLayout, forKey: .notesLayout)
-        try c.encodeIfPresent(todoLayout, forKey: .todoLayout)
-        try c.encodeIfPresent(calendarLayout, forKey: .calendarLayout)
-        try c.encodeIfPresent(kanbanConfig, forKey: .kanbanConfig)
-        if let limit {
-            try c.encode(Self.clampedLimit(limit), forKey: .limit)
-        }
-    }
-
-    static func clampedLimit(_ raw: Int) -> Int {
-        min(max(raw, minLimit), maxLimit)
-    }
-
-    var effectiveLimit: Int {
-        Self.clampedLimit(limit ?? Self.defaultLimit)
-    }
-
-    var hasMeaningfulConfiguration: Bool {
-        extendsPath != nil
-            || viewAs != nil
-            || (filter != nil && !(filter?.children.isEmpty ?? true))
-            || todoLayout != nil
-            || notesLayout != nil
-            || calendarLayout != nil
-            || kanbanConfig != nil
-            || sort != nil
-            || archived != nil
-            || title != nil
-    }
-
+extension InlineViewBlockSpec {
     func resolve(
         hostPath: String,
         lookupView: (String) -> WorkspaceView?,
         resolveRelativePath: ((String, String) -> String?)? = nil
     ) -> InlineViewResolution {
         let resolvedID = "\(hostPath)#inline-view"
-        if let rawExtends = extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawExtends.isEmpty {
-            let normalizedExtends = WorkspacePath.normalize(rawExtends) ?? rawExtends
-            let base: WorkspaceView?
-            let resolvedBasePath: String
-            if let direct = lookupView(rawExtends) ?? (normalizedExtends != rawExtends ? lookupView(normalizedExtends) : nil) {
-                base = direct
-                resolvedBasePath = direct.id
-            } else if let rel = resolveRelativePath?(rawExtends, hostPath),
-                      let relativeBase = lookupView(rel) {
-                base = relativeBase
-                resolvedBasePath = relativeBase.id
-            } else {
-                base = nil
-                resolvedBasePath = normalizedExtends
-            }
-
-            guard let base else {
-                return .unresolvedBase(missingPath: resolvedBasePath)
-            }
-            if let chained = base.extendsPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !chained.isEmpty {
-                return .chainedExtensionNotAllowed(basePath: resolvedBasePath)
-            }
-
-            let inlineFilter = filter ?? FilterGroup(id: "where")
-            let mergedFilter = ViewDocument.conjoin(base.filter, inlineFilter)
-            let mergedArchived = archived ?? base.archived
-            let mergedSort = sort ?? base.sort
-            let mergedViewAs = viewAs ?? base.viewAs
-            let mergedTodoLayout = todoLayout ?? base.todoLayout
-            let mergedNotesLayout = notesLayout ?? base.notesLayout
-            let mergedCalendarLayout = calendarLayout ?? base.calendarLayout
-            let mergedKanban = kanbanConfig ?? base.kanbanConfig
-
-            let hasOverrides = !inlineFilter.children.isEmpty
-                || (archived != nil && mergedArchived != base.archived)
-                || (sort != nil && mergedSort != base.sort)
-                || (viewAs != nil && mergedViewAs != base.viewAs)
-                || (todoLayout != nil && mergedTodoLayout != base.todoLayout)
-                || (notesLayout != nil && mergedNotesLayout != base.notesLayout)
-                || (calendarLayout != nil && mergedCalendarLayout != base.calendarLayout)
-
-            let merged = WorkspaceView(
+        switch ViewDocument.resolveBase(
+            extendsPath: extendsPath,
+            hostPath: hostPath,
+            lookupView: lookupView,
+            resolveRelativePath: resolveRelativePath
+        ) {
+        case .unresolvedBase(let missingPath):
+            return .unresolvedBase(missingPath: missingPath)
+        case .chainedExtensionNotAllowed(let basePath):
+            return .chainedExtensionNotAllowed(basePath: basePath)
+        case .found(let base):
+            let merged = ViewDocument.merge(
+                base: base,
+                override: self,
                 id: resolvedID,
-                title: (title?.isEmpty == false ? title! : base.title),
-                icon: icon ?? base.icon,
-                extendsPath: resolvedBasePath,
-                filter: mergedFilter,
-                archived: mergedArchived,
-                sort: mergedSort,
-                viewAs: mergedViewAs,
-                notesLayout: mergedNotesLayout,
-                todoLayout: mergedTodoLayout,
-                calendarLayout: mergedCalendarLayout,
-                kanbanConfig: mergedKanban,
-                showMatchingCount: base.showMatchingCount,
                 showUnreadIndicator: false
             )
+            let hasOverrides = !(filter?.children.isEmpty ?? true)
+                || (archived != nil && merged.archived != base.archived)
+                || (sort != nil && merged.sort != base.sort)
+                || (viewAs != nil && merged.viewAs != base.viewAs)
+                || (todoLayout != nil && merged.todoLayout != base.todoLayout)
+                || (notesLayout != nil && merged.notesLayout != base.notesLayout)
+                || (calendarLayout != nil && merged.calendarLayout != base.calendarLayout)
             return .resolved(
                 view: merged,
-                baseViewPath: resolvedBasePath,
+                baseViewPath: base.id,
                 limit: effectiveLimit,
                 hasInlineOverrides: hasOverrides
             )
+        case .none:
+            let resolvedPresentation = viewAs ?? (todoLayout != nil ? .todos : .notes)
+            let defaultTitle = resolvedPresentation == .todos ? "Todos" : resolvedPresentation.label
+            let standalone = WorkspaceView(
+                id: resolvedID,
+                title: (title?.isEmpty == false ? title! : defaultTitle),
+                icon: icon,
+                extendsPath: nil,
+                filter: filter ?? FilterGroup(id: "where"),
+                archived: archived ?? .exclude,
+                sort: sort ?? .defaultRecent,
+                viewAs: resolvedPresentation,
+                notesLayout: notesLayout ?? .list,
+                todoLayout: todoLayout ?? .nested,
+                calendarLayout: calendarLayout ?? .month,
+                kanbanConfig: kanbanConfig,
+                showMatchingCount: true,
+                showUnreadIndicator: false
+            )
+            return .resolved(
+                view: standalone,
+                baseViewPath: nil,
+                limit: effectiveLimit,
+                hasInlineOverrides: true
+            )
         }
-
-        let resolvedPresentation = viewAs ?? (todoLayout != nil ? .todos : .notes)
-        let defaultTitle = resolvedPresentation == .todos ? "Todos" : resolvedPresentation.label
-        let standalone = WorkspaceView(
-            id: resolvedID,
-            title: (title?.isEmpty == false ? title! : defaultTitle),
-            icon: icon,
-            extendsPath: nil,
-            filter: filter ?? FilterGroup(id: "where"),
-            archived: archived ?? .exclude,
-            sort: sort ?? .defaultRecent,
-            viewAs: resolvedPresentation,
-            notesLayout: notesLayout ?? .list,
-            todoLayout: todoLayout ?? .nested,
-            calendarLayout: calendarLayout ?? .month,
-            kanbanConfig: kanbanConfig,
-            showMatchingCount: true,
-            showUnreadIndicator: false
-        )
-        return .resolved(
-            view: standalone,
-            baseViewPath: nil,
-            limit: effectiveLimit,
-            hasInlineOverrides: true
-        )
     }
 
     @MainActor
