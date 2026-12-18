@@ -2,6 +2,17 @@ import UIKit
 
 /// Shared pure-UIKit self-sizing collection view for link lists (both read-only and editable).
 final class SelfSizingLinkListCollectionView: UICollectionView {
+    private(set) static var makeUIViewCount: Int = 0
+    private(set) static var dismantleUIViewCount: Int = 0
+
+    static func recordMakeUIView() {
+        makeUIViewCount &+= 1
+    }
+
+    static func recordDismantleUIView() {
+        dismantleUIViewCount &+= 1
+    }
+
     private var pendingIntrinsicInvalidation = false
     private(set) var lastMeasuredHeight: CGFloat = 0
     private var lastInvalidatedHeight: CGFloat?

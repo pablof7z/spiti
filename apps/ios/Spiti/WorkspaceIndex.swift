@@ -318,6 +318,7 @@ struct WorkspaceIndex {
     }
 
     struct PageCache {
+        private(set) static var buildCount: Int = 0
         private var pages: [String: Page] = [:]
         private var calendar: Calendar?
         private var rosterSignature: WorkspaceMentions.RosterSignature?
@@ -331,6 +332,7 @@ struct WorkspaceIndex {
             isHiddenScope: ((String) -> Bool)? = nil,
             pathCatalog: LogicalPathCatalog? = nil
         ) -> WorkspaceIndex {
+            Self.buildCount &+= 1
             let currentCalendar = Calendar.current
             let currentRosterSignature = WorkspaceMentions.RosterSignature(roster: roster)
             if calendar != currentCalendar || rosterSignature != currentRosterSignature {

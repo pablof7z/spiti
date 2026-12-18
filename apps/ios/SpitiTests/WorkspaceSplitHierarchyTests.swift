@@ -380,4 +380,166 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         XCTAssertEqual(rightActiveBoldItems.count, 0, "Inactive note pane must not contribute editor formatting items to toolbar")
     }
     #endif
+
+    func testSiblingSplitPaneLinkListsStayIsolatedDuringEditsInAnotherPane() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-split-linklist-isolation-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        store.edit("alpha.md", text: "---\nshort-description: Alpha summary\n---\n# Alpha\n")
+        store.edit("beta.md", text: "---\nshort-description: Beta summary\n---\n# Beta\n")
+        store.edit("gamma.md", text: "---\nshort-description: Gamma summary\n---\n# Gamma\n")
+        store.edit("delta.md", text: "---\nshort-description: Delta summary\n---\n# Delta\n")
+
+        let leftInitial = """
+        # Left Hub
+
+        Left prose line.
+
+        - [[alpha|Alpha]]
+        - [[beta|Beta]]
+        """
+        let rightInitial = """
+        # Right Hub
+
+        Right prose line.
+
+        - [[gamma|Gamma]]
+        - [[delta|Delta]]
+        """
+        store.edit("left.md", text: leftInitial)
+        store.edit("right.md", text: rightInitial)
+
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "left.md"))
+        let leftPaneID = controller.activePaneID
+        XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "right.md")))
+        controller.focusPane(id: leftPaneID)
+
+        struct SplitLinkListHarness: View {
+            @ObservedObject var controller: WorkspaceLayoutController
+            let store: WorkspaceStore
+            let sync: WorkspaceSyncCoordinator
+
+            var body: some View {
+                WorkspaceSplitTreeView(
+                    node: controller.activeTab.root,
+                    activePaneID: controller.activePaneID,
+                    showsFocusIndicator: true,
+                    onFocusPane: { controller.focusPane(id: $0) },
+                    onUpdateRatio: { controller.updateSplitRatio(splitID: $0, ratio: $1) },
+                    leafContent: { pane, isActive in
+                        NavigationStack {
+                            WorkspaceDocumentScreen(
+                                path: pane.selection.activeNotePath,
+                                isRoot: false,
+                                autoFocus: false,
+                                showsBackButton: false,
+                                store: store,
+                                sync: sync,
+                                onNavigate: { _ in },
+                                onNavigateBack: {},
+                                onJumpToHierarchy: { _ in },
+                                onOpenTagSearch: { _ in },
+                                isActivePane: isActive,
+                                onRequestFocusPane: {
+                                    controller.focusPane(id: pane.id)
+                                }
+                            )
+                        }
+                        .id(pane.id)
+                        .environment(\.isActiveWorkspacePane, isActive)
+                    }
+                )
+            }
+        }
+
+        func pump(_ host: UIViewController, iterations: Int = 6, step: TimeInterval = 0.05) {
+            for _ in 0..<iterations {
+                RunLoop.main.run(until: Date().addingTimeInterval(step))
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+        }
+
+        let (window, host) = hostView(
+            SplitLinkListHarness(controller: controller, store: store, sync: sync),
+            size: CGSize(width: 1200, height: 800)
+        )
+        pump(host)
+        defer { window.isHidden = true }
+
+        let collectionViews = collectSubviews(of: SelfSizingLinkListCollectionView.self, in: window)
+            .sorted { $0.convert($0.bounds, to: window).minX < $1.convert($1.bounds, to: window).minX }
+        XCTAssertEqual(collectionViews.count, 2, "Expected one SelfSizingLinkListCollectionView per split pane")
+        let leftCV = collectionViews[0]
+        let rightCV = collectionViews[1]
+        XCTAssertNotEqual(ObjectIdentifier(leftCV), ObjectIdentifier(rightCV))
+        let leftInitialTitles = Set([0, 1].compactMap {
+            (leftCV.cellForItem(at: IndexPath(item: $0, section: 0))?.contentConfiguration as? UIListContentConfiguration)?.text
+        })
+        let rightInitialTitles = Set([0, 1].compactMap {
+            (rightCV.cellForItem(at: IndexPath(item: $0, section: 0))?.contentConfiguration as? UIListContentConfiguration)?.text
+        })
+        XCTAssertEqual(leftInitialTitles, ["Alpha", "Beta"])
+        XCTAssertEqual(rightInitialTitles, ["Gamma", "Delta"])
+
+        let textViews = collectSubviews(of: MarkdownInputTextView.self, in: window)
+            .sorted { $0.convert($0.bounds, to: window).minX < $1.convert($1.bounds, to: window).minX }
+        XCTAssertEqual(textViews.count, 2)
+        let leftTV = textViews[0]
+
+        let leftCVID = ObjectIdentifier(leftCV)
+        let rightCVID = ObjectIdentifier(rightCV)
+        let makeBefore = SelfSizingLinkListCollectionView.makeUIViewCount
+        let dismantleBefore = SelfSizingLinkListCollectionView.dismantleUIViewCount
+
+        // 1. Type prose in left pane and let debounced persist() commit to store.
+        XCTAssertTrue(leftTV.becomeFirstResponder())
+        pump(host, iterations: 2, step: 0.02)
+        let endLoc = (leftTV.text as NSString).length
+        leftTV.selectedRange = NSRange(location: endLoc, length: 0)
+        for ch in " edited" {
+            let s = String(ch)
+            if leftTV.delegate?.textView?(leftTV, shouldChangeTextIn: leftTV.selectedRange, replacementText: s) ?? true {
+                leftTV.insertText(s)
+            }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+        pump(host, iterations: 4)
+        XCTAssertTrue(store.text(for: "left.md").contains("edited"))
+
+        // 2. Enter inline edit on left pane's link list; sibling right pane must stay untouched.
+        leftCV.delegate?.collectionView?(leftCV, didSelectItemAt: IndexPath(item: 0, section: 0))
+        pump(host, iterations: 6)
+
+        let leftEditField = collectSubviews(of: UITextField.self, in: leftCV).first {
+            $0.accessibilityIdentifier == "link-list-edit-title"
+        }
+        XCTAssertNotNil(leftEditField, "Expected inline-edit LinkListUITextField in left pane")
+        XCTAssertTrue(leftEditField?.isFirstResponder == true)
+
+        XCTAssertEqual(SelfSizingLinkListCollectionView.makeUIViewCount - makeBefore, 0)
+        XCTAssertEqual(SelfSizingLinkListCollectionView.dismantleUIViewCount - dismantleBefore, 0)
+
+        let currentCVs = collectSubviews(of: SelfSizingLinkListCollectionView.self, in: window)
+            .sorted { $0.convert($0.bounds, to: window).minX < $1.convert($1.bounds, to: window).minX }
+        XCTAssertEqual(currentCVs.count, 2)
+        XCTAssertEqual(ObjectIdentifier(currentCVs[0]), leftCVID)
+        XCTAssertEqual(ObjectIdentifier(currentCVs[1]), rightCVID)
+
+        // Right pane link list stays in display mode with zero leaked edit fields or add controls.
+        let rightEditFields = collectSubviews(of: UITextField.self, in: rightCV)
+        XCTAssertTrue(rightEditFields.isEmpty, "Edits in left pane must never leak inline-edit fields into sibling right pane")
+        XCTAssertFalse(collectAccessibilityIdentifiers(in: rightCV).contains("link-list-add-button"))
+        XCTAssertTrue(rightCV.cellForItem(at: IndexPath(item: 0, section: 0)) is LinkListDisplayCell)
+        XCTAssertTrue(rightCV.cellForItem(at: IndexPath(item: 1, section: 0)) is LinkListDisplayCell)
+        let rightAfterTitles = Set([0, 1].compactMap {
+            (rightCV.cellForItem(at: IndexPath(item: $0, section: 0))?.contentConfiguration as? UIListContentConfiguration)?.text
+        })
+        XCTAssertEqual(rightAfterTitles, ["Gamma", "Delta"])
+        XCTAssertEqual(store.text(for: "right.md"), rightInitial)
+    }
 }

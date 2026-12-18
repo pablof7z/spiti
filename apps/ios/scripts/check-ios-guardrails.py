@@ -30,6 +30,8 @@ Enforces architectural and UX invariants learned from repeated corrections:
   26. toolbar-buttons-use-label: toolbar buttons and menus must use `Label("<Title>", systemImage: ...)` instead of bare `Image(systemName:)` so Mac Catalyst's `>>` toolbar overflow menu never renders blank rows.
   27. no-tracked-bytecode: do not commit Python bytecode (`*.pyc` or `__pycache__`).
   28. no-saved-view-terminology: call them 'View' / 'Views' (ordinary `type: view` notes), never 'Saved View' / 'Saved Views', `SavedQuery*`, or `saved-view-*` across iOS, UI review tests, backend Rust/Swift, DESIGN.md, and repo skills.
+  29. no-unequatable-anyview-in-editor: do not use un-Equatable `AnyView` (or un-Equatable plugin footer/block AnyView factories) inside `SegmentedNoteEditor` block/footer rendering paths; wrap dynamic plugin blocks/footers in concrete or `Equatable` views so SwiftUI structural diffing preserves `SelfSizingLinkListCollectionView` and inline-edit focus.
+  30. no-extract-linked-paths-in-plugin-views: do not call `MarkdownBlocks.extractLinkedWorkspacePaths` inside plugin view bodies or SwiftUI `body` blocks; use precomputed codec/index metadata instead of re-parsing Markdown on render.
 
 Inline exceptions require reason, expiry date, and human approval:
   // guardrail-allow(<rule>): <reason> (expires YYYY-MM-DD, approved: <name>)
@@ -250,6 +252,12 @@ def check_pbxproj_sync(root: pathlib.Path) -> list[str]:
 
 def strip_line_comment(line: str) -> str:
     return line.split("//", 1)[0]
+
+
+def strip_comments_and_strings(line: str) -> str:
+    """Strip single-line comments and mask string literals for brace/identifier scanning."""
+    code = strip_line_comment(line)
+    return re.sub(r'"(?:\\.|[^"\\])*"', '""', code)
 
 
 def check_line_rule(
@@ -474,6 +482,164 @@ def check_performance_guardrails(root: pathlib.Path) -> list[str]:
                 "FolderWatcher must use CoreServices FSEventStreamCreate on Mac Catalyst (#if targetEnvironment(macCatalyst)) "
                 "instead of DispatchSource/polling fallback loops (f4c7f64)."
             )
+
+    # 29. no-unequatable-anyview-in-editor
+    errors.extend(_check_unequatable_anyview_in_editor(root, today))
+
+    # 30. no-extract-linked-paths-in-plugin-views
+    errors.extend(_check_extract_linked_paths_in_plugin_views(root, today))
+
+    return errors
+
+
+def _check_unequatable_anyview_in_editor(root: pathlib.Path, today: datetime.date) -> list[str]:
+    errors: list[str] = []
+    spiti_dir = root / "apps" / "ios" / "Spiti"
+    type_decl_re = re.compile(r"\b(?:struct|class|enum|extension)\s+([A-Za-z_]\w*)\b")
+    anyview_re = re.compile(r"\bAnyView\b")
+    plugin_editor_anyview_call_re = re.compile(
+        r"\bpluginHost\s*\.\s*(?:makeNoteFooter\w*|noteFooter\w*|makeFooter\w*|makeEditorBlock\w*|makeBlock\w*|footerView\w*|blockView\w*)\s*\("
+    )
+    guidance = (
+        "Do not render un-Equatable AnyView inside SegmentedNoteEditor block/footer paths; "
+        "type-erased views defeat SwiftUI structural diffing and tear down SelfSizingLinkListCollectionView "
+        "during prose typing. Wrap plugin block/footer views in a concrete Equatable SwiftUI view or EquatableView."
+    )
+
+    def scan_file(path: pathlib.Path, require_block_or_footer_type: bool) -> None:
+        if not path.is_file():
+            return
+        rel = path.relative_to(root)
+        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        brace_depth = 0
+        pending_header: str | None = None
+        pending_type_name: str | None = None
+        # Stack of (body_entry_depth, type_name, is_equatable)
+        type_stack: list[tuple[int, str, bool]] = []
+
+        for lineno, raw in enumerate(raw_lines, start=1):
+            masked = strip_comments_and_strings(raw)
+            code = strip_line_comment(raw)
+
+            if pending_header is None:
+                m = type_decl_re.search(masked)
+                if m:
+                    pending_header = masked[m.start() :]
+                    pending_type_name = m.group(1)
+            else:
+                pending_header += " " + masked
+
+            prev_depth = brace_depth
+            brace_depth += masked.count("{") - masked.count("}")
+
+            if pending_header is not None and "{" in masked:
+                header_part = pending_header.split("{", 1)[0]
+                is_equatable = bool(re.search(r"\bEquatable\b", header_part))
+                # Entry depth is the depth right after the opening '{' of this type declaration.
+                open_delta = masked.split("{", 1)[0].count("{") - masked.split("{", 1)[0].count("}") + 1
+                entry_depth = prev_depth + open_delta
+                type_stack.append((entry_depth, pending_type_name or "", is_equatable))
+                pending_header = None
+                pending_type_name = None
+
+            active_type = type_stack[-1] if type_stack else None
+            in_equatable_type = active_type is not None and active_type[2]
+            active_name = active_type[1] if active_type else ""
+            in_target_type = (
+                not require_block_or_footer_type
+                or bool(re.search(r"(?:Block|Footer).*View$", active_name))
+            )
+
+            if in_target_type and not in_equatable_type:
+                has_equatable_wrapper = (
+                    "EquatableView(" in code
+                    or ".equatable()" in code
+                )
+                if anyview_re.search(code) and not has_equatable_wrapper:
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        raw,
+                        "no-unequatable-anyview-in-editor",
+                        guidance,
+                        today,
+                        errors,
+                    )
+                elif not require_block_or_footer_type and plugin_editor_anyview_call_re.search(code) and not has_equatable_wrapper:
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        raw,
+                        "no-unequatable-anyview-in-editor",
+                        guidance,
+                        today,
+                        errors,
+                    )
+
+            while type_stack and brace_depth < type_stack[-1][0]:
+                type_stack.pop()
+
+    scan_file(spiti_dir / "SegmentedNoteEditor.swift", require_block_or_footer_type=False)
+    plugins_dir = spiti_dir / "Plugins"
+    if plugins_dir.is_dir():
+        for plugin_swift in sorted(plugins_dir.rglob("*.swift")):
+            scan_file(plugin_swift, require_block_or_footer_type=True)
+
+    return errors
+
+
+def _check_extract_linked_paths_in_plugin_views(root: pathlib.Path, today: datetime.date) -> list[str]:
+    errors: list[str] = []
+    extract_re = re.compile(r"\bMarkdownBlocks\s*\.\s*extractLinkedWorkspacePaths\b")
+    view_body_start_re = re.compile(r"\bvar\s+body\s*:\s*some\s+View\b|@ViewBuilder\b|->\s*some\s+View\b")
+    guidance = (
+        "Do not call MarkdownBlocks.extractLinkedWorkspacePaths inside plugin view bodies or SwiftUI View body "
+        "rendering; pass precomputed link targets or cached metadata instead of re-parsing Markdown on render."
+    )
+
+    for swift_file in iter_ios_swift_files(root):
+        rel = swift_file.relative_to(root)
+        rel_str = rel.as_posix()
+        is_plugin_file = (
+            rel_str.startswith(("apps/ios/Spiti/Plugins/", "apps/ios/SpitiPluginKit/", "plugins/"))
+            or "Plugin" in swift_file.name
+        )
+        raw_lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
+
+        in_view_body = False
+        pending_view_sig = False
+        body_depth = 0
+        for lineno, raw in enumerate(raw_lines, start=1):
+            masked = strip_comments_and_strings(raw)
+            code = strip_line_comment(raw)
+
+            if not in_view_body:
+                if view_body_start_re.search(masked):
+                    if "{" in masked:
+                        in_view_body = True
+                        body_depth = masked.count("{") - masked.count("}")
+                    else:
+                        pending_view_sig = True
+                elif pending_view_sig and "{" in masked:
+                    in_view_body = True
+                    pending_view_sig = False
+                    body_depth = masked.count("{") - masked.count("}")
+            else:
+                body_depth += masked.count("{") - masked.count("}")
+
+            if (is_plugin_file or in_view_body) and extract_re.search(code):
+                check_line_rule(
+                    rel,
+                    lineno,
+                    raw,
+                    "no-extract-linked-paths-in-plugin-views",
+                    guidance,
+                    today,
+                    errors,
+                )
+
+            if in_view_body and body_depth <= 0:
+                in_view_body = False
 
     return errors
 

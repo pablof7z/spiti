@@ -26,6 +26,7 @@ enum UIReviewScenario: String {
     case linkListShowcase = "link-list-showcase"
     case inlinedViewsShowcase = "inlined-views-showcase"
     case typingPerfLarge = "typing-perf-large"
+    case typingPerfLinklist = "typing-perf-linklist"
 
     static var current: UIReviewScenario? {
         ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"]
@@ -133,7 +134,8 @@ enum SpitiReviewFixtures {
             || scenario == .linkedNoteRendering
             || scenario == .linkListShowcase
             || scenario == .inlinedViewsShowcase
-            || scenario == .typingPerfLarge,
+            || scenario == .typingPerfLarge
+            || scenario == .typingPerfLinklist,
            store.groupName == nil {
             let notes = store.notes
             try? store.setDisplayName("Alex")
@@ -268,6 +270,96 @@ enum SpitiReviewFixtures {
                 let folder = folders[i % folders.count]
                 let path = "\(folder)/note-\(i).md"
                 let body = "# Note \(i)\n\nSynthetic note \(i) in #\(folder) for realistic folder-watcher and catalog load.\n\n- [ ] Task \(i)\n"
+                store.edit(path, text: body)
+            }
+
+        case .typingPerfLinklist:
+            let leadSections = (0..<3).map { idx in
+                """
+                ## Overview \(idx)
+
+                Household planning for **workstream \(idx)** with [Ref \(idx)](projects/note-\(idx).md), [[linked-\(idx % 10).md|Linked \(idx % 10)]], and #tag\(idx % 7) in normal prose.
+                """
+            }.joined(separator: "\n\n")
+
+            let linkedIndices = 0..<10
+            let statuses = ["planning", "in-progress", "needs-decision", "done"]
+            let icons = ["🏡", "🧰", "🪴", "✈️", "🍳", "📚", "🧾", "🎵", "🧭", "🛠️"]
+            for idx in linkedIndices {
+                let status = statuses[idx % statuses.count]
+                let icon = icons[idx % icons.count]
+                store.edit("linked-\(idx).md", text: """
+                ---
+                icon: "\(icon)"
+                status: \(status)
+                short-description: Active workstream \(idx) with shared household milestones
+                ---
+                # Linked Workstream \(idx)
+
+                Notes and status updates for linked workstream \(idx). #workstream\(idx % 4)
+                """)
+            }
+
+            store.edit("projects.md", text: """
+            ---
+            icon: "📁"
+            status: in-progress
+            short-description: Shared workspace folder with seeded child notes
+            ---
+            # Projects Hub
+
+            Central folder for active household notes.
+            """)
+
+            let linkListLines = linkedIndices.map { idx in
+                "- [[linked-\(idx).md|Linked Workstream \(idx)]]"
+            } + [
+                "- [[projects.md|Projects Hub]]",
+                "- [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/)"
+            ]
+
+            let trailingSections = (3..<65).map { idx in
+                """
+                ## Section \(idx)
+
+                Household notes for **item \(idx)** with [Ref \(idx)](projects/note-\(idx).md), [[linked-\(idx % 10).md|Workstream \(idx % 10)]], and #tag\(idx % 7) in normal prose.
+                """
+            }.joined(separator: "\n\n")
+
+            store.edit(
+                WorkspacePath.rootStoragePath,
+                text: """
+                # Household Link-List Perf Workspace
+
+                \(leadSections)
+
+                ## Linked Workstreams
+
+                \(linkListLines.joined(separator: "\n"))
+
+                \(trailingSections)
+                """
+            )
+
+            for idx in 0..<8 {
+                let status = statuses[(idx + 1) % statuses.count]
+                let icon = icons[(idx + 3) % icons.count]
+                store.edit("unlinked-\(idx).md", text: """
+                ---
+                icon: "\(icon)"
+                status: \(status)
+                short-description: Unlinked child note \(idx) waiting in companion folder
+                ---
+                # Unlinked Child \(idx)
+
+                Direct child note \(idx) that is intentionally not linked in the root body. #unlinked
+                """)
+            }
+
+            let seedCount = Int(ProcessInfo.processInfo.environment["SPITI_PERF_SEED_NOTES"] ?? "200") ?? 200
+            for i in 0..<max(0, seedCount) {
+                let path = "projects/note-\(i).md"
+                let body = "# Note \(i)\n\nSynthetic note \(i) in #projects for realistic folder-watcher and catalog load.\n\n- [ ] Task \(i)\n"
                 store.edit(path, text: body)
             }
 
