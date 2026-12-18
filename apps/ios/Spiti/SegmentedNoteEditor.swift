@@ -45,7 +45,7 @@ struct SegmentedNoteEditor: View {
     let imageProvider: (String) -> UIImage?
 
     let onEdit: (_ original: String, _ updated: String) -> Bool
-    let onOpenLinkedTarget: (String, Bool) -> Void
+    let onOpenLinkedTarget: (String) -> Void
     var onOpenWorkspacePage: ((String) -> Void)? = nil
     let onOpenCreatedPage: (String) -> Void
     let onOpenPendingSubNote: (MarkdownBlock) -> Void
@@ -398,7 +398,7 @@ struct SegmentedNoteEditor: View {
                                         }
                                     },
                                     onOpenLink: { target in
-                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                        onOpenLinkedTarget(target)
                                     },
                                     onOpenTag: onOpenTag,
                                     onPromoteLine: { title in
@@ -528,7 +528,7 @@ struct SegmentedNoteEditor: View {
                                     onChangeCollapseWindow: onChangeCollapseWindow,
                                     onToggleShowArchived: onToggleShowArchived,
                                     onOpenLink: { target in
-                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                        onOpenLinkedTarget(target)
                                     },
                                     onAddItem: { newItem in
                                         session.addLinkListItem(blockID: blockID, item: newItem)
@@ -604,7 +604,7 @@ struct SegmentedNoteEditor: View {
                                         store.linkedNoteSummary(target, from: path)
                                     },
                                     onOpenLink: { target in
-                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                        onOpenLinkedTarget(target)
                                     },
                                     onOpenTag: onOpenTag,
                                     onUpdate: { updatedTable, debounced in
@@ -659,7 +659,7 @@ struct SegmentedNoteEditor: View {
                                     accentColor: accent,
                                     allowsEditing: allowsEditing,
                                     onOpenLink: { target in
-                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                        onOpenLinkedTarget(target)
                                     },
                                     onUpdateRawCode: { updatedRaw in
                                         session.updateCardsBlock(blockID: blockID, rawCode: updatedRaw)
@@ -749,7 +749,7 @@ struct SegmentedNoteEditor: View {
                                             onOpenWorkspacePage(targetPath)
                                         } else {
                                             let rootTarget = targetPath.hasPrefix("/") ? targetPath : "/\(targetPath)"
-                                            onOpenLinkedTarget(rootTarget, false)
+                                            onOpenLinkedTarget(rootTarget)
                                         }
                                     },
                                     onOpenSubNote: onOpenSubNote,
@@ -830,7 +830,7 @@ struct SegmentedNoteEditor: View {
                                     onDelete: { session.deleteItem(blockIndex: blockIndex, itemID: $0) },
                                     onOpenItemPage: { session.openOrCreateItemPage(blockIndex: blockIndex, itemID: $0) },
                                     onOpenLink: { target in
-                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                        onOpenLinkedTarget(target)
                                     }
                                 )
                                 .id(blockID)
@@ -1064,7 +1064,7 @@ struct SegmentedNoteEditor: View {
                                 if let onOpenWorkspacePage {
                                     onOpenWorkspacePage(targetPath)
                                 } else {
-                                    onOpenLinkedTarget(WorkspacePath.relativeLink(from: path, to: targetPath), false)
+                                    onOpenLinkedTarget(WorkspacePath.relativeLink(from: path, to: targetPath))
                                 }
                             },
                             onChangeFolderSort: onChangeFolderSort,

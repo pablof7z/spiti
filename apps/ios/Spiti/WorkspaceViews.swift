@@ -4248,37 +4248,34 @@ struct WorkspaceDocumentScreen: View {
         onNavigate(.file(path: store.proposedSubNotePath(for: draft), autoFocus: true, pendingSubNote: draft))
     }
 
-    private func handleOpenLinkedTarget(_ target: String, _ isExternal: Bool) {
-        if isExternal, let url = URL(string: target) {
-            #if targetEnvironment(macCatalyst)
-            if let webURL = WorkspacePath.webURL(from: target),
-               WorkspaceNavigator.handleModifiedWebURLClick(webURL, surface: .note, openWebLink: openWebLink) {
-                return
-            }
-            #endif
-            openURL(url)
-            return
-        }
-        guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: effectivePath) else { return }
-        switch link {
-        case .external(let rawURL):
-            if let url = URL(string: rawURL) {
-                openURL(url)
-            }
-        case .attachment(let assetPath, _):
-            if let localURL = store.localAssetURL(for: assetPath) {
+    private func handleOpenLinkedTarget(_ target: String) {
+        #if targetEnvironment(macCatalyst)
+        let webHandler = openWebLink
+        #else
+        let webHandler: ((URL, OpenDisposition) -> Void)? = nil
+        #endif
+        WorkspaceNavigator.openWorkspaceLink(
+            target,
+            from: effectivePath,
+            store: store,
+            surface: .note,
+            openURL: openURL,
+            openWebLink: webHandler,
+            onOpenNote: { resolved in
+                let exists = store.exists(resolved)
+                let isSynthesizedDirectory = !exists && !store.directoryCards(
+                    forDocumentPath: resolved,
+                    includeHidden: store.showHiddenPaths
+                ).isEmpty
+                onNavigate(.file(path: resolved, autoFocus: !exists && !isSynthesizedDirectory))
+            },
+            onOpenAttachment: { localURL in
                 quickLookItem = QuickLookPreviewItem(url: localURL)
-            } else {
+            },
+            onMissingAttachment: {
                 noteActionIssue = "This attachment is still downloading."
             }
-        case .note(let resolved):
-            let exists = store.exists(resolved)
-            let isSynthesizedDirectory = !exists && !store.directoryCards(
-                forDocumentPath: resolved,
-                includeHidden: store.showHiddenPaths
-            ).isEmpty
-            onNavigate(.file(path: resolved, autoFocus: !exists && !isSynthesizedDirectory))
-        }
+        )
     }
 
     private var saveFailureBanner: some View {

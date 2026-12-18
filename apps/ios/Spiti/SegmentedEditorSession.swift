@@ -198,7 +198,7 @@ final class SegmentedEditorSession {
 
     @ObservationIgnored var onEdit: ((_ original: String, _ updated: String) -> Bool)?
     @ObservationIgnored var onHideProperties: (() -> Void)?
-    @ObservationIgnored var onOpenLinkedTarget: ((String, Bool) -> Void)?
+    @ObservationIgnored var onOpenLinkedTarget: ((String) -> Void)?
     @ObservationIgnored var onOpenPendingSubNote: ((MarkdownBlock) -> Void)?
     @ObservationIgnored var onDismissKeyboard: (() -> Void)?
     @ObservationIgnored var onRequestActiveField: ((SegmentedNoteEditor.ActiveField?) -> Void)?
@@ -882,7 +882,7 @@ final class SegmentedEditorSession {
         }
         store.promotePendingSubNote(parentPath: path, block: block, targetPath: childPath, initialText: source)
         if store.didFailSave(childPath) {
-            onOpenLinkedTarget?(WorkspacePath.relativeLink(from: path, to: childPath), false)
+            onOpenLinkedTarget?(WorkspacePath.relativeLink(from: path, to: childPath))
             return nil
         }
         loadFromBody(NoteDocument(store.text(for: path)).body)
@@ -2006,7 +2006,7 @@ final class SegmentedEditorSession {
 
         if let target = item.linkTarget, !target.isEmpty {
             dismissEditing()
-            onOpenLinkedTarget?(target, WorkspacePath.isExternalURL(target))
+            onOpenLinkedTarget?(target)
             return
         }
 

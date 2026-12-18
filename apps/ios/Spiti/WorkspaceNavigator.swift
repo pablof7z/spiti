@@ -79,9 +79,14 @@ enum WorkspaceNavigator {
         surface: NavigationSurface = .note,
         openURL: OpenURLAction,
         openWebLink: ((URL, OpenDisposition) -> Void)? = nil,
+        onOpenWebURL: ((URL) -> Bool)? = nil,
         onOpenNote: (String) -> Void,
-        onOpenAttachment: ((URL) -> Void)? = nil
+        onOpenAttachment: ((URL) -> Void)? = nil,
+        onMissingAttachment: (() -> Void)? = nil
     ) {
+        if let onOpenWebURL, let webURL = WorkspacePath.webURL(from: target), onOpenWebURL(webURL) {
+            return
+        }
         if WorkspacePath.isExternalURL(target), let url = URL(string: target) {
             #if targetEnvironment(macCatalyst)
             if let webURL = WorkspacePath.webURL(from: target),
@@ -95,6 +100,9 @@ enum WorkspaceNavigator {
         guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: sourcePath) else { return }
         switch link {
         case .external(let rawURL):
+            if let onOpenWebURL, let webURL = WorkspacePath.webURL(from: rawURL), onOpenWebURL(webURL) {
+                return
+            }
             if let url = URL(string: rawURL) {
                 #if targetEnvironment(macCatalyst)
                 if let webURL = WorkspacePath.webURL(from: rawURL),
@@ -113,6 +121,8 @@ enum WorkspaceNavigator {
                 } else {
                     openURL(localURL)
                 }
+            } else {
+                onMissingAttachment?()
             }
         }
     }

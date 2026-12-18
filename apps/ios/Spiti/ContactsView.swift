@@ -232,7 +232,7 @@ struct ContactDetailView: View {
     let pageIconImage: UIImage?
     let liveMarkers: [LiveCollaboratorMarker]
     let liveHighlights: [AuthoredRange]
-    let onOpenLinkedTarget: (String, Bool) -> Void
+    let onOpenLinkedTarget: (String) -> Void
     let onOpenTag: (String) -> Void
     let onRequestEdit: () -> Void
 
@@ -673,7 +673,7 @@ struct ContactDetailView: View {
                     store.index.checklistLinkedNote(target, from: path)
                 },
                 onOpenLink: { target in
-                    onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                    onOpenLinkedTarget(target)
                 },
                 onOpenTag: onOpenTag
             )

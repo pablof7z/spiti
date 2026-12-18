@@ -1228,34 +1228,31 @@ struct WorkspaceSplitView: View {
         sourcePaneID: UUID?,
         controller: WorkspaceLayoutController
     ) {
-        if let webURL = WorkspacePath.webURL(from: target) {
-            handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: sourcePaneID)
-            return
-        }
-        guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: fromPath) else { return }
-        switch link {
-        case .external(let rawURL):
-            if let url = URL(string: rawURL) { openURL(url) }
-            return
-        case .attachment(let assetPath, _):
-            if let localURL = store.localAssetURL(for: assetPath) {
-                openURL(localURL)
+        WorkspaceNavigator.openWorkspaceLink(
+            target,
+            from: fromPath,
+            store: store,
+            surface: .note,
+            openURL: openURL,
+            onOpenWebURL: { webURL in
+                handleMacOpenWebLink(url: webURL, disposition: disposition, sourcePaneID: sourcePaneID)
+                return true
+            },
+            onOpenNote: { resolved in
+                let targetSelection: WorkspaceSidebarSelection = WorkspacePath.isRoot(resolved)
+                    ? .home
+                    : .note(path: resolved)
+                WorkspaceNavigator.execute(
+                    selection: targetSelection,
+                    disposition: disposition,
+                    sourcePaneID: sourcePaneID,
+                    controller: controller,
+                    availableSize: macSplitContainerSize,
+                    openExternalURL: { openURL($0) },
+                    openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
+                )
             }
-            return
-        case .note(let resolved):
-            let targetSelection: WorkspaceSidebarSelection = WorkspacePath.isRoot(resolved)
-                ? .home
-                : .note(path: resolved)
-            WorkspaceNavigator.execute(
-                selection: targetSelection,
-                disposition: disposition,
-                sourcePaneID: sourcePaneID,
-                controller: controller,
-                availableSize: macSplitContainerSize,
-                openExternalURL: { openURL($0) },
-                openInNewWindow: onOpenInNewWindow.map { handler in { sel, focus in handler(sel, focus, nil) } }
-            )
-        }
+        )
     }
 
     private func handleMacModifiedOpen(

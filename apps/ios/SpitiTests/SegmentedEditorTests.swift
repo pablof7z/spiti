@@ -2121,7 +2121,7 @@ final class SegmentedEditorTests: XCTestCase {
                     edits.append((path, updated))
                     return true
                 },
-                onOpenLinkedTarget: { _, _ in },
+                onOpenLinkedTarget: { _ in },
                 onOpenCreatedPage: { _ in },
                 onOpenPendingSubNote: { _ in },
                 onOpenTag: { _ in },
@@ -3171,7 +3171,7 @@ final class SegmentedEditorTests: XCTestCase {
                         store.edit("hub.md", text: updated)
                         return true
                     },
-                    onOpenLinkedTarget: { _, _ in },
+                    onOpenLinkedTarget: { _ in },
                     onOpenCreatedPage: { _ in },
                     onOpenPendingSubNote: { _ in },
                     onOpenTag: { _ in },
