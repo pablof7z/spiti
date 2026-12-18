@@ -427,77 +427,30 @@ final class WorkspacePool: ObservableObject {
         }
     }
 
-    func handleCommand(_ request: MacAppCommandRequest) async -> MacAppCommandResponse {
-        switch request.command {
-        case "ping":
+    func handleCommand(_ command: MacAppCommand) async -> MacAppCommandResponse {
+        switch command {
+        case .ping:
             return .success
-        case "navigate":
-            return await handleNavigateCommand(request.params ?? [:])
-        default:
-            return .failure("Unknown command: \(request.command)")
+        case .navigate(let navigate):
+            return await handleNavigateCommand(navigate)
         }
     }
 
-    private func handleNavigateCommand(_ params: [String: MacAppCommandParam]) async -> MacAppCommandResponse {
-        guard let rawPath = params["path"]?.stringValue,
-              let normalizedPath = SpitiNoteDeepLink.normalizePath(rawPath)
-        else {
+    private func handleNavigateCommand(_ command: MacAppNavigateCommand) async -> MacAppCommandResponse {
+        guard let normalizedPath = SpitiNoteDeepLink.normalizePath(command.path) else {
             return .failure("Missing or invalid 'path' parameter.")
-        }
-
-        let activate: Bool
-        if let rawActivate = params["activate"], rawActivate != .null {
-            guard let parsedBool = rawActivate.boolValue else {
-                return .failure("Invalid 'activate' parameter: expected boolean.")
-            }
-            activate = parsedBool
-        } else {
-            activate = true
-        }
-
-        let disposition: OpenDisposition?
-        if let rawDispositionParam = params["disposition"], rawDispositionParam != .null {
-            guard let rawDisposition = rawDispositionParam.stringValue else {
-                return .failure("Invalid 'disposition' parameter: expected string.")
-            }
-            let trimmedDisposition = rawDisposition
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            if trimmedDisposition.isEmpty {
-                disposition = nil
-            } else {
-                guard let parsed = SpitiNoteDeepLink.parseDisposition(trimmedDisposition) else {
-                    return .failure("Invalid disposition: \(trimmedDisposition)")
-                }
-                disposition = parsed
-            }
-        } else {
-            disposition = nil
         }
 
         let targetGroupID: UUID?
         let targetLocation: WorkspaceLocation
         let targetEntry: JoinedGroupEntry?
-        if let rawGroupParam = params["group"], rawGroupParam != .null {
-            guard let rawGroup = rawGroupParam.stringValue else {
-                return .failure("Invalid 'group' parameter: expected string.")
+        if let requestedGroupID = command.groupID {
+            guard let entry = groupRegistry.sortedGroups.first(where: { $0.groupID == requestedGroupID }) else {
+                return .failure("Group is not linked on this device.")
             }
-            let trimmedGroup = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedGroup.isEmpty && trimmedGroup.lowercased() != SpitiNoteDeepLink.localGroupToken {
-                guard let parsedUUID = UUID(uuidString: trimmedGroup) else {
-                    return .failure("Invalid group UUID: \(trimmedGroup)")
-                }
-                guard let entry = groupRegistry.sortedGroups.first(where: { $0.groupID == parsedUUID }) else {
-                    return .failure("Group is not linked on this device.")
-                }
-                targetGroupID = parsedUUID
-                targetLocation = entry.location
-                targetEntry = entry
-            } else {
-                targetLocation = focusedLocation ?? lastActiveLocation
-                targetEntry = groupRegistry.entry(forLocation: targetLocation)
-                targetGroupID = targetEntry?.groupID
-            }
+            targetGroupID = requestedGroupID
+            targetLocation = entry.location
+            targetEntry = entry
         } else {
             targetLocation = focusedLocation ?? lastActiveLocation
             targetEntry = groupRegistry.entry(forLocation: targetLocation)
@@ -508,7 +461,7 @@ final class WorkspacePool: ObservableObject {
             return .failure("No open Spiti+ workspace window is available.")
         }
 
-        if disposition == .newWindow {
+        if command.disposition == .newWindow {
             let session: WorkspaceSession
             if let warm = cachedSession(for: targetLocation) {
                 session = warm
@@ -532,9 +485,9 @@ final class WorkspacePool: ObservableObject {
             pendingDetachedOpen = PendingDetachedOpen(
                 windowID: fallbackPrimaryID,
                 target: target,
-                activate: activate
+                activate: command.activate
             )
-            if activate {
+            if command.activate {
                 MacAppCommandServer.activateApplication()
             }
             return .success
@@ -543,7 +496,7 @@ final class WorkspacePool: ObservableObject {
         guard let deepLink = SpitiNoteDeepLink(
             groupID: targetGroupID,
             path: normalizedPath,
-            disposition: disposition
+            disposition: command.disposition
         ) else {
             return .failure("Could not construct navigation target for path: \(normalizedPath)")
         }
@@ -557,8 +510,8 @@ final class WorkspacePool: ObservableObject {
                 return .failure(error.localizedDescription)
             }
         }
-        routeDeepLink(deepLink, toWindowID: targetWindowID, activate: activate)
-        if activate {
+        routeDeepLink(deepLink, toWindowID: targetWindowID, activate: command.activate)
+        if command.activate {
             MacAppCommandServer.activateApplication()
         }
         return .success

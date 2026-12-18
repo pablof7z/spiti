@@ -889,8 +889,8 @@ private struct WorkspaceWindowHost: View {
         loadState = .ready(session)
         pool.registerWindow(windowID, location: session.location, isActive: phase == .active)
         #if targetEnvironment(macCatalyst)
-        MacAppCommandServer.shared.start { [pool] request in
-            await pool.handleCommand(request)
+        MacAppCommandServer.shared.start { [pool] command in
+            await pool.handleCommand(command)
         }
         if let hostedScene {
             configureMacWindow(hostedScene)

@@ -231,6 +231,122 @@ struct DayBucketIndex {
     }
 }
 
+struct InvertedFacetTables {
+    let byTag: [String: [Int32]]
+    let byPropertyKey: [String: [Int32]]
+    let byPropertyKeyValue: [PropertyKeyValue: [Int32]]
+    let byStatus: [String: [Int32]]
+    let byAssignedMember: [UUID: [Int32]]
+    let byMentionedMember: [UUID: [Int32]]
+    let byPathPrefix: [String: [Int32]]
+    let dueDate: DayBucketIndex
+    let effectiveDate: DayBucketIndex
+    let dateRange: DayBucketIndex
+    let createdAt: DayBucketIndex
+    let updatedAt: DayBucketIndex
+
+    struct Builder {
+        private var byTag: [String: [Int32]] = [:]
+        private var byPropertyKey: [String: [Int32]] = [:]
+        private var byPropertyKeyValue: [PropertyKeyValue: [Int32]] = [:]
+        private var byStatus: [String: [Int32]] = [:]
+        private var byAssignedMember: [UUID: [Int32]] = [:]
+        private var byMentionedMember: [UUID: [Int32]] = [:]
+        private var byPathPrefix: [String: [Int32]] = [:]
+        private var duePairs: [(Date, Int32)] = []
+        private var effectiveDatePairs: [(Date, Int32)] = []
+        private var dateRangePairs: [(Date, Int32)] = []
+        private var createdAtPairs: [(Date, Int32)] = []
+        private var updatedAtPairs: [(Date, Int32)] = []
+
+        init(capacity: Int = 0) {
+            if capacity > 0 {
+                updatedAtPairs.reserveCapacity(capacity)
+            }
+        }
+
+        mutating func addStatus(_ status: String, id: Int32) {
+            guard !status.isEmpty else { return }
+            byStatus[status, default: []].append(id)
+        }
+
+        mutating func add(
+            id: Int32,
+            path: String,
+            pathCatalog: LogicalPathCatalog,
+            tags: some Collection<String>,
+            deduplicateAndLowercaseTags: Bool = false,
+            frontmatterProperties: [String: String],
+            status: String? = nil,
+            assignedMemberIDs: Set<UUID>,
+            mentionedMemberIDs: Set<UUID>,
+            dueDate: Date?,
+            effectiveDate: Date?,
+            dateRange: Date?,
+            createdAt: Date?,
+            updatedAt: Date
+        ) {
+            if let status, !status.isEmpty {
+                byStatus[status, default: []].append(id)
+            }
+            if !tags.isEmpty {
+                if deduplicateAndLowercaseTags {
+                    var seenTags = Set<String>()
+                    for rawTag in tags {
+                        let tag = rawTag.lowercased()
+                        if seenTags.insert(tag).inserted {
+                            byTag[tag, default: []].append(id)
+                        }
+                    }
+                } else {
+                    for tag in tags {
+                        byTag[tag, default: []].append(id)
+                    }
+                }
+            }
+            for (rawKey, rawVal) in frontmatterProperties {
+                let val = rawVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !val.isEmpty else { continue }
+                let key = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
+                guard !key.isEmpty else { continue }
+                byPropertyKey[key, default: []].append(id)
+                byPropertyKeyValue[PropertyKeyValue(key: key, value: val.lowercased()), default: []].append(id)
+            }
+            for memberID in assignedMemberIDs {
+                byAssignedMember[memberID, default: []].append(id)
+            }
+            for memberID in mentionedMemberIDs {
+                byMentionedMember[memberID, default: []].append(id)
+            }
+            for prefix in WorkspaceSearchIndex.pathPrefixKeys(for: path, pathCatalog: pathCatalog) {
+                byPathPrefix[prefix, default: []].append(id)
+            }
+            if let dueDate { duePairs.append((dueDate, id)) }
+            if let effectiveDate { effectiveDatePairs.append((effectiveDate, id)) }
+            if let dateRange { dateRangePairs.append((dateRange, id)) }
+            if let createdAt { createdAtPairs.append((createdAt, id)) }
+            updatedAtPairs.append((updatedAt, id))
+        }
+
+        func build() -> InvertedFacetTables {
+            InvertedFacetTables(
+                byTag: byTag,
+                byPropertyKey: byPropertyKey,
+                byPropertyKeyValue: byPropertyKeyValue,
+                byStatus: byStatus,
+                byAssignedMember: byAssignedMember,
+                byMentionedMember: byMentionedMember,
+                byPathPrefix: byPathPrefix,
+                dueDate: DayBucketIndex.build(from: duePairs),
+                effectiveDate: DayBucketIndex.build(from: effectiveDatePairs),
+                dateRange: DayBucketIndex.build(from: dateRangePairs),
+                createdAt: DayBucketIndex.build(from: createdAtPairs),
+                updatedAt: DayBucketIndex.build(from: updatedAtPairs)
+            )
+        }
+    }
+}
+
 struct WorkspaceSearchIndex {
     let entryIDByLowerPath: [String: Int32]
     let todoGroupByLowerPath: [String: WorkspaceTodoPageGroup]
@@ -244,60 +360,23 @@ struct WorkspaceSearchIndex {
     let nonContactNonViewEntryIDs: [Int32]
     let todoEntryIDs: [Int32]
     let calendarEntryIDs: [Int32]
-
-    let byTag: [String: [Int32]]
-    let byPropertyKey: [String: [Int32]]
-    let byPropertyKeyValue: [PropertyKeyValue: [Int32]]
-    let byEntryStatus: [String: [Int32]]
-    let byFrontmatterStatus: [String: [Int32]]
-    let byAssignedMember: [UUID: [Int32]]
     let unassignedEntryIDs: [Int32]
-    let byMentionedMember: [UUID: [Int32]]
-    let byPathPrefix: [String: [Int32]]
-
-    let dueDateIndex: DayBucketIndex
-    let effectiveDateIndex: DayBucketIndex
-    let dateRangeIndex: DayBucketIndex
-    let createdAtIndex: DayBucketIndex
-    let updatedAtIndex: DayBucketIndex
+    let entryFacets: InvertedFacetTables
 
     // Todo-group inverted indexes (indexed by position in `todos.sourceGroups`).
     let allTodoGroupIDs: [Int32]
-    let todoGroupEntryID: [Int32]
     let todoGroupsActive: [Int32]
     let todoGroupsArchived: [Int32]
     let todoGroupsContact: [Int32]
     let todoGroupsCalendar: [Int32]
-    let todoGroupsByStatus: [String: [Int32]]
-    let todoGroupsByTag: [String: [Int32]]
-    let todoGroupsByPropertyKey: [String: [Int32]]
-    let todoGroupsByPropertyKeyValue: [PropertyKeyValue: [Int32]]
-    let todoGroupsByAssignedMember: [UUID: [Int32]]
-    let todoGroupsByMentionedMember: [UUID: [Int32]]
-    let todoGroupsByPathPrefix: [String: [Int32]]
-    let todoGroupsDueDate: DayBucketIndex
-    let todoGroupsEffectiveDate: DayBucketIndex
-    let todoGroupsDateRange: DayBucketIndex
-    let todoGroupsCreatedAt: DayBucketIndex
-    let todoGroupsUpdatedAt: DayBucketIndex
+    let todoGroupFacets: InvertedFacetTables
 
     // Calendar-item inverted indexes (indexed by position in `calendar.items`).
     let allCalendarItemIDs: [Int32]
     let calItemsActive: [Int32]
     let calItemsArchived: [Int32]
     let calItemsContact: [Int32]
-    let calItemsByTag: [String: [Int32]]
-    let calItemsByPropertyKey: [String: [Int32]]
-    let calItemsByPropertyKeyValue: [PropertyKeyValue: [Int32]]
-    let calItemsByFrontmatterStatus: [String: [Int32]]
-    let calItemsByAssignedMember: [UUID: [Int32]]
-    let calItemsByMentionedMember: [UUID: [Int32]]
-    let calItemsByPathPrefix: [String: [Int32]]
-    let calItemsDueDate: DayBucketIndex
-    let calItemsEffectiveDate: DayBucketIndex
-    let calItemsDateRange: DayBucketIndex
-    let calItemsCreatedAt: DayBucketIndex
-    let calItemsUpdatedAt: DayBucketIndex
+    let calendarItemFacets: InvertedFacetTables
 
     static func canonicalPropertyKey(_ rawKey: String) -> String {
         let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -376,23 +455,8 @@ struct WorkspaceSearchIndex {
         var nonContactNonViewEntryIDs: [Int32] = []
         var todoEntryIDs: [Int32] = []
         var calendarEntryIDs: [Int32] = []
-
-        var byTag: [String: [Int32]] = [:]
-        var byPropertyKey: [String: [Int32]] = [:]
-        var byPropertyKeyValue: [PropertyKeyValue: [Int32]] = [:]
-        var byEntryStatus: [String: [Int32]] = [:]
-        var byFrontmatterStatus: [String: [Int32]] = [:]
-        var byAssignedMember: [UUID: [Int32]] = [:]
         var unassignedEntryIDs: [Int32] = []
-        var byMentionedMember: [UUID: [Int32]] = [:]
-        var byPathPrefix: [String: [Int32]] = [:]
-
-        var duePairs: [(Date, Int32)] = []
-        var effectiveDatePairs: [(Date, Int32)] = []
-        var dateRangePairs: [(Date, Int32)] = []
-        var createdAtPairs: [(Date, Int32)] = []
-        var updatedAtPairs: [(Date, Int32)] = []
-        updatedAtPairs.reserveCapacity(entryCount)
+        var entryFacetsBuilder = InvertedFacetTables.Builder(capacity: entryCount)
 
         for (rawIdx, entry) in entries.enumerated() {
             let docID = Int32(rawIdx)
@@ -408,96 +472,48 @@ struct WorkspaceSearchIndex {
 
             let lowerPath = entry.path.lowercased()
             let todoGroup = todoGroupByLowerPath[lowerPath]
-            let hasTodo = todoGroup != nil
-            if hasTodo { todoEntryIDs.append(docID) }
+            if todoGroup != nil { todoEntryIDs.append(docID) }
             if calendarLowerPaths.contains(lowerPath) { calendarEntryIDs.append(docID) }
+            if entry.assignedMemberIDs.isEmpty { unassignedEntryIDs.append(docID) }
 
             let fmStatus = entry.frontmatterProperties["status"]?.lowercased() ?? ""
-            if !fmStatus.isEmpty {
-                byFrontmatterStatus[fmStatus, default: []].append(docID)
-            }
-            let derivedStatus: String?
-            if let todoGroup {
-                let hasOpen = todoGroup.allItems.contains(where: { !$0.isChecked })
-                derivedStatus = hasOpen ? "open" : "done"
-            } else {
-                derivedStatus = nil
+            let derivedStatus: String? = todoGroup.map { group in
+                group.allItems.contains(where: { !$0.isChecked }) ? "open" : "done"
             }
             let effectiveStatus = (derivedStatus ?? fmStatus).lowercased()
-            if !effectiveStatus.isEmpty {
-                byEntryStatus[effectiveStatus, default: []].append(docID)
-            }
 
-            if !entry.tags.isEmpty {
-                var seenTags = Set<String>()
-                for rawTag in entry.tags {
-                    let tag = rawTag.lowercased()
-                    if seenTags.insert(tag).inserted {
-                        byTag[tag, default: []].append(docID)
-                    }
-                }
-            }
-
-            for (rawKey, rawVal) in entry.frontmatterProperties {
-                let val = rawVal.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !val.isEmpty else { continue }
-                let key = canonicalPropertyKey(rawKey)
-                guard !key.isEmpty else { continue }
-                byPropertyKey[key, default: []].append(docID)
-                byPropertyKeyValue[PropertyKeyValue(key: key, value: val.lowercased()), default: []].append(docID)
-            }
-
-            if entry.assignedMemberIDs.isEmpty {
-                unassignedEntryIDs.append(docID)
-            } else {
-                for id in entry.assignedMemberIDs {
-                    byAssignedMember[id, default: []].append(docID)
-                }
-            }
-            for id in entry.mentionedMemberIDs {
-                byMentionedMember[id, default: []].append(docID)
-            }
-
-            for prefix in pathPrefixKeys(for: entry.path, pathCatalog: pathCatalog) {
-                byPathPrefix[prefix, default: []].append(docID)
-            }
-
-            if let due = entry.dueDate { duePairs.append((due, docID)) }
-            if let eff = entry.calendarDate ?? entry.dateRange?.start { effectiveDatePairs.append((eff, docID)) }
-            if let dr = entry.dateRange?.start { dateRangePairs.append((dr, docID)) }
-            if let created = entry.createdAt { createdAtPairs.append((created, docID)) }
-            updatedAtPairs.append((entry.updatedAt, docID))
+            entryFacetsBuilder.add(
+                id: docID,
+                path: entry.path,
+                pathCatalog: pathCatalog,
+                tags: entry.tags,
+                deduplicateAndLowercaseTags: true,
+                frontmatterProperties: entry.frontmatterProperties,
+                status: effectiveStatus,
+                assignedMemberIDs: entry.assignedMemberIDs,
+                mentionedMemberIDs: entry.mentionedMemberIDs,
+                dueDate: entry.dueDate,
+                effectiveDate: entry.calendarDate ?? entry.dateRange?.start,
+                dateRange: entry.dateRange?.start,
+                createdAt: entry.createdAt,
+                updatedAt: entry.updatedAt
+            )
         }
 
         // Build todo-group inverted indexes.
         let todoCount = todos.sourceGroups.count
         var allTodoGroupIDs: [Int32] = []
         allTodoGroupIDs.reserveCapacity(todoCount)
-        var todoGroupEntryID: [Int32] = []
-        todoGroupEntryID.reserveCapacity(todoCount)
         var todoGroupsActive: [Int32] = []
         var todoGroupsArchived: [Int32] = []
         var todoGroupsContact: [Int32] = []
         var todoGroupsCalendar: [Int32] = []
-        var todoGroupsByStatus: [String: [Int32]] = [:]
-        var todoGroupsByTag: [String: [Int32]] = [:]
-        var todoGroupsByPropertyKey: [String: [Int32]] = [:]
-        var todoGroupsByPropertyKeyValue: [PropertyKeyValue: [Int32]] = [:]
-        var todoGroupsByAssignedMember: [UUID: [Int32]] = [:]
-        var todoGroupsByMentionedMember: [UUID: [Int32]] = [:]
-        var todoGroupsByPathPrefix: [String: [Int32]] = [:]
-        var todoDuePairs: [(Date, Int32)] = []
-        var todoEffDatePairs: [(Date, Int32)] = []
-        var todoDateRangePairs: [(Date, Int32)] = []
-        var todoCreatedPairs: [(Date, Int32)] = []
-        var todoUpdatedPairs: [(Date, Int32)] = []
+        var todoFacetsBuilder = InvertedFacetTables.Builder(capacity: todoCount)
 
         for (rawIdx, group) in todos.sourceGroups.enumerated() {
             let gid = Int32(rawIdx)
             allTodoGroupIDs.append(gid)
-            let lowerPath = group.pagePath.lowercased()
-            let entry = entriesByLowerPath[lowerPath]
-            todoGroupEntryID.append(entryIDByLowerPath[lowerPath] ?? -1)
+            let entry = entriesByLowerPath[group.pagePath.lowercased()]
             if entry?.isArchived ?? false {
                 todoGroupsArchived.append(gid)
             } else {
@@ -527,33 +543,23 @@ struct WorkspaceSearchIndex {
                     pageMentioned.formUnion(child.mentionedMemberIDs)
                 }
             }
-            if hasOpen { todoGroupsByStatus["open", default: []].append(gid) }
-            if hasDone { todoGroupsByStatus["done", default: []].append(gid) }
-            for tag in pageTags {
-                todoGroupsByTag[tag, default: []].append(gid)
-            }
-            for id in pageAssigned {
-                todoGroupsByAssignedMember[id, default: []].append(gid)
-            }
-            for id in pageMentioned {
-                todoGroupsByMentionedMember[id, default: []].append(gid)
-            }
-            for (rawKey, rawVal) in group.frontmatterProperties {
-                let val = rawVal.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !val.isEmpty else { continue }
-                let key = canonicalPropertyKey(rawKey)
-                guard !key.isEmpty else { continue }
-                todoGroupsByPropertyKey[key, default: []].append(gid)
-                todoGroupsByPropertyKeyValue[PropertyKeyValue(key: key, value: val.lowercased()), default: []].append(gid)
-            }
-            for prefix in pathPrefixKeys(for: group.pagePath, pathCatalog: pathCatalog) {
-                todoGroupsByPathPrefix[prefix, default: []].append(gid)
-            }
-            if let due = group.dueDate { todoDuePairs.append((due, gid)) }
-            if let eff = calDate ?? dr?.start { todoEffDatePairs.append((eff, gid)) }
-            if let drStart = dr?.start { todoDateRangePairs.append((drStart, gid)) }
-            if let created = entry?.createdAt { todoCreatedPairs.append((created, gid)) }
-            todoUpdatedPairs.append((group.updatedAt, gid))
+            if hasOpen { todoFacetsBuilder.addStatus("open", id: gid) }
+            if hasDone { todoFacetsBuilder.addStatus("done", id: gid) }
+
+            todoFacetsBuilder.add(
+                id: gid,
+                path: group.pagePath,
+                pathCatalog: pathCatalog,
+                tags: pageTags,
+                frontmatterProperties: group.frontmatterProperties,
+                assignedMemberIDs: pageAssigned,
+                mentionedMemberIDs: pageMentioned,
+                dueDate: group.dueDate,
+                effectiveDate: calDate ?? dr?.start,
+                dateRange: dr?.start,
+                createdAt: entry?.createdAt,
+                updatedAt: group.updatedAt
+            )
         }
 
         // Build calendar-item inverted indexes.
@@ -563,18 +569,7 @@ struct WorkspaceSearchIndex {
         var calItemsActive: [Int32] = []
         var calItemsArchived: [Int32] = []
         var calItemsContact: [Int32] = []
-        var calItemsByTag: [String: [Int32]] = [:]
-        var calItemsByPropertyKey: [String: [Int32]] = [:]
-        var calItemsByPropertyKeyValue: [PropertyKeyValue: [Int32]] = [:]
-        var calItemsByFrontmatterStatus: [String: [Int32]] = [:]
-        var calItemsByAssignedMember: [UUID: [Int32]] = [:]
-        var calItemsByMentionedMember: [UUID: [Int32]] = [:]
-        var calItemsByPathPrefix: [String: [Int32]] = [:]
-        var calDuePairs: [(Date, Int32)] = []
-        var calEffDatePairs: [(Date, Int32)] = []
-        var calDateRangePairs: [(Date, Int32)] = []
-        var calCreatedPairs: [(Date, Int32)] = []
-        var calUpdatedPairs: [(Date, Int32)] = []
+        var calFacetsBuilder = InvertedFacetTables.Builder(capacity: calCount)
 
         for (rawIdx, item) in calendar.items.enumerated() {
             let cid = Int32(rawIdx)
@@ -586,36 +581,25 @@ struct WorkspaceSearchIndex {
                 calItemsActive.append(cid)
             }
             if item.isContact { calItemsContact.append(cid) }
-            for tag in item.effectiveTags {
-                calItemsByTag[tag, default: []].append(cid)
-            }
-            if let fmStatus = item.frontmatterProperties["status"]?.lowercased(), !fmStatus.isEmpty {
-                calItemsByFrontmatterStatus[fmStatus, default: []].append(cid)
-            }
-            for (rawKey, rawVal) in item.frontmatterProperties {
-                let val = rawVal.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !val.isEmpty else { continue }
-                let key = canonicalPropertyKey(rawKey)
-                guard !key.isEmpty else { continue }
-                calItemsByPropertyKey[key, default: []].append(cid)
-                calItemsByPropertyKeyValue[PropertyKeyValue(key: key, value: val.lowercased()), default: []].append(cid)
-            }
-            for id in item.assignedMemberIDs {
-                calItemsByAssignedMember[id, default: []].append(cid)
-            }
-            for id in item.mentionedMemberIDs {
-                calItemsByMentionedMember[id, default: []].append(cid)
-            }
-            for prefix in pathPrefixKeys(for: item.pagePath, pathCatalog: pathCatalog) {
-                calItemsByPathPrefix[prefix, default: []].append(cid)
-            }
-            if let due = item.dueDate { calDuePairs.append((due, cid)) }
+
             let calDate = item.kind == .date ? item.startDate : entry?.calendarDate
             let drStart = item.kind == .dateRange ? item.startDate : entry?.dateRange?.start
-            if let eff = calDate ?? drStart { calEffDatePairs.append((eff, cid)) }
-            if let drStart { calDateRangePairs.append((drStart, cid)) }
-            if let created = entry?.createdAt { calCreatedPairs.append((created, cid)) }
-            calUpdatedPairs.append((item.updatedAt, cid))
+
+            calFacetsBuilder.add(
+                id: cid,
+                path: item.pagePath,
+                pathCatalog: pathCatalog,
+                tags: item.effectiveTags,
+                frontmatterProperties: item.frontmatterProperties,
+                status: item.frontmatterProperties["status"]?.lowercased(),
+                assignedMemberIDs: item.assignedMemberIDs,
+                mentionedMemberIDs: item.mentionedMemberIDs,
+                dueDate: item.dueDate,
+                effectiveDate: calDate ?? drStart,
+                dateRange: drStart,
+                createdAt: entry?.createdAt,
+                updatedAt: item.updatedAt
+            )
         }
 
         return WorkspaceSearchIndex(
@@ -630,54 +614,19 @@ struct WorkspaceSearchIndex {
             nonContactNonViewEntryIDs: nonContactNonViewEntryIDs,
             todoEntryIDs: todoEntryIDs,
             calendarEntryIDs: calendarEntryIDs,
-            byTag: byTag,
-            byPropertyKey: byPropertyKey,
-            byPropertyKeyValue: byPropertyKeyValue,
-            byEntryStatus: byEntryStatus,
-            byFrontmatterStatus: byFrontmatterStatus,
-            byAssignedMember: byAssignedMember,
             unassignedEntryIDs: unassignedEntryIDs,
-            byMentionedMember: byMentionedMember,
-            byPathPrefix: byPathPrefix,
-            dueDateIndex: DayBucketIndex.build(from: duePairs),
-            effectiveDateIndex: DayBucketIndex.build(from: effectiveDatePairs),
-            dateRangeIndex: DayBucketIndex.build(from: dateRangePairs),
-            createdAtIndex: DayBucketIndex.build(from: createdAtPairs),
-            updatedAtIndex: DayBucketIndex.build(from: updatedAtPairs),
+            entryFacets: entryFacetsBuilder.build(),
             allTodoGroupIDs: allTodoGroupIDs,
-            todoGroupEntryID: todoGroupEntryID,
             todoGroupsActive: todoGroupsActive,
             todoGroupsArchived: todoGroupsArchived,
             todoGroupsContact: todoGroupsContact,
             todoGroupsCalendar: todoGroupsCalendar,
-            todoGroupsByStatus: todoGroupsByStatus,
-            todoGroupsByTag: todoGroupsByTag,
-            todoGroupsByPropertyKey: todoGroupsByPropertyKey,
-            todoGroupsByPropertyKeyValue: todoGroupsByPropertyKeyValue,
-            todoGroupsByAssignedMember: todoGroupsByAssignedMember,
-            todoGroupsByMentionedMember: todoGroupsByMentionedMember,
-            todoGroupsByPathPrefix: todoGroupsByPathPrefix,
-            todoGroupsDueDate: DayBucketIndex.build(from: todoDuePairs),
-            todoGroupsEffectiveDate: DayBucketIndex.build(from: todoEffDatePairs),
-            todoGroupsDateRange: DayBucketIndex.build(from: todoDateRangePairs),
-            todoGroupsCreatedAt: DayBucketIndex.build(from: todoCreatedPairs),
-            todoGroupsUpdatedAt: DayBucketIndex.build(from: todoUpdatedPairs),
+            todoGroupFacets: todoFacetsBuilder.build(),
             allCalendarItemIDs: allCalendarItemIDs,
             calItemsActive: calItemsActive,
             calItemsArchived: calItemsArchived,
             calItemsContact: calItemsContact,
-            calItemsByTag: calItemsByTag,
-            calItemsByPropertyKey: calItemsByPropertyKey,
-            calItemsByPropertyKeyValue: calItemsByPropertyKeyValue,
-            calItemsByFrontmatterStatus: calItemsByFrontmatterStatus,
-            calItemsByAssignedMember: calItemsByAssignedMember,
-            calItemsByMentionedMember: calItemsByMentionedMember,
-            calItemsByPathPrefix: calItemsByPathPrefix,
-            calItemsDueDate: DayBucketIndex.build(from: calDuePairs),
-            calItemsEffectiveDate: DayBucketIndex.build(from: calEffDatePairs),
-            calItemsDateRange: DayBucketIndex.build(from: calDateRangePairs),
-            calItemsCreatedAt: DayBucketIndex.build(from: calCreatedPairs),
-            calItemsUpdatedAt: DayBucketIndex.build(from: calUpdatedPairs)
+            calendarItemFacets: calFacetsBuilder.build()
         )
     }
 }
@@ -701,19 +650,8 @@ extension WorkspaceSearchIndex {
         let isTodoIDs: [Int32]
         let isCalendarIDs: [Int32]
         let isNoteIDs: [Int32]
-        let byTag: [String: [Int32]]
-        let byPropertyKey: [String: [Int32]]
-        let byPropertyKeyValue: [PropertyKeyValue: [Int32]]
-        let byStatus: [String: [Int32]]
-        let byAssignedMember: [UUID: [Int32]]
         let unassignedIDs: [Int32]?
-        let byMentionedMember: [UUID: [Int32]]
-        let byPathPrefix: [String: [Int32]]
-        let dueDate: DayBucketIndex
-        let effectiveDate: DayBucketIndex
-        let dateRange: DayBucketIndex
-        let createdAt: DayBucketIndex
-        let updatedAt: DayBucketIndex
+        let facets: InvertedFacetTables
     }
 
     func planEntryCandidates(
@@ -745,19 +683,8 @@ extension WorkspaceSearchIndex {
             isTodoIDs: todoEntryIDs,
             isCalendarIDs: calendarEntryIDs,
             isNoteIDs: nonContactNonViewEntryIDs,
-            byTag: byTag,
-            byPropertyKey: byPropertyKey,
-            byPropertyKeyValue: byPropertyKeyValue,
-            byStatus: byEntryStatus,
-            byAssignedMember: byAssignedMember,
             unassignedIDs: unassignedEntryIDs,
-            byMentionedMember: byMentionedMember,
-            byPathPrefix: byPathPrefix,
-            dueDate: dueDateIndex,
-            effectiveDate: effectiveDateIndex,
-            dateRange: dateRangeIndex,
-            createdAt: createdAtIndex,
-            updatedAt: updatedAtIndex
+            facets: entryFacets
         )
         return resolvePlan(planGroup(group, tables: tables, context: context), universe: universe)
     }
@@ -783,19 +710,8 @@ extension WorkspaceSearchIndex {
             isTodoIDs: allTodoGroupIDs,
             isCalendarIDs: todoGroupsCalendar,
             isNoteIDs: PostingList.subtract(allTodoGroupIDs, removing: todoGroupsContact),
-            byTag: todoGroupsByTag,
-            byPropertyKey: todoGroupsByPropertyKey,
-            byPropertyKeyValue: todoGroupsByPropertyKeyValue,
-            byStatus: todoGroupsByStatus,
-            byAssignedMember: todoGroupsByAssignedMember,
             unassignedIDs: nil,
-            byMentionedMember: todoGroupsByMentionedMember,
-            byPathPrefix: todoGroupsByPathPrefix,
-            dueDate: todoGroupsDueDate,
-            effectiveDate: todoGroupsEffectiveDate,
-            dateRange: todoGroupsDateRange,
-            createdAt: todoGroupsCreatedAt,
-            updatedAt: todoGroupsUpdatedAt
+            facets: todoGroupFacets
         )
         return resolvePlan(planGroup(group, tables: tables, context: context), universe: universe)
     }
@@ -821,19 +737,8 @@ extension WorkspaceSearchIndex {
             isTodoIDs: [],
             isCalendarIDs: allCalendarItemIDs,
             isNoteIDs: PostingList.subtract(allCalendarItemIDs, removing: calItemsContact),
-            byTag: calItemsByTag,
-            byPropertyKey: calItemsByPropertyKey,
-            byPropertyKeyValue: calItemsByPropertyKeyValue,
-            byStatus: calItemsByFrontmatterStatus,
-            byAssignedMember: calItemsByAssignedMember,
             unassignedIDs: nil,
-            byMentionedMember: calItemsByMentionedMember,
-            byPathPrefix: calItemsByPathPrefix,
-            dueDate: calItemsDueDate,
-            effectiveDate: calItemsEffectiveDate,
-            dateRange: calItemsDateRange,
-            createdAt: calItemsCreatedAt,
-            updatedAt: calItemsUpdatedAt
+            facets: calendarItemFacets
         )
         return resolvePlan(planGroup(group, tables: tables, context: context), universe: universe)
     }
@@ -936,15 +841,15 @@ extension WorkspaceSearchIndex {
         case .mentions:
             return planMentionsRule(op: rule.op, value: rule.value, tables: tables, currentMemberID: context.currentMemberID)
         case .due:
-            return planDateRule(op: rule.op, value: rule.value, index: tables.dueDate, context: context)
+            return planDateRule(op: rule.op, value: rule.value, index: tables.facets.dueDate, context: context)
         case .date:
-            return planDateRule(op: rule.op, value: rule.value, index: tables.effectiveDate, context: context)
+            return planDateRule(op: rule.op, value: rule.value, index: tables.facets.effectiveDate, context: context)
         case .dateRange:
-            return planDateRule(op: rule.op, value: rule.value, index: tables.dateRange, context: context)
+            return planDateRule(op: rule.op, value: rule.value, index: tables.facets.dateRange, context: context)
         case .createdAt:
-            return planDateRule(op: rule.op, value: rule.value, index: tables.createdAt, context: context)
+            return planDateRule(op: rule.op, value: rule.value, index: tables.facets.createdAt, context: context)
         case .updatedAt:
-            return planDateRule(op: rule.op, value: rule.value, index: tables.updatedAt, context: context)
+            return planDateRule(op: rule.op, value: rule.value, index: tables.facets.updatedAt, context: context)
         case .presence, .lastPresence:
             return .unindexed
         case .text:
@@ -958,7 +863,7 @@ extension WorkspaceSearchIndex {
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "# ")).lowercased() }
             .filter { !$0.isEmpty }
         guard !wanted.isEmpty else { return .unindexed }
-        let matched = PostingList.unionAll(wanted.compactMap { tables.byTag[$0] })
+        let matched = PostingList.unionAll(wanted.compactMap { tables.facets.byTag[$0] })
         switch op {
         case .equals, .inList, .contains:
             return .bounded(matched)
@@ -984,7 +889,7 @@ extension WorkspaceSearchIndex {
                 }
                 return .unindexed
             }
-            if let ids = tables.byPathPrefix[normalized] {
+            if let ids = tables.facets.byPathPrefix[normalized] {
                 lists.append(ids)
             }
         }
@@ -1002,22 +907,22 @@ extension WorkspaceSearchIndex {
         guard !canonical.isEmpty else { return .unindexed }
         switch op {
         case .exists:
-            return .bounded(tables.byPropertyKey[canonical] ?? [])
+            return .bounded(tables.facets.byPropertyKey[canonical] ?? [])
         case .isEmpty:
-            return .exclude(tables.byPropertyKey[canonical] ?? [])
+            return .exclude(tables.facets.byPropertyKey[canonical] ?? [])
         case .equals, .inList:
             let wanted = value.listValue
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
                 .filter { !$0.isEmpty }
             guard !wanted.isEmpty else { return .unindexed }
-            let lists = wanted.compactMap { tables.byPropertyKeyValue[PropertyKeyValue(key: canonical, value: $0)] }
+            let lists = wanted.compactMap { tables.facets.byPropertyKeyValue[PropertyKeyValue(key: canonical, value: $0)] }
             return .bounded(PostingList.unionAll(lists))
         case .notEquals, .notInList:
             let wanted = value.listValue
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
                 .filter { !$0.isEmpty }
             guard !wanted.isEmpty else { return .unindexed }
-            let lists = wanted.compactMap { tables.byPropertyKeyValue[PropertyKeyValue(key: canonical, value: $0)] }
+            let lists = wanted.compactMap { tables.facets.byPropertyKeyValue[PropertyKeyValue(key: canonical, value: $0)] }
             return .exclude(PostingList.unionAll(lists))
         case .contains, .startsWith:
             let wanted = value.listValue
@@ -1025,9 +930,9 @@ extension WorkspaceSearchIndex {
                 .filter { !$0.isEmpty }
             guard !wanted.isEmpty else { return .unindexed }
             // Narrow to documents that even define this property key.
-            return .bounded(tables.byPropertyKey[canonical] ?? [])
+            return .bounded(tables.facets.byPropertyKey[canonical] ?? [])
         case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual:
-            return .bounded(tables.byPropertyKey[canonical] ?? [])
+            return .bounded(tables.facets.byPropertyKey[canonical] ?? [])
         default:
             return .unindexed
         }
@@ -1041,7 +946,7 @@ extension WorkspaceSearchIndex {
         guard !wanted.isEmpty else {
             return (op == .equals || op == .inList) ? .bounded([]) : .unindexed
         }
-        let matched = PostingList.unionAll(wanted.compactMap { tables.byStatus[$0] })
+        let matched = PostingList.unionAll(wanted.compactMap { tables.facets.byStatus[$0] })
         switch op {
         case .equals, .inList:
             return .bounded(matched)
@@ -1071,7 +976,7 @@ extension WorkspaceSearchIndex {
             case "note", "notes":
                 lists.append(tables.isNoteIDs)
             default:
-                if let custom = tables.byPropertyKeyValue[PropertyKeyValue(key: "type", value: raw)] {
+                if let custom = tables.facets.byPropertyKeyValue[PropertyKeyValue(key: "type", value: raw)] {
                     lists.append(custom)
                 }
                 if let fixedKind = tables.itemKind, fixedKind == raw {
@@ -1125,10 +1030,10 @@ extension WorkspaceSearchIndex {
                     return .unindexed
                 }
             } else if lower == ViewAssigneeToken.currentUser || lower == "me" {
-                if let currentMemberID, let ids = tables.byAssignedMember[currentMemberID] {
+                if let currentMemberID, let ids = tables.facets.byAssignedMember[currentMemberID] {
                     lists.append(ids)
                 }
-            } else if let uuid = UUID(uuidString: token), let ids = tables.byAssignedMember[uuid] {
+            } else if let uuid = UUID(uuidString: token), let ids = tables.facets.byAssignedMember[uuid] {
                 lists.append(ids)
             }
         }
@@ -1159,10 +1064,10 @@ extension WorkspaceSearchIndex {
         for token in tokens {
             let lower = token.lowercased()
             if lower == ViewAssigneeToken.currentUser || lower == "me" {
-                if let currentMemberID, let ids = tables.byMentionedMember[currentMemberID] {
+                if let currentMemberID, let ids = tables.facets.byMentionedMember[currentMemberID] {
                     lists.append(ids)
                 }
-            } else if let uuid = UUID(uuidString: token), let ids = tables.byMentionedMember[uuid] {
+            } else if let uuid = UUID(uuidString: token), let ids = tables.facets.byMentionedMember[uuid] {
                 lists.append(ids)
             }
         }
@@ -1275,7 +1180,7 @@ extension WorkspaceSearchIndex {
         guard !tagQuery.isEmpty else { return .unindexed }
         // Tag vocabulary is tiny compared to N notes; collect all matching tag posting lists.
         var lists: [[Int32]] = []
-        for (tag, ids) in tables.byTag where tag.contains(tagQuery) {
+        for (tag, ids) in tables.facets.byTag where tag.contains(tagQuery) {
             lists.append(ids)
         }
         return .bounded(PostingList.unionAll(lists))

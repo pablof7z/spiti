@@ -3,58 +3,111 @@ import Darwin
 import Foundation
 import UIKit
 
-enum MacAppCommandParam: Codable, Equatable, Sendable {
-    case string(String)
-    case bool(Bool)
-    case int(Int)
-    case null
+struct MacAppNavigateCommand: Equatable, Sendable {
+    let path: String
+    let groupID: UUID?
+    let disposition: OpenDisposition?
+    let activate: Bool
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self = .null
-        } else if let boolValue = try? container.decode(Bool.self) {
-            self = .bool(boolValue)
-        } else if let intValue = try? container.decode(Int.self) {
-            self = .int(intValue)
-        } else if let stringValue = try? container.decode(String.self) {
-            self = .string(stringValue)
-        } else {
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Unsupported MacAppCommandParam value"
-            )
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case .string(let value):
-            try container.encode(value)
-        case .bool(let value):
-            try container.encode(value)
-        case .int(let value):
-            try container.encode(value)
-        case .null:
-            try container.encodeNil()
-        }
-    }
-
-    var stringValue: String? {
-        if case .string(let value) = self { return value }
-        return nil
-    }
-
-    var boolValue: Bool? {
-        if case .bool(let value) = self { return value }
-        return nil
+    init(
+        path: String,
+        groupID: UUID? = nil,
+        disposition: OpenDisposition? = nil,
+        activate: Bool = true
+    ) {
+        self.path = path
+        self.groupID = groupID
+        self.disposition = disposition
+        self.activate = activate
     }
 }
 
-struct MacAppCommandRequest: Codable, Equatable, Sendable {
-    let command: String
-    let params: [String: MacAppCommandParam]?
+enum MacAppCommandError: LocalizedError, Equatable, Sendable {
+    case unknownCommand(String)
+    case invalidParameter(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unknownCommand(let command):
+            return "Unknown command: \(command)"
+        case .invalidParameter(let message):
+            return message
+        }
+    }
+}
+
+enum MacAppCommand: Decodable, Equatable, Sendable {
+    case ping
+    case navigate(MacAppNavigateCommand)
+
+    private enum CodingKeys: String, CodingKey {
+        case command
+        case params
+    }
+
+    private struct RawNavigateParams: Decodable {
+        let path: String?
+        let group: String?
+        let disposition: String?
+        let activate: Bool?
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let command = try container.decode(String.self, forKey: .command)
+        switch command {
+        case "ping":
+            self = .ping
+        case "navigate":
+            let rawParams = try container.decodeIfPresent(RawNavigateParams.self, forKey: .params)
+            guard let rawPath = rawParams?.path,
+                  let normalizedPath = SpitiNoteDeepLink.normalizePath(rawPath)
+            else {
+                throw MacAppCommandError.invalidParameter("Missing or invalid 'path' parameter.")
+            }
+
+            let disposition: OpenDisposition?
+            if let rawDisposition = rawParams?.disposition {
+                let trimmed = rawDisposition
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                if trimmed.isEmpty {
+                    disposition = nil
+                } else {
+                    guard let parsed = SpitiNoteDeepLink.parseDisposition(trimmed) else {
+                        throw MacAppCommandError.invalidParameter("Invalid disposition: \(trimmed)")
+                    }
+                    disposition = parsed
+                }
+            } else {
+                disposition = nil
+            }
+
+            let groupID: UUID?
+            if let rawGroup = rawParams?.group {
+                let trimmed = rawGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && trimmed.lowercased() != SpitiNoteDeepLink.localGroupToken {
+                    guard let parsedUUID = UUID(uuidString: trimmed) else {
+                        throw MacAppCommandError.invalidParameter("Invalid group UUID: \(trimmed)")
+                    }
+                    groupID = parsedUUID
+                } else {
+                    groupID = nil
+                }
+            } else {
+                groupID = nil
+            }
+
+            self = .navigate(MacAppNavigateCommand(
+                path: normalizedPath,
+                groupID: groupID,
+                disposition: disposition,
+                activate: rawParams?.activate ?? true
+            ))
+        default:
+            throw MacAppCommandError.unknownCommand(command)
+        }
+    }
 }
 
 struct MacAppCommandResponse: Codable, Equatable, Sendable {
@@ -84,7 +137,7 @@ final class MacAppCommandServer: @unchecked Sendable {
     private let acceptQueue = DispatchQueue(label: "app.pfer.spiti.command-server", qos: .userInitiated)
     private var listenFD: Int32 = -1
     private var activeSocketPath: String?
-    private var commandHandler: (@MainActor (MacAppCommandRequest) async -> MacAppCommandResponse)?
+    private var commandHandler: (@MainActor (MacAppCommand) async -> MacAppCommandResponse)?
 
     init() {}
 
@@ -95,7 +148,7 @@ final class MacAppCommandServer: @unchecked Sendable {
     @discardableResult
     func start(
         socketPath: String = defaultSocketPath,
-        handler: @escaping @MainActor (MacAppCommandRequest) async -> MacAppCommandResponse
+        handler: @escaping @MainActor (MacAppCommand) async -> MacAppCommandResponse
     ) -> Bool {
         lock.lock()
         commandHandler = handler
@@ -237,15 +290,17 @@ final class MacAppCommandServer: @unchecked Sendable {
 
         let response: MacAppCommandResponse
         do {
-            let request = try JSONDecoder().decode(MacAppCommandRequest.self, from: lineData)
+            let command = try JSONDecoder().decode(MacAppCommand.self, from: lineData)
             lock.lock()
             let handler = commandHandler
             lock.unlock()
             if let handler {
-                response = await handler(request)
+                response = await handler(command)
             } else {
                 response = .failure("App command handler is not ready.")
             }
+        } catch let error as MacAppCommandError {
+            response = .failure(error.localizedDescription)
         } catch {
             response = .failure("Invalid command payload: \(error.localizedDescription)")
         }

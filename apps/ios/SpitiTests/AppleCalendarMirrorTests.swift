@@ -332,32 +332,30 @@ final class AppleCalendarMirrorTests: XCTestCase {
         pool.registerWindow(primaryID, location: .legacyRoot, isActive: false, isDetached: false)
         pool.registerWindow(detachedID, location: .legacyRoot, isActive: true, isDetached: true)
 
-        // Mistyped params are rejected instead of silently ignored.
-        let badActivate = await pool.handleCommand(MacAppCommandRequest(
-            command: "navigate",
-            params: ["path": .string("/"), "activate": .string("false")]
+        // Mistyped params are rejected at the IPC decode boundary instead of silently ignored.
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            MacAppCommand.self,
+            from: Data(#"{"command":"navigate","params":{"path":"/","activate":"false"}}"#.utf8)
         ))
-        XCTAssertFalse(badActivate.ok)
-
-        let badDisposition = await pool.handleCommand(MacAppCommandRequest(
-            command: "navigate",
-            params: ["path": .string("/"), "disposition": .int(123)]
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            MacAppCommand.self,
+            from: Data(#"{"command":"navigate","params":{"path":"/","disposition":123}}"#.utf8)
         ))
-        XCTAssertFalse(badDisposition.ok)
 
         // With detached window focused, navigate still routes to the primary window.
-        let nav = await pool.handleCommand(MacAppCommandRequest(
-            command: "navigate",
-            params: ["path": .string("/views/todos"), "activate": .bool(false)]
-        ))
+        let nav = await pool.handleCommand(.navigate(MacAppNavigateCommand(
+            path: "/views/todos",
+            activate: false
+        )))
         XCTAssertTrue(nav.ok)
         XCTAssertEqual(pool.pendingDeepLinkDelivery?.windowID, primaryID)
 
         // With detached window focused, --new-window still targets the primary window to open the detached scene.
-        let newWin = await pool.handleCommand(MacAppCommandRequest(
-            command: "navigate",
-            params: ["path": .string("/"), "disposition": .string("new-window"), "activate": .bool(false)]
-        ))
+        let newWin = await pool.handleCommand(.navigate(MacAppNavigateCommand(
+            path: "/",
+            disposition: .newWindow,
+            activate: false
+        )))
         XCTAssertTrue(newWin.ok)
         XCTAssertEqual(pool.pendingDetachedOpen?.windowID, primaryID)
     }
@@ -371,11 +369,14 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let server = MacAppCommandServer()
         defer { server.stop() }
 
-        let started = server.start(socketPath: sockPath) { request in
-            if request.command == "navigate", request.params?["path"]?.stringValue == "/views/todos" {
+        let started = server.start(socketPath: sockPath) { command in
+            if case .navigate(let nav) = command,
+               nav.path == "/views/todos",
+               nav.disposition == .newTab,
+               nav.activate == false {
                 return .success
             }
-            return .failure("unexpected command: \(request.command)")
+            return .failure("unexpected command: \(command)")
         }
         XCTAssertTrue(started)
 

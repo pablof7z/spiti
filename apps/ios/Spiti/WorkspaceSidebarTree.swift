@@ -84,6 +84,27 @@ struct WorkspaceSidebarNode: Identifiable, Hashable {
         self.children = children
     }
 
+    private static let pluginMountIDPrefix = "plugin-mount:"
+    private static let pluginNodeIDPrefix = "plugin-node:"
+
+    static func pluginMountID(for logicalPath: String) -> String {
+        "\(pluginMountIDPrefix)\(logicalPath)"
+    }
+
+    static func pluginNodeID(for logicalPath: String) -> String {
+        "\(pluginNodeIDPrefix)\(logicalPath)"
+    }
+
+    static func pluginVirtualPath(forNodeID nodeID: String) -> String? {
+        if nodeID.hasPrefix(pluginMountIDPrefix) {
+            return String(nodeID.dropFirst(pluginMountIDPrefix.count))
+        }
+        if nodeID.hasPrefix(pluginNodeIDPrefix) {
+            return String(nodeID.dropFirst(pluginNodeIDPrefix.count))
+        }
+        return nil
+    }
+
     var systemImage: String {
         iconKind.systemImage
     }
@@ -321,7 +342,7 @@ enum WorkspaceSidebarTree {
                 virtualChildrenByPath: virtualChildrenByPath
             )
             let mountNode = WorkspaceSidebarNode(
-                id: "plugin-mount:\(mount.logicalPath)",
+                id: WorkspaceSidebarNode.pluginMountID(for: mount.logicalPath),
                 title: mount.title,
                 notePath: mount.logicalPath,
                 logicalPath: mount.logicalPath,
@@ -353,7 +374,7 @@ enum WorkspaceSidebarTree {
                 ) ?? [])
                 : nil
             return WorkspaceSidebarNode(
-                id: "plugin-node:\(child.logicalPath)",
+                id: WorkspaceSidebarNode.pluginNodeID(for: child.logicalPath),
                 title: child.title,
                 notePath: child.logicalPath,
                 logicalPath: child.logicalPath,
