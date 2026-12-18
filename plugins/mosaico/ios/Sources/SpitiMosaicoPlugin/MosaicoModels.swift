@@ -107,6 +107,7 @@ public struct MosaicoAnswerSummary: Hashable, Codable, Sendable {
 public struct MosaicoMessage: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let from: String
+    public let isSelf: Bool
     public let recipients: [String]
     public let body: String
     public let createdAt: UInt64
@@ -115,12 +116,14 @@ public struct MosaicoMessage: Identifiable, Hashable, Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, from, recipients, body, questions, answer
+        case isSelf = "is_self"
         case createdAt = "created_at"
     }
 
     public init(
         id: String,
         from: String,
+        isSelf: Bool = false,
         recipients: [String],
         body: String,
         createdAt: UInt64,
@@ -129,6 +132,7 @@ public struct MosaicoMessage: Identifiable, Hashable, Codable, Sendable {
     ) {
         self.id = id
         self.from = from
+        self.isSelf = isSelf
         self.recipients = recipients
         self.body = body
         self.createdAt = createdAt
@@ -140,6 +144,7 @@ public struct MosaicoMessage: Identifiable, Hashable, Codable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(String.self, forKey: .id)
         self.from = try c.decode(String.self, forKey: .from)
+        self.isSelf = try c.decodeIfPresent(Bool.self, forKey: .isSelf) ?? false
         self.recipients = try c.decodeIfPresent([String].self, forKey: .recipients) ?? []
         self.body = try c.decode(String.self, forKey: .body)
         self.createdAt = try c.decode(UInt64.self, forKey: .createdAt)

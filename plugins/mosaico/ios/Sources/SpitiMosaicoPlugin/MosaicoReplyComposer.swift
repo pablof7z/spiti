@@ -1,11 +1,13 @@
 import SpitiPluginKit
 import SwiftUI
 
-/// Shared native `TextField` + `Button` reply composer reused across
-/// `MosaicoChannelView`, `MosaicoSessionView`, and `MosaicoInspectorView`.
+/// Shared native chat composer reused across `MosaicoChannelView`,
+/// `MosaicoSessionView`, and `MosaicoInspectorView`.
 public struct MosaicoReplyComposer: View {
     public let targetHandle: String?
     public let placeholder: String
+    public let availableTargets: [MosaicoSessionSummary]
+    public let onSelectTarget: ((String) -> Void)?
     public let onSend: @MainActor (String, String) async -> String?
 
     @State private var draft = ""
@@ -15,10 +17,14 @@ public struct MosaicoReplyComposer: View {
     public init(
         targetHandle: String?,
         placeholder: String,
+        availableTargets: [MosaicoSessionSummary] = [],
+        onSelectTarget: ((String) -> Void)? = nil,
         onSend: @escaping @MainActor (String, String) async -> String?
     ) {
         self.targetHandle = targetHandle
         self.placeholder = placeholder
+        self.availableTargets = availableTargets
+        self.onSelectTarget = onSelectTarget
         self.onSend = onSend
     }
 
@@ -28,27 +34,87 @@ public struct MosaicoReplyComposer: View {
                 Text(statusMessage)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
             }
-            HStack(spacing: 8) {
-                TextField(placeholder, text: $draft)
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(isSending || targetHandle == nil)
-                    .onSubmit(submit)
-                Button(action: submit) {
-                    Label("Send", systemImage: "arrow.up.circle.fill")
-                        .labelStyle(.iconOnly)
+
+            HStack(alignment: .bottom, spacing: 8) {
+                if !availableTargets.isEmpty, let onSelectTarget {
+                    Menu {
+                        ForEach(availableTargets) { agent in
+                            Button {
+                                onSelectTarget(agent.handle)
+                            } label: {
+                                if agent.handle == targetHandle {
+                                    Label("@\(agent.handle)", systemImage: "checkmark")
+                                } else {
+                                    Text("@\(agent.handle)")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(targetHandle.map { "@\($0)" } ?? "Target")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color(.secondarySystemBackground))
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color(.separator).opacity(0.45), lineWidth: 0.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Target agent")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(SpitiPluginTheme.primaryActionTint)
-                .disabled(
-                    isSending
-                        || targetHandle == nil
-                        || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+                HStack(alignment: .bottom, spacing: 6) {
+                    TextField(placeholder, text: $draft, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...5)
+                        .disabled(isSending || targetHandle == nil)
+                        .onSubmit(submit)
+                        .padding(.vertical, 7)
+                        .padding(.leading, 12)
+
+                    Button(action: submit) {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title2)
+                            .symbolRenderingMode(.hierarchical)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(canSend ? SpitiPluginTheme.primaryActionTint : Color(.tertiaryLabel))
+                    .disabled(!canSend)
+                    .padding(.trailing, 5)
+                    .padding(.bottom, 4)
+                    .accessibilityLabel("Send")
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color(.secondarySystemBackground))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(Color(.separator).opacity(0.45), lineWidth: 0.5)
                 )
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .background(Color(.systemBackground))
+    }
+
+    private var canSend: Bool {
+        !isSending
+            && targetHandle != nil
+            && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func submit() {

@@ -1,7 +1,7 @@
 import SpitiPluginKit
 import SwiftUI
 
-/// Native `List` + menu `Picker` + `MosaicoReplyComposer` for mounted Mosaico channels.
+/// Native chat timeline + `MosaicoReplyComposer` for mounted Mosaico channels.
 public struct MosaicoChannelView: View {
     public let logicalPath: String
     public let context: any PluginHostContext
@@ -33,48 +33,69 @@ public struct MosaicoChannelView: View {
     public var body: some View {
         Group {
             if let payload {
+                let entries = MosaicoChatEntry.buildEntries(from: payload.messages)
+                let effectiveTarget = selectedTarget.isEmpty ? payload.onlineAgents.first?.handle : selectedTarget
                 VStack(spacing: 0) {
-                    List {
-                        if payload.messages.isEmpty {
-                            ContentUnavailableView(
-                                "No Messages",
-                                systemImage: "bubble.left.and.text.bubble.right",
-                                description: Text("No messages cached for \(payload.channel).")
-                            )
-                        } else {
-                            Section(payload.channel) {
-                                ForEach(payload.messages) { msg in
-                                    MosaicoMessageRow(message: msg, onAnswer: answerQuestion)
+                    if payload.messages.isEmpty {
+                        ContentUnavailableView(
+                            "No Messages",
+                            systemImage: "bubble.left.and.text.bubble.right",
+                            description: Text("No messages cached for \(payload.channel).")
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 0) {
+                                    if !payload.about.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Text(payload.about)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .frame(maxWidth: .infinity, alignment: .center)
+                                            .padding(.bottom, 8)
+                                    }
+
+                                    ForEach(entries) { entry in
+                                        if entry.showDaySeparator && entry.message.createdAt > 0 {
+                                            MosaicoChatDaySeparator(timestamp: entry.message.createdAt)
+                                        }
+                                        MosaicoMessageRow(
+                                            message: entry.message,
+                                            isGroupedWithPrevious: entry.isGroupedWithPrevious,
+                                            isGroupedWithNext: entry.isGroupedWithNext,
+                                            onAnswer: answerQuestion
+                                        )
+                                        .id(entry.id)
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                            }
+                            .background(Color(.systemBackground))
+                            .defaultScrollAnchor(.bottom)
+                            .onAppear {
+                                if let lastID = entries.last?.id {
+                                    proxy.scrollTo(lastID, anchor: .bottom)
+                                }
+                            }
+                            .onChange(of: entries.last?.id) { _, newLastID in
+                                guard let newLastID else { return }
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    proxy.scrollTo(newLastID, anchor: .bottom)
                                 }
                             }
                         }
                     }
-                    .listStyle(.insetGrouped)
 
                     Divider()
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Target")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Picker("Target Agent", selection: $selectedTarget) {
-                                ForEach(payload.onlineAgents) { agent in
-                                    Text("@\(agent.handle)").tag(agent.handle)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
-
-                        MosaicoReplyComposer(
-                            targetHandle: selectedTarget.isEmpty ? payload.onlineAgents.first?.handle : selectedTarget,
-                            placeholder: "Reply to @\(selectedTarget.isEmpty ? "agent" : selectedTarget) (routes to active channel)…",
-                            onSend: sendReply
-                        )
-                    }
+                    MosaicoReplyComposer(
+                        targetHandle: effectiveTarget,
+                        placeholder: effectiveTarget.map { "Message @\($0) in \(payload.channel)…" } ?? "No online agents in \(payload.channel)",
+                        availableTargets: payload.onlineAgents,
+                        onSelectTarget: { selectedTarget = $0 },
+                        onSend: sendReply
+                    )
                 }
                 .navigationTitle(payload.channel)
             } else if isLoading {
@@ -104,6 +125,9 @@ public struct MosaicoChannelView: View {
                 ) { (decoded: MosaicoChannelPayload, cursor: String) in
                     lastCursor = cursor
                     payload = decoded
+                    if selectedTarget.isEmpty {
+                        selectedTarget = decoded.onlineAgents.first?.handle ?? ""
+                    }
                 }
             }
         }

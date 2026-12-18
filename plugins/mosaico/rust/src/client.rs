@@ -7,7 +7,7 @@
 //! signed `kind:9` replies and two-step `session.dispatch.v1` events via
 //! `SimpleGroup`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -116,11 +116,13 @@ impl SyncedSubscription {
 
 struct RelaySession {
     relay: RelayUrl,
+    operator_pubkey: Option<PublicKey>,
     fava: Fava,
     groups: Arc<SyncedSubscription>,
     profiles: Arc<SyncedSubscription>,
     statuses: Arc<SyncedSubscription>,
     channels: Mutex<HashMap<String, Arc<SyncedSubscription>>>,
+    fetched_profile_authors: Mutex<HashSet<PublicKey>>,
 }
 
 /// Fava2-backed NIP-29 client shared by `MosaicoPathProvider`.
@@ -280,11 +282,13 @@ impl MosaicoNip29Client {
 
             Ok::<_, PluginError>(Arc::new(RelaySession {
                 relay,
+                operator_pubkey: signer_pubkey,
                 fava,
                 groups,
                 profiles,
                 statuses,
                 channels: Mutex::new(HashMap::new()),
+                fetched_profile_authors: Mutex::new(HashSet::new()),
             }))
         })??;
 
@@ -393,6 +397,13 @@ impl MosaicoNip29Client {
         Ok(out)
     }
 
+    /// Returns the configured operator's public key for the active relay session, if signed in.
+    pub fn operator_pubkey(&self, mount_relay: Option<&str>) -> Option<PublicKey> {
+        self.ensure_session(mount_relay)
+            .ok()
+            .and_then(|s| s.operator_pubkey)
+    }
+
     /// Returns latest `kind:0` profile events on the relay.
     pub fn fetch_profiles(
         &self,
@@ -408,6 +419,72 @@ impl MosaicoNip29Client {
             .only_on_relays([session.relay.clone()])
             .get()
             .map_err(|e| PluginError::ProviderFailure(format!("Fava2 profile query failed: {e}")))
+    }
+
+    /// Fetches `kind:0` profile events for specific authors via targeted
+    /// `authors`-filtered REQs so relays that cap unfiltered `kind:0` queries
+    /// still resolve every chat sender and mentioned participant.
+    pub fn fetch_profiles_for_authors(
+        &self,
+        mount_relay: Option<&str>,
+        authors: &[PublicKey],
+    ) -> Result<Vec<Arc<Event>>, PluginError> {
+        if authors.is_empty() {
+            return Ok(Vec::new());
+        }
+        let session = self.ensure_session(mount_relay)?;
+        let missing: Vec<PublicKey> = {
+            let fetched = session.fetched_profile_authors.lock().map_err(|_| {
+                PluginError::ProviderFailure("Fetched profile authors lock poisoned".to_string())
+            })?;
+            let mut dedup = HashSet::new();
+            authors
+                .iter()
+                .copied()
+                .filter(|pk| !fetched.contains(pk) && dedup.insert(*pk))
+                .collect()
+        };
+
+        if !missing.is_empty() {
+            let fava = session.fava.clone();
+            let relay = session.relay.clone();
+            let missing_for_async = missing.clone();
+            let completed = self.run_async(async move {
+                let mut synced_pks = Vec::new();
+                for chunk in missing_for_async.chunks(100) {
+                    let sub = start_synced_sub(
+                        &fava,
+                        &relay,
+                        Filter::new().kinds(KIND_PROFILE).authors(chunk.to_vec()),
+                    );
+                    let _ = sub.wait_initial_sync(INITIAL_SYNC_TIMEOUT).await;
+                    if sub.eose.load(Ordering::Acquire) && sub.closed_reason().is_none() {
+                        synced_pks.extend_from_slice(chunk);
+                    }
+                    // `sub` drops here, closing the one-shot REQ while keeping received events in Fava2's cache.
+                }
+                synced_pks
+            })?;
+            if !completed.is_empty() {
+                if let Ok(mut fetched) = session.fetched_profile_authors.lock() {
+                    fetched.extend(completed);
+                }
+            }
+        }
+
+        session
+            .fava
+            .query(
+                Filter::new()
+                    .kinds(KIND_PROFILE)
+                    .authors(authors.to_vec())
+                    .limit(CACHE_QUERY_LIMIT),
+            )
+            .only_on_relays([session.relay.clone()])
+            .get()
+            .map_err(|e| {
+                PluginError::ProviderFailure(format!("Fava2 author profile query failed: {e}"))
+            })
     }
 
     /// Returns latest `kind:30315` (`d="status"`) events on the relay.

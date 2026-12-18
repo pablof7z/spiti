@@ -166,6 +166,8 @@ impl MosaicoMountOptions {
 pub struct MosaicoMessageDto {
     pub id: String,
     pub from: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_self: bool,
     pub recipients: Vec<String>,
     pub body: String,
     pub created_at: u64,
@@ -374,16 +376,32 @@ impl MosaicoPathProvider {
     ) -> Result<HashMap<PublicKey, DecodedProfile>, PluginError> {
         let events = self.client.fetch_profiles(opts.relay.as_deref())?;
         let mut by_pk: HashMap<PublicKey, DecodedProfile> = HashMap::new();
-        for ev in events {
-            let decoded = decode_profile(&ev);
-            match by_pk.get(&ev.pubkey) {
-                Some(prev) if prev.created_at > decoded.created_at => {}
-                _ => {
-                    by_pk.insert(ev.pubkey, decoded);
-                }
-            }
-        }
+        merge_profile_events(&mut by_pk, events);
         Ok(by_pk)
+    }
+
+    fn hydrate_missing_profiles(
+        &self,
+        opts: &MosaicoMountOptions,
+        profiles: &HashMap<PublicKey, DecodedProfile>,
+        required: &[PublicKey],
+    ) -> HashMap<PublicKey, DecodedProfile> {
+        let missing: Vec<PublicKey> = required
+            .iter()
+            .copied()
+            .filter(|pk| !profiles.contains_key(pk))
+            .collect();
+        if missing.is_empty() {
+            return profiles.clone();
+        }
+        let mut merged = profiles.clone();
+        if let Ok(events) = self
+            .client
+            .fetch_profiles_for_authors(opts.relay.as_deref(), &missing)
+        {
+            merge_profile_events(&mut merged, events);
+        }
+        merged
     }
 
     fn load_statuses(
@@ -422,6 +440,8 @@ impl MosaicoPathProvider {
         channels: &[ResolvedChannel],
     ) -> Result<Vec<LiveSessionRecord>, PluginError> {
         let statuses = self.load_statuses(opts)?;
+        let status_pks: Vec<PublicKey> = statuses.keys().copied().collect();
+        let profiles = self.hydrate_missing_profiles(opts, profiles, &status_pks);
         let path_by_group_id: HashMap<&str, &str> = channels
             .iter()
             .map(|c| (c.group_id.as_str(), c.display_path.as_str()))
@@ -439,10 +459,10 @@ impl MosaicoPathProvider {
             }
             let handle = profile
                 .map(|p| p.handle.as_str())
-                .filter(|h| !h.is_empty())
+                .filter(|h| !h.is_empty() && !h.starts_with("npub1"))
                 .or_else(|| (!st.slug_hint.is_empty()).then_some(st.slug_hint.as_str()))
                 .map(ToString::to_string)
-                .unwrap_or_else(|| short_pubkey(&pk));
+                .unwrap_or_else(|| resolve_handle_for_pubkey(&pk, &profiles));
 
             let agent = profile
                 .map(|p| p.agent_slug.clone())
@@ -630,6 +650,9 @@ impl MosaicoPathProvider {
         let events = self
             .client
             .fetch_channel_messages(opts.relay.as_deref(), group_id, limit)?;
+        let referenced_pks = collect_referenced_pubkeys(&events);
+        let profiles = self.hydrate_missing_profiles(opts, profiles, &referenced_pks);
+        let operator_pk = self.client.operator_pubkey(opts.relay.as_deref());
         let mut raw_cursor = RawFeedCursor::default();
         for ev in &events {
             raw_cursor.observe(ev.created_at.as_secs(), &ev.id.to_hex());
@@ -665,12 +688,13 @@ impl MosaicoPathProvider {
             }
             let event_id = ev.id.to_hex();
             let created_at = ev.created_at.as_secs();
-            let from = resolve_handle_for_pubkey(&ev.pubkey, profiles);
+            let is_self = operator_pk.is_some_and(|op| op == ev.pubkey);
+            let from = resolve_handle_for_pubkey(&ev.pubkey, &profiles);
             let recipients = p_tags
                 .into_iter()
                 .map(|hex_pk| {
                     PublicKey::from_hex(&hex_pk)
-                        .map(|pk| resolve_handle_for_pubkey(&pk, profiles))
+                        .map(|pk| resolve_handle_for_pubkey(&pk, &profiles))
                         .unwrap_or(hex_pk)
                 })
                 .collect();
@@ -703,8 +727,9 @@ impl MosaicoPathProvider {
                 dto: MosaicoMessageDto {
                     id: event_id,
                     from,
+                    is_self,
                     recipients,
-                    body: rewrite_nostr_mentions(&ev.content, profiles),
+                    body: rewrite_nostr_mentions(&ev.content, &profiles),
                     created_at,
                     questions,
                     answer: None,
@@ -1498,16 +1523,66 @@ fn is_live_state(state: &str) -> bool {
     matches!(state, "working" | "idle" | "suspended")
 }
 
+fn merge_profile_events(by_pk: &mut HashMap<PublicKey, DecodedProfile>, events: Vec<Arc<Event>>) {
+    for ev in events {
+        let decoded = decode_profile(&ev);
+        match by_pk.get(&ev.pubkey) {
+            Some(prev) if prev.created_at > decoded.created_at => {}
+            _ => {
+                by_pk.insert(ev.pubkey, decoded);
+            }
+        }
+    }
+}
+
+fn collect_referenced_pubkeys(events: &[Arc<Event>]) -> Vec<PublicKey> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut push = |pk: PublicKey| {
+        if seen.insert(pk) {
+            out.push(pk);
+        }
+    };
+    for ev in events {
+        push(ev.pubkey);
+        for hex_pk in all_tag_values(ev, "p") {
+            if let Ok(pk) = PublicKey::from_hex(&hex_pk) {
+                push(pk);
+            }
+        }
+        let mut rest = ev.content.as_str();
+        while let Some(idx) = rest.find("nostr:npub1") {
+            let after_prefix = &rest[idx + "nostr:".len()..];
+            let token_len = after_prefix
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric())
+                .count();
+            let bech32 = &after_prefix[..token_len];
+            if let Ok(Nip19::Npub(pk)) = fava_nip19::decode(bech32) {
+                push(pk);
+            }
+            rest = &after_prefix[token_len..];
+        }
+    }
+    out
+}
+
 fn resolve_handle_for_pubkey(
     pk: &PublicKey,
     profiles: &HashMap<PublicKey, DecodedProfile>,
 ) -> String {
-    profiles
-        .get(pk)
-        .map(|p| p.handle.as_str())
-        .filter(|h| !h.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| short_pubkey(pk))
+    if let Some(profile) = profiles.get(pk) {
+        let trimmed = profile.handle.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with("npub1") {
+            return trimmed.to_string();
+        }
+        let slug = profile.agent_slug.trim();
+        if !slug.is_empty() {
+            let suffix: String = pk.to_hex().chars().take(6).collect();
+            return format!("{slug}-{suffix}");
+        }
+    }
+    short_pubkey(pk)
 }
 
 /// Rewrites `nostr:npub1...` mentions in chat text into `@<handle>` using known
@@ -2553,5 +2628,157 @@ mod tests {
             updated.messages[0].answer.as_ref().unwrap().answers[0].values,
             vec!["yes".to_string()]
         );
+    }
+
+    #[test]
+    fn resolves_retired_npub_profile_to_agent_slug_and_marks_operator_is_self() {
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let retired_signer = LocalSigner::generate();
+        let operator_signer = LocalSigner::generate();
+        let operator_nsec =
+            fava_nip19::encode(&Nip19::Nsec(operator_signer.private_key_bytes())).unwrap();
+        let retired_npub = fava_nip19::encode(&Nip19::Npub(retired_signer.public_key())).unwrap();
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(100))
+                    .tag(custom_tag("d", ["digdig"]))
+                    .tag(custom_tag("name", ["digdig"])),
+            ),
+            sign_event(
+                &retired_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(100))
+                    .set_content(format!(r#"{{"name":"{retired_npub}"}}"#))
+                    .tag(custom_tag("agent-slug", ["codex"])),
+            ),
+            sign_event(
+                &operator_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(100))
+                    .set_content(r#"{"display_name":"Pablo"}"#),
+            ),
+            sign_event(
+                &retired_signer,
+                EventBuilder::new()
+                    .kind(KIND_CHAT)
+                    .created_at(Timestamp::from_secs(101))
+                    .set_content("Retired agent report")
+                    .tag(custom_tag("h", ["digdig"])),
+            ),
+            sign_event(
+                &operator_signer,
+                EventBuilder::new()
+                    .kind(KIND_CHAT)
+                    .created_at(Timestamp::from_secs(102))
+                    .set_content(format!("Thanks nostr:{retired_npub}"))
+                    .tag(custom_tag("h", ["digdig"])),
+            ),
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: Some(operator_nsec),
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+        let ctx = ProviderContext {
+            group_id: "g1".to_string(),
+            mount_id: "m1".to_string(),
+            options_json: "{}".to_string(),
+        };
+
+        let artifact = provider.read(&ctx, "channels/digdig").unwrap();
+        let payload: MosaicoChannelPayloadDto = serde_json::from_slice(&artifact.bytes).unwrap();
+        assert_eq!(payload.messages.len(), 2);
+
+        let retired_hex_prefix: String = retired_signer
+            .public_key()
+            .to_hex()
+            .chars()
+            .take(6)
+            .collect();
+        let expected_retired = format!("codex-{retired_hex_prefix}");
+        assert_eq!(payload.messages[0].from, expected_retired);
+        assert!(!payload.messages[0].is_self);
+
+        assert_eq!(payload.messages[1].from, "Pablo");
+        assert!(payload.messages[1].is_self);
+        assert_eq!(
+            payload.messages[1].body,
+            format!("Thanks @{expected_retired}")
+        );
+    }
+
+    #[test]
+    fn hydrates_missing_author_profiles_via_targeted_authors_query() {
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let late_signer = LocalSigner::generate();
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(100))
+                    .tag(custom_tag("d", ["digdig"]))
+                    .tag(custom_tag("name", ["digdig"])),
+            ),
+            sign_event(
+                &late_signer,
+                EventBuilder::new()
+                    .kind(KIND_CHAT)
+                    .created_at(Timestamp::from_secs(101))
+                    .set_content("Hello from older session")
+                    .tag(custom_tag("h", ["digdig"])),
+            ),
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: None,
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+
+        // Prime initial unfiltered profile subscription before the author's profile is stored,
+        // then add the author's profile directly to relay storage (simulating a relay whose
+        // unfiltered kind:0 cap omitted it, while an authors-filtered REQ returns it).
+        let opts = MosaicoMountOptions::default();
+        let initial_profiles = provider.load_profiles(&opts).unwrap();
+        assert!(!initial_profiles.contains_key(&late_signer.public_key()));
+
+        mock_relay.store([sign_event(
+            &late_signer,
+            EventBuilder::new()
+                .kind(KIND_PROFILE)
+                .created_at(Timestamp::from_secs(50))
+                .set_content(r#"{"name":"implement-simple-cleaner-pipeline-codex"}"#),
+        )]);
+
+        let (messages, _) = provider
+            .fetch_channel_message_dtos(&opts, "digdig", 20, &initial_profiles)
+            .unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].from, "implement-simple-cleaner-pipeline-codex");
     }
 }

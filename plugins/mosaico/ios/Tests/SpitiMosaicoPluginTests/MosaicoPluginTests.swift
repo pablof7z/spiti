@@ -151,8 +151,8 @@ final class MosaicoPluginTests: XCTestCase {
         )
         defer { w1.isHidden = true }
         let v1 = collectSubviews(in: c1.view)
-        XCTAssertTrue(v1.contains { $0 is UICollectionView || $0 is UITableView })
-        XCTAssertTrue(v1.contains { $0 is UITextField })
+        XCTAssertTrue(v1.contains { $0 is UIScrollView })
+        XCTAssertTrue(v1.contains { $0 is UITextView || $0 is UITextField })
 
         let (w2, c2) = hostInWindow(
             MosaicoChannelView(logicalPath: "/projects/spiti/mosaico/channels/household/android", context: ctx, initialError: "Daemon offline")
@@ -176,8 +176,8 @@ final class MosaicoPluginTests: XCTestCase {
         )
         defer { w1.isHidden = true }
         let v1 = collectSubviews(in: c1.view)
-        XCTAssertTrue(v1.contains { $0 is UICollectionView || $0 is UITableView })
-        XCTAssertTrue(v1.contains { $0 is UITextField })
+        XCTAssertTrue(v1.contains { $0 is UIScrollView })
+        XCTAssertTrue(v1.contains { $0 is UITextView || $0 is UITextField })
     }
 
     func testMosaicoInspectorViewMountsSharedSessionListAndUnboundState() {
@@ -195,8 +195,8 @@ final class MosaicoPluginTests: XCTestCase {
         )
         defer { w1.isHidden = true }
         let v1 = collectSubviews(in: c1.view)
-        XCTAssertTrue(v1.contains { $0 is UICollectionView || $0 is UITableView })
-        XCTAssertTrue(v1.contains { $0 is UITextField })
+        XCTAssertTrue(v1.contains { $0 is UIScrollView })
+        XCTAssertTrue(v1.contains { $0 is UITextView || $0 is UITextField })
 
         let (w2, c2) = hostInWindow(
             MosaicoInspectorView(noteLogicalPath: "/projects/spiti/ideas/plugins", context: ctx, initialError: "No mosaico-agent")
@@ -323,8 +323,8 @@ final class MosaicoPluginTests: XCTestCase {
         )
         defer { window.isHidden = true }
         let views = collectSubviews(in: controller.view)
-        XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView })
-        XCTAssertTrue(views.contains { $0 is UITextField })
+        XCTAssertTrue(views.contains { $0 is UIScrollView })
+        XCTAssertTrue(views.contains { $0 is UITextView || $0 is UITextField })
     }
 
     func testPermanentAgentIdentitiesAddSingleAndAddAllIdempotently() throws {
@@ -636,8 +636,8 @@ final class MosaicoPluginTests: XCTestCase {
         )
         defer { window.isHidden = true }
         let views = collectSubviews(in: controller.view)
-        XCTAssertTrue(views.contains { $0 is UICollectionView || $0 is UITableView })
-        XCTAssertTrue(views.contains { $0 is UITextField })
+        XCTAssertTrue(views.contains { $0 is UIScrollView })
+        XCTAssertTrue(views.contains { $0 is UITextView || $0 is UITextField })
     }
 
     func testMosaicoSessionDetailViewRendersExactlyOneInteractiveCardForUnansweredMultiQuestion() {
@@ -689,5 +689,94 @@ final class MosaicoPluginTests: XCTestCase {
         defer { window.isHidden = true }
         let segmentedControls = collectSubviews(in: controller.view).filter { $0 is UISegmentedControl }
         XCTAssertEqual(segmentedControls.count, 1)
+    }
+
+    func testMarkdownParserHandlesBlocksAndFencedCode() {
+        let source = """
+        ## Findings
+
+        Checked `mosaico-injections` in #digdig:
+        - First **bold** item
+        - Second item with [link](https://example.com)
+
+        1. Step one
+        2. Step two
+
+        > Quoted note
+
+        ```rust
+        fn main() {
+            println!("hi");
+        }
+        ```
+
+        ---
+
+        Done.
+        """
+        let blocks = MosaicoMarkdownParser.parse(source)
+        XCTAssertEqual(blocks, [
+            .heading(level: 2, text: "Findings"),
+            .paragraph("Checked `mosaico-injections` in #digdig:"),
+            .bulletItem("First **bold** item"),
+            .bulletItem("Second item with [link](https://example.com)"),
+            .numberedItem(number: "1.", text: "Step one"),
+            .numberedItem(number: "2.", text: "Step two"),
+            .blockquote("Quoted note"),
+            .codeBlock(language: "rust", code: "fn main() {\n    println!(\"hi\");\n}"),
+            .divider,
+            .paragraph("Done."),
+        ])
+    }
+
+    func testMarkdownInlineStylesCodeAndMentions() {
+        let attributed = MosaicoMarkdownInline.attributedString(
+            from: "@ridge-explorer-pi checked `mosaico-injections` in #digdig",
+            isOnTint: false
+        )
+        let plain = String(attributed.characters)
+        XCTAssertTrue(plain.contains("mosaico-injections"))
+        XCTAssertFalse(plain.contains("`"))
+
+        let hasCodeBackground = attributed.runs.contains { run in
+            run.inlinePresentationIntent?.contains(.code) == true && run.backgroundColor != nil
+        }
+        XCTAssertTrue(hasCodeBackground)
+    }
+
+    func testChatGroupingAndSenderInitials() {
+        let m1 = MosaicoMessage(id: "1", from: "ridge-explorer-pi", recipients: [], body: "First", createdAt: 1_700_000_000)
+        let m2 = MosaicoMessage(id: "2", from: "ridge-explorer-pi", recipients: [], body: "Second", createdAt: 1_700_000_060)
+        let m3 = MosaicoMessage(id: "3", from: "Pablo", isSelf: true, recipients: [], body: "Reply", createdAt: 1_700_000_120)
+        let entries = MosaicoChatEntry.buildEntries(from: [m1, m2, m3])
+
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertTrue(entries[0].showDaySeparator)
+        XCTAssertFalse(entries[0].isGroupedWithPrevious)
+        XCTAssertTrue(entries[0].isGroupedWithNext)
+
+        XCTAssertFalse(entries[1].showDaySeparator)
+        XCTAssertTrue(entries[1].isGroupedWithPrevious)
+        XCTAssertFalse(entries[1].isGroupedWithNext)
+
+        XCTAssertFalse(entries[2].isGroupedWithPrevious)
+        XCTAssertFalse(entries[2].isGroupedWithNext)
+
+        XCTAssertEqual(MosaicoSenderStyle.initials(for: "ridge-explorer-pi"), "RE")
+        XCTAssertEqual(MosaicoSenderStyle.initials(for: "Pablo"), "PA")
+    }
+
+    func testMessageDecodesIsSelfFlag() throws {
+        let json = """
+        {"id":"e1","from":"Pablo","is_self":true,"recipients":[],"body":"Hi","created_at":123}
+        """
+        let decoded = try JSONDecoder().decode(MosaicoMessage.self, from: Data(json.utf8))
+        XCTAssertTrue(decoded.isSelf)
+
+        let otherJSON = """
+        {"id":"e2","from":"ridge-explorer-pi","recipients":[],"body":"Hi","created_at":124}
+        """
+        let otherDecoded = try JSONDecoder().decode(MosaicoMessage.self, from: Data(otherJSON.utf8))
+        XCTAssertFalse(otherDecoded.isSelf)
     }
 }

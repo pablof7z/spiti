@@ -1,8 +1,8 @@
 import SpitiPluginKit
 import SwiftUI
 
-/// Shared native `List` + `MosaicoReplyComposer` reused by both `MosaicoSessionView`
-/// and `MosaicoInspectorView`.
+/// Shared native session status header + chat timeline + `MosaicoReplyComposer`
+/// reused by both `MosaicoSessionView` and `MosaicoInspectorView`.
 public struct MosaicoSessionDetailView: View {
     public let session: MosaicoSessionPayload?
     public let errorMessage: String?
@@ -31,54 +31,88 @@ public struct MosaicoSessionDetailView: View {
             let unansweredRows = session.messages
                 .filter(\.hasUnansweredQuestions)
                 .map { PendingQuestionRow(id: "pending:\($0.id)", message: $0) }
+            let entries = MosaicoChatEntry.buildEntries(from: session.messages)
+
             VStack(spacing: 0) {
-                List {
-                    if !unansweredRows.isEmpty {
-                        Section("Needs Your Input") {
-                            ForEach(unansweredRows) { row in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    if !row.message.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        Text(row.message.body)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+                sessionHeader(session)
+                Divider()
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if !unansweredRows.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Needs Your Input")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    ForEach(unansweredRows) { row in
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            if !row.message.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                                MosaicoMarkdownView(markdown: row.message.body, isOnTint: false)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            MosaicoQuestionCardView(
+                                                questionEventID: row.message.id,
+                                                questions: row.message.questions,
+                                                answer: row.message.answer,
+                                                onAnswer: onAnswer
+                                            )
+                                        }
+                                        .padding(12)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .fill(Color(.secondarySystemBackground))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .strokeBorder(Color(.separator).opacity(0.45), lineWidth: 0.5)
+                                        )
                                     }
-                                    MosaicoQuestionCardView(
-                                        questionEventID: row.message.id,
-                                        questions: row.message.questions,
-                                        answer: row.message.answer,
+                                }
+                                .padding(.bottom, 12)
+                            }
+
+                            if entries.isEmpty {
+                                ContentUnavailableView(
+                                    "No Messages Yet",
+                                    systemImage: "bubble.left",
+                                    description: Text("Recent activity for @\(session.handle) will appear here.")
+                                )
+                                .padding(.top, 32)
+                            } else {
+                                ForEach(entries) { entry in
+                                    if entry.showDaySeparator && entry.message.createdAt > 0 {
+                                        MosaicoChatDaySeparator(timestamp: entry.message.createdAt)
+                                    }
+                                    MosaicoMessageRow(
+                                        message: entry.message,
+                                        isGroupedWithPrevious: entry.isGroupedWithPrevious,
+                                        isGroupedWithNext: entry.isGroupedWithNext,
+                                        hideUnansweredQuestions: true,
                                         onAnswer: onAnswer
                                     )
+                                    .id(entry.id)
                                 }
                             }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
                     }
-
-                    Section("Session") {
-                        LabeledContent("Agent", value: "@\(session.handle)")
-                        LabeledContent("State", value: session.state)
-                        if !session.title.isEmpty {
-                            LabeledContent("Status", value: session.title)
-                        }
-                        if !session.channels.isEmpty {
-                            LabeledContent("Channels", value: session.channels.joined(separator: ", "))
+                    .background(Color(.systemBackground))
+                    .defaultScrollAnchor(.bottom)
+                    .onAppear {
+                        if let lastID = entries.last?.id {
+                            proxy.scrollTo(lastID, anchor: .bottom)
                         }
                     }
-                    Section("Recent Activity") {
-                        if session.messages.isEmpty {
-                            Text("No recent messages yet.")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(session.messages) { msg in
-                                MosaicoMessageRow(
-                                    message: msg,
-                                    hideUnansweredQuestions: true,
-                                    onAnswer: onAnswer
-                                )
-                            }
+                    .onChange(of: entries.last?.id) { _, newLastID in
+                        guard let newLastID else { return }
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(newLastID, anchor: .bottom)
                         }
                     }
                 }
-                .listStyle(.insetGrouped)
 
                 Divider()
                 MosaicoReplyComposer(
@@ -94,5 +128,47 @@ public struct MosaicoSessionDetailView: View {
                 description: Text(errorMessage ?? "Could not reach the configured Mosaico relay. Check Settings → Mosaico.")
             )
         }
+    }
+
+    @ViewBuilder
+    private func sessionHeader(_ session: MosaicoSessionPayload) -> some View {
+        let tint = MosaicoSenderStyle.color(for: session.handle)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(MosaicoSenderStyle.initials(for: session.handle))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(tint)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(tint.opacity(0.16)))
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text("@\(session.handle)")
+                            .font(.subheadline.weight(.semibold))
+                        Text(session.state)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color(.tertiarySystemFill)))
+                    }
+                    if !session.title.isEmpty {
+                        Text(session.title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer()
+            }
+            if !session.channels.isEmpty {
+                Text(session.channels.joined(separator: " · "))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(.secondarySystemBackground).opacity(0.5))
     }
 }
