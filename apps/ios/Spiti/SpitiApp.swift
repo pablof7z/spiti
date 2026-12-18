@@ -376,6 +376,16 @@ struct SpitiApp: App {
         }
         .defaultSize(width: 720, height: 520)
 
+        WindowGroup("Pending Updates", id: "pending-updates") {
+            NavigationStack {
+                MacPendingUpdatesPaneView(
+                    appearance: pool.focusedSession?.store.appAppearanceSettings ?? .default
+                )
+            }
+            .frame(minWidth: 520, minHeight: 380)
+        }
+        .defaultSize(width: 640, height: 520)
+
         WindowGroup(id: "detached", for: DetachedWindowTarget.self) { $target in
             if let target {
                 DetachedWorkspaceWindowHost(

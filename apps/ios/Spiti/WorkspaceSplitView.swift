@@ -831,43 +831,8 @@ struct WorkspaceSplitView: View {
             canGoBack: canGoBack,
             canGoForward: canGoForward,
             onGoBack: onGoBack,
-            onGoForward: onGoForward,
-            onOpenPendingChanges: openPendingChangesPane
+            onGoForward: onGoForward
         )
-    }
-
-    private func openPendingChangesPane() {
-        #if targetEnvironment(macCatalyst)
-        guard let controller = layoutController else {
-            selection = .pendingUpdates
-            return
-        }
-        if let existingPane = controller.activeTab.root.allLeaves.first(where: { $0.selection == .pendingUpdates }) {
-            controller.focusPane(id: existingPane.id)
-            selection = controller.activeSelection
-            return
-        }
-        if let existingTab = controller.tabs.first(where: { tab in
-            tab.root.allLeaves.contains(where: { $0.selection == .pendingUpdates })
-        }) {
-            controller.selectTab(id: existingTab.id)
-            if let existingPane = existingTab.root.allLeaves.first(where: { $0.selection == .pendingUpdates }) {
-                controller.focusPane(id: existingPane.id)
-            }
-            selection = controller.activeSelection
-            return
-        }
-        let openedInSplit = controller.splitActivePane(
-            axis: .vertical,
-            placement: .after,
-            opening: .pendingUpdates,
-            availableSize: macSplitContainerSize
-        )
-        if !openedInSplit {
-            controller.createTab(opening: .pendingUpdates)
-        }
-        selection = controller.activeSelection
-        #endif
     }
 
     @ViewBuilder
@@ -1085,7 +1050,7 @@ struct WorkspaceSplitView: View {
         )
         #if targetEnvironment(macCatalyst)
         .environment(\.workspaceBreadcrumbTitle, macBreadcrumbView(for: destination))
-        .modifier(MacRestartToolbarModifier(onOpenPendingChanges: openPendingChangesPane))
+        .modifier(MacRestartToolbarModifier())
         #endif
     }
 
@@ -1529,7 +1494,7 @@ struct WorkspaceSplitView: View {
                             .sharedBackgroundVisibility(.hidden)
                         }
                     }
-                    .modifier(MacRestartToolbarModifier(onOpenPendingChanges: openPendingChangesPane))
+                    .modifier(MacRestartToolbarModifier())
                 }
             }
         }
@@ -1600,7 +1565,7 @@ struct WorkspaceSplitView: View {
                 },
                 onOpenPluginSettings: onShowSettings
             )
-            .modifier(MacRestartToolbarModifier(onOpenPendingChanges: openPendingChangesPane))
+            .modifier(MacRestartToolbarModifier())
         }
         .id(pane.id)
     }
@@ -2114,7 +2079,6 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
     let canGoForward: Bool
     let onGoBack: () -> Void
     let onGoForward: () -> Void
-    let onOpenPendingChanges: () -> Void
 
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceBreadcrumbTitle) private var breadcrumbTitle
@@ -2149,7 +2113,7 @@ private struct DetailHistoryToolbarModifier: ViewModifier {
                         .sharedBackgroundVisibility(.hidden)
                 }
             }
-            .modifier(MacRestartToolbarModifier(onOpenPendingChanges: onOpenPendingChanges))
+            .modifier(MacRestartToolbarModifier())
         #else
         content
         #endif
