@@ -38,6 +38,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     private var openPathHandler: ((String) -> Void)?
     private var lastSyncedPeerID: ObjectIdentifier?
     private var localConfigObserver: NSObjectProtocol?
+    private var activeComputedMetadataPluginIDs: Set<String> = []
     var selectedLogicalPathProvider: (() -> String?)?
     var editorSelectionProvider: (() -> PluginEditorSelection?)?
     var openInspectorHandler: ((String, String?) -> Void)?
@@ -70,6 +71,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
                 for plugin in self.uiPlugins {
                     plugin.onHostAttached(context: self)
                 }
+                self.syncComputedMetadataLifecycle(forceNotifyActive: true)
             }
         }
     }
@@ -83,6 +85,9 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
     func attach(store: WorkspaceStore, openPathHandler: @escaping (String) -> Void) {
         self.store = store
         self.openPathHandler = openPathHandler
+        store.onWorkspaceIndexDidChange = { [weak self] in
+            self?.syncComputedMetadataLifecycle(forceNotifyActive: true)
+        }
         for plugin in uiPlugins {
             plugin.onHostAttached(context: self)
         }
@@ -96,6 +101,7 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             compiledDescriptors = []
             mountPoints = []
             mounts = []
+            syncComputedMetadataLifecycle(forceNotifyActive: false)
             return
         }
         let peerID = ObjectIdentifier(peer)
@@ -138,10 +144,71 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
         }
         noteDataRevision &+= 1
         editorDecorationsRevision &+= 1
+        syncComputedMetadataLifecycle(forceNotifyActive: false)
     }
 
     var enabledUIPlugins: [any SpitiUIPlugin] {
         uiPlugins.filter { enabledPluginIDs.contains($0.pluginID) }
+    }
+
+    var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] {
+        enabledUIPlugins.flatMap(\.computedPropertyDescriptors)
+    }
+
+    func computedPropertyDescriptor(forKey rawKey: String) -> PluginComputedPropertyDescriptor? {
+        let canonical = WorkspaceSearchIndex.canonicalPropertyKey(rawKey)
+        guard !canonical.isEmpty else { return nil }
+        return computedPropertyDescriptors.first {
+            WorkspaceSearchIndex.canonicalPropertyKey($0.key) == canonical
+        }
+    }
+
+    func makeMetadataSink(for pluginID: String) -> PluginMetadataSink {
+        PluginMetadataSink { [weak self] byLogicalPath in
+            guard let self, let store = self.store, self.isPluginEnabled(pluginID) else { return }
+            var byStoragePath: [String: [PathMetadataField]] = [:]
+            byStoragePath.reserveCapacity(byLogicalPath.count)
+            for (logicalPath, fields) in byLogicalPath {
+                guard let storagePath = store.pathCatalog.resolveStoragePath(forLogical: logicalPath) else {
+                    continue
+                }
+                let mapped = fields.compactMap { field -> PathMetadataField? in
+                    let trimmedKey = field.key.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedValue = field.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedKey.isEmpty, !trimmedValue.isEmpty else { return nil }
+                    return PathMetadataField(
+                        key: trimmedKey,
+                        label: field.label.isEmpty ? trimmedKey : field.label,
+                        value: .text(trimmedValue),
+                        isReadOnly: true,
+                        source: .plugin(pluginID)
+                    )
+                }
+                if !mapped.isEmpty {
+                    byStoragePath[storagePath] = mapped
+                }
+            }
+            store.replacePluginMetadata(pluginID: pluginID, byStoragePath: byStoragePath)
+        }
+    }
+
+    private func syncComputedMetadataLifecycle(forceNotifyActive: Bool) {
+        for plugin in uiPlugins {
+            let pluginID = plugin.pluginID
+            let isEnabled = enabledPluginIDs.contains(pluginID) && store?.notes != nil
+            let wasActive = activeComputedMetadataPluginIDs.contains(pluginID)
+            let sink = makeMetadataSink(for: pluginID)
+            if isEnabled {
+                activeComputedMetadataPluginIDs.insert(pluginID)
+                if !wasActive || forceNotifyActive {
+                    plugin.onComputedMetadataLifecycleChanged(enabled: true, context: self, sink: sink)
+                }
+            } else if wasActive {
+                activeComputedMetadataPluginIDs.remove(pluginID)
+                plugin.onComputedMetadataLifecycleChanged(enabled: false, context: self, sink: sink)
+                store?.replacePluginMetadata(pluginID: pluginID, byStoragePath: [:])
+            }
+        }
     }
 
     var registeredFenceLanguages: Set<String> {
@@ -390,6 +457,26 @@ final class SpitiPluginHost: ObservableObject, PluginHostContext {
             return [:]
         }
         return summary.frontmatterProperties
+    }
+
+    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
+        guard let store else { return [] }
+        let targetCanonical = WorkspaceSearchIndex.canonicalPropertyKey(propertyKey)
+        let targetLower = propertyKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !targetCanonical.isEmpty else { return [] }
+        var bindings: [(logicalPath: String, value: String)] = []
+        for entry in store.index.entries {
+            let rawValue = entry.frontmatterProperties[targetLower]
+                ?? entry.frontmatterProperties[targetCanonical]
+                ?? entry.frontmatterProperties.first(where: {
+                    WorkspaceSearchIndex.canonicalPropertyKey($0.key) == targetCanonical
+                })?.value
+            guard let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else { continue }
+            let logicalPath = store.pathCatalog.logicalPath(forStorage: entry.path)
+            bindings.append((logicalPath: logicalPath, value: trimmed))
+        }
+        return bindings
     }
 
     func listVirtualChildren(

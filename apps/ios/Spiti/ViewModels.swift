@@ -305,7 +305,6 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty,
                   NoteDocument.isValidKey(key),
-                  !key.contains(":"),
                   !NoteDocument.isNonWritableReservedPropertyKey(key) else { return }
             if NoteDocument.isAssigneePropertyKey(key) {
                 if rule.op == .isEmpty {

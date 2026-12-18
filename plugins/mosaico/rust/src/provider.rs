@@ -1,7 +1,7 @@
 //! `MosaicoPathProvider` implementing `spiti_plugin_api::PathProvider` over
 //! direct NIP-29 via Fava2.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -225,6 +225,25 @@ pub struct MosaicoRosterPayloadDto {
     pub workspace: Option<String>,
     pub sessions: Vec<MosaicoSessionSummaryDto>,
     pub permanent_agents: Vec<MosaicoPermanentAgentDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MosaicoSessionPropertyStateDto {
+    pub unanswered_questions: Option<bool>,
+    pub unanswered_count: usize,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MosaicoSessionPropertiesSnapshotDto {
+    pub revision: String,
+    pub sessions: BTreeMap<String, MosaicoSessionPropertyStateDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MosaicoWaitSessionPropertiesDto {
+    pub changed: bool,
+    pub snapshot: MosaicoSessionPropertiesSnapshotDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -640,6 +659,242 @@ impl MosaicoPathProvider {
             .collect())
     }
 
+    pub fn load_session_properties(
+        &self,
+        handles: &[String],
+        relay_override: Option<&str>,
+    ) -> MosaicoSessionPropertiesSnapshotDto {
+        self.load_session_properties_with_groups(handles, relay_override)
+            .0
+    }
+
+    pub fn wait_session_properties(
+        &self,
+        handles: &[String],
+        since_revision: &str,
+        timeout: Duration,
+        relay_override: Option<&str>,
+    ) -> Result<MosaicoWaitSessionPropertiesDto, PluginError> {
+        let normalized_handles = normalize_session_handles(handles);
+        let (initial, group_ids) =
+            self.load_session_properties_with_groups(&normalized_handles, relay_override);
+        if normalized_handles.is_empty() {
+            return Ok(MosaicoWaitSessionPropertiesDto {
+                changed: false,
+                snapshot: initial,
+            });
+        }
+        if since_revision.is_empty() || initial.revision != since_revision {
+            return Ok(MosaicoWaitSessionPropertiesDto {
+                changed: true,
+                snapshot: initial,
+            });
+        }
+
+        let _ = self
+            .client
+            .wait_any_change(relay_override, &group_ids, true, timeout);
+
+        let (refreshed, _) =
+            self.load_session_properties_with_groups(&normalized_handles, relay_override);
+        let changed = refreshed.revision != since_revision;
+        Ok(MosaicoWaitSessionPropertiesDto {
+            changed,
+            snapshot: refreshed,
+        })
+    }
+
+    fn load_session_properties_with_groups(
+        &self,
+        handles: &[String],
+        relay_override: Option<&str>,
+    ) -> (MosaicoSessionPropertiesSnapshotDto, Vec<String>) {
+        let normalized_handles = normalize_session_handles(handles);
+
+        if normalized_handles.is_empty() {
+            return (
+                MosaicoSessionPropertiesSnapshotDto {
+                    revision: RawFeedCursor::default().format_token(),
+                    sessions: BTreeMap::new(),
+                },
+                Vec::new(),
+            );
+        }
+
+        let opts = MosaicoMountOptions {
+            relay: relay_override.map(ToString::to_string),
+            include_stopped_sessions: true,
+            ..MosaicoMountOptions::default()
+        };
+
+        let (channels, profiles, sessions) =
+            match (self.load_channels(&opts), self.load_profiles(&opts)) {
+                (Ok(channels), Ok(profiles)) => {
+                    match self.load_sessions(&opts, &profiles, &channels) {
+                        Ok(sessions) => (channels, profiles, sessions),
+                        Err(_) => {
+                            return (
+                                Self::incomplete_session_properties_snapshot(&normalized_handles),
+                                Vec::new(),
+                            );
+                        }
+                    }
+                }
+                _ => {
+                    return (
+                        Self::incomplete_session_properties_snapshot(&normalized_handles),
+                        Vec::new(),
+                    );
+                }
+            };
+        let _ = channels;
+
+        let mut sessions_by_lower: HashMap<String, &LiveSessionRecord> = HashMap::new();
+        for session in &sessions {
+            sessions_by_lower.insert(session.dto.handle.to_ascii_lowercase(), session);
+        }
+
+        let mut channel_cache: HashMap<
+            String,
+            Result<(Vec<FoldedChannelMessage>, RawFeedCursor), ()>,
+        > = HashMap::new();
+        let mut watched_group_ids: BTreeSet<String> = BTreeSet::new();
+        let mut combined_cursor = RawFeedCursor::default();
+        let mut out_sessions: BTreeMap<String, MosaicoSessionPropertyStateDto> = BTreeMap::new();
+        let mut state_sig_parts: Vec<String> = Vec::with_capacity(normalized_handles.len());
+
+        for handle in &normalized_handles {
+            let Some(session) = sessions_by_lower.get(handle) else {
+                out_sessions.insert(
+                    handle.clone(),
+                    MosaicoSessionPropertyStateDto {
+                        unanswered_questions: None,
+                        unanswered_count: 0,
+                        complete: false,
+                    },
+                );
+                state_sig_parts.push(format!("{handle}=missing"));
+                continue;
+            };
+
+            if session.group_ids.is_empty() {
+                out_sessions.insert(
+                    handle.clone(),
+                    MosaicoSessionPropertyStateDto {
+                        unanswered_questions: None,
+                        unanswered_count: 0,
+                        complete: false,
+                    },
+                );
+                state_sig_parts.push(format!("{handle}=no_channels"));
+                continue;
+            }
+
+            let mut complete = true;
+            let mut seen_msg_ids: HashSet<String> = HashSet::new();
+            let mut unanswered_count: usize = 0;
+
+            for gid in &session.group_ids {
+                watched_group_ids.insert(gid.clone());
+                let entry = channel_cache.entry(gid.clone()).or_insert_with(|| {
+                    self.fetch_folded_channel_messages(&opts, gid, CHAT_BACKFILL_LIMIT, &profiles)
+                        .map_err(|_| ())
+                });
+                match entry {
+                    Ok((messages, raw_cursor)) => {
+                        combined_cursor.merge(raw_cursor);
+                        for msg in messages {
+                            if msg.author_pubkey == session.pubkey
+                                && !msg.dto.questions.is_empty()
+                                && msg.dto.answer.is_none()
+                                && seen_msg_ids.insert(msg.dto.id.clone())
+                            {
+                                unanswered_count += 1;
+                            }
+                        }
+                    }
+                    Err(()) => {
+                        complete = false;
+                    }
+                }
+            }
+
+            let state = if complete {
+                MosaicoSessionPropertyStateDto {
+                    unanswered_questions: Some(unanswered_count > 0),
+                    unanswered_count,
+                    complete: true,
+                }
+            } else {
+                MosaicoSessionPropertyStateDto {
+                    unanswered_questions: None,
+                    unanswered_count: 0,
+                    complete: false,
+                }
+            };
+            state_sig_parts.push(format!(
+                "{handle}={}:{}:{:?}",
+                state.complete, state.unanswered_count, state.unanswered_questions
+            ));
+            out_sessions.insert(handle.clone(), state);
+        }
+
+        let revision = format!(
+            "{}|{}",
+            combined_cursor.format_token(),
+            state_sig_parts.join(",")
+        );
+        (
+            MosaicoSessionPropertiesSnapshotDto {
+                revision,
+                sessions: out_sessions,
+            },
+            watched_group_ids.into_iter().collect(),
+        )
+    }
+
+    fn incomplete_session_properties_snapshot(
+        normalized_handles: &[String],
+    ) -> MosaicoSessionPropertiesSnapshotDto {
+        let mut sessions = BTreeMap::new();
+        let mut parts = Vec::with_capacity(normalized_handles.len());
+        for handle in normalized_handles {
+            sessions.insert(
+                handle.clone(),
+                MosaicoSessionPropertyStateDto {
+                    unanswered_questions: None,
+                    unanswered_count: 0,
+                    complete: false,
+                },
+            );
+            parts.push(format!("{handle}=unavailable"));
+        }
+        MosaicoSessionPropertiesSnapshotDto {
+            revision: format!(
+                "{}|{}",
+                RawFeedCursor::default().format_token(),
+                parts.join(",")
+            ),
+            sessions,
+        }
+    }
+
+    fn fetch_folded_channel_messages(
+        &self,
+        opts: &MosaicoMountOptions,
+        group_id: &str,
+        limit: usize,
+        profiles: &HashMap<PublicKey, DecodedProfile>,
+    ) -> Result<(Vec<FoldedChannelMessage>, RawFeedCursor), PluginError> {
+        let events = self
+            .client
+            .fetch_channel_messages(opts.relay.as_deref(), group_id, limit)?;
+        let referenced_pks = collect_referenced_pubkeys(&events);
+        let profiles = self.hydrate_missing_profiles(opts, profiles, &referenced_pks);
+        let operator_pk = self.client.operator_pubkey(opts.relay.as_deref());
+        Ok(fold_channel_messages(events, &profiles, operator_pk))
+    }
+
     fn fetch_channel_message_dtos(
         &self,
         opts: &MosaicoMountOptions,
@@ -647,115 +902,149 @@ impl MosaicoPathProvider {
         limit: usize,
         profiles: &HashMap<PublicKey, DecodedProfile>,
     ) -> Result<(Vec<MosaicoMessageDto>, RawFeedCursor), PluginError> {
-        let events = self
-            .client
-            .fetch_channel_messages(opts.relay.as_deref(), group_id, limit)?;
-        let referenced_pks = collect_referenced_pubkeys(&events);
-        let profiles = self.hydrate_missing_profiles(opts, profiles, &referenced_pks);
-        let operator_pk = self.client.operator_pubkey(opts.relay.as_deref());
-        let mut raw_cursor = RawFeedCursor::default();
-        for ev in &events {
-            raw_cursor.observe(ev.created_at.as_secs(), &ev.id.to_hex());
+        let (folded, cursor) =
+            self.fetch_folded_channel_messages(opts, group_id, limit, profiles)?;
+        Ok((folded.into_iter().map(|m| m.dto).collect(), cursor))
+    }
+}
+
+struct FoldedChannelMessage {
+    author_pubkey: PublicKey,
+    dto: MosaicoMessageDto,
+}
+
+fn normalize_session_handle(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches('@')
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn normalize_session_handles(handles: &[String]) -> Vec<String> {
+    let mut normalized: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in handles {
+        let clean = normalize_session_handle(raw);
+        if !clean.is_empty() && seen.insert(clean.clone()) {
+            normalized.push(clean);
         }
-        let backend_pks: HashSet<PublicKey> = profiles
-            .iter()
-            .filter(|(_, p)| p.is_backend)
-            .map(|(pk, _)| *pk)
+    }
+    normalized.sort();
+    normalized
+}
+
+fn fold_channel_messages(
+    events: Vec<Arc<Event>>,
+    profiles: &HashMap<PublicKey, DecodedProfile>,
+    operator_pk: Option<PublicKey>,
+) -> (Vec<FoldedChannelMessage>, RawFeedCursor) {
+    let mut raw_cursor = RawFeedCursor::default();
+    for ev in &events {
+        raw_cursor.observe(ev.created_at.as_secs(), &ev.id.to_hex());
+    }
+    let backend_pks: HashSet<PublicKey> = profiles
+        .iter()
+        .filter(|(_, p)| p.is_backend)
+        .map(|(pk, _)| *pk)
+        .collect();
+
+    struct PendingMessage {
+        author_pubkey: PublicKey,
+        dto: MosaicoMessageDto,
+        answer_root_id: Option<String>,
+    }
+
+    let mut pending: Vec<PendingMessage> = Vec::new();
+    let mut answers_by_root: HashMap<String, Vec<nip29_questions::AnswerBundle>> = HashMap::new();
+    let mut question_msg_ids: HashSet<String> = HashSet::new();
+
+    for ev in events {
+        if backend_pks.contains(&ev.pubkey) {
+            continue;
+        }
+        let p_tags = all_tag_values(&ev, "p");
+        let targets_backend = p_tags.iter().any(|hex_pk| {
+            PublicKey::from_hex(hex_pk)
+                .ok()
+                .is_some_and(|pk| backend_pks.contains(&pk))
+        });
+        if targets_backend {
+            continue;
+        }
+        let event_id = ev.id.to_hex();
+        let created_at = ev.created_at.as_secs();
+        let is_self = operator_pk.is_some_and(|op| op == ev.pubkey);
+        let from = resolve_handle_for_pubkey(&ev.pubkey, profiles);
+        let recipients = p_tags
+            .into_iter()
+            .map(|hex_pk| {
+                PublicKey::from_hex(&hex_pk)
+                    .map(|pk| resolve_handle_for_pubkey(&pk, profiles))
+                    .unwrap_or(hex_pk)
+            })
             .collect();
 
-        struct PendingMessage {
-            dto: MosaicoMessageDto,
-            answer_root_id: Option<String>,
+        let rows = event_tag_rows(&ev);
+        let questions = nip29_questions::parse_questions(&rows).unwrap_or_default();
+        if !questions.is_empty() {
+            question_msg_ids.insert(event_id.clone());
         }
 
-        let mut pending: Vec<PendingMessage> = Vec::new();
-        let mut answers_by_root: HashMap<String, Vec<nip29_questions::AnswerBundle>> =
-            HashMap::new();
-        let mut question_msg_ids: HashSet<String> = HashSet::new();
-
-        for ev in events {
-            if backend_pks.contains(&ev.pubkey) {
-                continue;
+        let mut answer_root_id = None;
+        if nip29_questions::has_answer_rows(&rows) {
+            if let Ok(contribution) =
+                nip29_questions::AnswerContribution::from_rows(&ev.content, &rows)
+            {
+                let root_id = contribution.root_event_id().to_string();
+                answers_by_root.entry(root_id.clone()).or_default().push(
+                    nip29_questions::AnswerBundle {
+                        event_id: event_id.clone(),
+                        author: from.clone(),
+                        created_at,
+                        answers: contribution.answers().to_vec(),
+                    },
+                );
+                answer_root_id = Some(root_id);
             }
-            let p_tags = all_tag_values(&ev, "p");
-            let targets_backend = p_tags.iter().any(|hex_pk| {
-                PublicKey::from_hex(hex_pk)
-                    .ok()
-                    .is_some_and(|pk| backend_pks.contains(&pk))
-            });
-            if targets_backend {
-                continue;
-            }
-            let event_id = ev.id.to_hex();
-            let created_at = ev.created_at.as_secs();
-            let is_self = operator_pk.is_some_and(|op| op == ev.pubkey);
-            let from = resolve_handle_for_pubkey(&ev.pubkey, &profiles);
-            let recipients = p_tags
-                .into_iter()
-                .map(|hex_pk| {
-                    PublicKey::from_hex(&hex_pk)
-                        .map(|pk| resolve_handle_for_pubkey(&pk, &profiles))
-                        .unwrap_or(hex_pk)
-                })
-                .collect();
-
-            let rows = event_tag_rows(&ev);
-            let questions = nip29_questions::parse_questions(&rows).unwrap_or_default();
-            if !questions.is_empty() {
-                question_msg_ids.insert(event_id.clone());
-            }
-
-            let mut answer_root_id = None;
-            if nip29_questions::has_answer_rows(&rows) {
-                if let Ok(contribution) =
-                    nip29_questions::AnswerContribution::from_rows(&ev.content, &rows)
-                {
-                    let root_id = contribution.root_event_id().to_string();
-                    answers_by_root.entry(root_id.clone()).or_default().push(
-                        nip29_questions::AnswerBundle {
-                            event_id: event_id.clone(),
-                            author: from.clone(),
-                            created_at,
-                            answers: contribution.answers().to_vec(),
-                        },
-                    );
-                    answer_root_id = Some(root_id);
-                }
-            }
-
-            pending.push(PendingMessage {
-                dto: MosaicoMessageDto {
-                    id: event_id,
-                    from,
-                    is_self,
-                    recipients,
-                    body: rewrite_nostr_mentions(&ev.content, &profiles),
-                    created_at,
-                    questions,
-                    answer: None,
-                },
-                answer_root_id,
-            });
         }
 
-        let mut out = Vec::with_capacity(pending.len());
-        for mut item in pending {
-            if let Some(root_id) = &item.answer_root_id {
-                if question_msg_ids.contains(root_id) {
-                    continue;
-                }
-            }
-            if !item.dto.questions.is_empty() {
-                if let Some(candidates) = answers_by_root.remove(&item.dto.id) {
-                    item.dto.answer =
-                        nip29_questions::select_answer(&item.dto.questions, candidates);
-                }
-            }
-            out.push(item.dto);
-        }
-        out.sort_by(|a, b| (a.created_at, a.id.as_str()).cmp(&(b.created_at, b.id.as_str())));
-        Ok((out, raw_cursor))
+        pending.push(PendingMessage {
+            author_pubkey: ev.pubkey,
+            dto: MosaicoMessageDto {
+                id: event_id,
+                from,
+                is_self,
+                recipients,
+                body: rewrite_nostr_mentions(&ev.content, profiles),
+                created_at,
+                questions,
+                answer: None,
+            },
+            answer_root_id,
+        });
     }
+
+    let mut out = Vec::with_capacity(pending.len());
+    for mut item in pending {
+        if let Some(root_id) = &item.answer_root_id {
+            if question_msg_ids.contains(root_id) {
+                continue;
+            }
+        }
+        if !item.dto.questions.is_empty() {
+            if let Some(candidates) = answers_by_root.remove(&item.dto.id) {
+                item.dto.answer = nip29_questions::select_answer(&item.dto.questions, candidates);
+            }
+        }
+        out.push(FoldedChannelMessage {
+            author_pubkey: item.author_pubkey,
+            dto: item.dto,
+        });
+    }
+    out.sort_by(|a, b| {
+        (a.dto.created_at, a.dto.id.as_str()).cmp(&(b.dto.created_at, b.dto.id.as_str()))
+    });
+    (out, raw_cursor)
 }
 
 impl PathProvider for MosaicoPathProvider {
@@ -2780,5 +3069,511 @@ mod tests {
             .unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].from, "implement-simple-cleaner-pipeline-codex");
+    }
+
+    #[test]
+    fn session_properties_tracks_open_and_answered_questions() {
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let agent_a = LocalSigner::generate();
+        let agent_b = LocalSigner::generate();
+        let operator_signer = LocalSigner::generate();
+
+        let q_event = build_question_event(
+            &agent_a,
+            "household",
+            120,
+            "Ready to deploy?",
+            &[sample_single_choice_question()],
+        );
+        let q_root_id = q_event.id.to_hex();
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(100))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &agent_a,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(101))
+                    .set_content(r#"{"name":"flint-138-agy"}"#),
+            ),
+            sign_event(
+                &agent_b,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(101))
+                    .set_content(r#"{"name":"ember-agy"}"#),
+            ),
+            sign_event(
+                &agent_a,
+                EventBuilder::new()
+                    .kind(KIND_STATUS)
+                    .created_at(Timestamp::from_secs(102))
+                    .tag(custom_tag("d", ["status"]))
+                    .tag(custom_tag("state", ["working"]))
+                    .tag(custom_tag("h", ["household"])),
+            ),
+            sign_event(
+                &agent_b,
+                EventBuilder::new()
+                    .kind(KIND_STATUS)
+                    .created_at(Timestamp::from_secs(102))
+                    .tag(custom_tag("d", ["status"]))
+                    .tag(custom_tag("state", ["idle"]))
+                    .tag(custom_tag("h", ["household"])),
+            ),
+            q_event,
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: None,
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+
+        let handles = vec!["@flint-138-agy".to_string(), "ember-agy".to_string()];
+        let snap1 = provider.load_session_properties(&handles, None);
+        assert_eq!(
+            snap1.sessions.get("flint-138-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: Some(true),
+                unanswered_count: 1,
+                complete: true,
+            })
+        );
+        assert_eq!(
+            snap1.sessions.get("ember-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: Some(false),
+                unanswered_count: 0,
+                complete: true,
+            })
+        );
+
+        // Publish a valid answer to the question; unanswered_questions must flip to Some(false).
+        let answer_ev = build_answer_event(
+            &operator_signer,
+            "household",
+            130,
+            &agent_a.public_key(),
+            &q_root_id,
+            "@flint-138-agy Deploy: Ship now",
+            vec![nip29_questions::QuestionAnswer {
+                question_id: "deploy".to_string(),
+                values: vec!["yes".to_string()],
+            }],
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            mock_relay.push(answer_ev).await;
+        });
+
+        let snap2 = provider.load_session_properties(&handles, None);
+        assert_ne!(snap1.revision, snap2.revision);
+        assert_eq!(
+            snap2.sessions.get("flint-138-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: Some(false),
+                unanswered_count: 0,
+                complete: true,
+            })
+        );
+    }
+
+    #[test]
+    fn session_properties_marks_incomplete_when_relay_unavailable_or_handle_unknown() {
+        // 1. Unreachable / invalid relay -> complete=false, unanswered_questions=None.
+        let client_no_relay = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some("not-a-valid-relay-url".to_string()),
+                nsec: None,
+            },
+            Arc::new(MockTransport::new()) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider_no_relay = MosaicoPathProvider::new(client_no_relay);
+        let unavailable =
+            provider_no_relay.load_session_properties(&["flint-138-agy".to_string()], None);
+        assert_eq!(
+            unavailable.sessions.get("flint-138-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: None,
+                unanswered_count: 0,
+                complete: false,
+            })
+        );
+
+        // 2. Reachable relay, unknown handle -> complete=false, unanswered_questions=None.
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+        let relay_signer = LocalSigner::generate();
+        mock_relay.store([sign_event(
+            &relay_signer,
+            EventBuilder::new()
+                .kind(KIND_SIMPLE_GROUP_METADATA)
+                .created_at(Timestamp::from_secs(100))
+                .tag(custom_tag("d", ["household"]))
+                .tag(custom_tag("name", ["household"])),
+        )]);
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: None,
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+        let unknown = provider.load_session_properties(&["ghost-agent".to_string()], None);
+        assert_eq!(
+            unknown.sessions.get("ghost-agent"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: None,
+                unanswered_count: 0,
+                complete: false,
+            })
+        );
+    }
+
+    #[test]
+    fn wait_session_properties_wakes_on_question_arrival_and_answer() {
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let agent_signer = LocalSigner::generate();
+        let operator_signer = LocalSigner::generate();
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(100))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(101))
+                    .set_content(r#"{"name":"flint-138-agy"}"#),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_STATUS)
+                    .created_at(Timestamp::from_secs(102))
+                    .tag(custom_tag("d", ["status"]))
+                    .tag(custom_tag("state", ["working"]))
+                    .tag(custom_tag("h", ["household"])),
+            ),
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: None,
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = Arc::new(MosaicoPathProvider::new(client));
+        let handles = vec!["flint-138-agy".to_string()];
+
+        let initial = provider.load_session_properties(&handles, None);
+        assert_eq!(
+            initial.sessions["flint-138-agy"].unanswered_questions,
+            Some(false)
+        );
+
+        // Spawn a background publisher that emits a question event shortly after wait begins.
+        let q_event = build_question_event(
+            &agent_signer,
+            "household",
+            150,
+            "Ship this?",
+            &[sample_single_choice_question()],
+        );
+        let q_root_id = q_event.id.to_hex();
+        let relay_for_q = transport.relay(&relay);
+        let q_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async {
+                relay_for_q.push(q_event).await;
+            });
+        });
+
+        let wait_q = provider
+            .wait_session_properties(&handles, &initial.revision, Duration::from_secs(3), None)
+            .unwrap();
+        q_thread.join().unwrap();
+        assert!(wait_q.changed);
+        assert_eq!(
+            wait_q.snapshot.sessions["flint-138-agy"].unanswered_questions,
+            Some(true)
+        );
+
+        // Now push the answer while waiting.
+        let answer_ev = build_answer_event(
+            &operator_signer,
+            "household",
+            160,
+            &agent_signer.public_key(),
+            &q_root_id,
+            "@flint-138-agy Deploy: Ship now",
+            vec![nip29_questions::QuestionAnswer {
+                question_id: "deploy".to_string(),
+                values: vec!["yes".to_string()],
+            }],
+        );
+        let relay_for_a = transport.relay(&relay);
+        let a_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async {
+                relay_for_a.push(answer_ev).await;
+            });
+        });
+
+        let wait_a = provider
+            .wait_session_properties(
+                &handles,
+                &wait_q.snapshot.revision,
+                Duration::from_secs(3),
+                None,
+            )
+            .unwrap();
+        a_thread.join().unwrap();
+        assert!(wait_a.changed);
+        assert_eq!(
+            wait_a.snapshot.sessions["flint-138-agy"].unanswered_questions,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn session_properties_matches_questions_by_pubkey_without_profile() {
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let slug_only_agent = LocalSigner::generate();
+
+        // No kind:0 profile for slug_only_agent; discovered solely via status `slug` tag.
+        let q_event = build_question_event(
+            &slug_only_agent,
+            "household",
+            120,
+            "Need confirmation?",
+            &[sample_single_choice_question()],
+        );
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(100))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &slug_only_agent,
+                EventBuilder::new()
+                    .kind(KIND_STATUS)
+                    .created_at(Timestamp::from_secs(102))
+                    .tag(custom_tag("d", ["status"]))
+                    .tag(custom_tag("state", ["working"]))
+                    .tag(custom_tag("slug", ["slug-only-agy"]))
+                    .tag(custom_tag("h", ["household"])),
+            ),
+            q_event,
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: None,
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+
+        let snap = provider.load_session_properties(&["slug-only-agy".to_string()], None);
+        assert_eq!(
+            snap.sessions.get("slug-only-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: Some(true),
+                unanswered_count: 1,
+                complete: true,
+            })
+        );
+    }
+
+    #[test]
+    fn session_properties_marks_session_with_empty_channels_incomplete() {
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let channel_less_agent = LocalSigner::generate();
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(100))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &channel_less_agent,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(101))
+                    .set_content(r#"{"name":"no-channel-agy"}"#),
+            ),
+            sign_event(
+                &channel_less_agent,
+                EventBuilder::new()
+                    .kind(KIND_STATUS)
+                    .created_at(Timestamp::from_secs(102))
+                    .tag(custom_tag("d", ["status"]))
+                    .tag(custom_tag("state", ["working"])),
+            ),
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: None,
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+
+        let snap = provider.load_session_properties(&["no-channel-agy".to_string()], None);
+        assert_eq!(
+            snap.sessions.get("no-channel-agy"),
+            Some(&MosaicoSessionPropertyStateDto {
+                unanswered_questions: None,
+                unanswered_count: 0,
+                complete: false,
+            })
+        );
+    }
+
+    #[test]
+    fn session_properties_trims_whitespace_after_at_prefix() {
+        assert_eq!(
+            normalize_session_handle("  @  Flint-138-Agy  "),
+            "flint-138-agy"
+        );
+        assert_eq!(normalize_session_handle("@@@   "), "");
+        assert_eq!(
+            normalize_session_handles(&["@ flint-138-agy".to_string(), "  @  ".to_string()]),
+            vec!["flint-138-agy".to_string()]
+        );
+    }
+
+    #[test]
+    fn wait_session_properties_returns_immediately_on_empty_since_revision_or_empty_handles() {
+        let relay_url = "wss://nip29.test.local";
+        let relay = RelayUrl::parse(relay_url).unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let mock_relay = transport.relay(&relay);
+
+        let relay_signer = LocalSigner::generate();
+        let agent_signer = LocalSigner::generate();
+
+        mock_relay.store([
+            sign_event(
+                &relay_signer,
+                EventBuilder::new()
+                    .kind(KIND_SIMPLE_GROUP_METADATA)
+                    .created_at(Timestamp::from_secs(100))
+                    .tag(custom_tag("d", ["household"]))
+                    .tag(custom_tag("name", ["household"])),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_PROFILE)
+                    .created_at(Timestamp::from_secs(101))
+                    .set_content(r#"{"name":"flint-138-agy"}"#),
+            ),
+            sign_event(
+                &agent_signer,
+                EventBuilder::new()
+                    .kind(KIND_STATUS)
+                    .created_at(Timestamp::from_secs(102))
+                    .tag(custom_tag("d", ["status"]))
+                    .tag(custom_tag("state", ["idle"]))
+                    .tag(custom_tag("h", ["household"])),
+            ),
+        ]);
+
+        let client = Arc::new(MosaicoNip29Client::with_transport(
+            MosaicoLocalConfig {
+                relay: Some(relay_url.to_string()),
+                nsec: None,
+            },
+            Arc::clone(&transport) as Arc<dyn fava_relay::Transport>,
+        ));
+        let provider = MosaicoPathProvider::new(client);
+
+        // Empty since_revision must return immediately with changed=true (not block for 10s).
+        let t0 = std::time::Instant::now();
+        let res_empty_rev = provider
+            .wait_session_properties(
+                &["@ flint-138-agy".to_string()],
+                "",
+                Duration::from_secs(10),
+                None,
+            )
+            .unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        assert!(res_empty_rev.changed);
+        assert_eq!(
+            res_empty_rev.snapshot.sessions["flint-138-agy"].unanswered_questions,
+            Some(false)
+        );
+
+        // Handles that normalize to empty (e.g. ["@"]) must return immediately with changed=false.
+        let t1 = std::time::Instant::now();
+        let res_empty_handles = provider
+            .wait_session_properties(
+                &["@".to_string(), "  @@  ".to_string()],
+                &res_empty_rev.snapshot.revision,
+                Duration::from_secs(10),
+                None,
+            )
+            .unwrap();
+        assert!(t1.elapsed() < Duration::from_secs(2));
+        assert!(!res_empty_handles.changed);
+        assert!(res_empty_handles.snapshot.sessions.is_empty());
     }
 }

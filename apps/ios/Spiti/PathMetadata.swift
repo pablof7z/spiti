@@ -84,16 +84,58 @@ struct PathMetadataStore: Equatable {
         }
     }
 
-    mutating func replaceSource(_ source: PathMetadataSource, byPath: [String: [PathMetadataField]]) {
+    @discardableResult
+    mutating func replaceSource(_ source: PathMetadataSource, byPath: [String: [PathMetadataField]]) -> Bool {
+        var changed = false
         for path in Array(slicesByPath.keys) where byPath[path] == nil {
-            slicesByPath[path]?.removeValue(forKey: source)
+            if slicesByPath[path]?.removeValue(forKey: source) != nil {
+                changed = true
+            }
             if slicesByPath[path]?.isEmpty == true {
                 slicesByPath.removeValue(forKey: path)
             }
         }
         for (path, fields) in byPath {
+            let existing = slicesByPath[path]?[source]
+            if fields.isEmpty {
+                if existing != nil {
+                    changed = true
+                }
+            } else if existing != fields {
+                changed = true
+            }
             update(path: path, source: source, fields: fields)
         }
+        return changed
+    }
+
+    /// Snapshot of plugin-computed metadata fields keyed by lowercased storage path ->
+    /// canonical property key -> display text. Only `.plugin(_)` sources are included.
+    func pluginPropertySnapshot() -> [String: [String: String]] {
+        var snapshot: [String: [String: String]] = [:]
+        for (path, bySource) in slicesByPath {
+            let pluginSources = bySource.keys.filter {
+                if case .plugin = $0 { return true }
+                return false
+            }.sorted()
+            guard !pluginSources.isEmpty else { continue }
+            var fieldsByKey: [String: String] = [:]
+            for source in pluginSources {
+                guard let sourceFields = bySource[source] else { continue }
+                for field in sourceFields {
+                    let canonical = WorkspaceSearchIndex.canonicalPropertyKey(field.key)
+                    guard !canonical.isEmpty, fieldsByKey[canonical] == nil else { continue }
+                    let text = field.value.displayText().trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty {
+                        fieldsByKey[canonical] = text
+                    }
+                }
+            }
+            if !fieldsByKey.isEmpty {
+                snapshot[path.lowercased()] = fieldsByKey
+            }
+        }
+        return snapshot
     }
 
     mutating func removePath(_ path: String) {

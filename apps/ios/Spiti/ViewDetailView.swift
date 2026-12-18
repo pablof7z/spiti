@@ -61,6 +61,7 @@ struct ViewDetailView: View {
         let currentMemberNames: Set<String>
         let rosterSignature: WorkspaceMentions.RosterSignature
         let revisionTick: Int
+        let pathMetadataTick: UInt64
         let searchQuery: String
     }
 
@@ -126,6 +127,7 @@ struct ViewDetailView: View {
             currentMemberNames: store.currentMemberMatchNames,
             rosterSignature: WorkspaceMentions.RosterSignature(roster: store.roster),
             revisionTick: store.revisionTick,
+            pathMetadataTick: store.pathMetadataTick,
             searchQuery: inlineSearchQuery
         )
         if evalCache.key == key, let cached = evalCache.result {

@@ -29,6 +29,8 @@ private final class MockMosaicoHostContext: PluginHostContext {
     var dismissedSheetCount = 0
     var enabledPlugins: Set<String> = ["mosaico"]
     var localConfigByPlugin: [String: String] = [:]
+    var bindingsByPropertyKey: [String: [(logicalPath: String, value: String)]] = [:]
+    var queryHandler: ((String, String, String) async throws -> Data)?
     var catalog = MosaicoCatalog(
         workspaces: ["household", "mosaico", "tmp"],
         channels: [
@@ -52,10 +54,17 @@ private final class MockMosaicoHostContext: PluginHostContext {
     }
 
     func queryPlugin(pluginID: String, queryID: String, paramsJSON: String) async throws -> Data {
+        if let queryHandler {
+            return try await queryHandler(pluginID, queryID, paramsJSON)
+        }
         if pluginID == "mosaico" && queryID == "catalog" {
             return try JSONEncoder().encode(catalog)
         }
         return Data()
+    }
+
+    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] {
+        bindingsByPropertyKey[propertyKey] ?? []
     }
 
     func upsertGroupMember(stableKey: String, name: String, detail: String?) throws -> PluginGroupMember {
@@ -778,5 +787,129 @@ final class MosaicoPluginTests: XCTestCase {
         """
         let otherDecoded = try JSONDecoder().decode(MosaicoMessage.self, from: Data(otherJSON.utf8))
         XCTAssertFalse(otherDecoded.isSelf)
+    }
+
+    @MainActor
+    func testComputedPropertyDescriptorsAndSessionPropertiesDecoding() throws {
+        let plugin = MosaicoUIPlugin()
+        XCTAssertEqual(plugin.computedPropertyDescriptors.count, 1)
+        XCTAssertEqual(plugin.computedPropertyDescriptors[0].key, "mosaico:unanswered-questions")
+        XCTAssertEqual(plugin.computedPropertyDescriptors[0].label, "Unanswered Questions")
+        XCTAssertEqual(plugin.computedPropertyDescriptors[0].kind, .boolean)
+
+        let json = """
+        {
+          "changed": true,
+          "snapshot": {
+            "revision": "120:abc:2:00000000000000ff|flint-138-agy=true:1:Some(true)",
+            "sessions": {
+              "flint-138-agy": {
+                "unanswered_questions": true,
+                "unanswered_count": 1,
+                "complete": true
+              },
+              "ember-agy": {
+                "unanswered_questions": false,
+                "unanswered_count": 0,
+                "complete": true
+              },
+              "offline-agent": {
+                "unanswered_questions": null,
+                "unanswered_count": 0,
+                "complete": false
+              }
+            }
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(
+            MosaicoWaitSessionPropertiesResponse.self,
+            from: Data(json.utf8)
+        )
+        XCTAssertTrue(decoded.changed)
+        XCTAssertEqual(decoded.snapshot.sessions["flint-138-agy"]?.unansweredQuestions, true)
+        XCTAssertEqual(decoded.snapshot.sessions["ember-agy"]?.unansweredQuestions, false)
+        XCTAssertNil(decoded.snapshot.sessions["offline-agent"]?.unansweredQuestions)
+        XCTAssertEqual(decoded.snapshot.sessions["offline-agent"]?.complete, false)
+
+        let mapped = MosaicoUIPlugin.metadataFieldsByLogicalPath(
+            bindings: [
+                ("/projects/spiti/work/a", "@flint-138-agy"),
+                ("/projects/spiti/work/b", "ember-agy"),
+                ("/projects/spiti/work/c", "offline-agent"),
+            ],
+            snapshot: decoded.snapshot
+        )
+        XCTAssertEqual(mapped["/projects/spiti/work/a"]?.first?.value, "true")
+        XCTAssertEqual(mapped["/projects/spiti/work/b"]?.first?.value, "false")
+        XCTAssertNil(mapped["/projects/spiti/work/c"])
+    }
+
+    @MainActor
+    func testRebindingAgentClearsStaleMetadataImmediatelyBeforeAsyncQuery() async throws {
+        let plugin = MosaicoUIPlugin()
+        let context = MockMosaicoHostContext()
+        context.bindingsByPropertyKey["mosaico-agent"] = [
+            ("/projects/spiti/work/a", "flint-138-agy"),
+            ("/projects/spiti/work/b", "ember-agy"),
+        ]
+
+        let initialSnapshot = MosaicoSessionPropertiesSnapshot(
+            revision: "rev-1",
+            sessions: [
+                "flint-138-agy": MosaicoSessionPropertyState(
+                    unansweredQuestions: true,
+                    unansweredCount: 1,
+                    complete: true
+                ),
+                "ember-agy": MosaicoSessionPropertyState(
+                    unansweredQuestions: false,
+                    unansweredCount: 0,
+                    complete: true
+                ),
+            ]
+        )
+        let initialData = try JSONEncoder().encode(initialSnapshot)
+        var failSubsequentQueries = false
+        let initialApplied = expectation(description: "initial snapshot applied")
+
+        context.queryHandler = { _, queryID, _ in
+            if failSubsequentQueries {
+                throw NSError(domain: "test", code: 1)
+            }
+            if queryID == "session_properties" {
+                return initialData
+            }
+            try await Task.sleep(for: .seconds(10))
+            return Data()
+        }
+
+        var publishedHistory: [[String: [PluginNoteMetadataField]]] = []
+        let sink = PluginMetadataSink { byPath in
+            publishedHistory.append(byPath)
+            if byPath["/projects/spiti/work/a"]?.first?.value == "true" {
+                initialApplied.fulfill()
+            }
+        }
+
+        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+        await fulfillment(of: [initialApplied], timeout: 2.0)
+
+        // Now rebind note A to a new handle while subsequent queries fail:
+        // note A's stale `true` MUST be cleared synchronously before any async query completes,
+        // while unchanged note B retains its cached value.
+        failSubsequentQueries = true
+        context.bindingsByPropertyKey["mosaico-agent"] = [
+            ("/projects/spiti/work/a", "new-agent-agy"),
+            ("/projects/spiti/work/b", "ember-agy"),
+        ]
+        plugin.onComputedMetadataLifecycleChanged(enabled: true, context: context, sink: sink)
+
+        let latest = try XCTUnwrap(publishedHistory.last)
+        XCTAssertNil(latest["/projects/spiti/work/a"], "Rebound note must immediately drop stale computed metadata")
+        XCTAssertEqual(latest["/projects/spiti/work/b"]?.first?.value, "false")
+
+        // Cleanup background task.
+        plugin.onComputedMetadataLifecycleChanged(enabled: false, context: context, sink: sink)
     }
 }

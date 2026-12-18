@@ -903,6 +903,9 @@ extension WorkspaceSearchIndex {
     }
 
     private func planPropertyRule(key: String, op: FilterOperator, value: FilterValue, tables: PlannerTables) -> CandidatePlan {
+        if NoteDocument.isPluginComputedPropertyKey(key) {
+            return .unindexed
+        }
         let canonical = Self.canonicalPropertyKey(key)
         guard !canonical.isEmpty else { return .unindexed }
         switch op {

@@ -201,6 +201,7 @@ struct SegmentedInlineViewSection: View {
     private struct CacheKey: Equatable {
         let todosRevisionTick: Int
         let viewsDefinitionRevisionTick: Int
+        let pathMetadataTick: UInt64
         let bodyDependentRevisionTick: Int
         let rawCode: String
         let parentPath: String
@@ -232,6 +233,7 @@ struct SegmentedInlineViewSection: View {
         let key = CacheKey(
             todosRevisionTick: store.todosRevisionTick,
             viewsDefinitionRevisionTick: store.viewsDefinitionRevisionTick,
+            pathMetadataTick: store.pathMetadataTick,
             bodyDependentRevisionTick: previousDependsOnBody ? store.revisionTick : 0,
             rawCode: rawCode,
             parentPath: parentPath,
@@ -281,6 +283,7 @@ struct SegmentedInlineViewSection: View {
         let storedKey = CacheKey(
             todosRevisionTick: key.todosRevisionTick,
             viewsDefinitionRevisionTick: key.viewsDefinitionRevisionTick,
+            pathMetadataTick: key.pathMetadataTick,
             bodyDependentRevisionTick: dependsOnBodyOrUpdatedAt ? store.revisionTick : 0,
             rawCode: key.rawCode,
             parentPath: key.parentPath,
@@ -1010,6 +1013,7 @@ private struct InlineViewSheet: View {
     var body: some View {
         let _ = store.todosRevisionTick
         let _ = store.viewsDefinitionRevisionTick
+        let _ = store.pathMetadataTick
         let evaluation = store.evaluateView(view)
         let currentKey = retentionKey
         let resolved = stickyRetention.resolved(
@@ -1044,6 +1048,10 @@ private struct InlineViewSheet: View {
                 stickyRetention.sync(with: nextEval, key: nextKey, index: store.index)
             }
             .onChange(of: store.revisionTick) { _, _ in
+                let nextEval = store.evaluateView(view)
+                stickyRetention.sync(with: nextEval, key: currentKey, index: store.index)
+            }
+            .onChange(of: store.pathMetadataTick) { _, _ in
                 let nextEval = store.evaluateView(view)
                 stickyRetention.sync(with: nextEval, key: currentKey, index: store.index)
             }

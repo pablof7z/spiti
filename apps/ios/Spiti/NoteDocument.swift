@@ -1104,7 +1104,14 @@ struct NoteDocument {
         canonicalPropertyKey(rawKey) == "assigned to"
     }
 
+    static func isPluginComputedPropertyKey(_ rawKey: String) -> Bool {
+        rawKey.trimmingCharacters(in: .whitespacesAndNewlines).contains(":")
+    }
+
     static func isNonWritableReservedPropertyKey(_ rawKey: String) -> Bool {
+        if isPluginComputedPropertyKey(rawKey) {
+            return true
+        }
         switch canonicalPropertyKey(rawKey) {
         case "created at", "created by", "updated at", "updated by",
              "pinned", "icon", "views", "archived":

@@ -43,7 +43,7 @@ pub const KIND_PROFILE: u16 = 0;
 pub const KIND_CHAT: u16 = 9;
 pub const KIND_STATUS: u16 = 30315;
 pub const MOSAICO_OP_SESSION_DISPATCH: &str = "session.dispatch.v1";
-pub const CHAT_BACKFILL_LIMIT: usize = 50;
+pub const CHAT_BACKFILL_LIMIT: usize = 200;
 
 const CACHE_QUERY_LIMIT: usize = 10_000;
 const INITIAL_SYNC_TIMEOUT: Duration = Duration::from_secs(4);

@@ -7,13 +7,20 @@ import UIKit
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var paths: [String] = []
-    @Published private(set) var revisionTick = 0
+    @Published private(set) var revisionTick = 0 {
+        didSet {
+            guard oldValue != revisionTick else { return }
+            onWorkspaceIndexDidChange?()
+        }
+    }
+    var onWorkspaceIndexDidChange: (() -> Void)?
     private(set) var sidebarRevisionTick = 0
     private(set) var todosRevisionTick = 0
     private(set) var viewsDefinitionRevisionTick = 0
     private(set) var linkMetadataTick = 0
     private(set) var directoryTopologyRevision = 0
     private(set) var pinnedViewSummariesTick = 0
+    @Published private(set) var pathMetadataTick: UInt64 = 0
     @Published private(set) var assetRevisionTick = 0
     @Published private(set) var displayName = ""
     @Published private(set) var avatarData: Data?
@@ -129,6 +136,17 @@ final class WorkspaceStore: ObservableObject {
     private var modifiedAtByPath: [String: Date] = [:]
     private(set) var pathMetadata = PathMetadataStore()
     let pluginHost = SpitiPluginHost()
+
+    func replacePluginMetadata(
+        pluginID: String,
+        byStoragePath: [String: [PathMetadataField]]
+    ) {
+        guard pathMetadata.replaceSource(.plugin(pluginID), byPath: byStoragePath) else {
+            return
+        }
+        pathMetadataTick &+= 1
+        pinnedViewSummariesTick &+= 1
+    }
     private(set) var assetMetasByLowerPath: [String: PeerAssetMeta] = [:]
     enum ResolvedNoteIcon: Equatable {
         case imageAsset(String)
@@ -3128,6 +3146,7 @@ final class WorkspaceStore: ObservableObject {
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: unseenPaths,
             presenceByPath: presenceByPath,
+            pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
             now: now,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }
@@ -3559,6 +3578,7 @@ final class WorkspaceStore: ObservableObject {
             currentMemberNames: currentMemberMatchNames,
             unseenPaths: key.unseenPaths,
             presenceByPath: presenceByPath,
+            pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }
         )

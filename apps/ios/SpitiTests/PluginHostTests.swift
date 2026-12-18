@@ -318,4 +318,327 @@ final class PluginHostTests: XCTestCase {
         XCTAssertEqual(lm.sideTableDecorations[0].displayRange, NSRange(location: 10, length: 8))
         XCTAssertEqual(lm.sideTableDecorations[1].displayRange, NSRange(location: 25, length: 0))
     }
+
+    func testPluginComputedPropertyPredicateAndWriteGuards() {
+        XCTAssertTrue(NoteDocument.isPluginComputedPropertyKey("mosaico:unanswered-questions"))
+        XCTAssertTrue(NoteDocument.isPluginComputedPropertyKey("  custom:flag "))
+        XCTAssertFalse(NoteDocument.isPluginComputedPropertyKey("mosaico-agent"))
+        XCTAssertFalse(NoteDocument.isPluginComputedPropertyKey("status"))
+
+        XCTAssertTrue(NoteDocument.isNonWritableReservedPropertyKey("mosaico:unanswered-questions"))
+        XCTAssertTrue(NoteDocument.BuiltInField.isReserved("mosaico:unanswered-questions"))
+
+        let filter = FilterGroup(
+            id: "root",
+            match: .all,
+            children: [
+                .rule(FilterRule(
+                    id: "r1",
+                    field: .property("mosaico:unanswered-questions"),
+                    op: .equals,
+                    value: .string("true")
+                )),
+                .rule(FilterRule(
+                    id: "r2",
+                    field: .property("status"),
+                    op: .equals,
+                    value: .string("in-progress")
+                )),
+            ]
+        )
+        let view = WorkspaceView(
+            id: "v1",
+            title: "Questions",
+            filter: filter,
+            viewAs: .notes
+        )
+        let defaults = ViewCreationDefaults.compute(from: view)
+        XCTAssertTrue(defaults.properties.contains { $0.key == "status" && $0.value == "in-progress" })
+        XCTAssertFalse(defaults.properties.contains { $0.key == "mosaico:unanswered-questions" })
+
+        let column = KanbanColumn(
+            id: "col-questions",
+            title: "Needs Answer",
+            color: .orange,
+            filter: filter
+        )
+        let actions = column.extractWriteActions()
+        XCTAssertTrue(actions.contains(.setProperty(key: "status", value: "in-progress")))
+        XCTAssertFalse(actions.contains { action in
+            if case .setProperty(let key, _) = action {
+                return key == "mosaico:unanswered-questions"
+            }
+            return false
+        })
+    }
+
+    func testPluginComputedPropertyViewEvaluationSpoofProtectionAndKanban() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-plugin-props-eval-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(
+            path: "projects/spiti/work/alpha.md",
+            markdown: "---\nmosaico-agent: flint-138-agy\nstatus: in-progress\n---\n# Alpha\n"
+        )
+        try store.notes.saveNote(
+            path: "projects/spiti/work/spoof.md",
+            markdown: "---\nmosaico:unanswered-questions: true\nstatus: in-progress\n---\n# Spoof\n"
+        )
+        try store.reload()
+
+        let unansweredRule = FilterRule(
+            id: "r-unanswered",
+            field: .property("mosaico:unanswered-questions"),
+            op: .equals,
+            value: .string("true")
+        )
+        let notesView = WorkspaceView(
+            id: "unanswered-notes",
+            title: "Unanswered",
+            filter: FilterGroup(id: "g1", match: .all, children: [.rule(unansweredRule)]),
+            viewAs: .notes
+        )
+        let kanbanView = WorkspaceView(
+            id: "unanswered-kanban",
+            title: "Unanswered Kanban",
+            filter: FilterGroup(id: "g2", match: .all, children: []),
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(
+                columns: [
+                    KanbanColumn(
+                        id: "col-unanswered",
+                        title: "Needs Answer",
+                        color: .orange,
+                        filter: FilterGroup(id: "g-col", match: .all, children: [.rule(unansweredRule)])
+                    ),
+                    KanbanColumn(
+                        id: "col-other",
+                        title: "Other",
+                        color: .slate,
+                        isFallback: true
+                    ),
+                ]
+            )
+        )
+
+        // Before plugin pushes metadata: spoof.md MUST NOT match despite frontmatter lookalike!
+        XCTAssertTrue(store.evaluateView(notesView).entries.isEmpty)
+        let initialKanban = try XCTUnwrap(store.evaluateView(kanbanView).kanbanBoard)
+        XCTAssertTrue(initialKanban.buckets.first { $0.id == "col-unanswered" }?.entries.isEmpty == true)
+
+        // Push authoritative plugin metadata for alpha.md -> matches both Notes View and Kanban.
+        let tick0 = store.pathMetadataTick
+        let trueField = PathMetadataField(
+            key: "mosaico:unanswered-questions",
+            label: "Unanswered Questions",
+            value: .text("true"),
+            isReadOnly: true,
+            source: .plugin("mosaico")
+        )
+        store.replacePluginMetadata(
+            pluginID: "mosaico",
+            byStoragePath: ["projects/spiti/work/alpha.md": [trueField]]
+        )
+        XCTAssertEqual(store.pathMetadataTick, tick0 + 1)
+
+        // No-op push must not bump pathMetadataTick.
+        store.replacePluginMetadata(
+            pluginID: "mosaico",
+            byStoragePath: ["projects/spiti/work/alpha.md": [trueField]]
+        )
+        XCTAssertEqual(store.pathMetadataTick, tick0 + 1)
+
+        let matchedNotes = store.evaluateView(notesView).entries.map(\.path)
+        XCTAssertEqual(matchedNotes, ["projects/spiti/work/alpha.md"])
+
+        let matchedKanban = try XCTUnwrap(store.evaluateView(kanbanView).kanbanBoard)
+        XCTAssertEqual(
+            matchedKanban.buckets.first { $0.id == "col-unanswered" }?.entries.map(\.path),
+            ["projects/spiti/work/alpha.md"]
+        )
+
+        // Answer arrives -> value flips to "false" -> alpha.md drops out of both views.
+        let falseField = PathMetadataField(
+            key: "mosaico:unanswered-questions",
+            label: "Unanswered Questions",
+            value: .text("false"),
+            isReadOnly: true,
+            source: .plugin("mosaico")
+        )
+        store.replacePluginMetadata(
+            pluginID: "mosaico",
+            byStoragePath: ["projects/spiti/work/alpha.md": [falseField]]
+        )
+        XCTAssertEqual(store.pathMetadataTick, tick0 + 2)
+        XCTAssertTrue(store.evaluateView(notesView).entries.isEmpty)
+        let answeredKanban = try XCTUnwrap(store.evaluateView(kanbanView).kanbanBoard)
+        XCTAssertTrue(answeredKanban.buckets.first { $0.id == "col-unanswered" }?.entries.isEmpty == true)
+
+        // Clearing plugin metadata removes the plugin slice completely.
+        store.replacePluginMetadata(pluginID: "mosaico", byStoragePath: [:])
+        XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
+    }
+
+    func testPluginHostExposesComputedDescriptorsAndClearsMetadataOnDisable() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-plugin-host-computed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(
+            path: "projects/spiti/work/alpha.md",
+            markdown: "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n"
+        )
+        try store.reload()
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+
+        XCTAssertTrue(store.pluginHost.computedPropertyDescriptors.isEmpty)
+        let bindings = store.pluginHost.noteBindings(propertyKey: "mosaico-agent")
+        XCTAssertEqual(bindings.count, 1)
+        XCTAssertEqual(bindings[0].logicalPath, "/projects/spiti/work/alpha")
+        XCTAssertEqual(bindings[0].value, "flint-138-agy")
+
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
+        let descriptor = store.pluginHost.computedPropertyDescriptor(forKey: "mosaico:unanswered-questions")
+        XCTAssertEqual(descriptor?.key, "mosaico:unanswered-questions")
+        XCTAssertEqual(descriptor?.kind, .boolean)
+
+        store.replacePluginMetadata(
+            pluginID: "mosaico",
+            byStoragePath: [
+                "projects/spiti/work/alpha.md": [
+                    PathMetadataField(
+                        key: "mosaico:unanswered-questions",
+                        label: "Unanswered Questions",
+                        value: .text("true"),
+                        isReadOnly: true,
+                        source: .plugin("mosaico")
+                    )
+                ]
+            ]
+        )
+        XCTAssertFalse(store.pathMetadata.pluginPropertySnapshot().isEmpty)
+
+        // Disabling plugin clears its descriptors and auto-clears its metadata slice.
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: false)
+        XCTAssertTrue(store.pluginHost.computedPropertyDescriptors.isEmpty)
+        XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
+    }
+
+    func testPinnedSidebarViewSummaryReflectsPluginComputedProperty() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-plugin-pinned-sidebar-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(
+            path: "projects/spiti/work/alpha.md",
+            markdown: "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n"
+        )
+        try store.reload()
+
+        let viewPath = "views/needs-answer.md"
+        let view = WorkspaceView(
+            id: viewPath,
+            title: "Needs Answer",
+            filter: FilterGroup(
+                id: "where",
+                match: .all,
+                children: [
+                    .rule(FilterRule(
+                        id: "r1",
+                        field: .property("mosaico:unanswered-questions"),
+                        op: .equals,
+                        value: .string("true")
+                    ))
+                ]
+            ),
+            viewAs: .notes
+        )
+        try store.saveViewNote(view, at: viewPath)
+        try store.setPinned(true, path: viewPath)
+
+        let initialSummary = try XCTUnwrap(
+            store.sidebarPinnedViewSummariesByPath[viewPath.lowercased()]
+        )
+        XCTAssertEqual(initialSummary.matchingCount, 0)
+
+        store.replacePluginMetadata(
+            pluginID: "mosaico",
+            byStoragePath: [
+                "projects/spiti/work/alpha.md": [
+                    PathMetadataField(
+                        key: "mosaico:unanswered-questions",
+                        label: "Unanswered Questions",
+                        value: .text("true"),
+                        isReadOnly: true,
+                        source: .plugin("mosaico")
+                    )
+                ]
+            ]
+        )
+        let matchedSummary = try XCTUnwrap(
+            store.sidebarPinnedViewSummariesByPath["views/needs-answer.md"]
+        )
+        XCTAssertEqual(matchedSummary.matchingCount, 1)
+
+        store.replacePluginMetadata(
+            pluginID: "mosaico",
+            byStoragePath: [
+                "projects/spiti/work/alpha.md": [
+                    PathMetadataField(
+                        key: "mosaico:unanswered-questions",
+                        label: "Unanswered Questions",
+                        value: .text("false"),
+                        isReadOnly: true,
+                        source: .plugin("mosaico")
+                    )
+                ]
+            ]
+        )
+        let clearedSummary = try XCTUnwrap(
+            store.sidebarPinnedViewSummariesByPath["views/needs-answer.md"]
+        )
+        XCTAssertEqual(clearedSummary.matchingCount, 0)
+    }
+
+    func testDisabledPluginMetadataSinkCannotWriteBack() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spiti-plugin-disabled-sink-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        try store.notes.saveNote(
+            path: "projects/spiti/work/alpha.md",
+            markdown: "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n"
+        )
+        try store.reload()
+        store.pluginHost.attach(store: store, openPathHandler: { _ in })
+
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: true)
+        let capturedSink = store.pluginHost.makeMetadataSink(for: "mosaico")
+        let field = PluginNoteMetadataField(
+            key: "mosaico:unanswered-questions",
+            label: "Unanswered Questions",
+            value: "true"
+        )
+        capturedSink.replaceMetadata(byLogicalPath: ["/projects/spiti/work/alpha": [field]])
+        XCTAssertEqual(
+            store.pathMetadata.pluginPropertySnapshot()["projects/spiti/work/alpha.md"]?["mosaico:unanswered-questions"],
+            "true"
+        )
+
+        // Disable plugin -> clears metadata, and late completion through capturedSink MUST be ignored.
+        try store.pluginHost.setPluginEnabled("mosaico", enabled: false)
+        XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
+
+        capturedSink.replaceMetadata(byLogicalPath: ["/projects/spiti/work/alpha": [field]])
+        XCTAssertTrue(store.pathMetadata.pluginPropertySnapshot().isEmpty)
+    }
 }

@@ -1040,7 +1040,7 @@ pub fn query_candidate_rooms(
             }
             f if f.starts_with("property:") => {
                 let key = canonical_property_key(&f["property:".len()..]);
-                if key.is_empty() {
+                if key.is_empty() || is_plugin_computed_property_key(&key) {
                     continue;
                 }
                 match clause.op.as_str() {
@@ -1199,6 +1199,10 @@ fn collect_shorthand_and(node: &JsonValue, out: &mut Vec<SimpleClause>) {
             collect_shorthand_and(item, out);
         }
     }
+}
+
+fn is_plugin_computed_property_key(key: &str) -> bool {
+    key.contains(':')
 }
 
 fn normalize_field_name(raw: &str) -> String {
@@ -1633,5 +1637,59 @@ status: in-progress
                 "fenced block-filtered mismatch: {name}"
             );
         }
+    }
+
+    #[test]
+    fn plugin_computed_property_filter_does_not_prune_sqlite_candidates() {
+        let dir = tempdir().unwrap();
+        let notes =
+            crate::LocalNotes::open(dir.path().join("notes.db").to_string_lossy().into_owned())
+                .unwrap();
+        notes
+            .save_note(
+                "projects/spiti/work/alpha.md".into(),
+                "---\nmosaico-agent: flint-138-agy\n---\n# Alpha\n".into(),
+            )
+            .unwrap();
+        notes
+            .save_note("projects/spiti/work/beta.md".into(), "# Beta\n".into())
+            .unwrap();
+
+        let query = json!({
+            "where": {
+                "all": [
+                    ["property:mosaico:unanswered-questions", "=", "true"]
+                ]
+            }
+        });
+        let matched = notes.notes_for_search_view(Some(&query), None).unwrap();
+        let mut paths: Vec<&str> = matched.iter().map(|n| n.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec![
+                "projects/spiti/work/alpha.md",
+                "projects/spiti/work/beta.md"
+            ]
+        );
+
+        let combined_query = json!({
+            "where": {
+                "all": [
+                    ["property:mosaico-agent", "=", "flint-138-agy"],
+                    ["property:mosaico:unanswered-questions", "=", "true"]
+                ]
+            }
+        });
+        let combined_matched = notes
+            .notes_for_search_view(Some(&combined_query), None)
+            .unwrap();
+        assert_eq!(
+            combined_matched
+                .iter()
+                .map(|n| n.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["projects/spiti/work/alpha.md"]
+        );
     }
 }

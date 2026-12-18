@@ -1,3 +1,4 @@
+import SpitiPluginKit
 import SwiftUI
 
 /// Helper extensions for editing top-level rules and nested groups in `FilterBuilderPopover`
@@ -1465,39 +1466,98 @@ struct PropertyKeyPickerView: View {
 
     @State private var searchText = ""
 
+    struct PropertyKeyOption: Identifiable, Equatable {
+        let key: String
+        let label: String?
+        let count: Int
+        let isPluginComputed: Bool
+
+        var id: String { key }
+    }
+
     static func filterPropertyKeys(
         _ keys: [WorkspacePropertyKeySummary],
         matching rawQuery: String
     ) -> [WorkspacePropertyKeySummary] {
+        let options = keys.map { PropertyKeyOption(key: $0.key, label: nil, count: $0.count, isPluginComputed: false) }
+        return filterPropertyKeyOptions(options, matching: rawQuery).map {
+            WorkspacePropertyKeySummary(key: $0.key, count: $0.count)
+        }
+    }
+
+    static func filterPropertyKeyOptions(
+        _ options: [PropertyKeyOption],
+        matching rawQuery: String
+    ) -> [PropertyKeyOption] {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return keys }
+        guard !trimmed.isEmpty else { return options }
         let foldedQuery = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
         let typoQuery = TypoQuery(trimmed)
-        return keys
-            .compactMap { summary -> (summary: WorkspacePropertyKeySummary, score: Int)? in
-                let foldedKey = summary.key.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        return options
+            .compactMap { option -> (option: PropertyKeyOption, score: Int)? in
+                let foldedKey = option.key.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                var bestScore: Int?
                 if let match = QuickOpenFuzzyMatcher.match(query: foldedQuery, candidate: foldedKey) {
-                    return (summary, match.score)
+                    bestScore = match.score
                 }
-                if typoQuery?.matches(summary.key) == true {
-                    return (summary, Int.min / 2)
+                if let label = option.label {
+                    let foldedLabel = label.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                    if let labelMatch = QuickOpenFuzzyMatcher.match(query: foldedQuery, candidate: foldedLabel) {
+                        bestScore = max(bestScore ?? Int.min, labelMatch.score)
+                    }
+                }
+                if let score = bestScore {
+                    return (option, score)
+                }
+                if typoQuery?.matches(option.key) == true || (option.label.map { typoQuery?.matches($0) == true } ?? false) {
+                    return (option, Int.min / 2)
                 }
                 return nil
             }
             .sorted { lhs, rhs in
                 if lhs.score != rhs.score { return lhs.score > rhs.score }
-                if lhs.summary.count != rhs.summary.count { return lhs.summary.count > rhs.summary.count }
-                return lhs.summary.key.localizedCaseInsensitiveCompare(rhs.summary.key) == .orderedAscending
+                if lhs.option.count != rhs.option.count { return lhs.option.count > rhs.option.count }
+                return lhs.option.key.localizedCaseInsensitiveCompare(rhs.option.key) == .orderedAscending
             }
-            .map(\.summary)
+            .map(\.option)
     }
 
-    private var allKeys: [WorkspacePropertyKeySummary] {
-        store.index.propertyKeySummaries()
+    private var allKeyOptions: [PropertyKeyOption] {
+        var optionsByCanonical: [String: PropertyKeyOption] = [:]
+        var orderedCanonicals: [String] = []
+        for summary in store.index.propertyKeySummaries() {
+            let canonical = WorkspaceSearchIndex.canonicalPropertyKey(summary.key)
+            if optionsByCanonical[canonical] == nil {
+                orderedCanonicals.append(canonical)
+            }
+            optionsByCanonical[canonical] = PropertyKeyOption(
+                key: summary.key,
+                label: nil,
+                count: summary.count,
+                isPluginComputed: false
+            )
+        }
+        let pluginSnapshot = store.pathMetadata.pluginPropertySnapshot()
+        for descriptor in store.pluginHost.computedPropertyDescriptors {
+            let canonical = WorkspaceSearchIndex.canonicalPropertyKey(descriptor.key)
+            let count = pluginSnapshot.values.reduce(into: 0) { acc, fields in
+                if fields[canonical] != nil { acc += 1 }
+            }
+            if optionsByCanonical[canonical] == nil {
+                orderedCanonicals.append(canonical)
+            }
+            optionsByCanonical[canonical] = PropertyKeyOption(
+                key: descriptor.key,
+                label: descriptor.label,
+                count: count,
+                isPluginComputed: true
+            )
+        }
+        return orderedCanonicals.compactMap { optionsByCanonical[$0] }
     }
 
-    private var filteredKeys: [WorkspacePropertyKeySummary] {
-        Self.filterPropertyKeys(allKeys, matching: searchText)
+    private var filteredKeys: [PropertyKeyOption] {
+        Self.filterPropertyKeyOptions(allKeyOptions, matching: searchText)
     }
 
     private var trimmedQuery: String {
@@ -1506,7 +1566,7 @@ struct PropertyKeyPickerView: View {
 
     private var exactExistingKey: String? {
         guard !trimmedQuery.isEmpty else { return nil }
-        return allKeys.first { $0.key.caseInsensitiveCompare(trimmedQuery) == .orderedSame }?.key
+        return allKeyOptions.first { $0.key.caseInsensitiveCompare(trimmedQuery) == .orderedSame }?.key
     }
 
     var body: some View {
@@ -1561,17 +1621,23 @@ struct PropertyKeyPickerView: View {
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    ForEach(filteredKeys) { summary in
-                        NavigationLink(value: FilterBuilderCriterion.new(.property(summary.key))) {
+                    ForEach(filteredKeys) { option in
+                        NavigationLink(value: FilterBuilderCriterion.new(.property(option.key))) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(summary.key)
+                                Text(option.label ?? option.key)
                                     .foregroundStyle(.primary)
-                                Text("^[\(summary.count) item](inflect: true)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                if option.isPluginComputed {
+                                    Text(option.count > 0 ? "\(option.key) · ^[\(option.count) item](inflect: true)" : option.key)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("^[\(option.count) item](inflect: true)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
-                        .accessibilityIdentifier("property-key-\(summary.key)")
+                        .accessibilityIdentifier("property-key-\(option.key)")
                     }
                 }
             }
@@ -1617,7 +1683,11 @@ struct FilterCriterionEditorView: View {
         self.onFilterChanged = onFilterChanged
         let defaultPropertyMode: PropertyFilterMode
         if case .property(let key) = field {
-            defaultPropertyMode = Self.inferredPropertyMode(forKey: key, in: store.index)
+            if store.pluginHost.computedPropertyDescriptor(forKey: key)?.kind == .boolean {
+                defaultPropertyMode = .values
+            } else {
+                defaultPropertyMode = Self.inferredPropertyMode(forKey: key, in: store.index)
+            }
         } else {
             defaultPropertyMode = .values
         }
@@ -1810,6 +1880,15 @@ struct FilterCriterionEditorView: View {
 
     // MARK: - Standard List-Based Criteria
 
+    private var computedPropertyDescriptor: PluginComputedPropertyDescriptor? {
+        guard case .property(let key) = field else { return nil }
+        return store.pluginHost.computedPropertyDescriptor(forKey: key)
+    }
+
+    private var isBooleanComputedProperty: Bool {
+        computedPropertyDescriptor?.kind == .boolean
+    }
+
     private var isPropertyField: Bool {
         if case .property = field { return true }
         return false
@@ -1826,7 +1905,7 @@ struct FilterCriterionEditorView: View {
 
     private var standardListBody: some View {
         List {
-            if isPropertyField {
+            if isPropertyField && !isBooleanComputedProperty {
                 Section {
                     Picker("Filter as", selection: $state.propertyMode) {
                         ForEach(PropertyFilterMode.allCases) { mode in
@@ -1839,7 +1918,7 @@ struct FilterCriterionEditorView: View {
                 }
             }
 
-            if field == .tags || field == .assigned || (isPropertyField && state.propertyMode == .values) {
+            if field == .tags || field == .assigned || (isPropertyField && !isBooleanComputedProperty && state.propertyMode == .values) {
                 Section {
                     inlineSearchBar(
                         prompt: inlineSearchPrompt,
@@ -2187,7 +2266,23 @@ struct FilterCriterionEditorView: View {
 
     @ViewBuilder
     private func propertyPickerSection(forKey key: String) -> some View {
-        let allValues = store.index.propertyValueSummaries(forKey: key)
+        let allValues: [WorkspacePropertyValueSummary] = {
+            if isBooleanComputedProperty {
+                let canonical = WorkspaceSearchIndex.canonicalPropertyKey(key)
+                let snapshot = store.pathMetadata.pluginPropertySnapshot()
+                var counts: [String: Int] = ["true": 0, "false": 0]
+                for fields in snapshot.values {
+                    if let val = fields[canonical]?.lowercased() {
+                        counts[val, default: 0] += 1
+                    }
+                }
+                return [
+                    WorkspacePropertyValueSummary(value: "true", count: counts["true"] ?? 0),
+                    WorkspacePropertyValueSummary(value: "false", count: counts["false"] ?? 0),
+                ]
+            }
+            return store.index.propertyValueSummaries(forKey: key)
+        }()
         let filteredExisting = Self.filterPropertyValues(allValues, matching: searchText)
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let existingLower = Set(allValues.map { $0.value.lowercased() })

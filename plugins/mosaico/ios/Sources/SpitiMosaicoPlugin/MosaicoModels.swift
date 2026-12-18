@@ -18,6 +18,44 @@ public struct MosaicoQuestionOption: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public struct MosaicoSessionPropertyState: Hashable, Codable, Sendable {
+    public let unansweredQuestions: Bool?
+    public let unansweredCount: Int
+    public let complete: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case unansweredQuestions = "unanswered_questions"
+        case unansweredCount = "unanswered_count"
+        case complete
+    }
+
+    public init(unansweredQuestions: Bool?, unansweredCount: Int, complete: Bool) {
+        self.unansweredQuestions = unansweredQuestions
+        self.unansweredCount = unansweredCount
+        self.complete = complete
+    }
+}
+
+public struct MosaicoSessionPropertiesSnapshot: Hashable, Codable, Sendable {
+    public let revision: String
+    public let sessions: [String: MosaicoSessionPropertyState]
+
+    public init(revision: String, sessions: [String: MosaicoSessionPropertyState]) {
+        self.revision = revision
+        self.sessions = sessions
+    }
+}
+
+public struct MosaicoWaitSessionPropertiesResponse: Hashable, Codable, Sendable {
+    public let changed: Bool
+    public let snapshot: MosaicoSessionPropertiesSnapshot
+
+    public init(changed: Bool, snapshot: MosaicoSessionPropertiesSnapshot) {
+        self.changed = changed
+        self.snapshot = snapshot
+    }
+}
+
 public struct MosaicoQuestion: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let kind: MosaicoQuestionKind

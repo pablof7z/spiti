@@ -120,6 +120,7 @@ enum ViewEvaluator {
         let currentMemberNames: Set<String>
         let unseenPaths: Set<String>
         let presenceByPath: [String: NotePresenceInfo]
+        let pluginPropertiesByPath: [String: [String: String]]
         let now: Date
         let calendar: Calendar
         let includeHidden: Bool
@@ -133,6 +134,7 @@ enum ViewEvaluator {
             currentMemberNames: Set<String> = [],
             unseenPaths: Set<String> = [],
             presenceByPath: [String: NotePresenceInfo] = [:],
+            pluginPropertiesByPath: [String: [String: String]] = [:],
             now: Date = Date(),
             calendar: Calendar = .current,
             includeHidden: Bool = false,
@@ -154,6 +156,12 @@ enum ViewEvaluator {
                 normalizedPresence[path.lowercased()] = info
             }
             self.presenceByPath = normalizedPresence
+            var normalizedPluginProps: [String: [String: String]] = [:]
+            normalizedPluginProps.reserveCapacity(pluginPropertiesByPath.count)
+            for (path, props) in pluginPropertiesByPath {
+                normalizedPluginProps[path.lowercased()] = props
+            }
+            self.pluginPropertiesByPath = normalizedPluginProps
             self.now = now
             self.calendar = calendar
             self.includeHidden = includeHidden
@@ -1138,7 +1146,14 @@ enum ViewEvaluator {
         case .text:
             return evaluateTextRule(op: rule.op, value: rule.value, target: target, context: context, typoCache: typoCache)
         case .property(let key):
-            return evaluatePropertyRule(key: key, op: rule.op, value: rule.value, properties: target.properties, context: context)
+            return evaluatePropertyRule(
+                key: key,
+                op: rule.op,
+                value: rule.value,
+                path: target.path,
+                properties: target.properties,
+                context: context
+            )
         }
     }
 
@@ -1547,12 +1562,20 @@ enum ViewEvaluator {
         key: String,
         op: FilterOperator,
         value: FilterValue,
+        path: String,
         properties: [String: String],
         context: Context
     ) -> Bool {
         let normalizedKey = WorkspaceSearchIndex.canonicalPropertyKey(key)
         let candidateValues: [String]
-        if NoteDocument.isAssigneePropertyKey(key) {
+        if NoteDocument.isPluginComputedPropertyKey(key) {
+            if let computed = context.pluginPropertiesByPath[path.lowercased()]?[normalizedKey],
+               !computed.isEmpty {
+                candidateValues = [computed]
+            } else {
+                candidateValues = []
+            }
+        } else if NoteDocument.isAssigneePropertyKey(key) {
             candidateValues = assigneeRawValues(in: properties)
         } else if let direct = properties[normalizedKey] ?? properties[key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] {
             candidateValues = [direct]

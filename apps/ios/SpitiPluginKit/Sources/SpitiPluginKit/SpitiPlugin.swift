@@ -511,6 +511,50 @@ public struct PluginEditorSelection: Equatable, Sendable {
     }
 }
 
+public enum PluginComputedPropertyKind: String, Hashable, Codable, Sendable {
+    case boolean
+    case text
+}
+
+public struct PluginComputedPropertyDescriptor: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { key }
+    public let key: String
+    public let label: String
+    public let kind: PluginComputedPropertyKind
+
+    public init(key: String, label: String, kind: PluginComputedPropertyKind) {
+        self.key = key
+        self.label = label
+        self.kind = kind
+    }
+}
+
+public struct PluginNoteMetadataField: Hashable, Codable, Sendable {
+    public let key: String
+    public let label: String
+    public let value: String
+
+    public init(key: String, label: String, value: String) {
+        self.key = key
+        self.label = label
+        self.value = value
+    }
+}
+
+/// Host-scoped write sink bound to one plugin ID so a plugin can only update its own metadata slice.
+public struct PluginMetadataSink: @unchecked Sendable {
+    private let replaceHandler: @MainActor ([String: [PluginNoteMetadataField]]) -> Void
+
+    public init(replaceHandler: @escaping @MainActor ([String: [PluginNoteMetadataField]]) -> Void) {
+        self.replaceHandler = replaceHandler
+    }
+
+    @MainActor
+    public func replaceMetadata(byLogicalPath: [String: [PluginNoteMetadataField]]) {
+        replaceHandler(byLogicalPath)
+    }
+}
+
 /// Contextual action contributed by a plugin to the native editor selection menu.
 public struct PluginEditorSelectionAction: Identifiable {
     public let id: String
@@ -621,6 +665,7 @@ public protocol PluginHostContext: AnyObject {
     func presentSheet(_ view: AnyView)
     func dismissSheet()
     func noteProperties(for logicalPath: String) -> [String: String]
+    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)]
     func listVirtualChildren(at logicalPath: String, cursor: String?, limit: UInt32) async throws -> PluginVirtualPage
     func readVirtualResource(at logicalPath: String) async throws -> PluginArtifactPayload
     func invokeVirtualAction(at logicalPath: String, actionID: String, payloadJSON: String) async throws -> PluginActionResult
@@ -651,6 +696,7 @@ public extension PluginHostContext {
     func removeGroupMember(id: String) throws {}
     func presentSheet(_ view: AnyView) {}
     func dismissSheet() {}
+    func noteBindings(propertyKey: String) -> [(logicalPath: String, value: String)] { [] }
 }
 
 /// Root UI protocol implemented by every compiled Swift plugin package.
@@ -659,8 +705,15 @@ public protocol SpitiUIPlugin: AnyObject {
     var pluginID: String { get }
     var displayName: String { get }
     var registeredFenceLanguages: Set<String> { get }
+    var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] { get }
 
     func onHostAttached(context: any PluginHostContext)
+
+    func onComputedMetadataLifecycleChanged(
+        enabled: Bool,
+        context: any PluginHostContext,
+        sink: PluginMetadataSink
+    )
 
     func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry?
 
@@ -726,8 +779,15 @@ public protocol SpitiUIPlugin: AnyObject {
 public extension SpitiUIPlugin {
     var displayName: String { pluginID.capitalized }
     var registeredFenceLanguages: Set<String> { [] }
+    var computedPropertyDescriptors: [PluginComputedPropertyDescriptor] { [] }
 
     func onHostAttached(context: any PluginHostContext) {}
+
+    func onComputedMetadataLifecycleChanged(
+        enabled: Bool,
+        context: any PluginHostContext,
+        sink: PluginMetadataSink
+    ) {}
 
     func appSettingsEntry(context: any PluginHostContext) -> PluginAppSettingsEntry? { nil }
 
