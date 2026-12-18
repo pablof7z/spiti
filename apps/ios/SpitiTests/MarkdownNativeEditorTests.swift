@@ -598,13 +598,14 @@ final class MarkdownNativeEditorTests: XCTestCase {
             let countBefore = coordinator.nativeFastPathEditCount
 
             // Group 1: type code (keywords, numbers, punctuation) via fast path.
+            // `(` and `)` route through DelimiterPairEditEngine (auto-close + overtype); all other 11 chars stay on fast path.
             undo.beginUndoGrouping()
             let typed = " + String(42)"
             for ch in typed {
                 editor.insertText(String(ch))
             }
             undo.endUndoGrouping()
-            XCTAssertEqual(coordinator.nativeFastPathEditCount, countBefore + typed.count)
+            XCTAssertEqual(coordinator.nativeFastPathEditCount, countBefore + typed.count - 2)
             XCTAssertTrue(document.markdown.contains("let msg = \"hi\" + String(42)"))
             assertCodeBlockMatchesFreshStyle()
 

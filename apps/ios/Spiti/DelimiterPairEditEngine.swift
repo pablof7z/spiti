@@ -89,24 +89,19 @@ enum DelimiterPairEditEngine {
     private static let symmetricQuotesAndCode: Set<Character> = ["\"", "'", "`"]
     private static let proseOnlySurroundDelimiters: Set<Character> = ["*", "_", "~"]
 
-    /// Fast UTF-16 check used by native fast-edit guards to ensure delimiter characters
-    /// always route through this engine instead of bypassing `shouldChangeTextIn`.
-    static func isDelimiterCodeUnit(_ u: UInt16) -> Bool {
+    /// Fast UTF-16 check used by code-block fast-edit guards for characters that can
+    /// auto-close or overtype at a collapsed caret (leaves `*`, `_`, `<`, `>` on the fast path).
+    static func isAutoCloseOrOvertypeCodeUnit(_ u: UInt16) -> Bool {
         switch u {
         case 34,  // "
              39,  // '
              40,  // (
              41,  // )
-             42,  // *
-             60,  // <
-             62,  // >
              91,  // [
              93,  // ]
-             95,  // _
              96,  // `
              123, // {
-             125, // }
-             126: // ~
+             125: // }
             return true
         default:
             return false
@@ -146,7 +141,7 @@ enum DelimiterPairEditEngine {
         }
 
         guard let closer = autoClosePairs[char] else { return nil }
-        guard shouldAutoClose(char, in: ns, at: selection.location) else { return nil }
+        guard shouldAutoClose(char, in: source, ns: ns, at: selection.location) else { return nil }
 
         let insertion = "\(char)\(closer)"
         return EditResult(
@@ -203,9 +198,10 @@ enum DelimiterPairEditEngine {
         let selectedText = ns.substring(with: selection)
 
         // Toggle-unwrap for inline code (`` ` ``) in prose when the selection is already
-        // bounded by single backticks on both sides.
+        // bounded by single backticks on both sides and does not contain inner backticks.
         if char == "`",
            !insideFencedCode,
+           !selectedText.contains("`"),
            selection.location > 0,
            NSMaxRange(selection) < ns.length,
            character(in: ns, at: selection.location - 1) == "`",
@@ -233,7 +229,7 @@ enum DelimiterPairEditEngine {
         )
     }
 
-    private static func shouldAutoClose(_ char: Character, in ns: NSString, at offset: Int) -> Bool {
+    private static func shouldAutoClose(_ char: Character, in source: String, ns: NSString, at offset: Int) -> Bool {
         // autoCloseBefore: only auto-close at EOF or before whitespace / closing punctuation.
         if offset < ns.length {
             guard let next = character(in: ns, at: offset), isAutoCloseBeforeCharacter(next) else {
@@ -241,10 +237,22 @@ enum DelimiterPairEditEngine {
             }
         }
 
+        // Never auto-close any escaped opener (`\(`, `\[`, `\{`, `\"`, `\'`, `\``).
+        if offset > 0, character(in: ns, at: offset - 1) == "\\" {
+            return false
+        }
+
+        // In prose, do not auto-close `(` immediately after `]` (`[label](|`) so Markdown
+        // link URLs stay visible while typing instead of collapsing on the first URL character.
+        if char == "(", offset > 0, character(in: ns, at: offset - 1) == "]",
+           CodeBlockEditEngine.enclosingBlock(at: offset, in: source) == nil {
+            return false
+        }
+
         // Symmetric delimiters (`"`, `'`, `` ` ``) must not fire mid-word (e.g. `don't`),
-        // after an escape backslash (`\"`), or immediately after the same delimiter (`""` / `` `` ``).
+        // or immediately after the same delimiter (`""` / `` `` ``).
         if symmetricQuotesAndCode.contains(char), offset > 0, let prev = character(in: ns, at: offset - 1) {
-            if prev == "\\" || prev == char || isWordCharacter(prev) {
+            if prev == char || isWordCharacter(prev) {
                 return false
             }
         }

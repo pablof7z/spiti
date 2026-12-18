@@ -765,6 +765,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
         tv.adjustsFontForContentSizeCategory = true
         tv.tintColor = accentUIColor
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.smartQuotesType = .no
         #if targetEnvironment(macCatalyst)
         tv.disableSystemTextSubstitutions()
         #endif
@@ -1571,6 +1572,14 @@ struct SegmentedProseTextView: UIViewRepresentable {
         private func applyDelimiterPairEdit(_ result: DelimiterPairEditEngine.EditResult) {
             if let consumed = result.consumedOvertypeOffset {
                 delimiterPairState.consumeOvertype(at: consumed)
+                let updated = (projection.source as NSString).replacingCharacters(
+                    in: result.edit.range,
+                    with: result.edit.replacement
+                )
+                if spawnChecklistIfNeeded(source: updated, selection: result.edit.selection) {
+                    delimiterPairState.reset()
+                    return
+                }
             } else {
                 delimiterPairState.adjustForEdit(
                     range: result.edit.range,
@@ -1969,13 +1978,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isApplyingInternalEdit, pendingNativeFastEdit == nil, self.textView?.isComposing != true else { return }
-            if let sourceCaret,
-               projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)) != textView.selectedRange {
-                self.sourceCaret = nil
-                typingBold = false
-                delimiterPairState.reset()
-            } else if textView.selectedRange.length > 0 {
-                delimiterPairState.reset()
+            let pendingNativeTextChange = textView.textStorage.length != projection.displayText.utf16.count
+            if !pendingNativeTextChange {
+                if let sourceCaret,
+                   projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)) != textView.selectedRange {
+                    self.sourceCaret = nil
+                    typingBold = false
+                    delimiterPairState.reset()
+                } else if textView.selectedRange.length > 0 {
+                    delimiterPairState.reset()
+                }
             }
             let currentSourceSel = sourceSelection
             parent.onSelectionChanged?(currentSourceSel)
@@ -2075,11 +2087,15 @@ struct SegmentedProseTextView: UIViewRepresentable {
                       let pairResult = DelimiterPairEditEngine.typingEdit(
                           ch,
                           in: projection.source,
-                          selection: mapped,
+                          selection: range.length == 0
+                              ? (range == textView.selectedRange ? sourceSelection : mapped)
+                              : projection.balancedSourceRange(forDisplayRange: range),
                           state: delimiterPairState
                       ) {
                 applyDelimiterPairEdit(pairResult)
             } else if text.isEmpty, mapped.length == 1,
+                      textView.selectedRange.length == 0,
+                      textView.selectedRange.location == NSMaxRange(range),
                       let pairBackspace = DelimiterPairEditEngine.backspaceEdit(
                           in: projection.source,
                           selection: NSRange(location: NSMaxRange(mapped), length: 0)
@@ -2425,7 +2441,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let isPlainInsert = range.length == 0 && !text.isEmpty && text.utf16.count <= 8
             let isSingleDelete = range.length == 1 && text.isEmpty
             guard isPlainInsert || isSingleDelete else { return nil }
-            if isSingleDelete {
+            if isSingleDelete,
+               alreadyAppliedInStorage || (textView.selectedRange.length == 0 && textView.selectedRange.location == NSMaxRange(range)) {
                 let mappedDel = projection.sourceRange(forDisplayRange: range)
                 if mappedDel.length == 1,
                    DelimiterPairEditEngine.backspaceEdit(
@@ -2611,7 +2628,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let isPlainInsert = range.length == 0 && !text.isEmpty && text.utf16.count <= 8
             let isSingleDelete = range.length == 1 && text.isEmpty
             guard isPlainInsert || isSingleDelete else { return nil }
-            if isSingleDelete {
+            if isSingleDelete,
+               alreadyAppliedInStorage || (textView.selectedRange.length == 0 && textView.selectedRange.location == NSMaxRange(range)) {
                 let mappedDel = projection.sourceRange(forDisplayRange: range)
                 if mappedDel.length == 1,
                    DelimiterPairEditEngine.backspaceEdit(
@@ -2622,10 +2640,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 }
             }
 
-            // Reject newlines, tabs, and delimiter characters so code-block and pair engines run.
+            // Reject newlines, tabs, fences, and auto-closing/overtype delimiters so code-block and pair engines run.
             if isPlainInsert {
                 for u in text.utf16 {
-                    if u == 10 || u == 13 || u == 9 || DelimiterPairEditEngine.isDelimiterCodeUnit(u) {
+                    if u == 10 || u == 13 || u == 9 || u == 96 || u == 126 || DelimiterPairEditEngine.isAutoCloseOrOvertypeCodeUnit(u) {
                         return nil
                     }
                 }
@@ -3163,16 +3181,26 @@ struct SegmentedProseTextView: UIViewRepresentable {
                       let pairResult = DelimiterPairEditEngine.typingEdit(
                           ch,
                           in: projection.source,
-                          selection: mapped,
+                          selection: {
+                              if change.range.length > 0 {
+                                  return projection.balancedSourceRange(forDisplayRange: change.range)
+                              }
+                              // For dead-key / composition commits (e.g. `"` inside `""`), `SourceDifference`
+                              // picks the longest common prefix rather than the caret position; prefer the
+                              // pre-commit caret when it lies inside the display text.
+                              let committedDisplayLoc = tv.selectedRange.length == 0
+                                  && tv.selectedRange.location >= change.replacement.utf16.count
+                                  ? tv.selectedRange.location - change.replacement.utf16.count
+                                  : change.range.location
+                              if let sourceCaret,
+                                 projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)).location == committedDisplayLoc {
+                                  return NSRange(location: sourceCaret, length: 0)
+                              }
+                              return projection.sourceRange(forDisplayRange: NSRange(location: committedDisplayLoc, length: 0))
+                          }(),
                           state: delimiterPairState
                       ) {
                 applyDelimiterPairEdit(pairResult)
-            } else if external == nil, change.replacement.isEmpty, mapped.length == 1,
-                      let pairBackspace = DelimiterPairEditEngine.backspaceEdit(
-                          in: projection.source,
-                          selection: NSRange(location: NSMaxRange(mapped), length: 0)
-                      ) {
-                applyMarkdownEdit(pairBackspace)
             } else {
                 applyVisibleEdit(in: change.range, replacement: change.replacement, remote: external)
             }
@@ -3247,7 +3275,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 applyMarkdownEdit(corrected.edit, styled: corrected.rendered)
                 return
             }
-            applyMarkdownEdit(edit, source: base, styled: rendered)
+            applyMarkdownEdit(edit, source: remote, styled: rendered)
         }
 
         private func repairStrongBoundary(

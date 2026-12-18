@@ -239,6 +239,35 @@ struct MarkdownEditingProjection {
         return NSRange(location: lower, length: max(0, upper - lower))
     }
 
+    /// Maps a non-empty display range to source while keeping any hidden Markdown delimiter pair
+    /// balanced when the selection encompasses its entire visible content (so wrapping `"hello bold"`
+    /// in `"hello **bold** world"` wraps `"hello **bold**"` instead of splitting `**`).
+    func balancedSourceRange(forDisplayRange range: NSRange) -> NSRange {
+        let base = sourceRange(forDisplayRange: range)
+        guard range.length > 0, base.length > 0 else { return base }
+        var lower = base.location
+        var upper = NSMaxRange(base)
+        var changed = true
+        while changed {
+            changed = false
+            for pair in delimiters where pair.opening.length > 0 && pair.closing.length > 0 {
+                let openStart = pair.opening.location
+                let openEnd = NSMaxRange(pair.opening)
+                let closeStart = pair.closing.location
+                let closeEnd = NSMaxRange(pair.closing)
+                if lower <= openStart && upper >= closeStart && upper < closeEnd {
+                    upper = closeEnd
+                    changed = true
+                }
+                if upper >= closeEnd && lower <= openEnd && lower > openStart {
+                    lower = openStart
+                    changed = true
+                }
+            }
+        }
+        return NSRange(location: lower, length: max(0, upper - lower))
+    }
+
     func displayRange(forSourceRange range: NSRange) -> NSRange {
         let range = Self.clamp(range, to: sourceLength)
         let lower = displayOffset(at: range.location, boundary: range.length == 0 ? .caret : .start)
