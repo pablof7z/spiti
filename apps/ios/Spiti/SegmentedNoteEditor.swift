@@ -599,6 +599,7 @@ struct SegmentedNoteEditor: View {
                                     roster: store.roster,
                                     workspaceRevisionTick: store.linkMetadataTick,
                                     allowsEditing: allowsEditing,
+                                    sourcePath: path,
                                     resolveLinkedEntry: { target in
                                         store.linkedNoteSummary(target, from: path)
                                     },
@@ -827,7 +828,10 @@ struct SegmentedNoteEditor: View {
                                     onIndent: { session.indentItem(blockIndex: blockIndex, itemID: $0, delta: $1) },
                                     onReorder: { session.reorderItem(blockIndex: blockIndex, draggedID: $0, targetID: $1) },
                                     onDelete: { session.deleteItem(blockIndex: blockIndex, itemID: $0) },
-                                    onOpenItemPage: { session.openOrCreateItemPage(blockIndex: blockIndex, itemID: $0) }
+                                    onOpenItemPage: { session.openOrCreateItemPage(blockIndex: blockIndex, itemID: $0) },
+                                    onOpenLink: { target in
+                                        onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))
+                                    }
                                 )
                                 .id(blockID)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }

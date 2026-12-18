@@ -1877,7 +1877,23 @@ final class SegmentedEditorSession {
                 persist(scope: .checklist)
             }
         } else {
-            items[idx].title = newTitle
+            let existing = items[idx]
+            let sanitized = newTitle
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+            if var reparsed = SegmentedDocumentCodec.parseChecklistLine("- [ ] " + sanitized) {
+                reparsed.id = existing.id
+                reparsed.isChecked = existing.isChecked
+                reparsed.indentLevel = existing.indentLevel
+                items[idx] = reparsed
+            } else {
+                items[idx].title = sanitized
+                items[idx].linkTarget = nil
+                items[idx].wikilinkAlias = nil
+                items[idx].usesBareFileLink = false
+                items[idx].usesWikilink = true
+            }
             parsed.blocks[blockIndex] = .checklist(id: id, items: items)
             schedulePersist(scope: .checklist)
         }
@@ -1990,7 +2006,7 @@ final class SegmentedEditorSession {
 
         if let target = item.linkTarget, !target.isEmpty {
             dismissEditing()
-            onOpenLinkedTarget?(target, false)
+            onOpenLinkedTarget?(target, WorkspacePath.isExternalURL(target))
             return
         }
 

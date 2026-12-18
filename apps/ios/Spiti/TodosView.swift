@@ -22,6 +22,10 @@ struct TodosView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isActiveWorkspacePane) private var isActiveWorkspacePane
+    @Environment(\.openURL) private var openURL
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenWebLink) private var openWebLink
+    #endif
 
     @State private var sortOption: TodoSortOption
     private struct Undo {
@@ -46,6 +50,7 @@ struct TodosView: View {
     @State private var focusedRowID: String?
     @State private var focusedSectionPath: String?
     @State private var editingRowText = ""
+    @State private var editingRowBaseline = ""
     @State private var editingRowItem: WorkspaceTodoItem?
     @FocusState private var focusedTodoFieldID: String?
     @State private var duePickerRowID: String?
@@ -315,6 +320,7 @@ struct TodosView: View {
 
     var body: some View {
         let _ = store.todosRevisionTick
+        let appearance = store.resolvedAppearance(forScopePath: "/").effective
         let prepared = cachedPreparedModel()
         let outline = prepared.outline
 
@@ -424,6 +430,7 @@ struct TodosView: View {
                     store: store,
                     activeScope: activeScope,
                     todoLayout: todoLayout,
+                    appearance: appearance,
                     nonMatchingItemIDs: nonMatchingItemIDs,
                     focusedRowID: focusedRowID,
                     hasFailedSaves: hasFailedSaves,
@@ -436,12 +443,17 @@ struct TodosView: View {
                     quickAddText: $quickAddText,
                     quickAddFocusedPath: $quickAddFocusedPath,
                     onOpenPage: onOpenPage,
+                    onOpenInlineLink: { target, sourcePath in
+                        openInlineLink(target, from: sourcePath)
+                    },
                     onBeginEdit: { row, sectionPagePath in
                         commitFocusedRowEdit()
+                        let initialText = row.linkedNote?.title ?? row.item.rawContent
                         withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82)) {
                             focusedRowID = row.id
                             focusedSectionPath = sectionPagePath
-                            editingRowText = row.displayTitle
+                            editingRowText = initialText
+                            editingRowBaseline = initialText
                             editingRowItem = row.item
                         }
                         DispatchQueue.main.async {
@@ -539,7 +551,7 @@ struct TodosView: View {
 
                     if showingHiddenCompleted {
                         ForEach(outline.hiddenCompletedRows) { row in
-                            hiddenCompletedRow(row)
+                            hiddenCompletedRow(row, appearance: appearance)
                         }
                     }
                 }
@@ -600,9 +612,11 @@ struct TodosView: View {
 
     private func commitFocusedRowEdit() {
         guard let item = editingRowItem else { return }
+        let baseline = editingRowBaseline
         editingRowItem = nil
+        editingRowBaseline = ""
         let trimmed = editingRowText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != item.displayText else { return }
+        guard !trimmed.isEmpty, trimmed != baseline else { return }
         if let linkedPath = store.index.checklistLinkedNote(item.linkTarget, from: item.pagePath)?.path,
            store.exists(linkedPath) {
             let childSource = store.text(for: linkedPath)
@@ -646,12 +660,30 @@ struct TodosView: View {
         }
     }
 
-    private func hiddenCompletedRow(_ row: WorkspaceTodoOutline.Row) -> some View {
+    private func openInlineLink(_ target: String, from sourcePath: String) {
+        #if targetEnvironment(macCatalyst)
+        let webLinkHandler = openWebLink
+        #else
+        let webLinkHandler: ((URL, OpenDisposition) -> Void)? = nil
+        #endif
+        WorkspaceNavigator.openWorkspaceLink(
+            target,
+            from: sourcePath,
+            store: store,
+            surface: .note,
+            openURL: openURL,
+            openWebLink: webLinkHandler,
+            onOpenNote: onOpenPage
+        )
+    }
+
+    private func hiddenCompletedRow(_ row: WorkspaceTodoOutline.Row, appearance: AppearanceSettings) -> some View {
         let item = row.item
         let editable = !store.folderUnavailable
             && !store.didFailSave(item.pagePath)
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.displayTitle ?? WorkspacePath.displayName(for: item.pagePath)
         let rowID = "completed-\(item.occurrenceIndex)"
+        let hint = "Opens \(row.linkedNote?.title ?? sourceTitle)"
 
         return HStack(alignment: .top, spacing: 6) {
             Button {
@@ -669,28 +701,36 @@ struct TodosView: View {
             .accessibilityLabel("Reopen \(row.displayTitle)")
             .accessibilityIdentifier("todo-checkbox-\(item.pagePath)-\(rowID)")
 
-            Button {
-                openTodoRow(row)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Self.todoItemText(for: row.displayTitle)
-                        .font(.body)
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .strikethrough(true)
-                    Text(sourceTitle)
-                        .font(.caption)
-                        .foregroundStyle(HighContrastTint.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 2) {
+                ChecklistRowTextView(
+                    content: row.content,
+                    isStrikethrough: true,
+                    appearance: appearance,
+                    accentColor: Color.spitiAccent,
+                    roster: store.roster,
+                    sourcePath: item.pagePath,
+                    linkMetadataTick: store.linkMetadataTick,
+                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                    onOpenLink: { openInlineLink($0, from: item.pagePath) },
+                    onTapNonLink: { openTodoRow(row) }
+                )
+                Text(sourceTitle)
+                    .font(.caption)
+                    .foregroundStyle(HighContrastTint.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { openTodoRow(row) }
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Opens \(row.linkedNote?.title ?? sourceTitle)")
-            .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .modifier(TodoRowAccessibilityModifier(
+                combinesIntoButton: !row.content.mayContainInlineLinks,
+                value: nil,
+                hint: hint,
+                identifier: "todo-row-\(item.pagePath)-\(rowID)"
+            ))
         }
         .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 10))
         .deleteDisabled(true)
@@ -781,32 +821,6 @@ struct TodosView: View {
         }
     }
 
-    @ViewBuilder
-    static func todoItemText(for text: String) -> some View {
-        if !text.contains("#") {
-            Text(text)
-        } else {
-            let spans = WorkspaceHashtags.spans(in: text)
-            if spans.isEmpty {
-                Text(text)
-            } else {
-                Text(styledTodoText(for: text, spans: spans))
-            }
-        }
-    }
-
-    private static func styledTodoText(for text: String, spans: [(NSRange, String)]) -> AttributedString {
-        var attributed = AttributedString(text)
-        for (nsRange, tag) in spans {
-            if let range = Range(nsRange, in: text),
-               let lower = AttributedString.Index(range.lowerBound, within: attributed),
-               let upper = AttributedString.Index(range.upperBound, within: attributed) {
-                attributed[lower..<upper].foregroundColor = HashtagColor.color(for: tag)
-            }
-        }
-        return attributed
-    }
-
     // MARK: - Toggle & Undo
 
     private func showUndoBanner(_ undo: Undo) {
@@ -867,10 +881,97 @@ struct TodosView: View {
     }
 }
 
+private struct TodoRowAccessibilityModifier: ViewModifier {
+    let combinesIntoButton: Bool
+    let value: String?
+    let hint: String
+    let identifier: String
+
+    func body(content: Content) -> some View {
+        let base = content
+            .accessibilityElement(children: combinesIntoButton ? .combine : .contain)
+            .accessibilityHint(hint)
+            .accessibilityIdentifier(identifier)
+        if combinesIntoButton {
+            if let value {
+                base
+                    .accessibilityValue(value)
+                    .accessibilityAddTraits(.isButton)
+            } else {
+                base.accessibilityAddTraits(.isButton)
+            }
+        } else if let value {
+            base.accessibilityValue(value)
+        } else {
+            base
+        }
+    }
+}
+
+private struct TodoUnfocusedTextBody: View {
+    let row: WorkspaceTodoOutline.Row
+    let preview: String?
+    let itemDueLabel: (text: String, isOverdue: Bool, isToday: Bool)?
+    let appearance: AppearanceSettings
+    let roster: HouseholdRoster?
+    let linkMetadataTick: Int
+    let accessibilityValue: String
+    let accessibilityHint: String
+    let accessibilityID: String
+    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
+    let onOpenInlineLink: (String) -> Void
+    let onTapNonLink: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ChecklistRowTextView(
+                content: row.content,
+                isStrikethrough: row.item.isChecked,
+                appearance: appearance,
+                accentColor: Color.spitiAccent,
+                roster: roster,
+                sourcePath: row.item.pagePath,
+                linkMetadataTick: linkMetadataTick,
+                resolveLinkedEntry: resolveLinkedEntry,
+                onOpenLink: onOpenInlineLink,
+                onTapNonLink: onTapNonLink
+            )
+            .padding(.top, 10)
+            if let preview {
+                Text(preview)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onTapNonLink)
+            }
+            if let itemDueLabel {
+                ChecklistItemMetadataRow(
+                    dueText: itemDueLabel.text,
+                    isDueEmphasized: itemDueLabel.isOverdue || itemDueLabel.isToday
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onTapNonLink)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .modifier(TodoRowAccessibilityModifier(
+            combinesIntoButton: !row.content.mayContainInlineLinks,
+            value: accessibilityValue,
+            hint: accessibilityHint,
+            identifier: accessibilityID
+        ))
+    }
+}
+
 private final class TodoRowActionContext {
     let store: WorkspaceStore
     let activeScope: WorkspaceScope
     let todoLayout: TodoViewLayout
+    let appearance: AppearanceSettings
     let nonMatchingItemIDs: Set<String>
     let focusedRowID: String?
     let hasFailedSaves: Bool
@@ -883,6 +984,7 @@ private final class TodoRowActionContext {
     let quickAddText: Binding<String>
     let quickAddFocusedPath: FocusState<String?>.Binding
     let onOpenPage: (String) -> Void
+    let onOpenInlineLink: (String, String) -> Void
     let onBeginEdit: (WorkspaceTodoOutline.Row, String) -> Void
     let onSubmitEdit: () -> Void
     let onToggle: (WorkspaceTodoItem) -> Void
@@ -897,6 +999,7 @@ private final class TodoRowActionContext {
         store: WorkspaceStore,
         activeScope: WorkspaceScope,
         todoLayout: TodoViewLayout,
+        appearance: AppearanceSettings,
         nonMatchingItemIDs: Set<String>,
         focusedRowID: String?,
         hasFailedSaves: Bool,
@@ -909,6 +1012,7 @@ private final class TodoRowActionContext {
         quickAddText: Binding<String>,
         quickAddFocusedPath: FocusState<String?>.Binding,
         onOpenPage: @escaping (String) -> Void,
+        onOpenInlineLink: @escaping (String, String) -> Void,
         onBeginEdit: @escaping (WorkspaceTodoOutline.Row, String) -> Void,
         onSubmitEdit: @escaping () -> Void,
         onToggle: @escaping (WorkspaceTodoItem) -> Void,
@@ -922,6 +1026,7 @@ private final class TodoRowActionContext {
         self.store = store
         self.activeScope = activeScope
         self.todoLayout = todoLayout
+        self.appearance = appearance
         self.nonMatchingItemIDs = nonMatchingItemIDs
         self.focusedRowID = focusedRowID
         self.hasFailedSaves = hasFailedSaves
@@ -934,6 +1039,7 @@ private final class TodoRowActionContext {
         self.quickAddText = quickAddText
         self.quickAddFocusedPath = quickAddFocusedPath
         self.onOpenPage = onOpenPage
+        self.onOpenInlineLink = onOpenInlineLink
         self.onBeginEdit = onBeginEdit
         self.onSubmitEdit = onSubmitEdit
         self.onToggle = onToggle
@@ -974,7 +1080,8 @@ private struct TodoListRowCell: View {
                     isFocused: true,
                     isNonMatching: context.nonMatchingItemIDs.contains(row.item.id),
                     neighbors: neighbors,
-                    index: context.store.index,
+                    store: context.store,
+                    appearance: context.appearance,
                     horizontalSizeClass: context.horizontalSizeClass,
                     reduceMotion: context.reduceMotion,
                     editingRowText: context.editingRowText,
@@ -987,6 +1094,7 @@ private struct TodoListRowCell: View {
                     onRemove: { context.onRemove(row.item) },
                     onMoveTo: { context.onMoveTo(row.item, $0) },
                     onOpenRow: { context.onOpenRow(row) },
+                    onOpenInlineLink: { context.onOpenInlineLink($0, row.item.pagePath) },
                     onSetDueDate: { context.onSetDueDate(row, $0) }
                 )
             } else {
@@ -998,13 +1106,15 @@ private struct TodoListRowCell: View {
                     editable: editable,
                     isNonMatching: context.nonMatchingItemIDs.contains(row.item.id),
                     neighbors: neighbors,
-                    index: context.store.index,
+                    store: context.store,
+                    appearance: context.appearance,
                     reduceMotion: context.reduceMotion,
                     onBeginEdit: { context.onBeginEdit(row, sectionPagePath) },
                     onToggle: { context.onToggle(row.item) },
                     onRemove: { context.onRemove(row.item) },
                     onMoveTo: { context.onMoveTo(row.item, $0) },
-                    onOpenRow: { context.onOpenRow(row) }
+                    onOpenRow: { context.onOpenRow(row) },
+                    onOpenInlineLink: { context.onOpenInlineLink($0, row.item.pagePath) }
                 )
             }
         case .quickAddEditor(let section):
@@ -1120,19 +1230,21 @@ private struct TodoUnfocusedItemRow: View {
     let editable: Bool
     let isNonMatching: Bool
     let neighbors: TodosView.RowNeighbors
-    let index: WorkspaceIndex
+    let store: WorkspaceStore
+    let appearance: AppearanceSettings
     let reduceMotion: Bool
     let onBeginEdit: () -> Void
     let onToggle: () -> Void
     let onRemove: () -> Void
     let onMoveTo: (WorkspaceTodoItem) -> Void
     let onOpenRow: () -> Void
+    let onOpenInlineLink: (String) -> Void
 
     var body: some View {
         let item = row.item
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: row.displayTitle)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
-        let sourceTitle = index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle
+        let sourceTitle = store.index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle
         let itemDueLabel = row.linkedNote?.dueLabel()
 
         VStack(spacing: 0) {
@@ -1150,43 +1262,29 @@ private struct TodoUnfocusedItemRow: View {
             onToggle: onToggle,
             onOpenDetails: onOpenRow
         ) {
-            Button {
-                if editable && !isRecentlyCompleted {
-                    onBeginEdit()
-                } else {
-                    onOpenRow()
-                }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    TodosView.todoItemText(for: row.displayTitle)
-                        .font(.body)
-                        .foregroundStyle(item.isChecked ? .secondary : .primary)
-                        .strikethrough(item.isChecked)
-                        .padding(.top, 10)
-                    if let preview {
-                        Text(preview)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if let itemDueLabel {
-                        ChecklistItemMetadataRow(
-                            dueText: itemDueLabel.text,
-                            isDueEmphasized: itemDueLabel.isOverdue || itemDueLabel.isToday
-                        )
+            TodoUnfocusedTextBody(
+                row: row,
+                preview: preview,
+                itemDueLabel: itemDueLabel,
+                appearance: appearance,
+                roster: store.roster,
+                linkMetadataTick: store.linkMetadataTick,
+                accessibilityValue: [
+                    row.parentTitle.map { "Child of \($0)" },
+                    isNonMatching ? "No longer matches filter" : nil
+                ].compactMap { $0 }.joined(separator: ", "),
+                accessibilityHint: "Tap to edit or add to \(sectionTitle)",
+                accessibilityID: "todo-row-\(item.pagePath)-\(rowID)",
+                resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                onOpenInlineLink: onOpenInlineLink,
+                onTapNonLink: {
+                    if editable && !isRecentlyCompleted {
+                        onBeginEdit()
+                    } else {
+                        onOpenRow()
                     }
                 }
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue([
-                row.parentTitle.map { "Child of \($0)" },
-                isNonMatching ? "No longer matches filter" : nil
-            ].compactMap { $0 }.joined(separator: ", "))
-            .accessibilityHint("Tap to edit or add to \(sectionTitle)")
-            .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
+            )
         } focusedContent: {
             EmptyView()
         }
@@ -1241,7 +1339,8 @@ private struct TodoFlatItemRow: View {
     let isFocused: Bool
     let isNonMatching: Bool
     let neighbors: TodosView.RowNeighbors
-    let index: WorkspaceIndex
+    let store: WorkspaceStore
+    let appearance: AppearanceSettings
     let horizontalSizeClass: UserInterfaceSizeClass?
     let reduceMotion: Bool
     @Binding var editingRowText: String
@@ -1254,13 +1353,14 @@ private struct TodoFlatItemRow: View {
     let onRemove: () -> Void
     let onMoveTo: (WorkspaceTodoItem) -> Void
     let onOpenRow: () -> Void
+    let onOpenInlineLink: (String) -> Void
     let onSetDueDate: (Date?) -> Void
 
     var body: some View {
         let item = row.item
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: row.displayTitle)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
-        let sourceTitle = index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle
+        let sourceTitle = store.index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle
         let itemDueDate = row.linkedNote?.dueDate
         let itemDueLabel = row.linkedNote?.dueLabel()
 
@@ -1299,43 +1399,29 @@ private struct TodoFlatItemRow: View {
                     )
                 }
             } else {
-                Button {
-                    if editable && !isRecentlyCompleted {
-                        onBeginEdit()
-                    } else {
-                        onOpenRow()
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        TodosView.todoItemText(for: row.displayTitle)
-                            .font(.body)
-                            .foregroundStyle(item.isChecked ? .secondary : .primary)
-                            .strikethrough(item.isChecked)
-                            .padding(.top, 10)
-                        if let preview {
-                            Text(preview)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        if let itemDueLabel {
-                            ChecklistItemMetadataRow(
-                                dueText: itemDueLabel.text,
-                                isDueEmphasized: itemDueLabel.isOverdue || itemDueLabel.isToday
-                            )
+                TodoUnfocusedTextBody(
+                    row: row,
+                    preview: preview,
+                    itemDueLabel: itemDueLabel,
+                    appearance: appearance,
+                    roster: store.roster,
+                    linkMetadataTick: store.linkMetadataTick,
+                    accessibilityValue: [
+                        row.parentTitle.map { "Child of \($0)" },
+                        isNonMatching ? "No longer matches filter" : nil
+                    ].compactMap { $0 }.joined(separator: ", "),
+                    accessibilityHint: "Tap to edit or add to \(sectionTitle)",
+                    accessibilityID: "todo-row-\(item.pagePath)-\(rowID)",
+                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                    onOpenInlineLink: onOpenInlineLink,
+                    onTapNonLink: {
+                        if editable && !isRecentlyCompleted {
+                            onBeginEdit()
+                        } else {
+                            onOpenRow()
                         }
                     }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue([
-                    row.parentTitle.map { "Child of \($0)" },
-                    isNonMatching ? "No longer matches filter" : nil
-                ].compactMap { $0 }.joined(separator: ", "))
-                .accessibilityHint("Tap to edit or add to \(sectionTitle)")
-                .accessibilityIdentifier("todo-row-\(item.pagePath)-\(rowID)")
+                )
             }
         } focusedContent: {
             if editable {

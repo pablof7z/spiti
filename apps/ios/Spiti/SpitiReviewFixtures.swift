@@ -8,6 +8,7 @@ enum UIReviewScenario: String {
     case saveFailure = "save-failure"
     case sampleWorkspace = "sample-workspace"
     case checklistQuickAdd = "checklist-quick-add"
+    case checklistInlineLinks = "checklist-inline-links"
     case sidebarShowcase = "sidebar-showcase"
     case sidebarTitleLayout = "sidebar-title-layout"
     case onboarding = "onboarding"
@@ -118,6 +119,7 @@ enum SpitiReviewFixtures {
 
         if scenario == .sampleWorkspace
             || scenario == .checklistQuickAdd
+            || scenario == .checklistInlineLinks
             || scenario == .gfmShowcase
             || scenario == .wysiwygMarkdown
             || scenario == .sidebarShowcase
@@ -402,6 +404,21 @@ enum SpitiReviewFixtures {
             - [x] Pack shirts
             - [ ] Pack socks
               - [ ] Find wool socks
+            """)
+
+        case .checklistInlineLinks:
+            store.edit(WorkspacePath.rootStoragePath, text: """
+            # Action Items (Priority Order)
+
+            - [ ] [Decouple Store from Nip29View & Split Domain Repos](projects/mosaico/audit/decouple-store.md) — P0 refactor
+            - [ ] [Typed Daemon RPC Seam & Unified Client](projects/mosaico/audit/typed-daemon-rpc.md)
+            - [ ] Review [External Spec](https://example.com/spec) and [[projects/mosaico/audit/decouple-store.md|Decouple Notes]]
+            - [x] [Completed Cleanup Item](projects/mosaico/audit/decouple-store.md) — shipped
+            """)
+            store.edit("projects/mosaico/audit/decouple-store.md", text: """
+            # Decouple Store from Nip29View & Split Domain Repos
+
+            Target audit note reached via inline checklist link.
             """)
 
         case .todoHierarchy:

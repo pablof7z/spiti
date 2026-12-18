@@ -529,4 +529,59 @@ final class TodosTests: XCTestCase {
         window.isHidden = true
         window.rootViewController = nil
     }
+
+    @MainActor
+    func testTodoRowContentAndRenamePreserveInlineMarkdownLinks() throws {
+        let store = try makeTempStore()
+        store.edit("child.md", text: "# Child Note\n")
+        let source = """
+        # Tasks
+
+        - [ ] [Old](child.md)
+        - [ ] [Audit](/projects/mosaico/audit/foo) — P0
+        - [ ] [Docs](https://example.com)
+        - [ ] [[missing|Missing Alias]]
+        """
+        store.edit("tasks.md", text: source)
+
+        let outline = store.index.todoOutline(sort: .pageName)
+        let rows = try XCTUnwrap(outline.sections.first { $0.page.pagePath == "tasks.md" }?.rows)
+        XCTAssertEqual(rows.count, 4)
+
+        XCTAssertEqual(rows[0].item.rawContent, "[Old](child.md)")
+        XCTAssertEqual(rows[0].content, .linkedNoteTitle("Child Note"))
+
+        XCTAssertEqual(rows[1].item.rawContent, "[Audit](/projects/mosaico/audit/foo) — P0")
+        XCTAssertEqual(rows[1].content, .inlineMarkdown("[Audit](/projects/mosaico/audit/foo) — P0"))
+
+        XCTAssertEqual(rows[2].item.rawContent, "[Docs](https://example.com)")
+        XCTAssertEqual(rows[2].content, .inlineMarkdown("[Docs](https://example.com)"))
+
+        XCTAssertEqual(rows[3].item.rawContent, "[[missing|Missing Alias]]")
+        XCTAssertEqual(rows[3].content, .inlineMarkdown("[[missing|Missing Alias]]"))
+
+        let renamedInline = store.editTodoBranch(
+            rows[1].item,
+            action: .rename("[Audit](/projects/mosaico/audit/foo) — P1"),
+            expectedSource: store.text(for: "tasks.md")
+        )
+        XCTAssertNotNil(renamedInline)
+        XCTAssertTrue(store.text(for: "tasks.md").contains("- [ ] [Audit](/projects/mosaico/audit/foo) — P1"))
+
+        let currentDocs = try XCTUnwrap(
+            store.index.todos.sourceGroups
+                .first { $0.pagePath == "tasks.md" }?
+                .items
+                .first { $0.rawContent == "[Docs](https://example.com)" }
+        )
+        let renamedExternal = store.editTodoBranch(
+            currentDocs,
+            action: .rename("[New Docs](https://example.com) — check"),
+            expectedSource: store.text(for: "tasks.md")
+        )
+        XCTAssertNotNil(renamedExternal)
+        let updatedText = store.text(for: "tasks.md")
+        XCTAssertTrue(updatedText.contains("- [ ] [New Docs](https://example.com) — check"))
+        XCTAssertFalse(updatedText.contains("[[New Docs]("))
+    }
 }

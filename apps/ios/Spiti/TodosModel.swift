@@ -7,6 +7,7 @@ struct WorkspaceTodoItem: Equatable, Identifiable, Hashable {
     let occurrenceIndex: Int
     let indentLevel: Int
     let rawLineText: String
+    let rawContent: String
     let displayText: String
     let itemTags: [String]
     let effectiveTags: Set<String>
@@ -227,6 +228,7 @@ enum WorkspaceTodoExtractor {
                 occurrenceIndex: checked ? completedItems.count : items.count,
                 indentLevel: indentLevel,
                 rawLineText: block.rawText,
+                rawContent: rawContent,
                 displayText: display,
                 itemTags: itemTags,
                 effectiveTags: effectiveTags,
@@ -290,6 +292,12 @@ struct WorkspaceTodoOutline {
 
         var id: String { item.id }
         var displayTitle: String { linkedNote?.title ?? item.displayText }
+        var content: ChecklistRowContent {
+            if let linkedNote {
+                return .linkedNoteTitle(linkedNote.title)
+            }
+            return .inlineMarkdown(item.rawContent)
+        }
     }
 
     struct Section: Identifiable {

@@ -2805,7 +2805,7 @@ final class WorkspaceStore: ObservableObject {
         case .rename(let newText):
             let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            body = MarkdownBlocks.updateBlockText(in: doc.body, block: blocks[from], newDisplayText: trimmed)
+            body = MarkdownBlocks.replaceBlockContent(in: doc.body, block: blocks[from], newRawContent: trimmed)
         }
         guard let body, body != doc.body else { return nil }
         let updated = doc.replacingBody(with: body)

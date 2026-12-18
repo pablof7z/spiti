@@ -3435,4 +3435,158 @@ final class SegmentedEditorTests: XCTestCase {
             "Expected SegmentedTableSection to update callbacks to generation 2 after parent state update (observed \(resolveGenerations))"
         )
     }
+
+    func testChecklistInlineMarkdownRoundTripAndNonChildEditsAvoidDoubleWrapping() throws {
+        let cases: [String] = [
+            "- [ ] Plain task",
+            "- [ ] [Title](/projects/mosaico/audit/foo) — P0",
+            "- [ ] Check [Alpha](alpha.md) and [Beta](https://example.com) today",
+            "- [x] [Docs](https://example.com)",
+            "  - [ ] [[target|Custom Alias]]",
+            "- [ ] [[target]]",
+            "- [ ] [notes/item.md]"
+        ]
+
+        for line in cases {
+            let parsed = try XCTUnwrap(SegmentedDocumentCodec.parseChecklistLine(line), "Failed to parse: \(line)")
+            XCTAssertEqual(parsed.toMarkdownLine(), line)
+            let expectedInline = line
+                .trimmingCharacters(in: .whitespaces)
+                .dropFirst(6)
+            XCTAssertEqual(parsed.toInlineMarkdown(), String(expectedInline))
+        }
+
+        let initialBody = """
+        # Checklist
+
+        - [ ] [Docs](https://example.com)
+        - [ ] [[missing|Old Alias]]
+        - [ ] [notes/missing.md]
+        """
+        var currentBody = initialBody
+        let session = SegmentedEditorSession()
+        session.onEdit = { _, updated in
+            currentBody = updated
+            return true
+        }
+        session.loadFromBody(initialBody)
+
+        let blockIndex = 0
+        guard case .checklist(_, let initialItems) = session.parsed.blocks[blockIndex] else {
+            return XCTFail("Expected checklist block")
+        }
+        let externalID = initialItems[0].id
+        let wikilinkID = initialItems[1].id
+        let bareID = initialItems[2].id
+
+        session.updateItemTitle(blockIndex: blockIndex, itemID: externalID, newTitle: "[Docs](https://example.com) — P0")
+        session.updateItemTitle(blockIndex: blockIndex, itemID: wikilinkID, newTitle: "[[missing|New Alias]]")
+        session.updateItemTitle(blockIndex: blockIndex, itemID: bareID, newTitle: "[Updated](https://example.org)")
+        session.flushPendingPersist()
+
+        guard case .checklist(_, let updatedItems) = session.parsed.blocks[blockIndex] else {
+            return XCTFail("Expected checklist block after edit")
+        }
+        XCTAssertEqual(updatedItems[0].linkTarget, nil)
+        XCTAssertEqual(updatedItems[0].toInlineMarkdown(), "[Docs](https://example.com) — P0")
+        XCTAssertEqual(updatedItems[1].linkTarget, "missing")
+        XCTAssertEqual(updatedItems[1].wikilinkAlias, "New Alias")
+        XCTAssertTrue(updatedItems[1].usesWikilink)
+        XCTAssertEqual(updatedItems[2].linkTarget, "https://example.org")
+        XCTAssertFalse(updatedItems[2].usesWikilink)
+        XCTAssertFalse(updatedItems[2].usesBareFileLink)
+        XCTAssertEqual(updatedItems[2].title, "Updated")
+        XCTAssertTrue(currentBody.contains("- [ ] [Docs](https://example.com) — P0"))
+        XCTAssertTrue(currentBody.contains("- [ ] [[missing|New Alias]]"))
+        XCTAssertTrue(currentBody.contains("- [ ] [Updated](https://example.org)"))
+        XCTAssertFalse(currentBody.contains("[[Docs]("))
+    }
+
+    @MainActor
+    func testMarkdownInlineTextCacheKeyDistinguishesVisualAndRoutingAxes() {
+        let base = MarkdownInlineTextCache.Key(
+            markdown: "[Spec](spec.md) #urgent",
+            textStyleRaw: UIFont.TextStyle.body.rawValue,
+            weightRaw: UIFont.Weight.regular.rawValue,
+            isStrikethrough: false,
+            bodyFont: AppearanceSettings.default.bodyFont.rawValue,
+            fontSize: AppearanceSettings.default.fontSize.rawValue,
+            accentRGBA: 0x0000_00FF,
+            rosterMembers: [],
+            linkMetadataTick: 1,
+            sourcePath: "projects/a.md",
+            hasTagHandler: false
+        )
+
+        let differentStyle = MarkdownInlineTextCache.Key(
+            markdown: base.markdown,
+            textStyleRaw: UIFont.TextStyle.subheadline.rawValue,
+            weightRaw: base.weightRaw,
+            isStrikethrough: base.isStrikethrough,
+            bodyFont: base.bodyFont,
+            fontSize: base.fontSize,
+            accentRGBA: base.accentRGBA,
+            rosterMembers: base.rosterMembers,
+            linkMetadataTick: base.linkMetadataTick,
+            sourcePath: base.sourcePath,
+            hasTagHandler: base.hasTagHandler
+        )
+        let differentWeight = MarkdownInlineTextCache.Key(
+            markdown: base.markdown,
+            textStyleRaw: base.textStyleRaw,
+            weightRaw: UIFont.Weight.bold.rawValue,
+            isStrikethrough: base.isStrikethrough,
+            bodyFont: base.bodyFont,
+            fontSize: base.fontSize,
+            accentRGBA: base.accentRGBA,
+            rosterMembers: base.rosterMembers,
+            linkMetadataTick: base.linkMetadataTick,
+            sourcePath: base.sourcePath,
+            hasTagHandler: base.hasTagHandler
+        )
+        let differentStrike = MarkdownInlineTextCache.Key(
+            markdown: base.markdown,
+            textStyleRaw: base.textStyleRaw,
+            weightRaw: base.weightRaw,
+            isStrikethrough: true,
+            bodyFont: base.bodyFont,
+            fontSize: base.fontSize,
+            accentRGBA: base.accentRGBA,
+            rosterMembers: base.rosterMembers,
+            linkMetadataTick: base.linkMetadataTick,
+            sourcePath: base.sourcePath,
+            hasTagHandler: base.hasTagHandler
+        )
+        let differentSource = MarkdownInlineTextCache.Key(
+            markdown: base.markdown,
+            textStyleRaw: base.textStyleRaw,
+            weightRaw: base.weightRaw,
+            isStrikethrough: base.isStrikethrough,
+            bodyFont: base.bodyFont,
+            fontSize: base.fontSize,
+            accentRGBA: base.accentRGBA,
+            rosterMembers: base.rosterMembers,
+            linkMetadataTick: base.linkMetadataTick,
+            sourcePath: "projects/b.md",
+            hasTagHandler: base.hasTagHandler
+        )
+        let differentTagHandler = MarkdownInlineTextCache.Key(
+            markdown: base.markdown,
+            textStyleRaw: base.textStyleRaw,
+            weightRaw: base.weightRaw,
+            isStrikethrough: base.isStrikethrough,
+            bodyFont: base.bodyFont,
+            fontSize: base.fontSize,
+            accentRGBA: base.accentRGBA,
+            rosterMembers: base.rosterMembers,
+            linkMetadataTick: base.linkMetadataTick,
+            sourcePath: base.sourcePath,
+            hasTagHandler: true
+        )
+
+        let keys: Set<MarkdownInlineTextCache.Key> = [
+            base, differentStyle, differentWeight, differentStrike, differentSource, differentTagHandler
+        ]
+        XCTAssertEqual(keys.count, 6)
+    }
 }

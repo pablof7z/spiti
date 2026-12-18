@@ -42,19 +42,24 @@ struct SegmentedChecklistSection: View {
     let onReorder: (UUID, UUID) -> Void
     let onDelete: (UUID) -> Void
     let onOpenItemPage: (UUID) -> Void
+    let onOpenLink: (String) -> Void
 
     var body: some View {
+        let linkMetadataTick = store.linkMetadataTick
         VStack(spacing: 4) {
             ForEach(items) { item in
                 let isFocused = focusedItemID == item.id && allowsChecklistEditing
-                let title = displayTitleForItem(item)
+                let resolvedLinkedNote = item.linkTarget.flatMap { store.linkedNoteSummary($0, from: parentPath) }
+                let title = resolvedLinkedNote?.title ?? displayTitleForItem(item)
                 let due = dueDateForItem(item)
                 let assignedReference = assignedReferenceForItem(item)
                 let preview = previewForItem(item)
 
                 SegmentedChecklistRow(
                     item: item,
-                    displayTitle: title,
+                    resolvedLinkedNote: resolvedLinkedNote,
+                    parentPath: parentPath,
+                    linkMetadataTick: linkMetadataTick,
                     dueDate: due,
                     assignedReference: assignedReference,
                     roster: store.roster,
@@ -72,6 +77,7 @@ struct SegmentedChecklistSection: View {
                         set: { showing in duePickerItemID = showing ? item.id : nil }
                     ),
                     duePickerDate: $duePickerDate,
+                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: parentPath) },
                     onToggle: { onToggle(item.id) },
                     onTitleChange: { onTitleChange(item.id, $0) },
                     onFocus: {
@@ -86,7 +92,8 @@ struct SegmentedChecklistSection: View {
                     onSelectMention: { onSelectMention(item.id, $0) },
                     onSetAssignee: { onSetAssignee(item.id, $0) },
                     onIndent: { onIndent(item.id, $0) },
-                    onOpenItemPage: { onOpenItemPage(item.id) }
+                    onOpenItemPage: { onOpenItemPage(item.id) },
+                    onOpenLink: onOpenLink
                 )
                 .modifier(ChecklistReorderModifier(
                     item: item,
@@ -103,7 +110,7 @@ struct SegmentedChecklistSection: View {
                 ))
                 .id(item.id)
                 .contextMenu {
-                    if allowsChecklistEditing || item.linkTarget != nil {
+                    if allowsChecklistEditing || resolvedLinkedNote != nil {
                         Button {
                             onOpenItemPage(item.id)
                         } label: {
@@ -227,7 +234,9 @@ private struct ChecklistReorderModifier: ViewModifier {
 
 private struct SegmentedChecklistRow: View {
     let item: SegmentedChecklistItem
-    let displayTitle: String
+    let resolvedLinkedNote: WorkspaceEntrySummary?
+    let parentPath: String
+    let linkMetadataTick: Int
     let dueDate: Date?
     let assignedReference: String?
     let roster: HouseholdRoster?
@@ -247,6 +256,7 @@ private struct SegmentedChecklistRow: View {
     @Binding var isShowingDuePicker: Bool
     @Binding var duePickerDate: Date
 
+    let resolveLinkedEntry: (String) -> WorkspaceEntrySummary?
     let onToggle: () -> Void
     let onTitleChange: (String) -> Void
     let onFocus: () -> Void
@@ -259,9 +269,21 @@ private struct SegmentedChecklistRow: View {
     let onSetAssignee: (HouseholdMember?) -> Void
     let onIndent: (Int) -> Void
     let onOpenItemPage: () -> Void
+    let onOpenLink: (String) -> Void
 
     @State private var showsAssigneePicker = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var rowContent: ChecklistRowContent {
+        if let resolvedLinkedNote {
+            return .linkedNoteTitle(resolvedLinkedNote.title)
+        }
+        return .inlineMarkdown(item.toInlineMarkdown())
+    }
+
+    private var editingText: String {
+        resolvedLinkedNote?.title ?? item.toInlineMarkdown()
+    }
 
     private var assignedMember: String? {
         guard let assignedReference else { return nil }
@@ -294,9 +316,10 @@ private struct SegmentedChecklistRow: View {
 
     private var matchingMentionMembers: [HouseholdMember] {
         guard isFocused, let rosterMembers = roster?.choices, !rosterMembers.isEmpty else { return [] }
-        let ns = displayTitle as NSString
+        let currentText = editingText
+        let ns = currentText as NSString
         guard let regex = try? NSRegularExpression(pattern: #"(?:^|\s)@([^\s@#]*)$"#),
-              let match = regex.firstMatch(in: displayTitle, range: NSRange(location: 0, length: ns.length)),
+              let match = regex.firstMatch(in: currentText, range: NSRange(location: 0, length: ns.length)),
               match.numberOfRanges >= 2 else { return [] }
         let query = ns.substring(with: match.range(at: 1)).lowercased()
         if query.isEmpty { return rosterMembers }
@@ -310,30 +333,58 @@ private struct SegmentedChecklistRow: View {
             accent: accent,
             isEditable: allowsChecklistEditing,
             isFocused: isFocused,
-            hasLinkedNote: item.linkTarget != nil,
-            openAccessibilityLabel: "Open \(item.title)",
+            hasLinkedNote: resolvedLinkedNote != nil,
+            openAccessibilityLabel: "Open \(resolvedLinkedNote?.title ?? item.title)",
             onToggle: onToggle,
             onOpenDetails: onOpenItemPage
         ) {
-            ChecklistTitleTextField(
-                text: Binding(
-                    get: { displayTitle },
-                    set: { onTitleChange($0) }
-                ),
-                placeholder: "To-do",
-                isChecked: item.isChecked,
-                isEditable: allowsChecklistEditing,
-                allowsDocumentEditing: allowsDocumentEditing,
-                appearance: appearance,
-                focusToken: focusToken,
-                onBeginEditing: onFocus,
-                onReturn: onReturnKey,
-                onBackspaceWhenEmpty: onBackspaceWhenEmpty,
-                onMoveFocus: onMoveFocus,
-                toolbarActions: toolbarActions
-            )
-            .disabled(!allowsChecklistEditing)
-            .padding(.top, 10)
+            if isFocused && allowsChecklistEditing {
+                ZStack(alignment: .topLeading) {
+                    if editingText.isEmpty {
+                        Text("To-do")
+                            .font(AppearanceTypography.swiftUIFont(
+                                for: appearance.bodyFont,
+                                textStyle: .body,
+                                fontSize: appearance.fontSize
+                            ))
+                            .foregroundStyle(Color(uiColor: .placeholderText))
+                            .allowsHitTesting(false)
+                    }
+                    ChecklistTitleTextView(
+                        text: Binding(
+                            get: { editingText },
+                            set: { onTitleChange($0) }
+                        ),
+                        isChecked: item.isChecked,
+                        isEditable: allowsChecklistEditing,
+                        allowsDocumentEditing: allowsDocumentEditing,
+                        appearance: appearance,
+                        focusToken: focusToken,
+                        onBeginEditing: onFocus,
+                        onReturn: onReturnKey,
+                        onBackspaceWhenEmpty: onBackspaceWhenEmpty,
+                        onMoveFocus: onMoveFocus,
+                        toolbarActions: toolbarActions
+                    )
+                }
+                .padding(.top, 10)
+            } else {
+                ChecklistRowTextView(
+                    content: rowContent,
+                    isStrikethrough: item.isChecked,
+                    appearance: appearance,
+                    accentColor: accent,
+                    roster: roster,
+                    sourcePath: parentPath,
+                    linkMetadataTick: linkMetadataTick,
+                    resolveLinkedEntry: resolveLinkedEntry,
+                    onOpenLink: onOpenLink,
+                    onTapNonLink: allowsChecklistEditing
+                        ? onFocus
+                        : (resolvedLinkedNote != nil ? onOpenItemPage : nil)
+                )
+                .padding(.top, 10)
+            }
 
             if let preview, !isFocused {
                 Text(preview)
@@ -778,9 +829,9 @@ struct SegmentedQuickPill: View {
     }
 }
 
-// MARK: - Backspace-Aware Checklist Title Field
+// MARK: - Backspace-Aware Checklist Title View
 
-private final class BackspaceAwareUITextField: UITextField {
+private final class BackspaceAwareUITextView: UITextView {
     var onDeleteWhenEmpty: (() -> Void)?
     var onMoveUp: (() -> Void)?
     var onMoveDown: (() -> Void)?
@@ -788,38 +839,63 @@ private final class BackspaceAwareUITextField: UITextField {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil && pendingFocusOnMoveToWindow && isEnabled {
+        if window != nil && pendingFocusOnMoveToWindow && isEditable {
             pendingFocusOnMoveToWindow = false
             DispatchQueue.main.async { [weak self] in
-                self?.becomeFirstResponder()
+                guard let self, self.isEditable else { return }
+                self.becomeFirstResponder()
+                let end = (self.text as NSString).length
+                self.selectedRange = NSRange(location: end, length: 0)
             }
         }
     }
 
-    override var keyCommands: [UIKeyCommand]? {
-        let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleMoveUp))
-        up.wantsPriorityOverSystemBehavior = true
-        let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleMoveDown))
-        down.wantsPriorityOverSystemBehavior = true
-        return [up, down]
+    private func isCaretOnFirstVisualLine() -> Bool {
+        guard textStorage.length > 0 else { return true }
+        layoutManager.ensureLayout(for: textContainer)
+        guard layoutManager.numberOfGlyphs > 0 else { return true }
+        let loc = min(selectedRange.location, max(0, textStorage.length - 1))
+        let glyphIdx = layoutManager.glyphIndexForCharacter(at: loc)
+        var firstRange = NSRange(location: 0, length: 0)
+        _ = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstRange)
+        return glyphIdx < NSMaxRange(firstRange)
     }
 
-    @objc private func handleMoveUp() {
-        onMoveUp?()
-    }
-
-    @objc private func handleMoveDown() {
-        onMoveDown?()
+    private func isCaretOnLastVisualLine() -> Bool {
+        guard textStorage.length > 0 else { return true }
+        if selectedRange.location >= textStorage.length {
+            return true
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let totalGlyphs = layoutManager.numberOfGlyphs
+        guard totalGlyphs > 0 else { return true }
+        let lastGlyph = totalGlyphs - 1
+        var lastRange = NSRange(location: 0, length: 0)
+        _ = layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: &lastRange)
+        let caretGlyph = min(layoutManager.glyphIndexForCharacter(at: selectedRange.location), lastGlyph)
+        return caretGlyph >= lastRange.location
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if presses.count == 1,
-           (text ?? "").isEmpty,
+        if isEditable,
+           presses.count == 1,
+           markedTextRange == nil,
            let key = presses.first?.key,
-           key.keyCode == .keyboardDeleteOrBackspace,
            key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty {
-            onDeleteWhenEmpty?()
-            return
+            if key.keyCode == .keyboardDeleteOrBackspace, (text ?? "").isEmpty {
+                onDeleteWhenEmpty?()
+                return
+            }
+            if selectedRange.length == 0 {
+                if key.keyCode == .keyboardUpArrow, isCaretOnFirstVisualLine() {
+                    onMoveUp?()
+                    return
+                }
+                if key.keyCode == .keyboardDownArrow, isCaretOnLastVisualLine() {
+                    onMoveDown?()
+                    return
+                }
+            }
         }
         super.pressesBegan(presses, with: event)
     }
@@ -833,9 +909,8 @@ private final class BackspaceAwareUITextField: UITextField {
     }
 }
 
-private struct ChecklistTitleTextField: UIViewRepresentable {
+private struct ChecklistTitleTextView: UIViewRepresentable {
     @Binding var text: String
-    let placeholder: String
     let isChecked: Bool
     let isEditable: Bool
     let allowsDocumentEditing: Bool
@@ -851,57 +926,64 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         Coordinator(self)
     }
 
-    func makeUIView(context: Context) -> UITextField {
-        let tf = BackspaceAwareUITextField()
-        tf.delegate = context.coordinator
-        tf.placeholder = placeholder
-        tf.font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
-        tf.adjustsFontForContentSizeCategory = true
-        tf.returnKeyType = .next
-        tf.borderStyle = .none
-        tf.backgroundColor = .clear
-        tf.isEnabled = isEditable
-        tf.isUserInteractionEnabled = isEditable
-        tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    func makeUIView(context: Context) -> UITextView {
+        let tv = BackspaceAwareUITextView()
+        tv.accessibilityIdentifier = "checklist-title-editor"
+        tv.delegate = context.coordinator
+        tv.font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
+        tv.adjustsFontForContentSizeCategory = true
+        tv.returnKeyType = .next
+        tv.backgroundColor = .clear
+        tv.isScrollEnabled = false
+        tv.textContainer.lineFragmentPadding = 0
+        tv.textContainerInset = .zero
+        tv.isEditable = isEditable
+        tv.isSelectable = isEditable
+        tv.isUserInteractionEnabled = isEditable
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         #if targetEnvironment(macCatalyst)
-        tf.autocorrectionType = .no
-        tf.autocapitalizationType = .none
-        tf.spellCheckingType = .no
-        tf.inlinePredictionType = .no
-        tf.smartQuotesType = .no
-        tf.smartDashesType = .no
-        tf.smartInsertDeleteType = .no
+        tv.autocorrectionType = .no
+        tv.autocapitalizationType = .none
+        tv.spellCheckingType = .no
+        tv.inlinePredictionType = .no
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        tv.smartInsertDeleteType = .no
         #endif
-        tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
-        tf.onDeleteWhenEmpty = { [weak coord = context.coordinator] in
+        tv.onDeleteWhenEmpty = { [weak coord = context.coordinator] in
             coord?.parent.onBackspaceWhenEmpty()
         }
-        tf.onMoveUp = { [weak coord = context.coordinator] in
+        tv.onMoveUp = { [weak coord = context.coordinator] in
             coord?.parent.onMoveFocus(-1)
         }
-        tf.onMoveDown = { [weak coord = context.coordinator] in
+        tv.onMoveDown = { [weak coord = context.coordinator] in
             coord?.parent.onMoveFocus(1)
         }
         #if !targetEnvironment(macCatalyst)
-        tf.inputAccessoryView = allowsDocumentEditing ? context.coordinator.makeNativeKeyboardToolbar() : nil
+        tv.inputAccessoryView = allowsDocumentEditing ? context.coordinator.makeNativeKeyboardToolbar() : nil
         #endif
         context.coordinator.lastFocusToken = focusToken
-        applyStyle(to: tf)
-        if focusToken > 0 && isEditable {
-            if tf.window != nil {
+        applyStyle(to: tv)
+        let end = (text as NSString).length
+        tv.selectedRange = NSRange(location: end, length: 0)
+        if isEditable {
+            if tv.window != nil {
                 DispatchQueue.main.async {
-                    tf.becomeFirstResponder()
+                    tv.becomeFirstResponder()
+                    let currentEnd = (tv.text as NSString).length
+                    tv.selectedRange = NSRange(location: currentEnd, length: 0)
                 }
             } else {
-                tf.pendingFocusOnMoveToWindow = true
+                tv.pendingFocusOnMoveToWindow = true
             }
         }
-        return tf
+        return tv
     }
 
-    func updateUIView(_ uiView: UITextField, context: Context) {
+    func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
-        uiView.isEnabled = isEditable
+        uiView.isEditable = isEditable
+        uiView.isSelectable = isEditable
         uiView.isUserInteractionEnabled = isEditable
         if !isEditable && uiView.isFirstResponder {
             DispatchQueue.main.async {
@@ -929,20 +1011,32 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             if isEditable {
                 DispatchQueue.main.async {
                     uiView.becomeFirstResponder()
-                    let end = uiView.endOfDocument
-                    uiView.selectedTextRange = uiView.textRange(from: end, to: end)
+                    let end = (uiView.text as NSString).length
+                    uiView.selectedRange = NSRange(location: end, length: 0)
                 }
             }
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextField, context: Context) -> CGSize? {
-        let width = proposal.width ?? 300
-        let height = max(24, uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let rawWidth = proposal.width ?? 300
+        let width = rawWidth.isFinite ? max(1, rawWidth) : 300
+        let currentText = uiView.text ?? ""
+        if let cached = context.coordinator.cachedHeight(forWidth: width, text: currentText, appearance: appearance) {
+            return CGSize(width: width, height: cached)
+        }
+        if abs(uiView.textContainer.size.width - width) > 0.25
+            || uiView.textContainer.size.height != .greatestFiniteMagnitude {
+            uiView.textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        }
+        uiView.layoutManager.ensureLayout(for: uiView.textContainer)
+        let used = uiView.layoutManager.usedRect(for: uiView.textContainer)
+        let height = max(24, ceil(used.height))
+        context.coordinator.recordMeasuredHeight(height, forWidth: width, text: currentText, appearance: appearance)
         return CGSize(width: width, height: height)
     }
 
-    fileprivate func applyStyle(to tf: UITextField, text overrideText: String? = nil) {
+    fileprivate func applyStyle(to tv: UITextView, text overrideText: String? = nil) {
         let value = overrideText ?? text
         let font = AppearanceTypography.uiFont(for: appearance.bodyFont, textStyle: .body, fontSize: appearance.fontSize)
         var attrs: [NSAttributedString.Key: Any] = [
@@ -953,31 +1047,52 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
             attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             attrs[.strikethroughColor] = UIColor.secondaryLabel
         }
-        let sel = tf.selectedTextRange
+        let sel = tv.selectedRange
         let styled = NSMutableAttributedString(string: value, attributes: attrs)
         if !isChecked {
             for span in WorkspaceHashtags.spans(in: value) {
                 styled.addAttribute(.foregroundColor, value: HashtagColor.foreground(for: span.tag), range: span.range)
             }
         }
-        tf.attributedText = styled
-        if tf.isFirstResponder, let sel {
-            tf.selectedTextRange = sel
+        tv.attributedText = styled
+        tv.typingAttributes = attrs
+        if tv.isFirstResponder {
+            let maxLoc = (value as NSString).length
+            let clampedLoc = min(sel.location, maxLoc)
+            let clampedLen = min(sel.length, maxLoc - clampedLoc)
+            tv.selectedRange = NSRange(location: clampedLoc, length: clampedLen)
         }
     }
 
-    final class Coordinator: NSObject, UITextFieldDelegate {
-        var parent: ChecklistTitleTextField
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ChecklistTitleTextView
         var lastFocusToken: Int = 0
         var lastChecked: Bool = false
         var lastAppearance: AppearanceSettings
         var lastAllowsDocumentEditing: Bool
+        private var lastMeasuredText: String?
+        private var lastMeasuredAppearance: AppearanceSettings?
+        private var cachedHeightByRoundedWidth: [Int: CGFloat] = [:]
 
-        init(_ parent: ChecklistTitleTextField) {
+        init(_ parent: ChecklistTitleTextView) {
             self.parent = parent
             self.lastChecked = parent.isChecked
             self.lastAppearance = parent.appearance
             self.lastAllowsDocumentEditing = parent.allowsDocumentEditing
+        }
+
+        func cachedHeight(forWidth width: CGFloat, text: String, appearance: AppearanceSettings) -> CGFloat? {
+            guard lastMeasuredText == text, lastMeasuredAppearance == appearance else { return nil }
+            return cachedHeightByRoundedWidth[Int(width.rounded())]
+        }
+
+        func recordMeasuredHeight(_ height: CGFloat, forWidth width: CGFloat, text: String, appearance: AppearanceSettings) {
+            if lastMeasuredText != text || lastMeasuredAppearance != appearance {
+                cachedHeightByRoundedWidth.removeAll(keepingCapacity: true)
+                lastMeasuredText = text
+                lastMeasuredAppearance = appearance
+            }
+            cachedHeightByRoundedWidth[Int(width.rounded())] = height
         }
 
         #if !targetEnvironment(macCatalyst)
@@ -1014,20 +1129,36 @@ private struct ChecklistTitleTextField: UIViewRepresentable {
         }
         #endif
 
-        func textFieldDidBeginEditing(_ textField: UITextField) {
+        func textViewDidBeginEditing(_ textView: UITextView) {
             parent.onBeginEditing()
         }
 
-        @objc func textDidChange(_ textField: UITextField) {
-            let current = textField.text ?? ""
+        func textViewDidChange(_ textView: UITextView) {
+            let current = textView.text ?? ""
             parent.text = current
-            guard textField.markedTextRange == nil else { return }
-            parent.applyStyle(to: textField, text: current)
+            guard textView.markedTextRange == nil else { return }
+            parent.applyStyle(to: textView, text: current)
         }
 
-        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            parent.onReturn()
-            return false
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if text == "\n" || text == "\r" {
+                parent.onReturn()
+                return false
+            }
+            if text.contains("\n") || text.contains("\r") {
+                let sanitized = text
+                    .replacingOccurrences(of: "\r\n", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\r", with: " ")
+                let current = (textView.text ?? "") as NSString
+                let updated = current.replacingCharacters(in: range, with: sanitized)
+                textView.text = updated
+                let nextLoc = range.location + (sanitized as NSString).length
+                textView.selectedRange = NSRange(location: nextLoc, length: 0)
+                textViewDidChange(textView)
+                return false
+            }
+            return true
         }
     }
 }

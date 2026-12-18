@@ -238,7 +238,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         finishEditing.tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
 
-        let todo = app.textFields.matching(NSPredicate(format: "value == %@", "Check the weather")).firstMatch
+        let todo = app.staticTexts["Check the weather"].firstMatch
         XCTAssertTrue(todo.waitForExistence(timeout: 5))
         todo.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
@@ -408,7 +408,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.launchEnvironment["SPITI_UI_REVIEW_ROSTER"] = "1"
         app.launch()
 
-        let todo = app.textFields.matching(NSPredicate(format: "value == %@", "Check the weather")).firstMatch
+        let todo = app.staticTexts["Check the weather"].firstMatch
         XCTAssertTrue(todo.waitForExistence(timeout: 10))
         if isPhone {
             swipeRow(in: app, at: todo, toLeft: false)
@@ -513,22 +513,55 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(editToggle.waitForNonExistence(timeout: 5))
 
         // 3. Inline checklist editing, Return-add, and Return-on-empty dismiss work directly
-        let existingTodo = app.textFields.matching(NSPredicate(format: "value == %@", "Check the weather")).firstMatch
+        let existingTodo = app.staticTexts["Check the weather"].firstMatch
         XCTAssertTrue(existingTodo.waitForExistence(timeout: 5), app.debugDescription)
         existingTodo.tap()
-        existingTodo.typeText("\n")
-        let todoField = app.textFields.matching(NSPredicate(format: "placeholderValue == %@ AND hasKeyboardFocus == true", "To-do")).firstMatch
-        XCTAssertTrue(todoField.waitForExistence(timeout: 5), app.debugDescription)
-        todoField.typeText("Buy umbrellas\n")
-        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "value == %@", "Buy umbrellas")).firstMatch.waitForExistence(timeout: 5))
-        let emptyTodoAfterReturn = app.textFields.matching(NSPredicate(format: "placeholderValue == %@ AND hasKeyboardFocus == true", "To-do")).firstMatch
-        XCTAssertTrue(emptyTodoAfterReturn.waitForExistence(timeout: 5), app.debugDescription)
-        emptyTodoAfterReturn.typeText("\n")
-        XCTAssertTrue(emptyTodoAfterReturn.waitForNonExistence(timeout: 3))
+        let focusedChecklistEditor = app.textViews["checklist-title-editor"].firstMatch
+        XCTAssertTrue(focusedChecklistEditor.waitForExistence(timeout: 5), app.debugDescription)
+        focusedChecklistEditor.typeText("\n")
+        XCTAssertTrue(focusedChecklistEditor.waitForExistence(timeout: 5), app.debugDescription)
+        focusedChecklistEditor.typeText("Buy umbrellas\n")
+        XCTAssertTrue(app.staticTexts["Buy umbrellas"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(focusedChecklistEditor.waitForExistence(timeout: 5), app.debugDescription)
+        focusedChecklistEditor.typeText("\n")
+        XCTAssertTrue(focusedChecklistEditor.waitForNonExistence(timeout: 3))
         if editToggle.exists && editToggle.isHittable {
             editToggle.tap()
         }
         capture("Always-live note after editing checklist", in: app)
+    }
+
+    @MainActor
+    func testChecklistInlineLinksRenderWrapAndNavigate() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
+        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "checklist-inline-links"
+        app.launch()
+
+        let title = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.value as? String, "Action Items (Priority Order)")
+
+        // Rendered inline-link checklist row hides raw Markdown URL syntax and wraps cleanly
+        let renderedRow = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@ AND NOT (label CONTAINS %@)", "Decouple Store from Nip29View & Split Domain Repos", "projects/mosaico/audit/")
+        ).firstMatch
+        XCTAssertTrue(renderedRow.waitForExistence(timeout: 5), app.debugDescription)
+        capture("Checklist inline links rendered", in: app)
+
+        // Tapping the inline link opens the linked note
+        let inlineLink = app.links["Decouple Store from Nip29View & Split Domain Repos"].firstMatch
+        if inlineLink.waitForExistence(timeout: 3) {
+            inlineLink.tap()
+        } else {
+            renderedRow.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.35)).tap()
+        }
+        let targetTitle = app.descendants(matching: .any)["segmented-note-title"].firstMatch
+        let predicate = NSPredicate(format: "value == %@", "Decouple Store from Nip29View & Split Domain Repos")
+        expectation(for: predicate, evaluatedWith: targetTitle)
+        waitForExpectations(timeout: 8)
+        capture("Navigated from checklist inline link", in: app)
     }
 
     @MainActor

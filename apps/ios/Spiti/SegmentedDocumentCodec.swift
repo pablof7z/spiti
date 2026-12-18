@@ -11,27 +11,28 @@ struct SegmentedChecklistItem: Identifiable, Equatable, Hashable {
     var usesBareFileLink: Bool = false
     var indentLevel: Int = 0
 
-    func toMarkdownLine() -> String {
-        let indent = String(repeating: "  ", count: max(0, indentLevel))
-        let box = isChecked ? "- [x] " : "- [ ] "
-        let core: String
+    func toInlineMarkdown() -> String {
         if let linkTarget, !linkTarget.isEmpty {
             if usesBareFileLink {
-                core = "[\(linkTarget)]"
+                return "[\(linkTarget)]"
             } else if usesWikilink {
                 if let alias = wikilinkAlias, !alias.isEmpty {
-                    core = "[[\(linkTarget)|\(alias)]]"
+                    return "[[\(linkTarget)|\(alias)]]"
                 } else {
-                    core = "[[\(linkTarget)]]"
+                    return "[[\(linkTarget)]]"
                 }
             } else {
                 let safeTitle = title.isEmpty ? WorkspacePath.displayName(for: linkTarget) : title
-                core = "[\(safeTitle)](\(linkTarget))"
+                return "[\(safeTitle)](\(linkTarget))"
             }
-        } else {
-            core = title
         }
-        return "\(indent)\(box)\(core)"
+        return title
+    }
+
+    func toMarkdownLine() -> String {
+        let indent = String(repeating: "  ", count: max(0, indentLevel))
+        let box = isChecked ? "- [x] " : "- [ ] "
+        return "\(indent)\(box)\(toInlineMarkdown())"
     }
 }
 

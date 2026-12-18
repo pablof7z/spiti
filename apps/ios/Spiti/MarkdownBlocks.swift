@@ -387,6 +387,15 @@ enum MarkdownBlocks {
         return ns.replacingCharacters(in: block.contentRange, with: replacement)
     }
 
+    static func replaceBlockContent(in body: String, block: MarkdownBlock, newRawContent: String) -> String {
+        let sanitized = newRawContent
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        let ns = body as NSString
+        return ns.replacingCharacters(in: block.contentRange, with: sanitized)
+    }
+
     static func updateBlockText(in body: String, block: MarkdownBlock, newDisplayText: String) -> String {
         let sanitized = newDisplayText.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ")
         let ns = body as NSString

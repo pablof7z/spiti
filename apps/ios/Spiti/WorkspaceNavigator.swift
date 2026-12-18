@@ -56,6 +56,68 @@ extension QuickActionOpenMode {
     }
 }
 
+enum NavigationSurface: Equatable, Hashable, Sendable {
+    case sidebar
+    case pinned
+    case note
+    case webPane
+    case kanban
+    case view
+    case search
+    case launcher
+    case breadcrumb
+    case quickAction
+}
+
+/// Single execution entry point for opening workspace links across iOS and Mac Catalyst.
+@MainActor
+enum WorkspaceNavigator {
+    static func openWorkspaceLink(
+        _ target: String,
+        from sourcePath: String,
+        store: WorkspaceStore,
+        surface: NavigationSurface = .note,
+        openURL: OpenURLAction,
+        openWebLink: ((URL, OpenDisposition) -> Void)? = nil,
+        onOpenNote: (String) -> Void,
+        onOpenAttachment: ((URL) -> Void)? = nil
+    ) {
+        if WorkspacePath.isExternalURL(target), let url = URL(string: target) {
+            #if targetEnvironment(macCatalyst)
+            if let webURL = WorkspacePath.webURL(from: target),
+               handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
+                return
+            }
+            #endif
+            openURL(url)
+            return
+        }
+        guard let link = store.pathCatalog.resolveWorkspaceLink(target, from: sourcePath) else { return }
+        switch link {
+        case .external(let rawURL):
+            if let url = URL(string: rawURL) {
+                #if targetEnvironment(macCatalyst)
+                if let webURL = WorkspacePath.webURL(from: rawURL),
+                   handleModifiedWebURLClick(webURL, surface: surface, openWebLink: openWebLink) {
+                    return
+                }
+                #endif
+                openURL(url)
+            }
+        case .note(let resolved):
+            onOpenNote(resolved)
+        case .attachment(let assetPath, _):
+            if let localURL = store.localAssetURL(for: assetPath) {
+                if let onOpenAttachment {
+                    onOpenAttachment(localURL)
+                } else {
+                    openURL(localURL)
+                }
+            }
+        }
+    }
+}
+
 #if targetEnvironment(macCatalyst)
 struct NavigationModifiers: OptionSet, Equatable, Hashable, Sendable {
     let rawValue: UInt8
@@ -77,19 +139,6 @@ struct NavigationModifiers: OptionSet, Equatable, Hashable, Sendable {
         if flags.contains(.control) { result.insert(.control) }
         self = result
     }
-}
-
-enum NavigationSurface: Equatable, Hashable, Sendable {
-    case sidebar
-    case pinned
-    case note
-    case webPane
-    case kanban
-    case view
-    case search
-    case launcher
-    case breadcrumb
-    case quickAction
 }
 
 /// Pure, deterministic navigation policy for Mac Catalyst.
@@ -127,10 +176,9 @@ enum WorkspaceNavigationPolicy {
     }
 }
 
-/// Single execution entry point for Mac Catalyst pane/tab/external navigation.
+/// Mac Catalyst pane/tab/external navigation helpers.
 /// Enforces one canonical fallback when a split cannot fit: open in a new tab.
-@MainActor
-enum WorkspaceNavigator {
+extension WorkspaceNavigator {
     @discardableResult
     static func execute(
         selection: WorkspaceSidebarSelection,

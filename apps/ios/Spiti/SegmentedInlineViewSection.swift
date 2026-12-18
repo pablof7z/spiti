@@ -180,8 +180,10 @@ struct SegmentedInlineViewSection: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
     #if targetEnvironment(macCatalyst)
     @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    @Environment(\.workspaceOpenWebLink) private var openWebLink
     #endif
 
     @State private var isExpanded = false
@@ -767,33 +769,43 @@ struct SegmentedInlineViewSection: View {
             onToggle: { toggleTodoItem(item) },
             onOpenDetails: { openTodoRow(row) }
         ) {
-            Button {
-                openTodoRow(row)
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    TodosView.todoItemText(for: row.displayTitle)
-                        .font(.body)
-                        .foregroundStyle(item.isChecked ? .secondary : .primary)
-                        .strikethrough(item.isChecked)
-                        .padding(.top, 10)
-                    if let preview {
-                        Text(preview)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if let itemDueLabel {
-                        ChecklistItemMetadataRow(
-                            dueText: itemDueLabel.text,
-                            isDueEmphasized: itemDueLabel.isOverdue || itemDueLabel.isToday
-                        )
-                    }
+            VStack(alignment: .leading, spacing: 3) {
+                ChecklistRowTextView(
+                    content: row.content,
+                    isStrikethrough: item.isChecked,
+                    appearance: appearance,
+                    accentColor: accentColor,
+                    roster: store.roster,
+                    sourcePath: item.pagePath,
+                    linkMetadataTick: store.linkMetadataTick,
+                    resolveLinkedEntry: { store.linkedNoteSummary($0, from: item.pagePath) },
+                    onOpenLink: { openInlineLink($0, from: item.pagePath) },
+                    onTapNonLink: { openTodoRow(row) }
+                )
+                .padding(.top, 10)
+                if let preview {
+                    Text(preview)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { openTodoRow(row) }
                 }
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                if let itemDueLabel {
+                    ChecklistItemMetadataRow(
+                        dueText: itemDueLabel.text,
+                        isDueEmphasized: itemDueLabel.isOverdue || itemDueLabel.isToday
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { openTodoRow(row) }
+                }
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: row.content.mayContainInlineLinks ? .contain : .combine)
+            .accessibilityAddTraits(row.content.mayContainInlineLinks ? [] : .isButton)
             .accessibilityHint("Opens \(row.linkedNote?.title ?? sourceTitle)")
             .accessibilityIdentifier("inline-view-row-\(item.pagePath)-\(rowID)")
         } focusedContent: {
@@ -941,6 +953,23 @@ struct SegmentedInlineViewSection: View {
                 }
             }
         }
+    }
+
+    private func openInlineLink(_ target: String, from sourcePath: String) {
+        #if targetEnvironment(macCatalyst)
+        let webLinkHandler = openWebLink
+        #else
+        let webLinkHandler: ((URL, OpenDisposition) -> Void)? = nil
+        #endif
+        WorkspaceNavigator.openWorkspaceLink(
+            target,
+            from: sourcePath,
+            store: store,
+            surface: .note,
+            openURL: openURL,
+            openWebLink: webLinkHandler,
+            onOpenNote: onOpenPage
+        )
     }
 
     private func openTodoRow(_ row: WorkspaceTodoOutline.Row) {
