@@ -81,8 +81,8 @@ enum KanbanRuleTarget: Codable, Equatable, Hashable, Sendable {
         case "currentUser":
             self = .currentUser
         default:
-            if decoder.requiresCanonicalSavedQuery {
-                throw SavedQueryError.invalid("Unknown Kanban rule target kind '\(kind)'. Use value, empty, or currentUser.")
+            if decoder.requiresCanonicalViewQuery {
+                throw ViewQueryError.invalid("Unknown Kanban rule target kind '\(kind)'. Use value, empty, or currentUser.")
             }
             self = .value(try c.decodeIfPresent(String.self, forKey: .value) ?? "")
         }
@@ -194,8 +194,8 @@ enum KanbanChildNotesMode: String, Codable, CaseIterable, Identifiable, Hashable
             self = parsed
             return
         }
-        if decoder.requiresCanonicalSavedQuery {
-            throw SavedQueryError.invalid("Unknown Kanban childNotes mode '\(raw)'. Use separate, grouped, or hidden.")
+        if decoder.requiresCanonicalViewQuery {
+            throw ViewQueryError.invalid("Unknown Kanban childNotes mode '\(raw)'. Use separate, grouped, or hidden.")
         }
         self = .separate
     }
@@ -635,12 +635,12 @@ struct ViewSort: Codable, Equatable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         guard let value = try? decoder.singleValueContainer().decode(String.self) else {
-            throw SavedQueryError.invalid("Expected a sort name such as due or -updatedAt.")
+            throw ViewQueryError.invalid("Expected a sort name such as due or -updatedAt.")
         }
         let descending = value.hasPrefix("-")
         let name = descending ? String(value.dropFirst()) : value
         guard let field = ViewSortField(rawValue: name) else {
-            throw SavedQueryError.invalid("Unknown sort '\(value)'. Use updatedAt, createdAt, due, title, or matchingCount.")
+            throw ViewQueryError.invalid("Unknown sort '\(value)'. Use updatedAt, createdAt, due, title, or matchingCount.")
         }
         self.init(field: field, direction: descending ? .descending : .ascending)
     }
@@ -1084,7 +1084,7 @@ struct FilterGroup: Codable, Equatable, Hashable, Identifiable, Sendable {
         let value = try decoder.singleValueContainer().decode([String: [FilterNode]].self)
         guard value.count == 1, let (name, children) = value.first,
               let match = FilterMatchMode(rawValue: name) else {
-            throw SavedQueryError.invalid("Expected one all or any group.")
+            throw ViewQueryError.invalid("Expected one all or any group.")
         }
         self.init(id: decoder.queryNodeID, match: match, children: children)
     }
@@ -1136,7 +1136,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             self = .rule(try Self.decodeRule(&values, decoder: decoder))
         } else {
             let group = try FilterGroup(from: decoder)
-            if !decoder.requiresCanonicalSavedQuery, let window = Self.editableDateWindow(in: group) {
+            if !decoder.requiresCanonicalViewQuery, let window = Self.editableDateWindow(in: group) {
                 self = .rule(window)
             } else {
                 self = .group(group)
@@ -1162,7 +1162,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             case .stringList(let list): try values.encode(list)
             case .date(.absolute(let date)): try values.encode(date)
             case .date(.preset), .date(.window):
-                throw SavedQueryError.invalid("Date presets and windows require a date field.")
+                throw ViewQueryError.invalid("Date presets and windows require a date field.")
             case .date(.relativeDays(let days)):
                 var relative = values.nestedUnkeyedContainer()
                 try relative.encode(days.magnitude)
@@ -1272,18 +1272,18 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         let fieldName = try fieldDecoder.singleValueContainer().decode(String.self)
         let field = try FilterField(from: fieldDecoder)
         if case .property(let name) = field, !fieldName.lowercased().hasPrefix("property:") || name.isEmpty {
-            throw SavedQueryError.invalid("Unknown field '\(fieldName)'. Use property:Name for a frontmatter property.")
+            throw ViewQueryError.invalid("Unknown field '\(fieldName)'. Use property:Name for a frontmatter property.")
         }
         let symbol = try values.decode(String.self)
         guard let op = operators[symbol] ?? FilterOperator(rawValue: symbol) else {
-            throw SavedQueryError.invalid("Unknown operator '\(symbol)'.")
+            throw ViewQueryError.invalid("Unknown operator '\(symbol)'.")
         }
-        let strict = decoder.requiresCanonicalSavedQuery
+        let strict = decoder.requiresCanonicalViewQuery
         let membership = op == .inList || op == .notInList
         let isMultiChoice = field == .type || field == .status
         let isNegatedDate = field.isDateField && op == .notEquals
         if strict, !field.allowedOperators.contains(op), !(isMultiChoice && membership), !isNegatedDate {
-            throw SavedQueryError.invalid("Operator \(symbol) does not apply to \(fieldName).")
+            throw ViewQueryError.invalid("Operator \(symbol) does not apply to \(fieldName).")
         }
 
         let isPropertyDateComparison: Bool
@@ -1296,12 +1296,12 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         let value: FilterValue
         if values.isAtEnd {
             if strict, op.requiresValue {
-                throw SavedQueryError.invalid("Expected a value for \(fieldName).")
+                throw ViewQueryError.invalid("Expected a value for \(fieldName).")
             }
             value = .none
         } else if field.isDateField || isPropertyDateComparison {
             if strict, !op.requiresValue {
-                throw SavedQueryError.invalid("Unexpected date for \(fieldName) \(symbol).")
+                throw ViewQueryError.invalid("Unexpected date for \(fieldName) \(symbol).")
             }
             value = try .date(dateValue(from: values.superDecoder(), op: op))
         } else if case .property = field {
@@ -1310,30 +1310,30 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
                 value = .date(relativeDate)
             } else if let list = try? [String](from: valueDecoder) {
                 if strict, !membership || list.isEmpty || list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-                    throw SavedQueryError.invalid("Expected a non-empty list with in or not in for \(fieldName).")
+                    throw ViewQueryError.invalid("Expected a non-empty list with in or not in for \(fieldName).")
                 }
                 value = .stringList(list)
             } else {
                 let text = try String(from: valueDecoder)
                 if strict, membership || !op.requiresValue || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    throw SavedQueryError.invalid("Invalid value for \(fieldName) \(symbol).")
+                    throw ViewQueryError.invalid("Invalid value for \(fieldName) \(symbol).")
                 }
                 value = .string(text)
             }
         } else if let list = try? values.decode([String].self) {
             if strict, !membership || list.isEmpty || list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-                throw SavedQueryError.invalid("Expected a non-empty list with in or not in for \(fieldName).")
+                throw ViewQueryError.invalid("Expected a non-empty list with in or not in for \(fieldName).")
             }
             value = .stringList(list)
         } else {
             let text = try values.decode(String.self)
             if strict, membership || !op.requiresValue || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                throw SavedQueryError.invalid("Invalid value for \(fieldName) \(symbol).")
+                throw ViewQueryError.invalid("Invalid value for \(fieldName) \(symbol).")
             }
             value = .string(text)
         }
         guard values.isAtEnd else {
-            throw SavedQueryError.invalid("Unexpected extra value in the \(fieldName) rule.")
+            throw ViewQueryError.invalid("Unexpected extra value in the \(fieldName) rule.")
         }
         return FilterRule(id: decoder.queryNodeID, field: field, op: op, value: value)
     }
@@ -1346,7 +1346,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         guard let unit = RelativeDateUnit(rawValue: rawUnit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()),
               let direction = RelativeDateDirection(wireValue: rawDirection),
               tuple.isAtEnd else {
-            throw SavedQueryError.invalid("Expected [number, unit, \"ago\" or \"in the future\"] for a relative date.")
+            throw ViewQueryError.invalid("Expected [number, unit, \"ago\" or \"in the future\"] for a relative date.")
         }
         if unit == .days {
             switch direction {
@@ -1357,11 +1357,11 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             case .fromNow where count <= UInt(Int.max):
                 return .relativeDays(Int(count))
             default:
-                throw SavedQueryError.invalid("Relative date count is out of range.")
+                throw ViewQueryError.invalid("Relative date count is out of range.")
             }
         }
         guard count <= UInt(Int.max) else {
-            throw SavedQueryError.invalid("Relative date count is out of range.")
+            throw ViewQueryError.invalid("Relative date count is out of range.")
         }
         return .relative(amount: Int(count), unit: unit, direction: direction)
     }
@@ -1372,7 +1372,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
         }
 
         let text = try decoder.singleValueContainer().decode(String.self)
-        if !decoder.requiresCanonicalSavedQuery {
+        if !decoder.requiresCanonicalViewQuery {
             if text == "today", op != .equals, op != .notEquals {
                 return .relativeDays(0)
             }
@@ -1385,7 +1385,7 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
             return .absolute(text)
         }
         if NoteDocument.parseFlexibleDate(text) != nil { return .absolute(text) }
-        throw SavedQueryError.invalid("Expected a date such as 2026-12-14 or a relative date such as [7, \"days\", \"ago\"].")
+        throw ViewQueryError.invalid("Expected a date such as 2026-12-14 or a relative date such as [7, \"days\", \"ago\"].")
     }
 
     var id: String {
@@ -1428,7 +1428,7 @@ enum ArchiveFilterMode: String, Codable, CaseIterable, Identifiable, Hashable, S
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)
         guard let mode = ArchiveFilterMode(rawValue: raw.lowercased()) else {
-            throw SavedQueryError.invalid("Unknown archived mode '\(raw)'. Use exclude, include, or only.")
+            throw ViewQueryError.invalid("Unknown archived mode '\(raw)'. Use exclude, include, or only.")
         }
         self = mode
     }
@@ -1500,14 +1500,14 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        if decoder.requiresCanonicalSavedQuery {
-            let fields = try decoder.container(keyedBy: SavedQueryKey.self).allKeys
+        if decoder.requiresCanonicalViewQuery {
+            let fields = try decoder.container(keyedBy: ViewQueryKey.self).allKeys
             let unknown = fields.filter { CodingKeys(rawValue: $0.stringValue) == nil }
             if let key = unknown.sorted(by: { $0.stringValue < $1.stringValue }).first {
-                throw SavedQueryError.invalid("Unknown query field '\(key.stringValue)'. Use viewAs, sort, archived, or where.")
+                throw ViewQueryError.invalid("Unknown query field '\(key.stringValue)'. Use viewAs, sort, archived, or where.")
             }
             guard !fields.isEmpty else {
-                throw SavedQueryError.invalid("Expected viewAs, sort, archived, or where in the query.")
+                throw ViewQueryError.invalid("Expected viewAs, sort, archived, or where in the query.")
             }
             id = try c.decodeIfPresent(String.self, forKey: .id) ?? "__cli_search__"
             title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Search"
@@ -2890,25 +2890,25 @@ enum ViewRuleFormatter {
 }
 
 extension CodingUserInfoKey {
-    static let requireCanonicalSavedQuery = CodingUserInfoKey(rawValue: "requireCanonicalSavedQuery")!
+    static let requireCanonicalViewQuery = CodingUserInfoKey(rawValue: "requireCanonicalViewQuery")!
 }
 
 private extension Decoder {
-    var requiresCanonicalSavedQuery: Bool { userInfo[.requireCanonicalSavedQuery] as? Bool == true }
+    var requiresCanonicalViewQuery: Bool { userInfo[.requireCanonicalViewQuery] as? Bool == true }
 
     // Rule IDs drive the editor, not query evaluation. Positions keep those IDs
     // stable when a synced view is decoded again without storing them in the query.
     var queryNodeID: String { codingPath.map(\.stringValue).joined(separator: "/") }
 }
 
-private struct SavedQueryKey: CodingKey {
+private struct ViewQueryKey: CodingKey {
     let stringValue: String
     var intValue: Int? { nil }
     init(stringValue: String) { self.stringValue = stringValue }
     init?(intValue: Int) { nil }
 }
 
-private enum SavedQueryError: LocalizedError {
+private enum ViewQueryError: LocalizedError {
     case invalid(String)
 
     var errorDescription: String? {

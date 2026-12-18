@@ -23,7 +23,7 @@
 ## If go — Handoff to `$speckit-specify`
 
 - **Problem**: Spiti+ has overlapping navigation chrome on iPhone (5-tab bottom bar + slide-over drawer) and hardcoded `Todos`/`Calendar`/`Contacts` destinations across platforms, while Search only supports text and tags and cannot save reusable filtered views.
-- **Chosen approach**: **Unified Sidebar + Progressive Saved Views (Owner-Confirmed Scope)**:
+- **Chosen approach**: **Unified Sidebar + Progressive Views (Owner-Confirmed Scope)**:
   - **Navigation**: Remove the iPhone bottom tab bar and hardcoded `Todos`/`Calendar`/`Contacts` sidebar items across iPhone, iPad, and Mac. Rename the top `Notes` sidebar item to `Home` (the default view on open). Place a `Views` section in the sidebar above `Pinned`, pre-seeded with editable default `Todos`, `Calendar`, and `Contacts` views. Put a 1-tap Search button in the iPhone top bar and keep `Agent` in the sidebar/drawer.
   - **Progressive Search & Filter UX**:
     - *Level 1 (Casual)*: Search field + quick type pills (`All`, `Notes`, `Todos`, `Calendar`, `Contacts`) and recent `#tag` chips. Zero operators visible.

@@ -100,7 +100,7 @@ final class ArchiveItemsTests: XCTestCase {
 
     // MARK: - Default Exclusions Across All Surfaces
 
-    func testDefaultExclusionsAcrossIndexSidebarAndSavedViewEvaluator() {
+    func testDefaultExclusionsAcrossIndexSidebarAndViewEvaluator() {
         let todayISO = NoteDocument.formatISODate(Date())
         let files: [String: String] = [
             "README.md": "# Home\n",
@@ -185,7 +185,7 @@ final class ArchiveItemsTests: XCTestCase {
 
     // MARK: - WorkspaceView JSON Backwards Compatibility & ArchiveFilterMode
 
-    func testSavedViewArchivedJSONRoundTripAndValidation() throws {
+    func testViewArchivedJSONRoundTripAndValidation() throws {
         let defaultView = WorkspaceView(title: "Default")
         let defaultData = try JSONEncoder().encode(defaultView)
         let defaultJSON = String(data: defaultData, encoding: .utf8)!

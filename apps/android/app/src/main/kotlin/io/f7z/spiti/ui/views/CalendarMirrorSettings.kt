@@ -71,10 +71,10 @@ internal fun CalendarMirrorSettings(
                         removing -> "Remove this mirror and its events from your device calendar?"
                         status?.message != null -> status.message
                         status?.mode == CalendarMirrorMode.ENABLED ->
-                            "This saved view updates a separate calendar on this device. Edit the source notes in Spiti+."
+                            "This view updates a separate calendar on this device. Edit the source notes in Spiti+."
                         status?.mode == CalendarMirrorMode.PAUSED ->
                             "Updates are paused. The last events are still in your calendar."
-                        else -> "Show events from this saved view in a separate calendar stored on this device."
+                        else -> "Show events from this view in a separate calendar stored on this device."
                     },
                 )
                 if (denied) {

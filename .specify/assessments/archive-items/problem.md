@@ -30,7 +30,7 @@ Household members using Spiti+ have no non-destructive way to retire finished or
 
 ## Success Metrics
 
-- **Noise reduction (qualitative / verifiable)**: Archiving a parent item immediately removes the parent and all nested descendants from default listings, search, todos, calendar, contacts, and saved views without editing every child item individually (baseline: 0 — requires manual deletion, link removal, or moving files).
+- **Noise reduction (qualitative / verifiable)**: Archiving a parent item immediately removes the parent and all nested descendants from default listings, search, todos, calendar, contacts, and views without editing every child item individually (baseline: 0 — requires manual deletion, link removal, or moving files).
 - **Reversibility & zero data loss**: Unarchiving restores the parent and all descendants to their original places with zero broken links or edited child files (baseline: manual folder moves break relative links; removing bullets orphans files).
 - **Explicit recoverability**: Users can locate and inspect archived items on demand via an explicit include-archived filter (baseline: N/A).
 - **Action speed**: Retiring an item from a list row takes a single swipe-and-tap gesture comparable to `Remove` (baseline: no archive action exists; only `Remove`).
@@ -42,6 +42,6 @@ Finished projects and old notes continue to pile up in active listings, search r
 ## Open Questions
 
 - [NEEDS CLARIFICATION: When a parent note contains a hand-written list of links (such as `Projects`), should links pointing to archived items be hidden in read view while remaining in the Markdown source, or handled differently?]
-- [NEEDS CLARIFICATION: Should users be able to unarchive or browse archived items directly from the sidebar/list views, or primarily through Search and Saved Views with an explicit "Include archived" filter?]
+- [NEEDS CLARIFICATION: Should users be able to unarchive or browse archived items directly from the sidebar/list views, or primarily through Search and Views with an explicit "Include archived" filter?]
 - [NEEDS CLARIFICATION: Should `spiti list` in the CLI also omit archived items by default (with an opt-in flag), or remain a raw file-path listing while `spiti search` and app UI apply archive filtering?]
 - [NEEDS CLARIFICATION: If a child item inside an archived subtree explicitly marks itself unarchived, should the ancestor's archive state still win or should the child override it?]

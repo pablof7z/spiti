@@ -125,8 +125,8 @@ class ViewsAndSearchUiTest {
         composeRule.onNodeWithText("Fix hinge").assertIsDisplayed()
 
         // Open filter sheet and restrict to Current user
-        composeRule.onNodeWithTag("saved-view-filter-button").performClick()
-        composeRule.onNodeWithTag("saved-view-filter-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("view-filter-button").performClick()
+        composeRule.onNodeWithTag("view-filter-sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("filter-category-assigned").performScrollTo().performClick()
         composeRule.onNodeWithTag("filter-assigned-current-user").performClick()
         composeRule.onNodeWithTag("filter-rule-apply-button").performScrollTo().performClick()
@@ -139,7 +139,7 @@ class ViewsAndSearchUiTest {
         composeRule.onNodeWithText("Pay electric bill").assertIsDisplayed()
 
         // Save the modified file-backed WorkspaceView
-        composeRule.onNodeWithTag("saved-view-save-button").performClick()
+        composeRule.onNodeWithTag("view-save-button").performClick()
         composeRule.waitForIdle()
 
         val reparsed = ViewDocument.parse(starterTodos.id, notes[starterTodos.id].orEmpty())

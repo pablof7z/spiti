@@ -290,7 +290,7 @@ final class HiddenPathsTests: XCTestCase {
         )
         XCTAssertTrue(
             store.allViews.contains(where: { $0.id == "views/todos.md" }),
-            "Saved views engine must continue resolving views inside hidden /views"
+            "Views engine must continue resolving views inside hidden /views"
         )
 
         // Toggle Show Hidden Paths ON

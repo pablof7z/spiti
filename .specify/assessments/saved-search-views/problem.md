@@ -33,7 +33,7 @@ Household members using Spiti+ currently navigate through overlapping fixed chro
 - Casual lookup time: a non-technical user can search for a tag (e.g. `#marina`) in 2 or fewer interactions with no boolean operators visible on screen (baseline: 2 taps in current Search).
 - Navigation simplification: compact iPhone eliminates the separate 5-tab bottom bar while keeping Search and default household views reachable in 1–2 interactions (baseline: 5 bottom tabs + slide-over drawer).
 - Reuse of custom slices: a user can define a multi-facet filter (type + status + assignee + path + tags), save it, and reopen it from the sidebar `Views` section in 1–2 taps (baseline: impossible today; filters must be re-entered each session).
-- Qualitative: household members can tell at a glance from the sidebar which saved views have open items or unseen collaborator updates (baseline: unseen dots exist only on notes and Contacts; counts exist only on iPhone bottom tab badges).
+- Qualitative: household members can tell at a glance from the sidebar which views have open items or unseen collaborator updates (baseline: unseen dots exist only on notes and Contacts; counts exist only on iPhone bottom tab badges).
 
 ## Cost of Inaction
 

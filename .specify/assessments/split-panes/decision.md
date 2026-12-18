@@ -11,7 +11,7 @@
 |-----------|--------|---------------|
 | Problem validity | strong | Direct daily-driver pain point raised by Pablo; confirmed that `WorkspaceSplitView` currently restricts Mac and iPad users to a single detail item at a time. |
 | Evidence strength | adequate | Codebase architecture, editor isolation, SDK constraints, shortcut collisions, and guardrails are verified directly in source; user demand is grounded in owner request (other household members' demand is unverified). |
-| Value vs. inaction | strong | Unlocks high-value multi-item workflows (note + note, Saved Views + note, Agent + note) on Mac and iPad while keeping single-pane mode unchanged. |
+| Value vs. inaction | strong | Unlocks high-value multi-item workflows (note + note, Views + note, Agent + note) on Mac and iPad while keeping single-pane mode unchanged. |
 | Feasibility / appetite | adequate | Option A (recursive binary split tree, tightly scoped) fits a credible `medium` appetite (1–2 weeks) because `WorkspaceSidebarSelection` and per-view `SegmentedEditorSession` already decouple items and editor state. |
 | Strategic fit | strong | Aligns with Spiti+'s native Mac/iPad workspace experience and Constitution Principles III & IV (clean ownership, reliable non-destructive Markdown edits). |
 | Risk posture | adequate | Key risks—Mac Catalyst lacking `HSplitView`/`VSplitView`, per-pane header chrome under `no-custom-material-chrome`, and same-note concurrent editing—are identified and bounded by clear non-goals. |
@@ -26,7 +26,7 @@
 
 ## If go — Handoff to `$speckit-specify`
 
-- **Problem**: Mac Spiti+ users can only view one workspace item at a time, forcing constant context switching when comparing notes, working alongside Saved Views (Todos/Calendar/Contacts), or watching an Agent session edit a note.
+- **Problem**: Mac Spiti+ users can only view one workspace item at a time, forcing constant context switching when comparing notes, working alongside Views (Todos/Calendar/Contacts), or watching an Agent session edit a note.
 - **Chosen approach**: Option A — Mac Catalyst workspace **tabs**, where each tab owns a recursive iTerm2-style binary split tree (horizontal and vertical splits, draggable dividers, minimum pane sizes), active-pane focus routing (sidebar, Quick Open, Back/Forward), keyboard shortcuts (`⌘T`, `⌘D`, `⇧⌘D`, `⌘W`, `⌥⌘Arrow`), local per-group layout persistence across launches, and live-synced edits when the same note is open in multiple panes. Zero extra tab/pane chrome when only 1 tab with 1 pane is open; compact native tab strip and per-pane headers when multiple tabs or panes exist.
 - **In scope / out of scope**:
   - *In scope*: Mac Catalyst only for v1; tabs with per-tab recursive H/V split trees; any `WorkspaceSidebarSelection` item in any pane; draggable dividers; context menu & keyboard tab/split/focus/close; local per-group layout persistence across launches (with graceful fallback for deleted/moved notes); live-synced same-note editing and active-pane presence.

@@ -4,7 +4,7 @@
 
 ## Design
 
-Use the app's Foundation-based Saved View models, Markdown index, and evaluator in a small standalone Swift executable. The Rust CLI validates the caller's group selector, reads one verified note snapshot, and passes the query and snapshot to its sibling executable over standard input. The evaluator produces JSON. No new query grammar, data store, or index is required.
+Use the app's Foundation-based View models, Markdown index, and evaluator in a small standalone Swift executable. The Rust CLI validates the caller's group selector, reads one verified note snapshot, and passes the query and snapshot to its sibling executable over standard input. The evaluator produces JSON. No new query grammar, data store, or index is required.
 
 The macOS prototype executed the actual app sources with the native NotesPeer bindings. Share the same source files at build time. Keep UIKit-only tint code conditional in `NoteSummary.swift`. The app's controls and behavior remain as they are.
 

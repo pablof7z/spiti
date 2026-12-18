@@ -202,7 +202,7 @@ final class KanbanTests: XCTestCase {
         XCTAssertEqual(NoteDocument(store.text(for: "overlap.md")).propertyValue(forKey: "status"), "research")
     }
 
-    func testSavedViewKanbanCodableRoundTripAndLegacyDecode() throws {
+    func testViewKanbanCodableRoundTripAndLegacyDecode() throws {
         let customConfig = KanbanBoardConfig(
             columns: [
                 KanbanColumn(
@@ -280,7 +280,7 @@ final class KanbanTests: XCTestCase {
         let store = try WorkspaceStore(rootDirectory: dir)
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
 
-        // Standalone saved view note.
+        // Standalone view note.
         let viewPath = "views/work-board.md"
         let baseView = WorkspaceView(id: viewPath, title: "Work Board", viewAs: .kanban, kanbanConfig: .fizzyDefaults)
         try sync.saveViewNote(baseView, at: viewPath)
@@ -464,7 +464,7 @@ final class KanbanTests: XCTestCase {
         // Canonical saved query decoding rejects unknown KanbanRuleTarget.kind.
         let bogusJSON = #"{"viewAs":"kanban","kanbanConfig":{"columns":[{"id":"c","title":"C","color":"blue","startsFolded":false,"rules":[{"id":"r","key":"status","target":{"kind":"bogus"}}]}]}}"#.data(using: .utf8)!
         let decoder = JSONDecoder()
-        decoder.userInfo[.requireCanonicalSavedQuery] = true
+        decoder.userInfo[.requireCanonicalViewQuery] = true
         XCTAssertThrowsError(try decoder.decode(WorkspaceView.self, from: bogusJSON))
     }
 
@@ -574,7 +574,7 @@ final class KanbanTests: XCTestCase {
         return (KanbanBoardResult(buckets: buckets, totalVisibleCount: 1), columns)
     }
 
-    func testSavedViewKanbanToolbarMountsNativeMenu() throws {
+    func testViewKanbanToolbarMountsNativeMenu() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1068,7 +1068,7 @@ final class KanbanTests: XCTestCase {
 
         // Canonical strict decoding rejects unknown childNotes values.
         let strictDecoder = JSONDecoder()
-        strictDecoder.userInfo[.requireCanonicalSavedQuery] = true
+        strictDecoder.userInfo[.requireCanonicalViewQuery] = true
         XCTAssertThrowsError(try strictDecoder.decode(KanbanBoardConfig.self, from: unknownModeJSON))
 
         // Full round-trip with .grouped and trimmed childPropertyKey.

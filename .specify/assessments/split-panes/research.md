@@ -7,7 +7,7 @@
 ## Users & Demand
 
 - Direct request from Pablo (project owner and primary daily Mac/iPhone user) for iTerm2-style horizontal and vertical split panes so different workspace items can be opened simultaneously — [source: `.specify/assessments/split-panes/intake.md`] (confidence: high)
-- Common multi-item workflows in Spiti+ include referencing one note while editing another, keeping a Saved View (Todos, Calendar, Contacts) open alongside a note, or watching an Agent session edit a note side by side — [ASSUMPTION] (confidence: medium)
+- Common multi-item workflows in Spiti+ include referencing one note while editing another, keeping a View (Todos, Calendar, Contacts) open alongside a note, or watching an Agent session edit a note side by side — [ASSUMPTION] (confidence: medium)
 - Demand from other household members (primarily compact iPhone users) is unverified and likely much lower on small screens — [ASSUMPTION] (confidence: low)
 
 ## Prior Art
@@ -42,7 +42,7 @@
 ## Gaps & Open Questions
 
 - [NEEDS CLARIFICATION: Should split panes ship on Mac Catalyst + iPad (regular width), or Mac Catalyst only for v1?]
-- [NEEDS CLARIFICATION: Should any workspace item (notes, Saved Views like Todos/Calendar/Contacts, Search, Agent) be openable in any pane, or notes only?]
+- [NEEDS CLARIFICATION: Should any workspace item (notes, Views like Todos/Calendar/Contacts, Search, Agent) be openable in any pane, or notes only?]
 - [NEEDS CLARIFICATION: Is true iTerm2-style recursive H/V splitting needed in v1, or would a bounded 2-pane split (H or V) cover 90% of use cases with far less chrome/layout complexity?]
 - [NEEDS CLARIFICATION: When a single pane is open (the default), should the UI remain 100% identical to today with zero extra pane chrome?]
 - [NEEDS CLARIFICATION: Should split layout state persist across app launches / per group, or start fresh as a single pane?]

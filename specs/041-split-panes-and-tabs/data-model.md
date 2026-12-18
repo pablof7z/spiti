@@ -57,7 +57,7 @@ Recursive binary tree (`indirect enum SplitNode: Equatable, Identifiable`):
 - `activePaneID: UUID` — must always match a `.leaf` ID inside `root`.
 - Computed `paneCount: Int` — count of leaves in `root`.
 - Computed `activePane: WorkspacePaneState` — leaf matching `activePaneID` (fallback: first leaf).
-- Computed `displayTitle(using store: WorkspaceStore) -> String` — active pane's item title (e.g., note title, Saved View title, `"Home"`, `"Agent"`, `"Search"`), with pane count badge/suffix when `paneCount > 1` (e.g. `"Kitchen (3)"` or trailing count).
+- Computed `displayTitle(using store: WorkspaceStore) -> String` — active pane's item title (e.g., note title, View title, `"Home"`, `"Agent"`, `"Search"`), with pane count badge/suffix when `paneCount > 1` (e.g. `"Kitchen (3)"` or trailing count).
 
 ### `WorkspaceLayoutSnapshot` (Persisted Schema)
 Stored locally per household group in `<rootDirectory>/workspace-layout.json`:
@@ -86,7 +86,7 @@ Single owner of Mac tab and split-pane state for the active `WorkspaceStore`:
   - `navigateActivePane(to selection: WorkspaceSidebarSelection, recordHistory: Bool = true)` / `goBackInActivePane()` / `goForwardInActivePane()`.
   - `remapMovedPaths(_ pathMapping: [String: String])` — updates every leaf across all tabs whose `.note(path:)` moved/renamed.
   - `handleDeletedNotes(_ deletedPaths: Set<String>)` / `handleDeletedSavedView(id: String)` / `handleAgentDisabled()` — replaces affected leaves across all tabs with `.home`.
-  - `sanitizeAgainstStore(_ store: WorkspaceStore, agentEnabled: Bool)` — run on restore to replace missing notes, deleted Saved Views, or disabled Agent with `.home`.
+  - `sanitizeAgainstStore(_ store: WorkspaceStore, agentEnabled: Bool)` — run on restore to replace missing notes, deleted Views, or disabled Agent with `.home`.
   - `flushAllPanes()` — invoked before group switch or app background/termination.
 
 ### `WorkspaceLayoutStore`

@@ -803,7 +803,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), app.debugDescription)
         confirm.tap()
 
-        let savedFilters = app.buttons["saved-view-filter-button"]
+        let savedFilters = app.buttons["view-filter-button"]
         XCTAssertTrue(savedFilters.waitForExistence(timeout: 5), app.debugDescription)
         savedFilters.tap()
         let active = app.buttons["Due in the next 23 days"].firstMatch
@@ -815,7 +815,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testSavedViewFilterStaysOpenAfterRemovingLastOption() {
+    func testViewFilterStaysOpenAfterRemovingLastOption() {
         continueAfterFailure = false
         let app = launchFilterReview()
         if UIDevice.current.userInterfaceIdiom == .phone {
@@ -826,7 +826,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let contactsView = app.cells["sidebar-view-default-contacts"]
         XCTAssertTrue(contactsView.waitForExistence(timeout: 5), app.debugDescription)
         contactsView.tap()
-        let filters = app.buttons["saved-view-filter-button"]
+        let filters = app.buttons["view-filter-button"]
         XCTAssertTrue(filters.waitForExistence(timeout: 5), app.debugDescription)
         filters.tap()
         let existingType = app.buttons["Contacts"]
@@ -1141,15 +1141,15 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let longNote = app.cells["sidebar-note-a-long-note.md"]
         let shortNote = app.cells["sidebar-note-b-short-note.md"]
         XCTAssertTrue(shortView.waitForExistence(timeout: 10), app.debugDescription)
-        capture("Saved view titles in the sidebar", in: app)
+        capture("View titles in the sidebar", in: app)
         XCTAssertEqual(longView.frame.height, shortView.frame.height, accuracy: 1)
         let viewTitle = "All supplies and measurements for the upstairs renovation"
         XCTAssertEqual(longView.label, viewTitle)
         XCTAssertTrue((longView.value as? String)?.contains("items") == true)
         longView.tap()
-        let viewTitle = app.textFields["saved-view-title-field"]
-        XCTAssertTrue(viewTitle.waitForExistence(timeout: 5))
-        XCTAssertEqual(viewTitle.value as? String, viewTitle)
+        let viewTitleField = app.textFields["view-title-field"]
+        XCTAssertTrue(viewTitleField.waitForExistence(timeout: 5))
+        XCTAssertEqual(viewTitleField.value as? String, viewTitle)
         openSidebarOnPhone()
 
         let sidebar = app.collectionViews.containing(.cell, identifier: "sidebar-view-long-title").firstMatch
@@ -2862,7 +2862,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         app.buttons["nav-back-button"].tap()
 
         selectCalendarLayout("Month", from: "Agenda", in: app)
-        let filter = app.buttons["saved-view-filter-button"]
+        let filter = app.buttons["view-filter-button"]
         XCTAssertTrue(filter.waitForExistence(timeout: 5), app.debugDescription)
         filter.tap()
         let textFilter = app.descendants(matching: .any)["filter-category-text"].firstMatch
@@ -3426,7 +3426,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         let confirm = app.buttons["save-view-confirm-button"]
         XCTAssertTrue(confirm.isEnabled)
         confirm.tap()
-        let savedTitle = app.textFields["saved-view-title-field"]
+        let savedTitle = app.textFields["view-title-field"]
         XCTAssertTrue(savedTitle.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(savedTitle.value as? String, savedName)
 
@@ -3496,7 +3496,7 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
 
 extension BlockWorkspaceWorkflowTests {
     @MainActor
-    func testSavedViewEmojiCanBeChangedAndRemoved() {
+    func testViewEmojiCanBeChangedAndRemoved() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
@@ -3515,16 +3515,16 @@ extension BlockWorkspaceWorkflowTests {
             todos.tap()
         }
         openTodos()
-        let title = app.textFields["saved-view-title-field"]
+        let title = app.textFields["view-title-field"]
         XCTAssertTrue(title.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Saved view before picking an emoji", in: app)
+        capture("View before picking an emoji", in: app)
 
-        let icon = app.buttons["saved-view-icon-button"]
+        let icon = app.buttons["view-icon-button"]
         XCTAssertTrue(icon.isHittable, app.debugDescription)
         icon.tap()
         let picker = app.navigationBars["Icon"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Note icon picker in a saved view", in: app)
+        capture("Note icon picker in a view", in: app)
         let emoji = "🛒"
         let choice = app.buttons[emoji].firstMatch
         XCTAssertTrue(choice.isHittable, app.debugDescription)
@@ -3532,8 +3532,8 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
         XCTAssertEqual(icon.value as? String, emoji)
         XCTAssertEqual(title.value as? String, "Todos")
-        XCTAssertFalse(app.buttons["saved-view-save-button"].exists)
-        capture("Chosen emoji on the saved view", in: app)
+        XCTAssertFalse(app.buttons["view-save-button"].exists)
+        capture("Chosen emoji on the view", in: app)
 
         if isPhone {
             sidebar.tap()
@@ -3589,12 +3589,12 @@ extension BlockWorkspaceWorkflowTests {
         XCTAssertTrue(reopenCheckbox.waitForExistence(timeout: 5), app.debugDescription)
         capture("Inline Todo View Expanded and Checked", in: app)
 
-        // Open Full View navigates to the real Todos Saved View screen.
+        // Open Full View navigates to the real Todos View screen.
         let openFull = app.buttons["inline-view-open-full-button"].firstMatch
         XCTAssertTrue(openFull.waitForExistence(timeout: 5), app.debugDescription)
         openFull.tap()
-        let savedTitle = app.textFields["saved-view-title-field"].firstMatch
+        let savedTitle = app.textFields["view-title-field"].firstMatch
         XCTAssertTrue(savedTitle.waitForExistence(timeout: 8), app.debugDescription)
-        capture("Inline View Opened Full Saved View", in: app)
+        capture("Inline View Opened Full View", in: app)
     }
 }

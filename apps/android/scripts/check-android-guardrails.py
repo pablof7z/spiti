@@ -231,8 +231,8 @@ def check_no_legacy_view_debt(errors: list[str]) -> None:
         ),
         (
             "no-legacy-view-concepts",
-            re.compile(r"\b(?:SavedView\w*|AttachedViewSpec|SavedViewOverlay|attachedViewId|PersonalViewsStore|SavedViewDest|SavedViewScope|DEFAULT_TODOS_PATH|DEFAULT_CALENDAR_PATH|DEFAULT_CONTACTS_PATH)\b"),
-            "views are ordinary notes at paths (type: view), not 'Saved Views' or attached overlays; use WorkspaceView, ViewDocument, ViewEvaluator, and WorkspaceDestination.Note(path)",
+            re.compile(r"(?i)\bsaved[-_ ]?views?\b|\b(?:SavedView\w*|AttachedViewSpec|SavedViewOverlay|attachedViewId|PersonalViewsStore|SavedViewDest|SavedViewScope|DEFAULT_TODOS_PATH|DEFAULT_CALENDAR_PATH|DEFAULT_CONTACTS_PATH)\b"),
+            "views are ordinary notes at paths (type: view), never 'Saved Views' or attached overlays; use 'View' / 'Views', WorkspaceView, ViewDocument, ViewEvaluator, and WorkspaceDestination.Note(path)",
         ),
         (
             "no-adhoc-view-path-normalization",

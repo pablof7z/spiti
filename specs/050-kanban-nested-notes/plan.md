@@ -11,7 +11,7 @@ Add a 3-mode `childNotes` setting (`separate`, `grouped`, `hidden`) to `KanbanBo
 
 **Language/Version**: Swift 6 (iOS 26.0+ / Mac Catalyst, shared with `apps/backend/search-engine/main.swift`)
 **Primary Dependencies**: SwiftUI, UIKit (`UIHostingController`, `UICollectionView`, `UICollectionViewListCell`), Foundation
-**Storage**: Saved View ` ```spiti-view ` JSON blocks (`SavedViewDocument`), note `views:` YAML frontmatter (`NoteDocument`), and personal/shared view JSON (`personal-views.json`, `.settings.json`) — backwards-compatible optional fields
+**Storage**: View ` ```spiti-view ` JSON blocks (`SavedViewDocument`), note `views:` YAML frontmatter (`NoteDocument`), and personal/shared view JSON (`personal-views.json`, `.settings.json`) — backwards-compatible optional fields
 **Testing**: XCTest (`SpitiTests/KanbanTests.swift`, `apps/backend/search-engine/Tests/SavedQueryTests.swift`), `python3 apps/ios/scripts/check-ios-guardrails.py`, `verify-spiti`
 **Target Platform**: iOS 26.0+ (iPhone, iPad) and Mac Catalyst
 **Project Type**: Native Apple SwiftUI/UIKit app + shared Swift search-engine evaluator
@@ -22,7 +22,7 @@ Add a 3-mode `childNotes` setting (`separate`, `grouped`, `hidden`) to `KanbanBo
 
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
-- **I. Household Control**: No new automation or external triggers. Board configuration is user-owned Saved View metadata.
+- **I. Household Control**: No new automation or external triggers. Board configuration is user-owned View metadata.
 - **II. Privacy by Default**: All evaluation is local over already-indexed workspace entries; no data leaves the device.
 - **III. Clear App Ownership**: Model and evaluation live in `SavedViewModels.swift` and `SavedViewEvaluator.swift` (shared by iOS/Mac and backend search-engine); UI lives in `KanbanBoardView.swift`, `KanbanCardView.swift`, and `KanbanColumnsEditorSheet.swift`. Markdown files remain plain human-editable files.
 - **IV. Reliable and Reversible Changes**: Moving a grouped card mutates only the parent note via the existing `onMoveCard` path; children are never modified. Legacy views decode cleanly with `childNotes = .separate` and `childPropertyKey = nil`.

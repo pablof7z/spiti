@@ -17,7 +17,7 @@ As a Spiti+ user on Mac Catalyst or iPadOS (with hardware keyboard), I press `�
 4. **Given** no note is active (e.g. Search or Agent view), **When** the user opens the Command Palette, **Then** note-specific commands (Copy Relative Path, Copy Full File Path, Copy Wikilink, Pin/Unpin, Lock/Unlock, Page Settings, Delete Note) are omitted instead of silently failing.
 
 ### User Story 2 — Discover and Run Workspace, Navigation, Group, and Mac Pane Commands (Priority: P1)
-As a Spiti+ user, I can open the Command Palette to invoke workspace actions—such as Quick Open, Search Workspace, New Note, Go to Home, Open Todos/Calendar/Contacts/Saved Views, Open Settings, Switch Group, and (on Mac Catalyst) Toggle Sidebar, New Tab, Split Right, Split Down, Close Pane/Tab, Next/Previous Tab, and New Window—seeing each command's live keyboard shortcut badge.
+As a Spiti+ user, I can open the Command Palette to invoke workspace actions—such as Quick Open, Search Workspace, New Note, Go to Home, Open Todos/Calendar/Contacts/Views, Open Settings, Switch Group, and (on Mac Catalyst) Toggle Sidebar, New Tab, Split Right, Split Down, Close Pane/Tab, Next/Previous Tab, and New Window—seeing each command's live keyboard shortcut badge.
 
 **Acceptance Scenarios**:
 1. **Given** the user customized a hotkey in Settings → Hotkeys, **When** they open the Command Palette, **Then** the command row shows the updated shortcut badge.
@@ -45,7 +45,7 @@ As an iPhone user, I can open the Command Palette from the workspace `…` menu 
   - Lock / Unlock Note
   - Page Settings
   - Delete Note
-- **FR-005**: Support global workspace commands (New Note, New Note in Root, Quick Open, Search Workspace, Go to Home, Open Saved Views like Todos/Calendar/Contacts, Open Agent if enabled, Go Back, Go Forward, Open Settings, Switch Group per joined group) and Mac Catalyst layout commands (Toggle Sidebar, New Tab, Split Right, Split Down, Close Pane or Tab, Next Tab, Previous Tab, New Window).
+- **FR-005**: Support global workspace commands (New Note, New Note in Root, Quick Open, Search Workspace, Go to Home, Open Views like Todos/Calendar/Contacts, Open Agent if enabled, Go Back, Go Forward, Open Settings, Switch Group per joined group) and Mac Catalyst layout commands (Toggle Sidebar, New Tab, Split Right, Split Down, Close Pane or Tab, Next Tab, Previous Tab, New Window).
 - **FR-006**: Show brief, unobtrusive confirmation feedback (toast/banner) when a clipboard command runs.
 - **FR-007**: Respect all iOS guardrails (`check-ios-guardrails.py`): iOS 26.0+ direct APIs, no `#available(iOS ...)`, no `.ultraThinMaterial`/`.thinMaterial` fake chrome, native system backgrounds, VoiceOver accessibility identifiers/labels.
 

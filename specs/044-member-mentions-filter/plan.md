@@ -9,7 +9,7 @@
 Add first-class household member-mention tracking and filtering across Spiti+ (iOS, iPad, Mac Catalyst) and Spiti CLI Search:
 1. Introduce a single canonical parser (`WorkspaceMentions`) that extracts both structured `[@Name](household-member:<uuid>)` mentions and plain-text `@handle` mentions matching active, non-hidden members of the active household roster (excluding emails, URLs, inline code, and fenced code blocks).
 2. Strictly decouple `Mentions` from `Assigned` across `WorkspacePageFilterMetadata`, `WorkspaceIndex`, `TodosModel`, `CalendarModel`, and `SavedViewEvaluator` so body/item `@mentions` satisfy `Mentions` only and explicit `Assigned to` satisfies `Assigned` only.
-3. Add `FilterField.mentions` (`"mentions"`) to Saved Views, Search Tier 1 (`@<member>`), the native Filter Builder (`SavedViewFilterEditor`), and Spiti CLI Search (`control_socket.rs` + `spiti-search-engine`).
+3. Add `FilterField.mentions` (`"mentions"`) to Views, Search Tier 1 (`@<member>`), the native Filter Builder (`SavedViewFilterEditor`), and Spiti CLI Search (`control_socket.rs` + `spiti-search-engine`).
 4. Render both structured and plain-text member mentions with consistent non-tappable inline pill styling in both edit mode (`MarkdownProseStyler` / `UITextView`) and read mode (`MarkdownReadView` / `SwiftUI.Text` + `UITextView`).
 
 ## Technical Context
@@ -18,7 +18,7 @@ Add first-class household member-mention tracking and filtering across Spiti+ (i
 
 **Primary Dependencies**: SwiftUI, UIKit, `swift-markdown` (0.7.3), `Yams` (6.2.2), `NotesPeer` (local Swift package), `serde_json` / `uuid` (Rust)
 
-**Storage**: Human-readable local Markdown files synced via `NotesPeer` CRDT; Saved Views stored in `.settings.json` (shared) and `personal-views.json` (personal) — no schema migration or Markdown rewriting required
+**Storage**: Human-readable local Markdown files synced via `NotesPeer` CRDT; Views stored in `.settings.json` (shared) and `personal-views.json` (personal) — no schema migration or Markdown rewriting required
 
 **Testing**: XCTest (`SpitiTests` on iOS Simulator + `SavedQueryTests` in `build/spiti-search`), `cargo test --locked --workspace`, `python3 apps/backend/tests/search_cli.py`, `python3 apps/ios/scripts/check-ios-guardrails.py`
 
@@ -39,7 +39,7 @@ Add first-class household member-mention tracking and filtering across Spiti+ (i
 - **I. Household Control**: PASS — Read-only indexing, styling, and filtering; no automated writes or unsolicited agent triggers.
 - **II. Privacy by Default**: PASS — All mention parsing, roster resolution, and query evaluation run 100% locally inside the active household group; hidden/inactive members are excluded from plain-text handle matching; no external network calls.
 - **III. Clear App Ownership**: PASS — Plain-text `@handle` mentions remain human-readable Markdown files (no silent rewriting into UUID links); single shared Swift parser `WorkspaceMentions` is compiled into both `Spiti` and `spiti-search-engine`.
-- **IV. Reliable and Reversible Changes**: PASS — No destructive file writes; existing Saved Views using `Assigned` remain structurally valid and evaluate cleanly against explicit assignment.
+- **IV. Reliable and Reversible Changes**: PASS — No destructive file writes; existing Views using `Assigned` remain structurally valid and evaluate cleanly against explicit assignment.
 - **V. Verification on Real Workflows**: PASS — Verified with synthetic household members and notes across XCTest unit tests, runtime UIKit hierarchy tests, CLI search parity tests, and iOS Simulator visual checks (Light/Dark/Accessibility Dynamic Type).
 
 *Post-Design Re-Check*: All Phase 1 artifacts (`data-model.md`, `contracts/mentions-filter-contract.md`, `quickstart.md`) preserve all five principles with zero violations.

@@ -3,9 +3,9 @@
 **Feature**: `046-archive-items`  
 **Date**: 2026-12-15
 
-## 1. Saved View & CLI Search Query JSON Contract
+## 1. View & CLI Search Query JSON Contract
 
-Applies to both in-app Saved View notes (`type: view`) and `spiti --group <GROUP> search --view <FILE|->`:
+Applies to both in-app View notes (`type: view`) and `spiti --group <GROUP> search --view <FILE|->`:
 
 ### Request Schema Addition
 
@@ -50,6 +50,6 @@ archived: true
 | Read-View Link List (`MarkdownReadView` / `NativeMarkdownLinkListView`) | Trailing swipe (`UISwipeActionsConfiguration`) on a workspace link row | Presents `Remove` (destructive, edits parent bullet) and `Archive` (`UIContextualAction`, `archivebox`, marks target note `archived: true` without touching parent Markdown). `Archive` is omitted for external URLs, root `README.md`, and locked targets. Archived targets are hidden in default read view. |
 | Note Actions Menu (`WorkspaceViews` `note-actions` `Menu`) | Tap `...` → `Archive` / `Unarchive` | Toggles `archived: true` on non-root, unlocked saved notes. For ancestor-archived notes that are not directly archived, shows `Open Archived Parent` instead of `Archive`. |
 | Archived Note View (`WorkspaceViews`) | Viewing any effectively archived note | Title displays `<Title> (Archived)`. Shows compact native status row with `Unarchive` button (if directly archived) or `Open <Ancestor>` button (if inherited-archived). |
-| Search & Saved View Filter (`SearchView` / `SavedViewFilterEditor`) | Native `Picker` for `Archived` (`Exclude` / `Include` / `Only`) inside Filter editor | Updates query live; non-default selection activates Search results, appears in `englishSummary` and removable filter pills, and persists when saving a Saved View. |
+| Search & View Filter (`SearchView` / `SavedViewFilterEditor`) | Native `Picker` for `Archived` (`Exclude` / `Include` / `Only`) inside Filter editor | Updates query live; non-default selection activates Search results, appears in `englishSummary` and removable filter pills, and persists when saving a View. |
 | Note Properties (`NotePropertiesView`) | Native `Toggle` for `Archived` when present/editing | Reads/writes `archived: true` via `NotePropertiesView.Change.setArchived(Bool)` (disabled/omitted on root `README.md`). |
 | Tabs, Lists, Cards, Kanban, Todos, Calendar, Contacts | Displaying any archived item | Always renders `displayTitle` (`<Title> (Archived)`). |

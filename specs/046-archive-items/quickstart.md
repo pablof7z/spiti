@@ -31,7 +31,7 @@ Expected outcomes:
 - All unit tests pass, verifying:
   - `archived: true` round-trip in `NoteDocument` and root `README.md` guard.
   - Recursive inheritance for both `<dir>/README.md` and `<path>.md` companion folders, sibling prefix safety (`gym.md` vs `gym-2.md`), and ancestor-wins-over-`archived: false`.
-  - Default exclusion from Sidebar, Quick Open, Autocomplete, Pinned/Recent/Due-soon, Contacts, Tags, Directory Cards, Markdown read-view link lists, and Saved Views (Notes, Todos, Calendar, Contacts, Kanban).
+  - Default exclusion from Sidebar, Quick Open, Autocomplete, Pinned/Recent/Due-soon, Contacts, Tags, Directory Cards, Markdown read-view link lists, and Views (Notes, Todos, Calendar, Contacts, Kanban).
   - Explicit `include` and `only` archive modes and `(Archived)` title formatting.
   - Positive runtime UIKit hierarchy assertions for `NativeMarkdownLinkListView` trailing swipe actions (`UICollectionView` + `UICollectionViewListCell` + `Archive` & `Remove` `UIContextualAction`), `FilterBuilderPopover` archived picker, and archived note status bar.
 

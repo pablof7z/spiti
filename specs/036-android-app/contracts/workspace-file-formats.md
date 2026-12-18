@@ -11,7 +11,7 @@ Every Android write to a Loro note, asset, or settings room MUST conform to the 
 - **Delimiter**: Leading `---\n` ... `\n---\n` block at start of file.
 - **Line preservation**: Updating, adding, or removing one frontmatter key MUST preserve the exact text, quoting, and order of all other frontmatter lines (including unknown custom keys).
 - **Reserved keys**:
-  - `Created by`, `Assigned to`: MUST write roster reference `[@Display Name](household-member:<member-uuid>)` (with `[@Name (Detail)](household-member:<uuid>)` disambiguation when two active members share a display name) whenever `roster.currentMember` / member UUID is known; on read, match `household-member:<uuid>` first and fall back to plain display name only when no link exists (plain display names fail iOS `current_user` Saved View filters).
+  - `Created by`, `Assigned to`: MUST write roster reference `[@Display Name](household-member:<member-uuid>)` (with `[@Name (Detail)](household-member:<uuid>)` disambiguation when two active members share a display name) whenever `roster.currentMember` / member UUID is known; on read, match `household-member:<uuid>` first and fall back to plain display name only when no link exists (plain display names fail iOS `current_user` View filters).
   - `due`: strict 10-char `YYYY-MM-DD` only (iOS `NoteDocument.isValidISODate` rejects `YYYY-MM-DD HH:mm` and drops timed `due` values from Calendar/Todos).
   - `date`: `YYYY-MM-DD` (all-day; iOS strips any time suffix on `date:` and treats it as `isAllDay = true`). Use `date-range:` for timed events.
   - `date-range`: `YYYY-MM-DD..YYYY-MM-DD` or timed `YYYY-MM-DD HH:mm..YYYY-MM-DD HH:mm` (parser also accepts `to`, `/`, `–`).
@@ -29,7 +29,7 @@ Every Android write to a Loro note, asset, or settings room MUST conform to the 
 - **Hashtags** (MUST match `WorkspaceHashtags.spans(in:)`):
   - Regex: `(^|[\s(\[{,:;])(#([\p{L}\p{N}][^\s]*))`
   - Strip matching trailing closing delimiters `)` / `]` / `}`
-  - Exclude matches inside inline code spans (`` `...` ``), Markdown link destinations (`](...)`), and `http://` / `https://` URLs. Note: `WorkspaceHashtags.spans(in:)` (used by `WorkspaceIndex` for `entry.tags`, `allTags`, and `.notes` Saved Views) does **not** exclude fenced code blocks; only `MarkdownBlocks` / `WorkspacePageFilterMetadata` exclude `.codeBlock` for Todos/Calendar views and prose rendering.
+  - Exclude matches inside inline code spans (`` `...` ``), Markdown link destinations (`](...)`), and `http://` / `https://` URLs. Note: `WorkspaceHashtags.spans(in:)` (used by `WorkspaceIndex` for `entry.tags`, `allTags`, and `.notes` Views) does **not** exclude fenced code blocks; only `MarkdownBlocks` / `WorkspacePageFilterMetadata` exclude `.codeBlock` for Todos/Calendar views and prose rendering.
   - Normalize tag lookup to lowercase
 
 ## 2. Paths, Companion Directories & Media
@@ -42,7 +42,7 @@ Every Android write to a Loro note, asset, or settings room MUST conform to the 
   - Photo upload format: JPEG, max dimension `1600px`, target max `900_000` bytes (hard protocol limit `6 MiB`), filename `assets/yyyyMMdd-<8hex>.jpg`
   - Avatar upload format: square JPEG, `256px`, target max `120_000` bytes (hard protocol limit `128 KiB`)
 
-## 3. Synced Settings & Shared Saved Views (`.settings.json`)
+## 3. Synced Settings & Shared Views (`.settings.json`)
 
 Stored via `LocalNotes.pathSettings()` / `setPathSettings(path, json)`. Unknown keys MUST be preserved on read-modify-write.
 **Group auto-hide properties** (`auto_hide_properties`, default `["short-description", "description"]`) live in `.household.json` via `LocalNotes.autoHideProperties()` / `setAutoHideProperties(keys)`, NOT in `.settings.json`.

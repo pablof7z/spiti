@@ -23,6 +23,6 @@ let package = Package(
             name: "spiti-search-engine",
             dependencies: ["NotesPeer", .product(name: "Yams", package: "Yams")]
         ),
-        .testTarget(name: "SavedQueryTests", dependencies: ["spiti-search-engine"])
+        .testTarget(name: "ViewQueryTests", dependencies: ["spiti-search-engine"])
     ]
 )

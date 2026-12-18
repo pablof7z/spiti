@@ -22,8 +22,8 @@ tools/bazelw run //crates/notes-peer:notes-peer-bindgen -- \
 ln -sf "$archive" "$native/libnotes_peer.a"
 
 cp apps/backend/search-engine/Package.swift "$output/Package.swift"
-mkdir -p "$output/Tests/SavedQueryTests"
-ln -sf "$root/apps/backend/search-engine/Tests/SavedQueryTests.swift" "$output/Tests/SavedQueryTests/SavedQueryTests.swift"
+mkdir -p "$output/Tests/ViewQueryTests"
+ln -sf "$root/apps/backend/search-engine/Tests/ViewQueryTests.swift" "$output/Tests/ViewQueryTests/ViewQueryTests.swift"
 ln -sf "$root/apps/backend/search-engine/main.swift" "$sources/spiti-search-engine/main.swift"
 ln -sf "$native/notes_peer.swift" "$sources/NotesPeer/notes_peer.swift"
 ln -sf "$native/notes_peerFFI.h" "$sources/notes_peerFFI/notes_peerFFI.h"
@@ -34,7 +34,7 @@ module notes_peerFFI {
 }
 MAP
 
-rm -f "$sources/spiti-search-engine/MarkdownProseParser.swift" "$sources/spiti-search-engine/WorkspaceFilterModel.swift" "$sources/spiti-search-engine/SavedViewEvaluator.swift" "$sources/spiti-search-engine/SavedViewModels.swift"
+rm -f "$sources/spiti-search-engine/MarkdownProseParser.swift" "$sources/spiti-search-engine/WorkspaceFilterModel.swift"
 for file in CalendarModel HouseholdRoster LayeredSettings MarkdownBlocks MarkdownEditingProjection NoteDocument NoteMarkdown \
     NoteSummary ViewEvaluator ViewModels SegmentedDocumentCodec TodosModel \
     WorkspaceIndex WorkspaceMentions WorkspacePath WorkspaceScope WorkspaceSearchIndex; do

@@ -82,7 +82,7 @@ description: "Executable task list for Archive Items (Recursive Soft-Hide)"
 
 **Goal**: Exclude directly and inherited archived items by default across every everyday Spiti+ listing, search, filter, sidebar, Quick Open, autocomplete, and CLI search surface.
 
-**Independent Test**: Archive a project subtree containing pinned notes, recent notes, due-soon notes, open todos, calendar events, contacts, hashtags, unread edits, and directory cards; verify 100% disappear from Sidebar, Search, Saved Views (all 5 presentations), Quick Open, link autocomplete, directory cards, tag counts, and `spiti search`.
+**Independent Test**: Archive a project subtree containing pinned notes, recent notes, due-soon notes, open todos, calendar events, contacts, hashtags, unread edits, and directory cards; verify 100% disappear from Sidebar, Search, Views (all 5 presentations), Quick Open, link autocomplete, directory cards, tag counts, and `spiti search`.
 
 ### Implementation for User Story 3
 
@@ -99,20 +99,20 @@ description: "Executable task list for Archive Items (Recursive Soft-Hide)"
 
 ## Phase 6: User Story 4 - Explicitly Find, Identify, and Unarchive Archived Items (Priority: P2)
 
-**Goal**: Let users explicitly include or isolate archived items in Search, Saved Views, and CLI search, clearly label every displayed archived item title with `(Archived)`, and provide one-tap `Unarchive` (or navigation to the archived ancestor) when viewing an archived note.
+**Goal**: Let users explicitly include or isolate archived items in Search, Views, and CLI search, clearly label every displayed archived item title with `(Archived)`, and provide one-tap `Unarchive` (or navigation to the archived ancestor) when viewing an archived note.
 
-**Independent Test**: Set `Archived` filter to `Include` and `Only` in Search, Saved Views, and CLI search; confirm archived items appear with `(Archived)` on their title across all views/tabs; open both a directly archived note (`Unarchive` button) and an ancestor-archived child note (`Open <Ancestor>` button) and restore active state.
+**Independent Test**: Set `Archived` filter to `Include` and `Only` in Search, Views, and CLI search; confirm archived items appear with `(Archived)` on their title across all views/tabs; open both a directly archived note (`Unarchive` button) and an ancestor-archived child note (`Open <Ancestor>` button) and restore active state.
 
 ### Implementation for User Story 4
 
 - [X] T020 [P] [US4] Add native SwiftUI `Section` + `Picker` for `ArchiveFilterMode` (`Exclude` / `Include` / `Only`) to `FilterBuilderPopover` plus `englishSummary` and removable pill formatting in `apps/ios/Spiti/SavedViewFilterEditor.swift`
 - [X] T021 [US4] Wire `ArchiveFilterMode` state into `WorkspaceSearchView` (`hasActiveSearch`, `previewView`, Save View persistence) and render `entry.displayTitle` in Search result rows in `apps/ios/Spiti/SearchView.swift`
-- [X] T022 [P] [US4] Wire `ArchiveFilterMode` editing/display and `displayTitle` into Saved View detail and note rows in `apps/ios/Spiti/SavedViewDetailView.swift`
+- [X] T022 [P] [US4] Wire `ArchiveFilterMode` editing/display and `displayTitle` into View detail and note rows in `apps/ios/Spiti/SavedViewDetailView.swift`
 - [X] T023 [US4] Display `<Title> (Archived)` on archived note headers and add a compact native SwiftUI status row (`HStack` + `Label` + `.buttonStyle(.bordered)` `Button` with `Color(.secondarySystemGroupedBackground)`) offering `Unarchive` (directly archived) or `Open <Ancestor>` (inherited-archived) in `apps/ios/Spiti/WorkspaceViews.swift`
 - [X] T024 [P] [US4] Render `(Archived)` on archived item titles across open tabs, Kanban cards, Todos page headers, Calendar items, and Contacts rows in `apps/ios/Spiti/WorkspaceTabStripView.swift`, `apps/ios/Spiti/KanbanCardView.swift`, `apps/ios/Spiti/TodosView.swift`, `apps/ios/Spiti/CalendarView.swift`, and `apps/ios/Spiti/ContactsView.swift`
 - [X] T025 [P] [US4] Emit `isArchived` and `displayTitle` in CLI search JSON output (per `contracts/archive-query-contract.md`) in `apps/backend/search-engine/main.swift`
 - [X] T026 [P] [US4] Add Swift package evaluator tests for `exclude` / `include` / `only` archive modes and `property:archived` opt-in in `apps/backend/search-engine/Tests/SavedQueryTests/` and end-to-end CLI tests in `apps/backend/tests/search_cli.py`
-- [X] T027 [P] [US4] Add `UIHostingController` positive runtime UIKit hierarchy tests for `FilterBuilderPopover` (`UICollectionView`/`UITableView` + `UISegmentedControl`/`UIButton` backing `Archived` `Picker`), archived note status bar (`UIButton` for `Unarchive` and `Open <Ancestor>`), and Search/Saved View row `" (Archived)"` title rendering in `apps/ios/SpitiTests/ArchiveItemsTests.swift`
+- [X] T027 [P] [US4] Add `UIHostingController` positive runtime UIKit hierarchy tests for `FilterBuilderPopover` (`UICollectionView`/`UITableView` + `UISegmentedControl`/`UIButton` backing `Archived` `Picker`), archived note status bar (`UIButton` for `Unarchive` and `Open <Ancestor>`), and Search/View row `" (Archived)"` title rendering in `apps/ios/SpitiTests/ArchiveItemsTests.swift`
 
 **Checkpoint**: All 4 user stories are independently functional and tested end-to-end across iOS, Mac Catalyst, and CLI search.
 

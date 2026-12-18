@@ -3,7 +3,7 @@ import UIKit
 
 // MARK: - Bounded Todo Slice Helper
 
-/// Pure bounded slicer for inline Todo Saved Views so embedded blocks stay compact inside notes
+/// Pure bounded slicer for inline Todo Views so embedded blocks stay compact inside notes
 /// while keeping newly completed in-session items visible until collapsed or left.
 struct InlineTodoViewSlice {
     struct SectionSlice: Identifiable {
@@ -963,7 +963,7 @@ struct SegmentedInlineViewSection: View {
     }
 }
 
-// MARK: - Full-Screen Inline Saved View Sheet
+// MARK: - Full-Screen Inline View Sheet
 
 private struct InlineViewSheet: View {
     @ObservedObject var store: WorkspaceStore

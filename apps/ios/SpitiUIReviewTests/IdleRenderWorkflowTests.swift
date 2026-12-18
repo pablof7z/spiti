@@ -42,7 +42,7 @@ final class IdleRenderWorkflowTests: XCTestCase {
         contacts.tap()
         let contact = app.buttons["contact-row-contacts/maria-garcia.md"]
         XCTAssertTrue(contact.waitForExistence(timeout: 5), app.debugDescription)
-        let contactsTitle = app.textFields["saved-view-title-field"]
+        let contactsTitle = app.textFields["view-title-field"]
         let contactsWindow = try await recordIdleWindow("contacts", in: app) {
             contactsTitle.value as? String == "Contacts" && contact.isHittable
         }

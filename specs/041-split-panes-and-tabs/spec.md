@@ -32,15 +32,15 @@ A Mac user working in Spiti+ wants to split the workspace detail area into side-
 
 A Mac user with multiple panes open wants clear visual focus and predictable navigation so that sidebar clicks, Quick Open, Back/Forward history, and links always act on the focused pane, while also being able to open items directly into a new split.
 
-**Why this priority**: Without clear active-pane focus and full item-type support (notes, Saved Views, Search, Agent), split panes cannot reliably open different items side by side.
+**Why this priority**: Without clear active-pane focus and full item-type support (notes, Views, Search, Agent), split panes cannot reliably open different items side by side.
 
-**Independent Test**: Open two panes, focus the left pane and open a Saved View (e.g., Todos or Calendar), focus the right pane via `⌥⌘Right` and open a note via the sidebar or Quick Open (`⌘O`), then navigate Back (`⌘[`) in the right pane without changing the left pane.
+**Independent Test**: Open two panes, focus the left pane and open a View (e.g., Todos or Calendar), focus the right pane via `⌥⌘Right` and open a note via the sidebar or Quick Open (`⌘O`), then navigate Back (`⌘[`) in the right pane without changing the left pane.
 
 **Acceptance Scenarios**:
 
 1. **Given** multiple open panes, **When** the user clicks inside a pane or presses a spatial focus shortcut (`⌥⌘Left` / `Right` / `Up` / `Down`), **Then** that pane becomes the active pane with a subtle, unmistakable focus indicator and the sidebar selection updates to reflect its item.
-2. **Given** an active pane among multiple panes, **When** the user selects any item in the sidebar (Home, a note, a Saved View such as Todos/Calendar/Contacts, Search, or Agent) or picks a note via Quick Open (`⌘O`), **Then** that item opens in the active pane without disturbing other panes.
-3. **Given** a pane displaying a note or Saved View, **When** the user uses Back (`⌘[`) or Forward (`⌘]`), **Then** navigation history steps backward or forward independently within the active pane without altering other panes.
+2. **Given** an active pane among multiple panes, **When** the user selects any item in the sidebar (Home, a note, a View such as Todos/Calendar/Contacts, Search, or Agent) or picks a note via Quick Open (`⌘O`), **Then** that item opens in the active pane without disturbing other panes.
+3. **Given** a pane displaying a note or View, **When** the user uses Back (`⌘[`) or Forward (`⌘]`), **Then** navigation history steps backward or forward independently within the active pane without altering other panes.
 4. **Given** any sidebar item or in-note link, **When** the user invokes "Open in Split Right" or "Open in Split Below" from its context menu, **Then** a new split pane opens in that direction displaying the chosen item and receives focus.
 5. **Given** multiple open panes, **When** the user looks at each pane, **Then** each pane displays a compact header showing its item title/context and per-item actions (such as Edit/Done, item menu, and Close Pane) without colliding with other panes' controls.
 
@@ -48,7 +48,7 @@ A Mac user with multiple panes open wants clear visual focus and predictable nav
 
 ### User Story 3 - Live-Synced Editing Across Panes (Priority: P2)
 
-A Mac user wants to edit a note in one pane while consulting another note, Saved View, or Agent session in another pane—and when the same note is open in two panes, wants edits made in one pane to appear live in the other pane without losing work.
+A Mac user wants to edit a note in one pane while consulting another note, View, or Agent session in another pane—and when the same note is open in two panes, wants edits made in one pane to appear live in the other pane without losing work.
 
 **Why this priority**: Spiti+ is an active writing and household-coordination workspace; split panes are only trustworthy if editing, checklist toggling, and same-note views stay consistent and never lose keystrokes or scroll position.
 
@@ -56,7 +56,7 @@ A Mac user wants to edit a note in one pane while consulting another note, Saved
 
 **Acceptance Scenarios**:
 
-1. **Given** two different items open in separate panes (for example, a Todos or Calendar Saved View on the left and a note on the right), **When** the user edits the note or toggles a checklist item in one pane, **Then** the other pane updates any derived view automatically while preserving its scroll position.
+1. **Given** two different items open in separate panes (for example, a Todos or Calendar View on the left and a note on the right), **When** the user edits the note or toggles a checklist item in one pane, **Then** the other pane updates any derived view automatically while preserving its scroll position.
 2. **Given** the same note open in two panes simultaneously, **When** the user edits text, properties, or checklist items in the focused pane, **Then** the other pane reflects the updated content live without clobbering uncommitted typing or jumping the active editor's cursor.
 3. **Given** the same note open in two panes simultaneously, **When** the user locks or unlocks the note in one pane, **Then** both panes immediately reflect the locked/unlocked state.
 4. **Given** multiple panes open in a shared household group, **When** the user focuses and edits a note in one pane, **Then** collaborator presence reported to other household members reflects only the focused pane's active note.
@@ -93,7 +93,7 @@ A Mac user wants their open tabs, split-pane layouts, divider proportions, and f
 
 1. **Given** a Mac user has arranged multiple tabs and nested split panes in a household group, **When** they quit and relaunch Spiti+, **Then** the same tabs, split orientations, divider proportions, open items, and active tab/pane are restored.
 2. **Given** a user belongs to multiple household groups with different tab/pane setups, **When** they switch from Group A to Group B and later back to Group A, **Then** each group restores its own locally saved tab and pane layout independently without leaking items across groups.
-3. **Given** a persisted layout references a note or Saved View that was deleted while the app was closed (or in another device's sync), **When** Spiti+ restores the layout, **Then** the missing item falls back gracefully to Home (or removes only the invalid leaf if empty) without crashing or losing valid sibling panes.
+3. **Given** a persisted layout references a note or View that was deleted while the app was closed (or in another device's sync), **When** Spiti+ restores the layout, **Then** the missing item falls back gracefully to Home (or removes only the invalid leaf if empty) without crashing or losing valid sibling panes.
 4. **Given** a user's tab and pane layout is persisted locally, **When** syncing with other household members, **Then** personal tab and pane layout state is never shared with or overwritten by other household members.
 
 ---
@@ -103,7 +103,7 @@ A Mac user wants their open tabs, split-pane layouts, divider proportions, and f
 - **Minimum pane size reached**: When splitting a pane would cause either resulting pane to fall below a readable minimum width or height, the app prevents creating an unusable sliver pane and keeps the current layout intact.
 - **Window resized smaller**: When the user shrinks the Mac window while multiple panes are open, pane ratios clamp gracefully to respect minimum readable dimensions without clipping essential header controls or crashing.
 - **Note renamed or moved while open in panes**: When a note open in one or more panes (including in background tabs) is moved or renamed from the sidebar or via sync, all panes displaying that note update automatically to the new path without closing.
-- **Note or Saved View deleted while open in panes**: When an open note or Saved View is deleted (locally or via sync), any pane showing it falls back cleanly to Home without disrupting sibling panes.
+- **Note or View deleted while open in panes**: When an open note or View is deleted (locally or via sync), any pane showing it falls back cleanly to Home without disrupting sibling panes.
 - **Agent disabled while open in a pane**: If the household Agent is disabled in Settings while an Agent pane is open, that pane falls back cleanly to Home.
 - **Unsaved draft in a closing pane or switching group**: Closing a pane containing a non-empty unsaved draft flushes/commits the draft safely; closing a pane containing an empty draft discards it without writing an empty file.
 - **Closing the final pane of the final tab**: Pressing `⌘W` when only one tab and one pane remain performs normal Mac window closing rather than leaving an empty canvas.
@@ -117,7 +117,7 @@ A Mac user wants their open tabs, split-pane layouts, divider proportions, and f
 - **FR-001**: On Mac, the system MUST allow users to split the active workspace pane vertically (side by side) or horizontally (top and bottom), recursively nesting splits to any depth permitted by the window size and minimum readable pane dimensions.
 - **FR-002**: On Mac, the system MUST allow users to drag dividers between adjacent panes to adjust their relative proportions smoothly while enforcing minimum readable pane widths and heights.
 - **FR-003**: On Mac, the system MUST maintain exactly one focused (active) pane per active tab, display a clear visual focus indicator whenever two or more panes are visible, and let users move focus by clicking a pane or using spatial keyboard shortcuts (`⌥⌘Left`, `⌥⌘Right`, `⌥⌘Up`, `⌥⌘Down`).
-- **FR-004**: On Mac, every pane MUST be able to display any standard workspace item: Home, any Markdown note, a new draft, any Saved View (including Todos, Calendar, and Contacts), Search, or Agent.
+- **FR-004**: On Mac, every pane MUST be able to display any standard workspace item: Home, any Markdown note, a new draft, any View (including Todos, Calendar, and Contacts), Search, or Agent.
 - **FR-005**: On Mac, sidebar selections, Quick Open (`⌘O`), New Note (`⌘N`), and per-pane Back/Forward history (`⌘[` / `⌘]`) MUST target the currently focused pane without altering unfocused panes, and focusing a different pane MUST synchronize the sidebar highlight to that pane's item.
 - **FR-006**: On Mac, users MUST be able to open any sidebar item or in-note link directly into a new vertical split, horizontal split, or new tab via context menu actions.
 - **FR-007**: On Mac, when two or more panes are visible in a tab, each pane MUST display a compact native header containing its item identity and per-pane actions (including Edit/Done, item actions menu, and Close Pane) without colliding with sibling panes or violating native desktop appearance guidelines.
@@ -128,7 +128,7 @@ A Mac user wants their open tabs, split-pane layouts, divider proportions, and f
 - **FR-012**: Collaborator presence reported to household peers MUST reflect only the focused pane's active note (and remain hidden for locked notes).
 - **FR-013**: The system MUST persist each household group's Mac tab list, per-tab split-pane trees, divider ratios, open item references, and active tab/pane locally on the user's device and restore them on app relaunch or when switching back to that group.
 - **FR-014**: Persisted tab and pane layout state MUST remain private and local to the device (never synced to household peers or external services), and restoration MUST gracefully handle deleted, renamed, or unavailable items without crashing.
-- **FR-015**: Moving or renaming a note MUST automatically update all open panes across all tabs referencing that note; deleting a note or Saved View (or disabling Agent) MUST gracefully fall back any affected pane to Home while preserving sibling panes.
+- **FR-015**: Moving or renaming a note MUST automatically update all open panes across all tabs referencing that note; deleting a note or View (or disabling Agent) MUST gracefully fall back any affected pane to Home while preserving sibling panes.
 - **FR-016**: Pending edits and non-empty drafts in a pane MUST flush safely before that pane closes, before switching groups, or before app termination; empty drafts MUST NOT create empty files.
 - **FR-017**: Split panes and workspace tabs MUST be scoped to Mac for v1; iPhone and iPad layouts, navigation, and existing automated UI checks MUST remain unchanged.
 
@@ -136,7 +136,7 @@ A Mac user wants their open tabs, split-pane layouts, divider proportions, and f
 
 - **Workspace Tab**: A top-level tab inside a Mac window with a stable identifier, a derived display label (based on its active pane's item), a root Split Node, and the identifier of its currently focused pane.
 - **Split Node**: A recursive binary tree node representing either a leaf **Workspace Pane** or a **Split Container** with an orientation (horizontal or vertical), a relative split ratio between `0` and `1` (clamped by minimum pane sizes), and two child Split Nodes (first and second).
-- **Workspace Pane**: A leaf view with a stable identifier, its current workspace item selection (Home, note, Saved View, Search, Agent, or draft), and its own independent navigation history stack.
+- **Workspace Pane**: A leaf view with a stable identifier, its current workspace item selection (Home, note, View, Search, Agent, or draft), and its own independent navigation history stack.
 - **Persisted Group Layout**: Local, device-only saved state keyed by household group containing the ordered list of Workspace Tabs, their Split Node trees, active tab identifier, and each tab's active pane identifier.
 
 ## Success Criteria *(mandatory)*

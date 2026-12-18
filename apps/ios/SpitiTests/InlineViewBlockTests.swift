@@ -299,7 +299,7 @@ final class InlineViewBlockTests: XCTestCase {
         let recentIDs = postSlice.sections.flatMap(\.recentlyCompletedRows).map(\.item.id)
         XCTAssertTrue(recentIDs.contains(firstItem.id))
 
-        // Even when the Saved View excludes done items (status != done), unioning sessionCompletedIDs
+        // Even when the View excludes done items (status != done), unioning sessionCompletedIDs
         // into allowedItemIDs keeps the just-completed item visible in the inline section.
         let defaultTodosView = WorkspaceView.defaultHouseholdViews[0]
         let evalAfterToggle = store.evaluateView(defaultTodosView)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Native Saved View screen: clean edge-to-edge content with native inline-editable navigation title,
+/// Native View screen: clean edge-to-edge content with native inline-editable navigation title,
 /// single toolbar options menu (filters hidden by default until opened), and one-tap Save when dirty.
 struct ViewDetailView: View {
     @ObservedObject var store: WorkspaceStore
@@ -353,7 +353,7 @@ struct ViewDetailView: View {
             ContentUnavailableView {
                 Label("View Removed", systemImage: "line.3.horizontal.decrease.circle")
             } description: {
-                Text("This saved view is no longer available.")
+                Text("This view is no longer available.")
             } actions: {
                 Button("Open Home", action: onJumpToHome)
                     .buttonStyle(.borderedProminent)
@@ -460,7 +460,7 @@ struct ViewDetailView: View {
                             : "line.3.horizontal.decrease.circle.fill"
                     )
                 }
-                .accessibilityIdentifier("saved-view-filter-button")
+                .accessibilityIdentifier("view-filter-button")
                 .popover(isPresented: $showingFilterPopover) {
                     FilterBuilderPopover(
                         store: store,
@@ -500,7 +500,7 @@ struct ViewDetailView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(Color.spitiAccent)
                     .fontWeight(.semibold)
-                    .accessibilityIdentifier("saved-view-save-button")
+                    .accessibilityIdentifier("view-save-button")
                 }
             }
             }
@@ -789,7 +789,7 @@ struct ViewResultsView<FilterBar: View>: View {
     var editableTitle: ViewInlineTitle? = nil
     var emptyNotesTitle: String = "No Matching Notes"
     var emptyNotesSearchText: String? = nil
-    var noteRowAccessibilityIDPrefix: String = "saved-view-note-"
+    var noteRowAccessibilityIDPrefix: String = "view-note-"
     let onOpenPage: (String) -> Void
     var onOpenSubNote: ((PendingSubNote) -> Void)? = nil
     var onJumpToHome: () -> Void = {}
@@ -1075,14 +1075,14 @@ struct ViewInlineTitle: View {
             PageIconButton(text: emoji, minimumTapSize: 44, action: onEditIcon)
                 .accessibilityLabel(emoji == nil ? "Add view icon" : "Change view icon")
                 .accessibilityValue(emoji ?? "")
-                .accessibilityIdentifier("saved-view-icon-button")
+                .accessibilityIdentifier("view-icon-button")
 
             TextField("Title", text: $title)
                 .font(.largeTitle.bold())
                 .foregroundStyle(.primary)
                 .textFieldStyle(.plain)
                 .submitLabel(.done)
-                .accessibilityIdentifier("saved-view-title-field")
+                .accessibilityIdentifier("view-title-field")
         }
     }
 }

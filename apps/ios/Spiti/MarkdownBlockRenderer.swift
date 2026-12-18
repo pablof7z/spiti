@@ -869,7 +869,7 @@ private struct MarkdownLinkCard: View {
     }
 }
 
-// MARK: - Inline Saved View Block Spec & Parser
+// MARK: - Inline View Block Spec & Parser
 
 /// Declarative specification for an embedded `` ```spiti-view `` fenced block inside a note.
 /// Shares the single canonical `ViewDocument.BlockPayload` schema and `extends` inheritance logic.

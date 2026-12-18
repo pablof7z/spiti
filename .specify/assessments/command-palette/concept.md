@@ -7,7 +7,7 @@
 ## Options
 
 ### Option A — Dedicated Native Command Palette Sheet (`⌘P`)
-- **Sketch**: Add a dedicated Command Palette sheet triggered by `⌘P` (registered in `HotkeysStore` and `SpitiCommands`, and reachable from the iOS `…` menu / toolbar), built on the proven `QuickOpenView` sheet architecture (`QuickOpenTextField`, `QuickOpenFuzzyMatcher`, keyboard navigation `↑`/`↓`/`⌃P`/`⌃N`/`↵`/`Esc`, Dynamic Type, VoiceOver). Commands are assembled dynamically from the active workspace context (note actions, clipboard path/link actions, navigation, saved views, group switching, and Mac pane/tab actions), show their live shortcut badges, remember recently used commands, and display a brief unobtrusive confirmation toast for clipboard actions.
+- **Sketch**: Add a dedicated Command Palette sheet triggered by `⌘P` (registered in `HotkeysStore` and `SpitiCommands`, and reachable from the iOS `…` menu / toolbar), built on the proven `QuickOpenView` sheet architecture (`QuickOpenTextField`, `QuickOpenFuzzyMatcher`, keyboard navigation `↑`/`↓`/`⌃P`/`⌃N`/`↵`/`Esc`, Dynamic Type, VoiceOver). Commands are assembled dynamically from the active workspace context (note actions, clipboard path/link actions, navigation, views, group switching, and Mac pane/tab actions), show their live shortcut badges, remember recently used commands, and display a brief unobtrusive confirmation toast for clipboard actions.
 - **Appetite**: small (1–2 days)
 - **Trade-offs**: Clean separation from Quick Open (`⌘O`) and Search (`⌘K`), matches Obsidian's exact muscle memory (`⌘P`), reuses existing fuzzy matcher and keyboard input primitives, zero risk to editor hot paths.
 - **Rabbit holes**: Over-engineering a plugin command DSL or trying to wire every obscure Settings toggle into v1.

@@ -6,13 +6,13 @@
 
 **Status**: Draft
 
-**Input**: User description: "Track household member mentions in Markdown files (both structured mentions from existing @ autocomplete and plain-text @handle mentions like 'hello, @user1') so any member mention in a file can be used as a dedicated Mentions filter in Search, Saved Views, and CLI Search. Scope is household member handles only (no linked pages/contacts). Mentions and Assigned are strictly separate concepts (body/item mentions must not count as assignment, and assignment must not count as a mention). Member mentions stay styled inline and non-tappable."
+**Input**: User description: "Track household member mentions in Markdown files (both structured mentions from existing @ autocomplete and plain-text @handle mentions like 'hello, @user1') so any member mention in a file can be used as a dedicated Mentions filter in Search, Views, and CLI Search. Scope is household member handles only (no linked pages/contacts). Mentions and Assigned are strictly separate concepts (body/item mentions must not count as assignment, and assignment must not count as a mention). Member mentions stay styled inline and non-tappable."
 
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Track and Filter Notes by Member Mentions (Priority: P1)
 
-As a household member, I want Spiti+ to recognize every household member mention in a note — whether inserted via the `@` autocomplete picker or typed directly as plain text like `hello, @Pablo` — and let me filter by **Mentions** in Search and Saved Views, so I can quickly find every note referencing a household member without relying on noisy text search.
+As a household member, I want Spiti+ to recognize every household member mention in a note — whether inserted via the `@` autocomplete picker or typed directly as plain text like `hello, @Pablo` — and let me filter by **Mentions** in Search and Views, so I can quickly find every note referencing a household member without relying on noisy text search.
 
 **Why this priority**: Recognizing both autocomplete-inserted and plain-text member mentions and exposing them as a filter is the core value of this feature. Without it, mentions written outside the picker (or by external Markdown editors and agents) cannot be filtered reliably.
 
@@ -37,8 +37,8 @@ As a household member, I want **Mentions** and **Assigned** to be completely sep
 
 **Acceptance Scenarios**:
 
-1. **Given** a note or checklist item mentions `@Pablo` (either structured or plain text) but is not explicitly assigned to Pablo, **When** a member evaluates an **Assigned: Pablo** filter or Saved View, **Then** that note or checklist item is NOT included.
-2. **Given** a note or checklist item is explicitly assigned to Pablo but does not mention `@Pablo` in its text, **When** a member evaluates a **Mentions: Pablo** filter or Saved View, **Then** that note or checklist item is NOT included.
+1. **Given** a note or checklist item mentions `@Pablo` (either structured or plain text) but is not explicitly assigned to Pablo, **When** a member evaluates an **Assigned: Pablo** filter or View, **Then** that note or checklist item is NOT included.
+2. **Given** a note or checklist item is explicitly assigned to Pablo but does not mention `@Pablo` in its text, **When** a member evaluates a **Mentions: Pablo** filter or View, **Then** that note or checklist item is NOT included.
 3. **Given** a note or checklist item is both assigned to Pablo and mentions `@Eleni`, **When** a member filters by **Assigned: Pablo** AND **Mentions: Eleni**, **Then** that item matches.
 
 ---
@@ -59,20 +59,20 @@ As a household member editing or reading a note, I want member mentions (both au
 
 ---
 
-### User Story 4 - Saved Views, Todo Inheritance, and CLI Search Parity (Priority: P2)
+### User Story 4 - Views, Todo Inheritance, and CLI Search Parity (Priority: P2)
 
-As a household member or automated agent, I want **Mentions** filtering to work consistently across personal and group-shared Saved Views, Advanced `All`/`Any` rules, Todos/Calendar/Notes views, and Spiti CLI Search, so saved views and automation always agree on matching items.
+As a household member or automated agent, I want **Mentions** filtering to work consistently across personal and group-shared Views, Advanced `All`/`Any` rules, Todos/Calendar/Notes views, and Spiti CLI Search, so views and automation always agree on matching items.
 
-**Why this priority**: Saved Views and CLI Search share one query model. Full parity ensures a shared "Mentions Me" view works for every household member on every device and can be queried identically by household agents.
+**Why this priority**: Views and CLI Search share one query model. Full parity ensures a shared "Mentions Me" view works for every household member on every device and can be queried identically by household agents.
 
 **Independent Test**: Save a group-shared view filtering **Mentions: Me** with sidebar count and unread indicator enabled. Verify two different household members each see only items mentioning themselves, with live count and unread updates when a collaborator adds `@<member>` to a note. Run the equivalent `mentions` query via Spiti CLI Search with explicit member selection and confirm identical matching paths and todo items.
 
 **Acceptance Scenarios**:
 
-1. **Given** a household-shared Saved View filters by **Mentions: Me**, **When** two different household members open that view, **Then** `Me` dynamically resolves to each viewing member's identity in the active household group.
+1. **Given** a household-shared View filters by **Mentions: Me**, **When** two different household members open that view, **Then** `Me` dynamically resolves to each viewing member's identity in the active household group.
 2. **Given** a note contains a page-level member mention `@Pablo` in body prose and two open checklist items (one mentioning `@Eleni` and one with no mention), **When** a Todos view filters by **Mentions: Pablo**, **Then** checklist items inherit page-level mentions just as they inherit page-level `#tags`, while item-level mentions (`@Eleni`) apply only to the checklist item where they appear.
 3. **Given** a power user opens Advanced Rules (`All`/`Any`), **When** they add a **Mentions** condition inside a nested group (for example, `Assigned: Me OR Mentions: Me`), **Then** the view evaluates accurately across Notes, Todos, and Calendar presentations.
-4. **Given** an agent runs a Spiti CLI Search query containing a `mentions` rule (including `Me` with an explicit or default member), **When** the query executes against the selected household group, **Then** it returns the exact same matching notes and items as the in-app Saved View evaluator without modifying any note files.
+4. **Given** an agent runs a Spiti CLI Search query containing a `mentions` rule (including `Me` with an explicit or default member), **When** the query executes against the selected household group, **Then** it returns the exact same matching notes and items as the in-app View evaluator without modifying any note files.
 
 ---
 
@@ -85,7 +85,7 @@ As a household member or automated agent, I want **Mentions** filtering to work 
 - **Member rename**: Structured member mentions tied to a member's stable identity continue matching that member after a display-name rename. Plain-text `@handle` mentions match against the active group's current member handles/names without automatically rewriting existing Markdown files.
 - **Switching household groups**: Switching to a different household group re-evaluates member mentions and dynamic `Me` strictly against the active group's roster, preventing cross-group leakage.
 - **Read-only / locked notes and offline mode**: Mention indexing, styling, and filtering work fully offline and preserve read-only/locked note protections when opening matched notes from a view.
-- **Pre-existing Saved Views using `Assigned`**: Existing views filtering by `Assigned` remain valid after decoupling, and immediately reflect explicit assignment only rather than body mentions.
+- **Pre-existing Views using `Assigned`**: Existing views filtering by `Assigned` remain valid after decoupling, and immediately reflect explicit assignment only rather than body mentions.
 
 ## Requirements *(mandatory)*
 
@@ -98,7 +98,7 @@ As a household member or automated agent, I want **Mentions** filtering to work 
 - **FR-005**: **Mentions** and **Assigned** MUST be tracked and evaluated as strictly separate concepts:
   - Body or checklist-item `@mentions` MUST match the **Mentions** filter only and MUST NOT satisfy the **Assigned** filter.
   - Explicit assignment (`Assigned to`) MUST satisfy the **Assigned** filter only and MUST NOT satisfy the **Mentions** filter.
-- **FR-006**: Search and Saved Views MUST expose a **Mentions** filter facet supporting:
+- **FR-006**: Search and Views MUST expose a **Mentions** filter facet supporting:
   - Dynamic `Me` (resolving to the current viewing member in the active household group)
   - Any individual household member in the active group
   - Operators: include any (`in` / `is`), exclude any (`not in` / `is not`), has any mention (`exists`), and has no mentions (`is empty`)
@@ -106,9 +106,9 @@ As a household member or automated agent, I want **Mentions** filtering to work 
 - **FR-007**: Casual Search (Tier 1) MUST support typing `@<member>` to find notes mentioning that member without exposing advanced query syntax or cluttering the default Search screen.
 - **FR-008**: In Todos views, mention filtering MUST evaluate at the checklist-item level while inheriting page-level (non-checklist) member mentions from the containing note, matching the inheritance model already used for `#tags`.
 - **FR-009**: Member mentions (both structured and plain-text member `@handles`) MUST render with consistent inline mention styling in both edit mode and read mode and MUST NOT be tappable (no link navigation or tap-to-filter action). Existing `@` member autocomplete behavior MUST be preserved.
-- **FR-010**: Saved Views using **Mentions** filters MUST support personal and household-shared scopes, live sidebar matching-item counters, unread indicators, and full offline evaluation.
-- **FR-011**: Spiti CLI Search MUST support the exact same `mentions` filter field and semantics (including `Me` resolution and group isolation) so CLI queries and in-app Saved Views return identical results.
-- **FR-012**: Mention recognition, inline styling, and filter evaluation MUST share one consistent definition of what constitutes a valid member mention so the editor, reader, Search, Saved Views, and CLI never disagree on whether a token is a mention.
+- **FR-010**: Views using **Mentions** filters MUST support personal and household-shared scopes, live sidebar matching-item counters, unread indicators, and full offline evaluation.
+- **FR-011**: Spiti CLI Search MUST support the exact same `mentions` filter field and semantics (including `Me` resolution and group isolation) so CLI queries and in-app Views return identical results.
+- **FR-012**: Mention recognition, inline styling, and filter evaluation MUST share one consistent definition of what constitutes a valid member mention so the editor, reader, Search, Views, and CLI never disagree on whether a token is a mention.
 
 ### Key Entities *(include if feature involves data)*
 
@@ -121,13 +121,13 @@ As a household member or automated agent, I want **Mentions** filtering to work 
 
 - **SC-001**: 100% of valid structured and plain-text household member mentions (including punctuation-adjacent forms like `hello, @Pablo`) are recognized and matched by **Mentions** filters, with 0 false positives from emails, URLs, inline code, fenced code blocks, or non-member `@tokens`.
 - **SC-002**: 100% separation between **Mentions** and **Assigned**: zero notes or todos with only a `@mention` appear under an **Assigned** filter, and zero notes or todos with only an assignment appear under a **Mentions** filter.
-- **SC-003**: A household member can filter by **Mentions: Me** (or any member) and save it as a personal or group-shared Saved View in under 20 seconds, with live sidebar counts and unread indicators updating automatically after collaborator edits.
-- **SC-004**: 100% result parity between in-app Saved Views and Spiti CLI Search for identical `mentions` queries (including `Me` resolution, `All`/`Any` combinations with `Assigned`, and Todos inheritance).
+- **SC-003**: A household member can filter by **Mentions: Me** (or any member) and save it as a personal or group-shared View in under 20 seconds, with live sidebar counts and unread indicators updating automatically after collaborator edits.
+- **SC-004**: 100% result parity between in-app Views and Spiti CLI Search for identical `mentions` queries (including `Me` resolution, `All`/`Any` combinations with `Assigned`, and Todos inheritance).
 - **SC-005**: In both edit mode and read mode, structured and plain-text member mentions render with consistent styled inline appearance and trigger zero navigation or filter actions when tapped, across Light and Dark appearances and Accessibility Dynamic Type sizes.
 
 ## Assumptions
 
 - Household members are identified by the active household group's member roster (display name / handle and stable member identifier); no new user-account or external handle directory is needed.
 - Matching plain-text `@handle` mentions against member display names uses case-insensitive matching against the member's name/handle token(s) in the active group; if a member has a multi-word display name, single-token matching (e.g., first name or spaceless handle) or exact unambiguous handle matching will be finalized cleanly during planning without breaking plain-text Markdown readability.
-- Because `Mentions` and `Assigned` are intentionally decoupled, any existing user who previously relied on mentioning `@member` in a todo line to have it show up under `Assigned` will now use a `Mentions` filter (or an `Assigned: Me OR Mentions: Me` Saved View) instead, while explicit assignment continues to drive `Assigned`.
+- Because `Mentions` and `Assigned` are intentionally decoupled, any existing user who previously relied on mentioning `@member` in a todo line to have it show up under `Assigned` will now use a `Mentions` filter (or an `Assigned: Me OR Mentions: Me` View) instead, while explicit assignment continues to drive `Assigned`.
 - Existing `#hashtag` behavior, page-link `@` autocomplete, and locked/read-only note rules remain unchanged.

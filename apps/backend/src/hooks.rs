@@ -534,7 +534,7 @@ impl SearchRoster {
     }
 }
 
-/// A note entry passed to `spiti-search-engine` (e.g., an extra Saved View note).
+/// A note entry passed to `spiti-search-engine` (e.g., an extra View note).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchNoteInput {
     pub path: String,
@@ -561,7 +561,7 @@ pub fn resolve_search_engine_path() -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Normalizes a Saved View path by trimming whitespace and leading/trailing `/`
+/// Normalizes a View path by trimming whitespace and leading/trailing `/`
 /// and appending `.md` when missing.
 pub fn normalize_view_path(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('/');
@@ -609,14 +609,14 @@ fn load_note_from_catalog(
     })
 }
 
-/// Loads a Saved View `.md` note (plus any 1-level `extends:` base view note)
+/// Loads a View `.md` note (plus any 1-level `extends:` base view note)
 /// from `CheckpointStore`, deduplicating against `target_path`.
 pub fn load_view_notes_from_store(
     store: &CheckpointStore,
     view_path: &str,
     target_path: &str,
 ) -> Result<Vec<SearchNoteInput>> {
-    let view_note = load_note_from_catalog(store, view_path, "saved view note")?;
+    let view_note = load_note_from_catalog(store, view_path, "view note")?;
 
     let mut extra_notes = Vec::new();
     if !view_note.path.eq_ignore_ascii_case(target_path) {

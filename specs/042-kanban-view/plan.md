@@ -5,13 +5,13 @@
 
 ## Summary
 
-Add **Kanban** as a fifth `View as:` presentation in Spiti+ Saved Views (alongside Notes, Todos, Calendar, and Contacts), inspired by 37signals' **Fizzy**. A Saved View's board filter selects matching Markdown notes as cards; each column defines an ordered set of writable YAML frontmatter `key: value` rules (including `empty`/`null` and dynamic `assigned_to: me`). Placement uses left-to-right first-match-wins with a toggleable `Maybe?` catch-all column, and moving a card writes only the target column's explicit keys via `NoteDocument` while preserving the note body and unrelated properties. Wide screens (Mac/iPad) render Fizzy-style folded vertical strips alongside native `SwiftUI.List` columns with drag-and-drop; compact iPhone screens render a native `SwiftUI.List` (`.insetGrouped`) with collapsible `Section(isExpanded:)` sections and one-tap "Move to…" actions.
+Add **Kanban** as a fifth `View as:` presentation in Spiti+ Views (alongside Notes, Todos, Calendar, and Contacts), inspired by 37signals' **Fizzy**. A View's board filter selects matching Markdown notes as cards; each column defines an ordered set of writable YAML frontmatter `key: value` rules (including `empty`/`null` and dynamic `assigned_to: me`). Placement uses left-to-right first-match-wins with a toggleable `Maybe?` catch-all column, and moving a card writes only the target column's explicit keys via `NoteDocument` while preserving the note body and unrelated properties. Wide screens (Mac/iPad) render Fizzy-style folded vertical strips alongside native `SwiftUI.List` columns with drag-and-drop; compact iPhone screens render a native `SwiftUI.List` (`.insetGrouped`) with collapsible `Section(isExpanded:)` sections and one-tap "Move to…" actions.
 
 ## Technical Context
 
 **Language/Version**: Swift 5.0 (Xcode project generated via `xcodegen` from `apps/ios/project.yml`)
 **Primary Dependencies**: SwiftUI, UIKit, Foundation, Yams (6.2.2), swift-markdown, NotesPeer (Rust FFI)
-**Storage**: Local-first Markdown files with YAML frontmatter (`NoteDocument`); household-shared Saved Views in root `.settings.json` (per-view CRDT map); personal Saved Views in `personal-views.json`
+**Storage**: Local-first Markdown files with YAML frontmatter (`NoteDocument`); household-shared Views in root `.settings.json` (per-view CRDT map); personal Views in `personal-views.json`
 **Testing**: XCTest (`SpitiTests` unit tests + `UIHostingController` live UIKit hierarchy tests) + `SpitiUIReviewTests` + `python3 apps/ios/scripts/check-ios-guardrails.py`
 **Target Platform**: iOS 26.0+ (iPhone, iPad, Mac Catalyst) — direct iOS 26 APIs, no `#available(iOS ...)` fallbacks
 **Project Type**: Native Apple multi-form-factor app (`apps/ios/Spiti`)
@@ -25,7 +25,7 @@ Add **Kanban** as a fifth `View as:` presentation in Spiti+ Saved Views (alongsi
 
 - **I. Household Control**: PASS — No background automation or auto-close mutations; every frontmatter change is triggered explicitly by a user drag or "Move to…" action and respects note locks (`lock: true`).
 - **II. Privacy by Default**: PASS — All evaluation and frontmatter edits stay local/peer-synced within the household workspace; no external services or diagnostic content leaks.
-- **III. Clear App Ownership**: PASS — Kanban lives cleanly inside Spiti+'s existing Saved Views and uses plain, human-readable YAML frontmatter in Markdown notes as the single source of truth.
+- **III. Clear App Ownership**: PASS — Kanban lives cleanly inside Spiti+'s existing Views and uses plain, human-readable YAML frontmatter in Markdown notes as the single source of truth.
 - **IV. Reliable and Reversible Changes**: PASS — Moves use `NoteDocument`'s validated frontmatter writer, touch only the target column's explicit keys, leave note bodies and unrelated properties untouched, and converge via normal peer sync.
 - **V. Verification on Real Workflows**: PASS — Unit tests, positive runtime UIKit hierarchy tests, `check-ios-guardrails.py`, and synthetic-data simulator reviews across iPhone, iPad, and Mac Catalyst (Light/Dark + Accessibility Dynamic Type).
 
@@ -65,7 +65,7 @@ apps/ios/
     └── SavedViewsTests.swift           # Extend presentation/serialization tests for .kanban
 ```
 
-**Structure Decision**: Extends the existing `apps/ios/Spiti/` Saved Views subsystem directly with three focused new view files (`KanbanBoardView.swift`, `KanbanCardView.swift`, `KanbanColumnsEditorSheet.swift`) and one dedicated test file (`KanbanTests.swift`), keeping `project.pbxproj` regenerated via `xcodegen`.
+**Structure Decision**: Extends the existing `apps/ios/Spiti/` Views subsystem directly with three focused new view files (`KanbanBoardView.swift`, `KanbanCardView.swift`, `KanbanColumnsEditorSheet.swift`) and one dedicated test file (`KanbanTests.swift`), keeping `project.pbxproj` regenerated via `xcodegen`.
 
 ## Native UI Surface Mapping & Runtime Hierarchy Verification
 

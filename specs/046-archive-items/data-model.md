@@ -53,8 +53,8 @@ enum ArchiveFilterMode: String, Codable, CaseIterable, Identifiable, Hashable, S
 
 Added property on `SavedView`:
 - `var archived: ArchiveFilterMode = .exclude`
-- Encoded under JSON key `"archived"` ONLY when `archived != .exclude` (omitted for default `.exclude` so existing Saved View JSON notes and CLI queries remain 100% backwards-compatible).
-- When `extendsPath` is used on a Saved View, child views inherit the base view's `archived` mode unless explicitly overridden.
+- Encoded under JSON key `"archived"` ONLY when `archived != .exclude` (omitted for default `.exclude` so existing View JSON notes and CLI queries remain 100% backwards-compatible).
+- When `extendsPath` is used on a View, child views inherit the base view's `archived` mode unless explicitly overridden.
 
 ## 4. Sidebar Cache Signature (`WorkspaceSidebarTree.SidebarSignature`)
 

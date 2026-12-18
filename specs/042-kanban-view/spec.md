@@ -16,11 +16,11 @@ As a household member organizing a multi-step project in Spiti+, I want to choos
 
 **Why this priority**: Rendering matching notes into Fizzy-style columns is the core visual capability of the feature. Without a calm, readable board across Mac, iPad, and iPhone, nothing else in the workflow delivers value.
 
-**Independent Test**: Open any Saved View (or create a filtered search such as `path=/projects/spiti` and `#dev`), open the display menu, and select **View as: Kanban**. Verify the board initializes with Fizzy starter columns (`Not Now` folded, `Maybe?` expanded, `Done` folded). On Mac/iPad, confirm folded columns appear as narrow vertical strips showing their title and card count, and clicking a folded strip expands it while an expanded column can be folded back. On iPhone, confirm columns render as a clean vertical accordion / single-expanded-column view where cards remain full-width and readable. Tap any card to open its note, then navigate back and confirm the board returns cleanly.
+**Independent Test**: Open any View (or create a filtered search such as `path=/projects/spiti` and `#dev`), open the display menu, and select **View as: Kanban**. Verify the board initializes with Fizzy starter columns (`Not Now` folded, `Maybe?` expanded, `Done` folded). On Mac/iPad, confirm folded columns appear as narrow vertical strips showing their title and card count, and clicking a folded strip expands it while an expanded column can be folded back. On iPhone, confirm columns render as a clean vertical accordion / single-expanded-column view where cards remain full-width and readable. Tap any card to open its note, then navigate back and confirm the board returns cleanly.
 
 **Acceptance Scenarios**:
 
-1. **Given** a member opens a Saved View's display menu, **When** they open the **View as** submenu, **Then** **Kanban** appears alongside **Notes**, **Todos**, **Calendar**, and **Contacts**.
+1. **Given** a member opens a View's display menu, **When** they open the **View as** submenu, **Then** **Kanban** appears alongside **Notes**, **Todos**, **Calendar**, and **Contacts**.
 2. **Given** a member switches a view to **View as: Kanban** for the first time, **When** the board loads, **Then** it starts with three Fizzy-style starter columns: **Not Now** (matching `status: not-now`, folded by default), **Maybe?** (catch-all for unmatched notes, expanded by default), and **Done** (matching `status: done`, folded by default).
 3. **Given** a Kanban view is open on Mac or iPad, **When** a column is folded, **Then** it renders as a slim vertical strip displaying the column's color accent, title, and matching card count; tapping the strip expands the column, and tapping the fold control on an expanded column folds it back.
 4. **Given** a Kanban view is open on compact iPhone, **When** the member browses the board, **Then** columns appear as full-width collapsible sections (showing color accent, title, and card count) with one column expanded at a time by default so cards stay legible without cramped horizontal scrolling.
@@ -66,9 +66,9 @@ As a household organizer setting up a shared or personal board, I want to add, r
 
 ### User Story 4 - Search, Filter, Sort, and Sidebar Counters on Kanban Views (Priority: P2)
 
-As a household member using a pinned Kanban view daily, I want inline search, board filters, sort order, sidebar matching-item counts, and unread indicators to work seamlessly with Kanban just like every other Saved View.
+As a household member using a pinned Kanban view daily, I want inline search, board filters, sort order, sidebar matching-item counts, and unread indicators to work seamlessly with Kanban just like every other View.
 
-**Why this priority**: Keeping Kanban consistent with the rest of the Saved Views experience ensures users don't have to learn a separate filtering or navigation model.
+**Why this priority**: Keeping Kanban consistent with the rest of the Views experience ensures users don't have to learn a separate filtering or navigation model.
 
 **Independent Test**: Pin a Kanban view to the sidebar with the matching-item counter and unread indicator enabled. Verify the sidebar count matches the cards visible on the board. Type a search term into the view's inline search bar and verify cards filter across all columns (updating column counts live). Change **Sort** from Updated Date to Due Date and verify cards reorder inside every column. Have a collaborator edit a matching note and verify the sidebar unread indicator appears and clears after viewing.
 
@@ -96,9 +96,9 @@ As a household member using a pinned Kanban view daily, I want inline search, bo
 ### Functional Requirements
 
 - **FR-001**: The app MUST add **Kanban** as a fifth selectable presentation in **View as** alongside **Notes**, **Todos**, **Calendar**, and **Contacts** across iPhone, iPad, and Mac.
-- **FR-002**: A Kanban view MUST evaluate the Saved View's board filter and inline search against household **Markdown notes** (one note per card; inline checklist items are not standalone cards).
+- **FR-002**: A Kanban view MUST evaluate the View's board filter and inline search against household **Markdown notes** (one note per card; inline checklist items are not standalone cards).
 - **FR-003**: Each Kanban view MUST store an ordered list of explicit columns, where each column has a display name, an accent color, a default folded/expanded state, and one or more writable frontmatter matching rules (`key: value`, `key: empty/null`, or `assigned_to: me`).
-- **FR-004**: When a Saved View is switched to **View as: Kanban** with no columns configured yet, the app MUST initialize Fizzy-style starter defaults: **Not Now** (`status: not-now`, folded), **Maybe?** catch-all enabled (expanded), and **Done** (`status: done`, folded).
+- **FR-004**: When a View is switched to **View as: Kanban** with no columns configured yet, the app MUST initialize Fizzy-style starter defaults: **Not Now** (`status: not-now`, folded), **Maybe?** catch-all enabled (expanded), and **Done** (`status: done`, folded).
 - **FR-005**: Each Kanban view MUST provide a view-level toggle (**Show "Maybe?" column**) that controls whether board-matching notes not matched by any explicit column appear in a **Maybe?** catch-all column or are omitted from the board without modifying those notes.
 - **FR-006**: Column placement MUST evaluate explicit columns left-to-right using **first match wins** (a note matches a column only if it satisfies all of that column's rules, where `empty/null` matches an absent or blank property value and `me` matches the current viewer). Every note MUST appear in at most one column.
 - **FR-007**: Moving a card into an explicit target column MUST apply **only** the target column's explicit rules to the note's YAML frontmatter — setting each specified value (resolving `me` to the current viewer's identity), removing each `empty/null` key, and leaving all unmentioned frontmatter keys and the note body untouched.
@@ -109,13 +109,13 @@ As a household member using a pinned Kanban view daily, I want inline search, bo
 - **FR-012**: On Mac and iPad (regular width), folded columns MUST render as slim vertical strips showing the column's color accent, title, and matching card count; tapping a folded strip MUST expand it, and users MUST be able to fold an expanded column back.
 - **FR-013**: On compact iPhone screens, columns MUST render as a full-width collapsible vertical layout showing each column's color accent, title, and card count, with cards displayed at full readable width without requiring cramped side-by-side horizontal scrolling.
 - **FR-014**: Users MUST be able to add, rename, recolor, reorder, fold/unfold, edit rules for, and delete columns from the Kanban view's options menu, with validation preventing explicit columns with zero rules.
-- **FR-015**: Cards within each column MUST be ordered according to the Saved View's **Sort** setting, and tapping any card MUST open its source note with Back returning cleanly to the Kanban view.
-- **FR-016**: Household-shared Kanban views MUST sync their column definitions, colors, folded defaults, and `Maybe?` toggle across all household devices without breaking compatibility with existing Saved Views, while personal Kanban views MUST remain local to their creator.
+- **FR-015**: Cards within each column MUST be ordered according to the View's **Sort** setting, and tapping any card MUST open its source note with Back returning cleanly to the Kanban view.
+- **FR-016**: Household-shared Kanban views MUST sync their column definitions, colors, folded defaults, and `Maybe?` toggle across all household devices without breaking compatibility with existing Views, while personal Kanban views MUST remain local to their creator.
 - **FR-017**: Every frontmatter update triggered by a Kanban move MUST preserve human-readable, editable Markdown files and work offline with normal peer-sync convergence on reconnect.
 
 ### Key Entities
 
-- **Kanban View Configuration**: Attached to a Saved View when `View as: Kanban` is used; holds the ordered list of **Kanban Columns** and the **Show "Maybe?" column** toggle.
+- **Kanban View Configuration**: Attached to a View when `View as: Kanban` is used; holds the ordered list of **Kanban Columns** and the **Show "Maybe?" column** toggle.
 - **Kanban Column**: A named stage on a board with an identifier, display title, accent color, default folded state, and one or more **Column Property Rules**.
 - **Column Property Rule**: A single writable frontmatter criterion consisting of a property key (such as `status` or `assigned_to`) and a target state: a literal value, **Empty** (`null` / absent), or **Current user** (`me`, for assignee fields).
 - **Kanban Card**: A visual projection of a matching household Markdown note showing its icon, title, short preview, due badge, assignee indicator, tags, and lock state.
@@ -124,7 +124,7 @@ As a household member using a pinned Kanban view daily, I want inline search, bo
 
 ### Measurable Outcomes
 
-- **SC-001**: A household member can switch any Saved View to Kanban and move a note between two stages in a single direct interaction (one drag on Mac/iPad or one "Move to…" selection on iPhone), reducing stage updates from 5+ manual note-editing steps to 1 action.
+- **SC-001**: A household member can switch any View to Kanban and move a note between two stages in a single direct interaction (one drag on Mac/iPad or one "Move to…" selection on iPhone), reducing stage updates from 5+ manual note-editing steps to 1 action.
 - **SC-002**: 100% of card moves leave the underlying Markdown note's body and unmentioned frontmatter properties completely unchanged while writing valid, human-readable YAML frontmatter for the target column's rules.
 - **SC-003**: On Mac and iPad, folding `Not Now` and `Done` keeps active columns comfortably visible without horizontal scrolling for boards with 2–3 active stages, and expanding or folding any column responds immediately.
 - **SC-004**: On compact iPhone (including Dark Mode and Accessibility text sizes), every column header, card title, metadata badge, and "Move to…" action remains legible and operable with zero clipped controls or horizontal overflow.
@@ -134,6 +134,6 @@ As a household member using a pinned Kanban view daily, I want inline search, bo
 
 - **Single-stage card model**: In v1, cards represent Markdown notes only; inline checklist items (`- [ ]`) continue to be managed in **Todos** views.
 - **No automatic background mutations**: Unlike 37signals' hosted Fizzy service, Spiti+ will not silently auto-close or auto-postpone stale notes in the background in v1, preserving explicit household control over note edits.
-- **Within-column ordering**: Cards inside each column follow the Saved View's existing **Sort** setting (e.g., Updated Date, Due Date, Created Date, Name) rather than storing custom manual drag-ranking metadata in v1.
+- **Within-column ordering**: Cards inside each column follow the View's existing **Sort** setting (e.g., Updated Date, Due Date, Created Date, Name) rather than storing custom manual drag-ranking metadata in v1.
 - **Inline card creation**: Creating new notes directly via an inline "+ Add card" button inside a column is deferred to a follow-up unless prioritized during planning; users create notes via existing Spiti+ flows and triage them on the board.
-- **Platform scope**: Initial delivery targets the existing Spiti+ Apple app (iPhone, iPad, and Mac) with forward-compatible Saved View storage so sibling/future clients remain unaffected.
+- **Platform scope**: Initial delivery targets the existing Spiti+ Apple app (iPhone, iPad, and Mac) with forward-compatible View storage so sibling/future clients remain unaffected.

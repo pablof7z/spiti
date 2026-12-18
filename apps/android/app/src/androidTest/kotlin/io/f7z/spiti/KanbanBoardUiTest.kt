@@ -319,15 +319,15 @@ class KanbanBoardUiTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("saved-view-title-button").performClick()
-        composeRule.onNodeWithTag("saved-view-rename-input").performTextReplacement("My draft")
+        composeRule.onNodeWithTag("view-title-button").performClick()
+        composeRule.onNodeWithTag("view-rename-input").performTextReplacement("My draft")
         composeRule.runOnIdle {
             published = published.copy(title = "Peer update")
             source = "# Peer update\n"
         }
         composeRule.onNodeWithText("Done").performClick()
         composeRule.onNodeWithText("My draft").assertIsDisplayed()
-        composeRule.onNodeWithTag("saved-view-save-button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("view-save-button").assertIsNotEnabled()
         composeRule.onNodeWithText("Discard draft and reload").performClick()
         composeRule.onNodeWithText("Peer update").assertIsDisplayed()
         composeRule.runOnIdle { assertEquals(0, saves) }

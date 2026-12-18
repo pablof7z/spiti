@@ -55,12 +55,12 @@
 
 ## Restated
 
-Replace the iPhone bottom tab bar and the hardcoded Todos, Calendar, and Contacts sidebar destinations with a unified Search and Saved Views model, where Views are saved, filtered searches rendered with a chosen layout (note, todo, calendar, or contact) and pinned in a "Views" section of the sidebar above "Pinned". The UI should use progressive disclosure so simple searches stay effortless for non-technical household members while supporting richer filter conditions, sorting, and view options when needed.
+Replace the iPhone bottom tab bar and the hardcoded Todos, Calendar, and Contacts sidebar destinations with a unified Search and Views model, where Views are saved, filtered searches rendered with a chosen layout (note, todo, calendar, or contact) and pinned in a "Views" section of the sidebar above "Pinned". The UI should use progressive disclosure so simple searches stay effortless for non-technical household members while supporting richer filter conditions, sorting, and view options when needed.
 
 ## Origin & Context
 
 - **Raised by**: Pablo (project owner)
-- **Trigger**: Observation that the iPhone bottom tab bar and hardcoded sidebar tabs (`Todos`, `Calendar`, `Contacts`) are conceptually just saved views with filters, and should be unified under a richer search experience.
+- **Trigger**: Observation that the iPhone bottom tab bar and hardcoded sidebar tabs (`Todos`, `Calendar`, `Contacts`) are conceptually just views with filters, and should be unified under a richer search experience.
 
 ## First-Glance Unknowns
 

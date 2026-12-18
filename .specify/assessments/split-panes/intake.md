@@ -21,7 +21,7 @@ Allow users to split the workspace view into multiple horizontal and vertical pa
 ## First-Glance Unknowns
 
 - [NEEDS CLARIFICATION: Which platforms should support split panes — Mac Catalyst only, Mac + iPad, or also iPhone (compact)?]
-- [NEEDS CLARIFICATION: Which "items" can be opened in a pane — only Markdown notes, or also Saved Views (Todos, Calendar, Contacts), Search, and Agent sessions?]
+- [NEEDS CLARIFICATION: Which "items" can be opened in a pane — only Markdown notes, or also Views (Todos, Calendar, Contacts), Search, and Agent sessions?]
 - [NEEDS CLARIFICATION: Should arbitrary recursive splits (iTerm2-style binary tree with horizontal + vertical nesting and resizable dividers) be supported, or is a simpler bounded layout (e.g., 2-up or flat grid) sufficient?]
 - [NEEDS CLARIFICATION: How should sidebar clicks, Quick Open (`⌘O`), links inside notes, and Back/Forward history target the active (focused) pane vs. open a new split?]
 - [NEEDS CLARIFICATION: What happens when the same note is open in two panes simultaneously (live sync between panes, read/edit mode independence, collaborator presence)?]

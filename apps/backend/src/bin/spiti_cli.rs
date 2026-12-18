@@ -256,10 +256,10 @@ pub(crate) enum Command {
     )]
     Mv(MoveArgs),
 
-    /// Search notes or evaluate a Saved View query
+    /// Search notes or evaluate a View query
     #[command(
         display_order = 106,
-        long_about = "Search notes by free text (--text), evaluate a Saved View query (--view), or combine both to filter a Saved View with extra text.",
+        long_about = "Search notes by free text (--text), evaluate a View query (--view), or combine both to filter a View with extra text.",
         after_long_help = search_after_long_help()
     )]
     Search(SearchArgs),
@@ -284,7 +284,7 @@ pub(crate) enum Command {
     /// Open a path in the Spiti+ Mac app
     #[command(
         display_order = 108,
-        long_about = "Open any logical Spiti+ path (note, Saved View, root `/`, or a not-yet-created path) in the Spiti+ Mac app.\n\nDefaults to revealing an already-open tab or pane for that path in the matching group's window. Opening a path that does not exist yet opens an empty draft buffer that is created only when you write to it.",
+        long_about = "Open any logical Spiti+ path (note, View, root `/`, or a not-yet-created path) in the Spiti+ Mac app.\n\nDefaults to revealing an already-open tab or pane for that path in the matching group's window. Opening a path that does not exist yet opens an empty draft buffer that is created only when you write to it.",
         after_long_help = styled_examples(&[
             "spiti open /projects/spiti -g personal",
             "spiti open /views/todos --new-tab -g personal",
@@ -898,7 +898,7 @@ pub(crate) struct SearchArgs {
     )]
     pub(crate) text: Option<String>,
 
-    /// Saved View JSON file, `-` for stdin, or a workspace Saved View note path
+    /// View JSON file, `-` for stdin, or a workspace View note path
     #[arg(long, value_name = "FILE_OR_PATH")]
     pub(crate) view: Option<String>,
 

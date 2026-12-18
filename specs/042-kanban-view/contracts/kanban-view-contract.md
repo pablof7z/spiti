@@ -1,6 +1,6 @@
 # Contracts: Fizzy-Style Kanban View (`042-kanban-view`)
 
-## 1. Saved View Persistence Schema (`.settings.json` & `personal-views.json`)
+## 1. View Persistence Schema (`.settings.json` & `personal-views.json`)
 
 When a `SavedView` uses `"viewAs": "kanban"`, it persists an optional `"kanbanConfig"` object inside the view entry (forward-compatible with existing clients that ignore unknown keys):
 

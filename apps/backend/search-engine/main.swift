@@ -234,7 +234,7 @@ private func evaluate(_ request: Request) throws -> Response {
 
 do {
     let decoder = JSONDecoder()
-    decoder.userInfo[.requireCanonicalSavedQuery] = true
+    decoder.userInfo[.requireCanonicalViewQuery] = true
     let request = try decoder.decode(Request.self, from: FileHandle.standardInput.readDataToEndOfFile())
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

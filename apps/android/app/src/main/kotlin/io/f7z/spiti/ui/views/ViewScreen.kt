@@ -284,11 +284,11 @@ internal fun BrokenViewContent(
         }
         else -> {
             title = "View Removed"
-            description = "This saved view is no longer available."
+            description = "This view is no longer available."
         }
     }
     Column(
-        modifier = modifier.fillMaxSize().padding(24.dp).testTag("saved-view-unavailable"),
+        modifier = modifier.fillMaxSize().padding(24.dp).testTag("view-unavailable"),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -563,7 +563,7 @@ internal fun ViewScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .testTag("saved-view-screen-${view.id}"),
+            .testTag("view-screen-${view.id}"),
     ) {
         // View header bar (title, icon, count/unread, filters, options, Save)
         Surface(
@@ -588,7 +588,7 @@ internal fun ViewScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(enabled = !isReadOnly) { showIconPicker = true }
-                            .testTag("saved-view-icon-button"),
+                            .testTag("view-icon-button"),
                     ) {
                         Box(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -614,7 +614,7 @@ internal fun ViewScreen(
                                 renameInput = draftTitle
                                 showRenameDialog = true
                             }
-                            .testTag("saved-view-title-button"),
+                            .testTag("view-title-button"),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -631,7 +631,7 @@ internal fun ViewScreen(
                                 Surface(
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                     shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.testTag("saved-view-count-badge"),
+                                    modifier = Modifier.testTag("view-count-badge"),
                                 ) {
                                     Text(
                                         text = evaluation.matchingCount.toString(),
@@ -647,7 +647,7 @@ internal fun ViewScreen(
                                         .size(8.dp)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.primary)
-                                        .testTag("saved-view-unread-dot"),
+                                        .testTag("view-unread-dot"),
                                 )
                             }
                         }
@@ -655,7 +655,7 @@ internal fun ViewScreen(
                             text = "Shared with group",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("saved-view-scope-label"),
+                            modifier = Modifier.testTag("view-scope-label"),
                         )
                     }
 
@@ -664,7 +664,7 @@ internal fun ViewScreen(
                             activeEditingRule = null
                             showFilterSheet = true
                         },
-                        modifier = Modifier.testTag("saved-view-filter-button"),
+                        modifier = Modifier.testTag("view-filter-button"),
                     ) {
                         Icon(
                             imageVector = Icons.Default.FilterAlt,
@@ -734,7 +734,7 @@ internal fun ViewScreen(
                             onClick = { persist(liveDraftView) },
                             enabled = !saving && !hasConflict,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("saved-view-save-button"),
+                            modifier = Modifier.testTag("view-save-button"),
                         ) {
                             Text("Save")
                         }
@@ -761,7 +761,7 @@ internal fun ViewScreen(
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("saved-view-search-field"),
+                        .testTag("view-search-field"),
                 )
 
                 if (!draftFilter.isEmpty && (showFilterPills || draftViewAs == ViewPresentation.NOTES)) {
@@ -987,7 +987,7 @@ internal fun ViewScreen(
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("saved-view-rename-input"),
+                        .testTag("view-rename-input"),
                 )
             },
             confirmButton = {
@@ -1588,7 +1588,7 @@ fun ViewFilterEditorSheet(
                     .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp)
-                    .testTag("saved-view-filter-sheet"),
+                    .testTag("view-filter-sheet"),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(

@@ -37,7 +37,7 @@ final class CrossPlatformFixturesTests: XCTestCase {
             "markdown/live-collaboration.json",
             "settings/settings-roundtrip.json",
             "settings/layered-settings-cases.json",
-            "settings/saved-view-eval-corpus.json",
+            "settings/view-eval-corpus.json",
             "views/seen-changes-cases.json",
             "views/todos-views-cases.json",
             "views/calendar-ics-cases.json",
@@ -56,7 +56,7 @@ final class CrossPlatformFixturesTests: XCTestCase {
         }
     }
 
-    func testSettingsSavedViewFixturesDecodeInSwift() throws {
+    func testSettingsUnknownKeysRoundtripInSwift() throws {
         let obj = try loadJSONObject("settings/settings-roundtrip.json")
         guard let rootSettings = obj["rootSettingsJson"] as? [String: Any] else {
             XCTFail("Expected rootSettingsJson object in settings/settings-roundtrip.json")

@@ -18,7 +18,7 @@ Unify Spiti+ navigation across iPhone, iPad, and Mac by removing the compact iPh
 **Project Type**: Native Apple mobile + desktop app (`apps/ios/Spiti`)  
 **Performance Goals**: Instant interactive filter evaluation (<50ms for typical household workspaces of 50–1,000 notes) and smooth 60fps sidebar/list rendering  
 **Constraints**: Offline-first, zero `#available(iOS ...)` guards, zero `.ultraThinMaterial`/`.thinMaterial` custom chrome, `pbxproj` kept in sync via `xcodegen`, full VoiceOver & Accessibility XXXL compliance  
-**Scale/Scope**: Household workspaces (1–20 members, tens to low thousands of Markdown notes, 3–30 saved views)
+**Scale/Scope**: Household workspaces (1–20 members, tens to low thousands of Markdown notes, 3–30 views)
 
 ## Constitution Check
 
@@ -58,7 +58,7 @@ apps/ios/Spiti/
 ├── NoteDocument.swift             # EDIT: Parse/set created_at timestamp
 ├── WorkspaceIndex.swift           # EDIT: Expose createdAt on WorkspaceEntrySummary & snapshots
 ├── WorkspaceStore.swift           # EDIT: Stamp created_at on createNote; load/save household & personal views; evaluate sidebar view summaries
-├── WorkspaceSyncCoordinator.swift # EDIT: Sync helper for persisting household saved views + nudgeSync
+├── WorkspaceSyncCoordinator.swift # EDIT: Sync helper for persisting household views + nudgeSync
 ├── SearchView.swift               # EDIT: 3-tier progressive Search (Tier 1 casual, Tier 2 facets, Tier 3 Advanced Rules + Save View sheet)
 ├── SavedViewDetailView.swift      # NEW: Unified renderer for any SavedView (Notes, Todos [nested/grouped/list], Calendar, Contacts) + view menu
 ├── TodosView.swift                # EDIT: Support TodoViewLayout (.nested, .grouped, .list) and custom filter/items injection
@@ -67,13 +67,13 @@ apps/ios/Spiti/
 ├── WorkspaceSplitView.swift       # EDIT: Replace .calendar/.todos/.contacts with .savedView(id:); wire Views section
 ├── WorkspaceViews.swift           # EDIT: Remove compactTabView & WorkspaceTab; unified NavigationStack on iPhone with top-bar Search button
 ├── SpitiCommands.swift            # EDIT: Update Go menu (Home ⌘1, Agent ⌘2, Search ⌘K/⇧⌘F)
-└── DESIGN.md                      # EDIT: Document unified navigation & Saved Views patterns
+└── DESIGN.md                      # EDIT: Document unified navigation & Views patterns
 
 apps/ios/SpitiTests/
 └── SavedViewsTests.swift          # NEW: Comprehensive unit tests for AST evaluation, storage, defaults, counts/unread, layouts, created_at
 ```
 
-**Structure Decision**: Keep all Saved Views domain models, evaluation logic, and personal persistence in three focused, pure-Swift files (`SavedViewModels.swift`, `SavedViewEvaluator.swift`, `PersonalViewsStore.swift`), integrate cleanly with existing `LayeredSettings.swift`, `WorkspaceStore.swift`, `TodosView.swift`, `SearchView.swift`, and the unified sidebar/navigation views, and regenerate `Spiti.xcodeproj` via `xcodegen`.
+**Structure Decision**: Keep all Views domain models, evaluation logic, and personal persistence in three focused, pure-Swift files (`SavedViewModels.swift`, `SavedViewEvaluator.swift`, `PersonalViewsStore.swift`), integrate cleanly with existing `LayeredSettings.swift`, `WorkspaceStore.swift`, `TodosView.swift`, `SearchView.swift`, and the unified sidebar/navigation views, and regenerate `Spiti.xcodeproj` via `xcodegen`.
 
 ## Complexity Tracking
 

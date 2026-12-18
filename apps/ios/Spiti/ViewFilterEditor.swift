@@ -72,7 +72,7 @@ enum DateTargetKind: String, CaseIterable, Identifiable, Hashable {
 }
 
 /// Configures the shared filter builder (`FilterGroupBuilderList`, `PropertyKeyPickerView`,
-/// `FilterCriterionEditorView`) for either general Saved View / board filters or writable
+/// `FilterCriterionEditorView`) for either general View / board filters or writable
 /// Kanban column matching rules.
 enum FilterBuilderMode: Equatable, Hashable {
     case viewFilter
@@ -994,7 +994,7 @@ struct ViewDisplayToolbarControls: View {
                         systemImage: isPinned ? "pin.slash" : "pin"
                     )
                 }
-                .accessibilityIdentifier("saved-view-toggle-pin-button")
+                .accessibilityIdentifier("view-toggle-pin-button")
             }
         } label: {
             Label("View Options", systemImage: "ellipsis.circle")

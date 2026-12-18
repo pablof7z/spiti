@@ -26,13 +26,13 @@
 
 ## 3. Query & Filter Model (`ArchiveFilterMode`)
 
-- **Decision**: Add `enum ArchiveFilterMode: String, Codable, CaseIterable, Hashable, Sendable { case exclude, include, only }` as a top-level optional property `var archived: ArchiveFilterMode = .exclude` on `SavedView` (omitted from encoded JSON when `.exclude` for full backwards compatibility with existing Saved Views and CLI queries).
+- **Decision**: Add `enum ArchiveFilterMode: String, Codable, CaseIterable, Hashable, Sendable { case exclude, include, only }` as a top-level optional property `var archived: ArchiveFilterMode = .exclude` on `SavedView` (omitted from encoded JSON when `.exclude` for full backwards compatibility with existing Views and CLI queries).
   - In `SavedViewEvaluator`: apply `archived` mode across all five presentations (`notes`, `todos`, `calendar`, `contacts`, `kanban`) before evaluating `FilterGroup` rules:
     - `.exclude`: skip effectively archived items (unless the `FilterGroup` explicitly queries `property:archived`, in which case treat as `.include` so explicit property rules still work).
     - `.include`: evaluate both active and archived items.
     - `.only`: evaluate only effectively archived items.
   - `apps/backend/search-engine/main.swift` compiles the exact same `SavedViewModels.swift`, `WorkspaceIndex.swift`, and `SavedViewEvaluator.swift`, so `spiti search` CLI inherits archive filtering automatically (with `{"archived":"include"}` / `{"archived":"only"}` JSON support).
-- **Rationale**: A top-level query option avoids awkward interactions with `any` (OR) filter groups, keeps existing Saved View JSON 100% backwards-compatible, and gives one uniform control across Notes, Todos, Calendar, Contacts, Kanban, Search, and CLI search.
+- **Rationale**: A top-level query option avoids awkward interactions with `any` (OR) filter groups, keeps existing View JSON 100% backwards-compatible, and gives one uniform control across Notes, Todos, Calendar, Contacts, Kanban, Search, and CLI search.
 - **Alternatives considered**:
   - *Adding `.archived` as a `FilterField` inside `FilterGroup`*: Rejected because placing an archive rule inside an `OR` (`match: .any`) group produces ambiguous semantics and requires extra boilerplate in `FilterCriterionEditorState`.
 
@@ -52,7 +52,7 @@
 - **Decision**:
   - Add `isDirectlyArchived: Bool` to `WorkspaceSidebarTree.SidebarSignature` so toggling `archived: true` on any parent note invalidates the cached sidebar tree immediately.
   - Filter out `entry.isArchived` in `WorkspaceSidebarTree.build(from:textForPath:)`, `WorkspaceSidebarTree.unseenKindByNodeID(...)`, `QuickOpenView` (`store.index.entries`), `SegmentedAutocompletePopover`, and all default `WorkspaceIndex` collections (`pinnedItems`, `recentItems`, `dueSoonItems`, `contacts`, `directoryCards`, `allTags`, `contactTags`, `search`).
-  - Provide `WorkspaceEntrySummary.displayTitle` (returns `"\(title) (Archived)"` when `isArchived`, else `title`) and a shared helper `WorkspaceArchiveDisplay.titled(_:isArchived:)` used in note headers, open tab titles (`WorkspaceTabStripView`), Search/Saved View result rows, Kanban cards, Todos headers, Calendar items, Contacts rows, and `spiti-search-engine` output.
+  - Provide `WorkspaceEntrySummary.displayTitle` (returns `"\(title) (Archived)"` when `isArchived`, else `title`) and a shared helper `WorkspaceArchiveDisplay.titled(_:isArchived:)` used in note headers, open tab titles (`WorkspaceTabStripView`), Search/View result rows, Kanban cards, Todos headers, Calendar items, Contacts rows, and `spiti-search-engine` output.
   - When viewing an archived note directly in `WorkspaceViews`, display a compact native status bar (standard SwiftUI `HStack` with `Label` and bordered `Button("Unarchive")` for directly archived notes, or `Button("Open <Ancestor>")` for ancestor-archived notes, using system `.secondarySystemGroupedBackground`—no `.ultraThinMaterial` chrome) and offer `Archive` / `Unarchive` in the existing native `Menu` (`note-actions`).
 - **Rationale**: Keeps every single surface consistent with zero stale caches, zero fake native chrome, and immediate visual clarity (`(Archived)`) whenever an archived item is displayed.
 - **Alternatives considered**:

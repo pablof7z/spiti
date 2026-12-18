@@ -10,7 +10,7 @@
 - [ ] T003 Update `apps/ios/Spiti/CalendarModel.swift` (`WorkspaceCalendarItem`, `WorkspaceCalendarExtractor`) to carry separate `assignedMemberIDs` and `mentionedMemberIDs`.
 - [ ] T004 Update `apps/ios/Spiti/WorkspaceIndex.swift` and `apps/ios/Spiti/WorkspaceStore.swift` to pass `roster: HouseholdRoster?` into `WorkspaceIndex.build(...)` / `PageCache.build(...)`, invalidate `PageCache` when roster handle signature changes, store separate `assignedMemberIDs` and `mentionedMemberIDs` on `WorkspaceEntrySummary`, and support `@<member>` lookup in `WorkspaceIndex.search`.
 
-## Phase 2 — Saved Views, Evaluator & Native Filter UI (US1, US2, US4)
+## Phase 2 — Views, Evaluator & Native Filter UI (US1, US2, US4)
 
 - [ ] T005 Update `apps/ios/Spiti/SavedViewModels.swift` to add `FilterField.mentions` (`"mentions"`) to `FilterField` and `FilterField.standardFields`.
 - [ ] T006 Update `apps/ios/Spiti/SavedViewEvaluator.swift` to split `EvalTarget.memberIDs` into `assignedMemberIDs` and `mentionedMemberIDs`, evaluate `.assigned` strictly against `assignedMemberIDs`, and add `evaluateMentionsRule` evaluating strictly against `mentionedMemberIDs` (including dynamic `Me`, `in`/`notIn`, `exists`/`isEmpty`).

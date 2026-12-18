@@ -42,7 +42,7 @@ xcodebuild test \
 
 Build and launch on a disposable compact iPhone simulator and an iPad simulator (plus Mac Catalyst) with synthetic project notes:
 
-1. Open a Saved View → tap `...` → **View as** → **Kanban**.
+1. Open a View → tap `...` → **View as** → **Kanban**.
 2. Confirm Fizzy defaults appear (`Not Now` folded, `Maybe?` expanded, `Done` folded).
 3. Tap `...` → **Columns…**: add `Research` (`assigned_to: empty`, `status: research`) and `Implement` (`assigned_to: dev-agent`, `status: implement`), reorder columns, toggle `Maybe?` off and back on.
 4. On iPad/Mac: click folded `Done` strip to expand it, fold it back, drag a card from `Maybe?` to `Research` and verify the note's frontmatter updates cleanly.

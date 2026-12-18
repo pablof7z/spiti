@@ -2106,7 +2106,7 @@ final class SegmentedEditorSession {
         persist(scope: .document)
     }
 
-    // MARK: - Inline Saved View Widget Mutations
+    // MARK: - Inline View Widget Mutations
 
     func updateInlineViewBlock(blockID: UUID, rawCode: String) {
         guard allowsEditing,

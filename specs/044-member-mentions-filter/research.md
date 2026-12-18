@@ -9,9 +9,9 @@
 - **Decision**: Introduce a single canonical parser `WorkspaceMentions` (in `apps/ios/Spiti/WorkspaceMentions.swift`, compiled into both `Spiti` and `spiti-search-engine`) mirroring `WorkspaceHashtags` (`WorkspaceIndex.swift`). It extracts both:
   1. **Structured member mentions**: `\[@([^\[\]\r\n]+)\]\(household-member:([0-9a-fA-F-]{36})\)` → resolves to `(memberID: UUID, displayName: String, range: NSRange)`.
   2. **Plain-text member `@handle` mentions**: `@<token>` preceded by start-of-string or a non-alphanumeric delimiter (`^|[\s(\[{,:;—–-]`), excluding email addresses (preceded by word/email characters), inline code spans (`` `...` ``), fenced code blocks, Markdown link URLs (`](...)`), bare URLs (`https?://...`), and ranges already covered by structured mentions. Trailing punctuation (`,`, `.`, `:`, `;`, `?`, `!`, `)`, `]`, `}`) is stripped before handle matching.
-- **Rationale**: Mirrors the `single-hashtag-parser` architecture already proven in `WorkspaceHashtags` and enforced by `check-ios-guardrails.py`. Sharing one parser across `WorkspaceIndex`, `TodosModel`, `CalendarModel`, `MarkdownProseParser`, `MarkdownProseStyler`, and `spiti-search-engine` guarantees the editor, reader, Search, Saved Views, and CLI never disagree on what counts as a member mention (FR-012).
+- **Rationale**: Mirrors the `single-hashtag-parser` architecture already proven in `WorkspaceHashtags` and enforced by `check-ios-guardrails.py`. Sharing one parser across `WorkspaceIndex`, `TodosModel`, `CalendarModel`, `MarkdownProseParser`, `MarkdownProseStyler`, and `spiti-search-engine` guarantees the editor, reader, Search, Views, and CLI never disagree on what counts as a member mention (FR-012).
 - **Alternatives considered**:
-  - *Separate regexes in `TodosModel`, `NoteMarkdown`, and `MarkdownProseParser`*: Rejected — causes drift between what is styled in the editor/reader and what matches in Saved Views.
+  - *Separate regexes in `TodosModel`, `NoteMarkdown`, and `MarkdownProseParser`*: Rejected — causes drift between what is styled in the editor/reader and what matches in Views.
   - *Indexing arbitrary non-member `@tokens`*: Rejected per Pablo's locked scope decision ("scope is only member handles").
 
 ### 2. Roster Handle Matching Rules for Plain-Text `@handle`
@@ -33,13 +33,13 @@
 - **Alternatives considered**:
   - *Keeping a combined `memberIDs` field*: Rejected — makes it impossible to filter `Assigned: Me` without body mentions leaking in.
 
-### 4. Query Schema, Saved Views, Search Tier 1, and CLI Search Parity
+### 4. Query Schema, Views, Search Tier 1, and CLI Search Parity
 - **Decision**:
   - Add `case mentions` (`rawValue: "mentions"`) to `FilterField` in `SavedViewModels.swift` (included in `FilterField.standardFields` alongside `.assigned` and `.tags`, supporting operators `.inList`, `.notInList`, `.equals`, `.notEquals`, `.exists`, `.isEmpty`, and dynamic `SavedViewAssigneeToken.currentUser` / `"me"`).
   - Add `evaluateMentionsRule` in `SavedViewEvaluator.swift` evaluating against `target.mentionedMemberIDs` (no `"unassigned"` token — empty mentions are expressed via `.isEmpty` / "No mentions").
   - **Search Tier 1 (`@<member>`)**: In `WorkspaceIndex.search` and `SearchView`, recognize leading `@<query>` (parallel to `#<query>`) to match entries whose `mentionedMemberIDs` contain any active member matching `<query>`, without exposing boolean/rule chrome (FR-007).
   - **CLI Search Parity (`spiti-search-engine` + `control_socket.rs`)**: Extend `ControlRequest::SearchSnapshot` in `apps/backend/src/control_socket.rs` to include `"members": [{ "id": ..., "name": ..., "active": ..., "hidden": ... }]` from `entry.peer.roster()`, and update `apps/backend/search-engine/main.swift` to decode optional `members` and construct a `HouseholdRoster` passed to `WorkspaceIndex.build(..., roster:)` and `SavedViewEvaluator.Context(...)`.
-- **Rationale**: Guarantees 100% parity between in-app Saved Views and `spiti search` CLI queries (FR-011, SC-004), including plain-text `@Pablo` mentions in CLI snapshots.
+- **Rationale**: Guarantees 100% parity between in-app Views and `spiti search` CLI queries (FR-011, SC-004), including plain-text `@Pablo` mentions in CLI snapshots.
 - **Alternatives considered**:
   - *Only supporting structured UUID mentions in CLI Search*: Rejected — violates FR-011 and SC-004 when notes contain plain `hello, @Pablo`.
 

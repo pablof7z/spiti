@@ -34,7 +34,7 @@ Keyboard-first Spiti+ users on Mac Catalyst and iPadOS (and power users on iPhon
 
 ## Cost of Inaction
 
-Users continue manually typing file paths when referencing notes to agents or other apps, and discoverability of Spiti+'s growing command surface (panes, tabs, saved views, locks, pins, groups) degrades as more features ship.
+Users continue manually typing file paths when referencing notes to agents or other apps, and discoverability of Spiti+'s growing command surface (panes, tabs, views, locks, pins, groups) degrades as more features ship.
 
 ## Open Questions
 

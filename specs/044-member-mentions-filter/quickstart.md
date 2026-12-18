@@ -53,6 +53,6 @@ Expected:
 Launch on a dedicated iPhone simulator (and Mac Catalyst) with synthetic household members (`Pablo`, `Eleni`):
 1. Open a note with structured `@Pablo`, plain `hello, @Pablo`, and page link `@Questions Import`. Verify both `@Pablo` mentions appear styled identically and are non-tappable in both read and edit modes, while `@Questions Import` remains tappable.
 2. Open Search, type `@Pablo`, verify matching notes appear.
-3. Open Filter → **Mentions**, toggle `Current user` and save as a Saved View; verify live sidebar count and unread indicator.
+3. Open Filter → **Mentions**, toggle `Current user` and save as a View; verify live sidebar count and unread indicator.
 4. Verify **Assigned: Current user** excludes mention-only notes.
 5. Verify Light, Dark, and Accessibility XXXL Dynamic Type without clipped controls.

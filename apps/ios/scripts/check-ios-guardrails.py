@@ -175,8 +175,8 @@ def check_swift_files(root: pathlib.Path) -> list[str]:
         ),
         (
             "no-legacy-view-concepts",
-            re.compile(r"\b(?:SavedView\w*|AttachedViewSpec|SavedViewOverlay|attachedViewID|PersonalViewsStore|defaultTodosPath|defaultCalendarPath|defaultContactsPath|defaultViewPaths)\b|case\s+savedView\b"),
-            "Views are ordinary notes at paths (type: view), not 'Saved Views' or attached overlays; use WorkspaceView, ViewDocument, ViewEvaluator, and normal note path routing.",
+            re.compile(r"(?i)\bsaved[-_ ]?views?\b|\b(?:SavedView\w*|SavedQuery\w*|requires?CanonicalSavedQuery|AttachedViewSpec|SavedViewOverlay|attachedViewID|PersonalViewsStore|defaultTodosPath|defaultCalendarPath|defaultContactsPath|defaultViewPaths)\b|case\s+savedView\b"),
+            "Views are ordinary notes at paths (type: view), never 'Saved Views' or attached overlays; use 'View' / 'Views', WorkspaceView, ViewDocument, ViewEvaluator, ViewQuery*, and normal note path routing.",
             lambda p: True,
         ),
         (
@@ -870,6 +870,38 @@ def check_no_tracked_bytecode(root: pathlib.Path) -> list[str]:
     ]
 
 
+def check_no_saved_view_terminology(root: pathlib.Path) -> list[str]:
+    """Rule 28: Views are called 'View' / 'Views', never 'Saved View' / 'Saved Views'."""
+    pattern = re.compile(r"(?i)\bsaved[-_ ]?views?\b|\bSavedQuery\w*\b|\brequires?CanonicalSavedQuery\b")
+    candidates: list[pathlib.Path] = []
+    for single in (
+        root / "apps" / "ios" / "DESIGN.md",
+        root / "apps" / "backend" / "scripts" / "build-search-engine.sh",
+    ):
+        if single.is_file():
+            candidates.append(single)
+    for rel_dir, glob in (
+        ("apps/backend/src", "*.rs"),
+        ("apps/backend/search-engine", "*.swift"),
+        (".agents/skills", "*.md"),
+    ):
+        base = root / rel_dir
+        if base.is_dir():
+            candidates.extend(sorted(base.rglob(glob)))
+
+    errors: list[str] = []
+    for path in candidates:
+        rel = path.relative_to(root)
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+            if pattern.search(line):
+                errors.append(
+                    f"{rel}:{lineno}: [no-saved-view-terminology] "
+                    "Call them 'View' / 'Views' (not 'Saved View' / 'Saved Views' or 'SavedQuery*'); "
+                    "views are ordinary type: view notes."
+                )
+    return errors
+
+
 def main(argv: list[str]) -> int:
     root = pathlib.Path(argv[1]).resolve() if len(argv) > 1 else ROOT
     errors = (
@@ -879,6 +911,7 @@ def main(argv: list[str]) -> int:
         + check_architecture_guardrails(root)
         + check_pbxproj_sync(root)
         + check_no_tracked_bytecode(root)
+        + check_no_saved_view_terminology(root)
     )
     if errors:
         print("Spiti iOS guardrails failed:", file=sys.stderr)

@@ -10,7 +10,7 @@ Household members using Spiti+ on larger screens (Mac and iPad) can only view on
 
 ## Affected Users & Stakeholders
 
-- **Users**: Mac Catalyst Spiti+ users (Pablo as daily driver) who work across multiple notes, saved views, and agent sessions in one sitting.
+- **Users**: Mac Catalyst Spiti+ users (Pablo as daily driver) who work across multiple notes, views, and agent sessions in one sitting.
 - **Users (indirect)**: Compact iPhone users, who must not suffer added chrome or navigation regressions from a large-screen capability.
 - **Stakeholders**: Pablo (project owner and sole decision-maker for Spiti+ product scope and UX).
 
@@ -31,7 +31,7 @@ Household members using Spiti+ on larger screens (Mac and iPad) can only view on
 
 ## Success Metrics
 
-- **Task continuity (qualitative)**: A user can compare two notes, reference a Saved View (e.g., Todos/Calendar) while editing a note, or monitor an Agent session beside its target note without leaving either view (baseline: impossible in one window today).
+- **Task continuity (qualitative)**: A user can compare two notes, reference a View (e.g., Todos/Calendar) while editing a note, or monitor an Agent session beside its target note without leaving either view (baseline: impossible in one window today).
 - **Zero single-pane regression**: With one item open, the layout, toolbar chrome, and existing shortcuts (`⌘O`, `⌘K`, `⌘N`, `⌘[`/`⌘]`) behave identically to today (baseline: current `master` UI review tests pass unchanged).
 - **Interaction speed (qualitative)**: Opening a split, moving focus between items, and closing a split take a single shortcut or menu action without losing scroll position or unsaved edits in remaining panes (baseline: N/A).
 

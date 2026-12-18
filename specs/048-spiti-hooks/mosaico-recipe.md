@@ -132,7 +132,7 @@ exec mosaico session send --nsec "${MOSAICO_NSEC:-}" "$target" "$msg"
 
 ## 2. Configure `~/.spiti/daemon/hooks.json`
 
-`spiti daemon` automatically loads `~/.spiti/daemon/hooks.json` alongside `~/.spiti/daemon/config.json`. Use the same Saved View `where` expression syntax as `spiti search` (`specs/039-spiti-cli-search/contracts/search.md`) — or point `view_path` at a Saved View `.md` note in the same group:
+`spiti daemon` automatically loads `~/.spiti/daemon/hooks.json` alongside `~/.spiti/daemon/config.json`. Use the same View `where` expression syntax as `spiti search` (`specs/039-spiti-cli-search/contracts/search.md`) — or point `view_path` at a View `.md` note in the same group:
 
 ```json
 [
@@ -158,7 +158,7 @@ exec mosaico session send --nsec "${MOSAICO_NSEC:-}" "$target" "$msg"
 ]
 ```
 
-To reuse a Saved View note directly instead of inlining `where`:
+To reuse a View note directly instead of inlining `where`:
 
 ```json
 {

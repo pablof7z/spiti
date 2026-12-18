@@ -66,8 +66,8 @@ Because attached child tasks can be in different states from their parent featur
 - **Intermediate folder has no matching note**: For `projects/spiti/features/import/README.md` where `projects/spiti/README.md` has no `status`, `import` has no matching ancestor and appears as a top-level card; its own matching children attach to `import`.
 - **Parent matches view filter but lands in no column (no fallback column)**: An invisible parent that does not appear on the board must not swallow visible children; folding operates only over notes that land in a board column.
 - **Board search narrows to a child**: When live search matches `task2` but not `feature1`, `feature1` is excluded by the search, so `task2` promotes to a standalone card in `column2` for that search.
-- **Legacy saved views**: Existing Kanban views without `childNotes` or `childPropertyKey` continue to behave identically (`Separate` mode, no child property shown).
-- **Unread indicators**: A Saved View's unread indicator still detects unread changes on attached child notes in `Grouped` mode.
+- **Legacy views**: Existing Kanban views without `childNotes` or `childPropertyKey` continue to behave identically (`Separate` mode, no child property shown).
+- **Unread indicators**: A View's unread indicator still detects unread changes on attached child notes in `Grouped` mode.
 
 ## Requirements *(mandatory)*
 
@@ -86,7 +86,7 @@ Because attached child tasks can be in different states from their parent featur
 - **FR-011**: Each Kanban column (including fallback columns) MUST support an optional `childPropertyKey` setting specifying which frontmatter property value to display on attached child rows inside that column.
 - **FR-012**: When `childPropertyKey` targets an assignee property (`assigned_to`), the displayed value MUST resolve household member identifiers to human-readable member names.
 - **FR-013**: Kanban board settings MUST present the three nested-notes modes using a visual, text-free wireframe illustration per option (Apple Settings style) rather than explanatory footer prose, with full accessibility labels.
-- **FR-014**: Both `childNotes` and per-column `childPropertyKey` MUST persist in Saved View configuration (personal and shared views) and round-trip cleanly without breaking older views.
+- **FR-014**: Both `childNotes` and per-column `childPropertyKey` MUST persist in View configuration (personal and shared views) and round-trip cleanly without breaking older views.
 
 ### Key Entities
 

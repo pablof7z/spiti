@@ -68,14 +68,14 @@ The query fields follow the [same schema as CLI search](../../039-spiti-cli-sear
   - Sidebar drawer sections in order:
     1. Workspace header (tapping navigates to `Home`)
     2. Top items: `Home`, `Agent`
-    3. `Views` (pinned household + personal saved views, each with optional trailing count badge and unread dot)
+    3. `Views` (pinned household + personal views, each with optional trailing count badge and unread dot)
     4. `Pinned` (pinned notes)
     5. `Notes` (indented page tree)
     6. Bottom profile/Settings footer
 - **iPad & Mac Catalyst**:
   - `NavigationSplitView` sidebar sections in order:
     1. Top items: `Home` (`⌘1`), `Agent` (`⌘2`), `Search` (`⌘K` / `⇧⌘F`)
-    2. `Views` (pinned household + personal saved views, with context menu: Edit View, Rename, Pin/Unpin, Delete)
+    2. `Views` (pinned household + personal views, with context menu: Edit View, Rename, Pin/Unpin, Delete)
     3. `Pinned`
     4. `Notes`
   - No hardcoded `Calendar`, `Todos`, or `Contacts` top-level items.

@@ -22,9 +22,9 @@ Add a non-destructive archive state for items in Spiti+ so users can hide finish
 
 ## First-Glance Unknowns
 
-- [NEEDS CLARIFICATION: Which surfaces count as "listings, search, and filters in general" (e.g., sidebar tree, Markdown link lists, Search, Saved Views, Kanban, Todos, Calendar, Contacts, CLI `spiti ls`/`search`, Android)?]
+- [NEEDS CLARIFICATION: Which surfaces count as "listings, search, and filters in general" (e.g., sidebar tree, Markdown link lists, Search, Views, Kanban, Todos, Calendar, Contacts, CLI `spiti ls`/`search`, Android)?]
 - [NEEDS CLARIFICATION: How does recursive path-based archiving interact with individual notes, folder/index notes (`README.md` or `<folder>.md`), direct file paths, and child items that do not have `archived: true` in their own frontmatter?]
-- [NEEDS CLARIFICATION: How does a user view, find, and unarchive an archived item later (e.g., an explicit archive filter/toggle in Search/Saved Views/lists, sidebar disclosure, or CLI flag)?]
+- [NEEDS CLARIFICATION: How does a user view, find, and unarchive an archived item later (e.g., an explicit archive filter/toggle in Search/Views/lists, sidebar disclosure, or CLI flag)?]
 - [NEEDS CLARIFICATION: When swiping "Archive" on a link row inside a note (like `Projects`), should the markdown link line in the parent note remain (and just be hidden when rendering) or be edited/removed?]
 - [NEEDS CLARIFICATION: What happens to open tabs/panes, direct wikilink navigation, backlinks, and agent/CLI tools when targeting an archived note?]
 - [NEEDS CLARIFICATION: Should archiving be represented solely via `archived: true` in YAML frontmatter (portable across plain Markdown, CLI, iOS, Android, and external editors), and what happens for non-Markdown items (images, PDFs, folders without an index note)?]

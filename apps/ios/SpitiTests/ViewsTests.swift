@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class ViewsTests: XCTestCase {
     private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-saved-views-\(UUID().uuidString)")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-views-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -1040,7 +1040,7 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(exactPrefix.first?.tag, "kitchen")
     }
 
-    func testSavedViewResultsViewMapsTodoSortOptions() {
+    func testViewResultsViewMapsTodoSortOptions() {
         XCTAssertEqual(ViewResultsView<EmptyView>.todoSortOption(for: .defaultDueAscending), .dueDate)
         XCTAssertEqual(ViewResultsView<EmptyView>.todoSortOption(for: .defaultTitle), .pageName)
         XCTAssertEqual(
@@ -1295,7 +1295,7 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(todosResult.matchingNotePaths, Set(["parent.md"]))
     }
 
-    func testSavedViewParsingAndResolutionAreDeterministic() {
+    func testViewParsingAndResolutionAreDeterministic() {
         // 1. View note with no spiti-view code fence.
         let bareMarkdown = """
         ---

@@ -3,9 +3,9 @@
 **Feature**: `044-member-mentions-filter`
 **Date**: 2026-12-15
 
-## 1. Saved View & CLI Search Query JSON Contract
+## 1. View & CLI Search Query JSON Contract
 
-The canonical Saved View / `spiti search` query schema adds `"mentions"` as a first-class filter field alongside `"assigned"` and `"tags"`:
+The canonical View / `spiti search` query schema adds `"mentions"` as a first-class filter field alongside `"assigned"` and `"tags"`:
 
 ```json
 {

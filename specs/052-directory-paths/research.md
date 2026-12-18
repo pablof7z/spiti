@@ -16,7 +16,7 @@
 
 ## Decision 2: Isolate `README.md` Exclusively Inside the Path↔Disk Compatibility Layer
 
-- **Decision**: All `README.md` special-casing (`is_readme`, `README.md` fallback when `<dir>.md` is absent) lives exclusively inside `crates/notes-peer/src/logical_path.rs` and its Swift bridge `apps/ios/Spiti/WorkspacePath.swift` (`LogicalPathCatalog`). No UI, sidebar, index, scope, Kanban, or Saved View file may reference `README.md`, `isReadme`, `rootReadme`, or `forReadmePath`.
+- **Decision**: All `README.md` special-casing (`is_readme`, `README.md` fallback when `<dir>.md` is absent) lives exclusively inside `crates/notes-peer/src/logical_path.rs` and its Swift bridge `apps/ios/Spiti/WorkspacePath.swift` (`LogicalPathCatalog`). No UI, sidebar, index, scope, Kanban, or View file may reference `README.md`, `isReadme`, `rootReadme`, or `forReadmePath`.
 - **Rationale**: Prevents agents and new features from propagating `README.md` assumptions across the app. Enforced mechanically via `no-readme-outside-path-layer` in `apps/ios/scripts/check-ios-guardrails.py`.
 - **Alternatives considered**:
   - *Convention-only docs*: Rejected because existing `README.md` references in `WorkspaceSidebarTree.swift` and `WorkspaceIndex.swift` repeatedly misled agents into copying the pattern.
@@ -40,7 +40,7 @@
   - Deduplicate parent links across all link syntaxes (`.md` relative links, extensionless logical links, and `[[wikilink]]` / `[[wikilink|alias]]` / `[[wikilink#anchor]]`) by comparing canonical logical paths.
 - **Rationale**: Ensures `Spiti+` child lists, `Product` generated directory pages, sidebar tree nodes, and CLI `ls` agree 100% on what children exist under any path.
 - **Alternatives considered**:
-  - *Adding synthetic entries to `WorkspaceIndex.entries`*: Rejected because `entries` backs Saved Views, Kanban, Todos, Calendar, Search, Contacts, and Tag counts—injecting synthetic entries would pollute content-only views.
+  - *Adding synthetic entries to `WorkspaceIndex.entries`*: Rejected because `entries` backs Views, Kanban, Todos, Calendar, Search, Contacts, and Tag counts—injecting synthetic entries would pollute content-only views.
 
 ## Decision 5: Native UI Reuse (Zero Custom Chrome)
 

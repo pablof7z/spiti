@@ -9,4 +9,4 @@ python3 apps/backend/tests/search_cli.py \
   target/release/spiti "$engine_dir/spiti-search-engine"
 ```
 
-For a text search, try `spiti --group "$group_id" search --text "#architecture"`. To use nested rules, pass a [query JSON file](contracts/search.md) via `--view query.json`. The [Saved Views spec](../034-saved-search-views/spec.md) describes the rule behavior.
+For a text search, try `spiti --group "$group_id" search --text "#architecture"`. To use nested rules, pass a [query JSON file](contracts/search.md) via `--view query.json`. The [Views spec](../034-saved-search-views/spec.md) describes the rule behavior.

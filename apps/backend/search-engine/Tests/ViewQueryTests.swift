@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import spiti_search_engine
 
-final class SavedQueryTests: XCTestCase {
+final class ViewQueryTests: XCTestCase {
     func testDatePresetsKeepTheSameMatchesAfterEncoding() throws {
         let calendar = Calendar.current
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12)))
@@ -18,7 +18,7 @@ final class SavedQueryTests: XCTestCase {
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
         let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
         let cli = JSONDecoder()
-        cli.userInfo[.requireCanonicalSavedQuery] = true
+        cli.userInfo[.requireCanonicalViewQuery] = true
         for preset in DateFilterPreset.allCases {
             for op in [FilterOperator.equals, .notEquals] {
                 let rule = FilterRule(field: .due, op: op, value: .date(.preset(preset)))
@@ -47,7 +47,7 @@ final class SavedQueryTests: XCTestCase {
         let index = WorkspaceIndex.build(paths: texts.keys.sorted(), textForPath: read, modifiedAtForPath: { _ in now })
         let context = ViewEvaluator.Context(index: index, textForPath: read, currentMemberID: nil, now: now, calendar: calendar)
         let cli = JSONDecoder()
-        cli.userInfo[.requireCanonicalSavedQuery] = true
+        cli.userInfo[.requireCanonicalViewQuery] = true
 
         let cases: [(RelativeDateWindow.Direction, Int, Set<String>)] = [
             (.past, 12, ["past.md", "overdue.md", "today.md"]),
@@ -86,7 +86,7 @@ final class SavedQueryTests: XCTestCase {
         XCTAssertTrue(text.contains("[12,\"days\",\"ago\"]"))
         XCTAssertTrue(text.contains("[30,\"days\",\"in the future\"]"))
         let cli = JSONDecoder()
-        cli.userInfo[.requireCanonicalSavedQuery] = true
+        cli.userInfo[.requireCanonicalViewQuery] = true
         XCTAssertThrowsError(try cli.decode(WorkspaceView.self, from: stored))
         XCTAssertNoThrow(try cli.decode(WorkspaceView.self, from: rewritten))
     }
@@ -119,7 +119,7 @@ final class SavedQueryTests: XCTestCase {
         )
 
         let cli = JSONDecoder()
-        cli.userInfo[.requireCanonicalSavedQuery] = true
+        cli.userInfo[.requireCanonicalViewQuery] = true
 
         let mentionsJSON = Data(#"{"viewAs":"notes","where":{"all":[["mentions","in",["current_user"]]]}}"#.utf8)
         let mentionsView = try cli.decode(WorkspaceView.self, from: mentionsJSON)
@@ -162,7 +162,7 @@ final class SavedQueryTests: XCTestCase {
         )
 
         let cli = JSONDecoder()
-        cli.userInfo[.requireCanonicalSavedQuery] = true
+        cli.userInfo[.requireCanonicalViewQuery] = true
 
         // Default (exclude) hides archived folder and its descendants, but keeps root README and sibling prefix.
         let defaultView = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","where":["text","contains","hello"]}"#.utf8))
@@ -216,7 +216,7 @@ final class SavedQueryTests: XCTestCase {
         )
 
         let cli = JSONDecoder()
-        cli.userInfo[.requireCanonicalSavedQuery] = true
+        cli.userInfo[.requireCanonicalViewQuery] = true
 
         let activeNow = try cli.decode(WorkspaceView.self, from: Data(#"{"viewAs":"notes","where":["presence","exists"]}"#.utf8))
         XCTAssertEqual(

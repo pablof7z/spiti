@@ -1096,7 +1096,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
         }
     }
 
-    func testPinnedSavedViewWithTextAndUpdatedAtFiltersInvalidatesOnProseEdit() throws {
+    func testPinnedViewWithTextAndUpdatedAtFiltersInvalidatesOnProseEdit() throws {
         let scratchDir = FileManager.default.temporaryDirectory.appendingPathComponent("views-inv-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchDir) }

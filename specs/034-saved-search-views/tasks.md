@@ -16,7 +16,7 @@ description: "Actionable, dependency-ordered task list for Spec 034 Saved Search
 - [ ] T003 [P] Add `savedViews` (map keyed by `id`) and `savedViewsSeeded` accessors on `SettingsNode` (preserving `appearance` and `children` at root `"/"`) in `apps/ios/Spiti/LayeredSettings.swift`
 - [ ] T004 [P] Add `createdAt` parsing (handling unquoted ISO dates and ISO-8601 date-times via `extractRawValue` fallback), `settingCreatedAt`, and collapsed-summary auto-hiding for `created_at` in `apps/ios/Spiti/NoteDocument.swift` and `apps/ios/Spiti/WorkspaceIndex.swift`
 - [ ] T005 Create `SavedViewEvaluator.swift` implementing recursive `All`/`Any` predicate evaluation, dynamic `current_user`/`unassigned`, prefix `path`, list `inList`/`notInList`, relative `TODAY +/- N days`, sorting, and `SavedViewEvaluation` (`matchingCount`, `hasUnread`) in `apps/ios/Spiti/SavedViewEvaluator.swift` (depends on T001, T004)
-- [ ] T006 Wire household & personal saved view loading, seeding (`saved_views_seeded`), CRUD, live `SavedViewEvaluation` computation, and `created_at` stamping on newly created notes in `apps/ios/Spiti/WorkspaceStore.swift` and `apps/ios/Spiti/WorkspaceSyncCoordinator.swift` (depends on T002, T003, T004, T005)
+- [ ] T006 Wire household & personal view loading, seeding (`saved_views_seeded`), CRUD, live `SavedViewEvaluation` computation, and `created_at` stamping on newly created notes in `apps/ios/Spiti/WorkspaceStore.swift` and `apps/ios/Spiti/WorkspaceSyncCoordinator.swift` (depends on T002, T003, T004, T005)
 
 ## Phase 2: User Story 4 — View Layouts & Unified View Detail Renderer (P1/P2)
 

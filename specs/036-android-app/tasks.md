@@ -115,24 +115,24 @@ description: "Actionable, dependency-ordered task list for the compatible Spiti+
 
 ## Phase 5: User Story 3 — Saved Search Views, Todos, Calendar, Contacts, Search & Layered Appearance (Priority: P2)
 
-**Goal**: Android users have full parity for pre-seeded and custom Saved Views (personal & shared), Todos, Calendar (Month/Week/Agenda + drag event creation + `.ics`), Contacts (+ Android Contacts import), Quick Open/Search, and Layered Appearance settings.
+**Goal**: Android users have full parity for pre-seeded and custom Views (personal & shared), Todos, Calendar (Month/Week/Agenda + drag event creation + `.ics`), Contacts (+ Android Contacts import), Quick Open/Search, and Layered Appearance settings.
 
 **Independent Test**: Run `:app:connectedDebugAndroidTest` for views/calendar/contacts/search and execute E2E-5 between iOS Simulator and Android Emulator on M1.
 
 ### Tests for User Story 3
 
-- [X] T035 [P] [US3] Write Compose UI tests for Saved View creation/sharing, Todos undo delete, Calendar Month/Week/Agenda + event creation, Contacts search/create, and Quick Open filtering in `apps/android/app/src/androidTest/kotlin/io/f7z/spiti/ViewsAndSearchUiTest.kt`
+- [X] T035 [P] [US3] Write Compose UI tests for View creation/sharing, Todos undo delete, Calendar Month/Week/Agenda + event creation, Contacts search/create, and Quick Open filtering in `apps/android/app/src/androidTest/kotlin/io/f7z/spiti/ViewsAndSearchUiTest.kt`
 
 ### Implementation for User Story 3
 
-- [X] T036 [P] [US3] Implement `QuickOpenAndSearchScreen` (fuzzy search, persisted `recent-searches.json`, icon-only filter sheet, sort/layout menu, `Save` as Saved View) in `apps/android/app/src/main/kotlin/io/f7z/spiti/ui/shell/SearchAndQuickOpenScreen.kt`
+- [X] T036 [P] [US3] Implement `QuickOpenAndSearchScreen` (fuzzy search, persisted `recent-searches.json`, icon-only filter sheet, sort/layout menu, `Save` as View) in `apps/android/app/src/main/kotlin/io/f7z/spiti/ui/shell/SearchAndQuickOpenScreen.kt`
 - [X] T037 [P] [US3] Implement `SavedViewScreen` and `SavedViewFilterEditorSheet` (pre-seeded `default-todos`, `default-calendar`, `default-contacts`; personal `personal-views.json` vs shared `.settings.json` `saved_views` map with `Share with group` toggle, emoji/icon picker, count badge, unread indicator, `current_user`/`unassigned` filter rules) in `apps/android/app/src/main/kotlin/io/f7z/spiti/ui/views/SavedViewScreen.kt`
 - [X] T038 [P] [US3] Implement `TodosScreen` (grouped by source file with relative breadcrumbs, nested/grouped/flat layouts, linked-note previews, completed collapse `Show N completed`, inline `+` quick-add, drag-reorder, swipe delete with undo snackbar) in `apps/android/app/src/main/kotlin/io/f7z/spiti/ui/views/TodosScreen.kt`
 - [X] T039 [P] [US3] Implement `CalendarScreen` (Month grid + day list/tablet inline pills, Week 24h overlap timeline, Agenda, `Today` jump), `CalendarEventCreationSheet` (`+` and press-and-hold 15-min drag selection + destination folder picker), and `.ics` Share (`FileProvider`) in `apps/android/app/src/main/kotlin/io/f7z/spiti/ui/views/CalendarScreen.kt` and `apps/android/app/src/main/kotlin/io/f7z/spiti/ui/views/CalendarEventCreationSheet.kt`
 - [X] T040 [P] [US3] Implement `ContactsScreen` (`type: contact` searchable list + tag filter sheet) and zero-permission `ActivityResultContracts.PickContact()` importer in `apps/android/app/src/main/kotlin/io/f7z/spiti/ui/views/ContactsScreen.kt`
 - [X] T041 [P] [US3] Implement Layered Appearance settings UI and typography resolver (app-level `local-settings.json`, group-level, and folder-level `.settings.json` inheritance for `font`, `heading_font`, `font_size` preserving unknown keys) in `apps/android/app/src/main/kotlin/io/f7z/spiti/ui/settings/AppearanceSettingsScreen.kt`
 
-**Checkpoint**: User Story 3 passes L4 UI tests and E2E-5 cross-platform Saved Views, Calendar, and Contacts sync on M1.
+**Checkpoint**: User Story 3 passes L4 UI tests and E2E-5 cross-platform Views, Calendar, and Contacts sync on M1.
 
 ---
 

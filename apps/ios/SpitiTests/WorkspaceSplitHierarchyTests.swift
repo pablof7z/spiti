@@ -190,7 +190,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
     }
 
     private func viewTitleFieldValue(in root: UIView) -> String? {
-        if root.accessibilityIdentifier == "saved-view-title-field" {
+        if root.accessibilityIdentifier == "view-title-field" {
             if let field = root as? UITextField { return field.text }
             if let tv = root as? UITextView { return tv.text }
             if let value = root.accessibilityValue, !value.isEmpty { return value }
@@ -203,7 +203,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         return nil
     }
 
-    func testWorkspaceDocumentScreenNavigatesOutOfSavedViewBackToNoteAndToAnotherSavedView() throws {
+    func testWorkspaceDocumentScreenNavigatesOutOfViewBackToNoteAndToAnotherView() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("spiti-nav-regression-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -250,12 +250,12 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
 
         let initialIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(initialIDs.contains("note-actions"), "Expected regular note screen initially, got IDs: \(initialIDs)")
-        XCTAssertFalse(initialIDs.contains("saved-view-filter-button"))
+        XCTAssertFalse(initialIDs.contains("view-filter-button"))
 
         // Navigate Home -> Work Board (WorkspaceView)
         navigate(to: workBoard.id)
         let workBoardIDs = collectAccessibilityIdentifiers(in: window)
-        XCTAssertTrue(workBoardIDs.contains("saved-view-filter-button"), "Expected ViewDetailView after switching to Work Board, got IDs: \(workBoardIDs)")
+        XCTAssertTrue(workBoardIDs.contains("view-filter-button"), "Expected ViewDetailView after switching to Work Board, got IDs: \(workBoardIDs)")
         XCTAssertFalse(workBoardIDs.contains("note-actions"))
         if let titleValue = viewTitleFieldValue(in: window) {
             XCTAssertEqual(titleValue, "Work Board")
@@ -265,13 +265,13 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         navigate(to: WorkspacePath.rootStoragePath)
         let backHomeIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(backHomeIDs.contains("note-actions"), "Expected regular Home note after switching back from Work Board, got IDs: \(backHomeIDs)")
-        XCTAssertFalse(backHomeIDs.contains("saved-view-filter-button"), "ViewDetailView must not remain mounted after navigating back to Home")
+        XCTAssertFalse(backHomeIDs.contains("view-filter-button"), "ViewDetailView must not remain mounted after navigating back to Home")
 
         // Navigate Home -> Work Board -> Needs Pablo (WorkspaceView -> different WorkspaceView)
         navigate(to: workBoard.id)
         navigate(to: needsPablo.id)
         let needsPabloIDs = collectAccessibilityIdentifiers(in: window)
-        XCTAssertTrue(needsPabloIDs.contains("saved-view-filter-button"), "Expected ViewDetailView for Needs Pablo, got IDs: \(needsPabloIDs)")
+        XCTAssertTrue(needsPabloIDs.contains("view-filter-button"), "Expected ViewDetailView for Needs Pablo, got IDs: \(needsPabloIDs)")
         if let titleValue = viewTitleFieldValue(in: window) {
             XCTAssertEqual(titleValue, "Needs Pablo")
         }
@@ -357,15 +357,15 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
             }
         }
 
-        // Left note is active: note-actions present once, saved-view-filter-button absent.
+        // Left note is active: note-actions present once, view-filter-button absent.
         let leftActiveIDs = collectAccessibilityIdentifiers(in: window)
         XCTAssertTrue(leftActiveIDs.contains("note-actions"), "Active note pane must populate note-actions in toolbar")
-        XCTAssertFalse(leftActiveIDs.contains("saved-view-filter-button"), "Inactive saved-view pane must not populate filter button in toolbar")
+        XCTAssertFalse(leftActiveIDs.contains("view-filter-button"), "Inactive view pane must not populate filter button in toolbar")
 
         let leftActiveBoldItems = toolbarBarButtonItems(in: window).filter { $0.accessibilityLabel == SegmentedEditorToolbarSpec.boldAccessibilityLabel }
         XCTAssertLessThanOrEqual(leftActiveBoldItems.count, 1, "Editor formatting toolbar must never duplicate across panes")
 
-        // Switch focus to right Saved View pane: saved-view-filter-button appears, note-actions and editor formatting disappear.
+        // Switch focus to right View pane: view-filter-button appears, note-actions and editor formatting disappear.
         driver.leftIsActive = false
         for _ in 0..<3 {
             window.setNeedsLayout()
@@ -374,7 +374,7 @@ final class WorkspaceSplitHierarchyTests: XCTestCase {
         }
 
         let rightActiveIDs = collectAccessibilityIdentifiers(in: window)
-        XCTAssertTrue(rightActiveIDs.contains("saved-view-filter-button"), "Newly active saved-view pane must populate filter button in toolbar")
+        XCTAssertTrue(rightActiveIDs.contains("view-filter-button"), "Newly active view pane must populate filter button in toolbar")
         XCTAssertFalse(rightActiveIDs.contains("note-actions"), "Inactive note pane must not populate note-actions in toolbar")
         let rightActiveBoldItems = toolbarBarButtonItems(in: window).filter { $0.accessibilityLabel == SegmentedEditorToolbarSpec.boldAccessibilityLabel }
         XCTAssertEqual(rightActiveBoldItems.count, 0, "Inactive note pane must not contribute editor formatting items to toolbar")

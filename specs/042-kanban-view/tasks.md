@@ -45,7 +45,7 @@ description: "Task list for Fizzy-Style Kanban View (042-kanban-view)"
 
 **Goal**: Render matching Markdown notes as a Fizzy-style Kanban board selectable from **View as: Kanban**, with folded vertical column strips on Mac/iPad and a full-width collapsible native `List` on iPhone.
 
-**Independent Test**: Switch any Saved View to **View as: Kanban**; verify Fizzy defaults (`Not Now` folded, `Maybe?` expanded, `Done` folded) render on Mac/iPad (folded vertical strips expand/fold on tap) and compact iPhone (full-width native `List` with collapsible `Section(isExpanded:)`), cards display note metadata sorted by the view's Sort setting, and tapping a card opens its note with Back returning cleanly.
+**Independent Test**: Switch any View to **View as: Kanban**; verify Fizzy defaults (`Not Now` folded, `Maybe?` expanded, `Done` folded) render on Mac/iPad (folded vertical strips expand/fold on tap) and compact iPhone (full-width native `List` with collapsible `Section(isExpanded:)`), cards display note metadata sorted by the view's Sort setting, and tapping a card opens its note with Back returning cleanly.
 
 ### Implementation for User Story 1
 
@@ -98,7 +98,7 @@ description: "Task list for Fizzy-Style Kanban View (042-kanban-view)"
 
 - [X] T014 [US4] Verify and wire inline search (`.searchable`), active filter pills, `Sort:` ordering inside every bucket, and sidebar `SavedViewEvaluator.sidebarSummary` matching count / unread indicator for `.kanban` views in `apps/ios/Spiti/SavedViewDetailView.swift` and `apps/ios/Spiti/SavedViewEvaluator.swift`
 
-**Checkpoint**: All 4 user stories are complete and consistent with existing Saved Views behavior.
+**Checkpoint**: All 4 user stories are complete and consistent with existing Views behavior.
 
 ---
 

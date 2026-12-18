@@ -339,8 +339,8 @@ class WorkspaceViewsAgentParityTests {
     }
 
     @Test
-    fun `saved view evaluation corpus fixture validates dynamic current_user, relative dates, custom props, and unread`() {
-        val fixture = readFixtureJson("settings/saved-view-eval-corpus.json")
+    fun `view evaluation corpus fixture validates dynamic current_user, relative dates, custom props, and unread`() {
+        val fixture = readFixtureJson("settings/view-eval-corpus.json")
         val nowDate = LocalDate.parse(fixture["nowDate"]!!.jsonPrimitive.content)
         val nowInstant = nowDate.atTime(12, 0).toInstant(ZoneOffset.UTC)
         val unseenPaths = fixture["unseenPaths"]!!.jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content.lowercase(Locale.ROOT) }

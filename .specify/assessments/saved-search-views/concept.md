@@ -37,18 +37,18 @@
 
 ### Option C — Keep iPhone Bottom Tab Bar; Add Saved Search Views Incrementally
 
-- **Sketch**: Keep Spec 020's 5-tab iPhone bottom bar (`Notes`, `Todos`, `Calendar`, `Contacts`, `Search`) intact for now. Upgrade `Search` with Option A's progressive faceted filters and `Save View` action, pinning custom saved views into a new `Views` section in the sidebar/drawer above `Pinned`. Only revisit removing the bottom tab bar after household members use custom views in daily practice.
+- **Sketch**: Keep Spec 020's 5-tab iPhone bottom bar (`Notes`, `Todos`, `Calendar`, `Contacts`, `Search`) intact for now. Upgrade `Search` with Option A's progressive faceted filters and `Save View` action, pinning custom views into a new `Views` section in the sidebar/drawer above `Pinned`. Only revisit removing the bottom tab bar after household members use custom views in daily practice.
 - **Appetite**: small–medium (1–2 weeks)
 - **Trade-offs**:
   - **Wins**: Zero regression in 1-tap thumb reach for daily iPhone `Todos`/`Calendar`/`Contacts`/`Search`; lowest risk and fastest time to value.
   - **Sacrifices**: Leaves dual navigation chrome on iPhone and keeps `Todos`, `Calendar`, and `Contacts` as hardcoded special cases rather than true views, failing the core simplification goal.
-  - **Risks**: Hardcoded tabs and saved views drift in behavior, creating two ways to reach the same data and confusing users about why `Todos` is in the tab bar while "My Move Tasks" is in the sidebar.
+  - **Risks**: Hardcoded tabs and views drift in behavior, creating two ways to reach the same data and confusing users about why `Todos` is in the tab bar while "My Move Tasks" is in the sidebar.
 
 ## Recommendation
 
 Recommend **Option A — Unified Sidebar + Progressive Faceted Views**.
 
-It directly satisfies the core architectural and UX goals: one clean navigation model across iPhone, iPad, and Mac (subtracting the redundant bottom tab bar and hardcoded tabs first), a progressive search experience that stays effortless for casual `#marina` lookups while supporting multi-facet saved views with sidebar counts and unread indicators, and a realistic 2–3 week appetite built on Spiti+'s existing `WorkspaceFilterModel`, `SeenChangeStore`, and view renderers.
+It directly satisfies the core architectural and UX goals: one clean navigation model across iPhone, iPad, and Mac (subtracting the redundant bottom tab bar and hardcoded tabs first), a progressive search experience that stays effortless for casual `#marina` lookups while supporting multi-facet views with sidebar counts and unread indicators, and a realistic 2–3 week appetite built on Spiti+'s existing `WorkspaceFilterModel`, `SeenChangeStore`, and view renderers.
 
 Explicit pushback baked into Option A:
 1. **Cut arbitrary nested `AND`/`OR`/parentheses and raw query syntax from v1.** Multi-select within a facet (`Assigned: Me or Unassigned`, `Tags: include #a, #b / exclude #c, #d`) handles the common `OR` cases cleanly with native iOS pickers. Cross-field `OR` groups can be added as an Option B follow-up only if real household usage hits the ceiling.
@@ -60,12 +60,12 @@ Explicit pushback baked into Option A:
 - Arbitrary nested boolean query trees (`AND`/`OR`/parentheses) and a user-facing text query DSL.
 - Adding `created_at` note metadata or backfilling creation timestamps in `notes-peer`.
 - Three distinct todo layout modes (`nested`, `grouped`, `list`) in v1 (keep existing nested todo view + standard notes list).
-- Contextual Calendar `[+]` note creation with pre-filled dates (good follow-up, not required to unify navigation and saved views).
+- Contextual Calendar `[+]` note creation with pre-filled dates (good follow-up, not required to unify navigation and views).
 - Redesigning the note editor or changing how Markdown checkboxes work.
 
 ## Assumptions to Validate
 
 - Household members accept 1-tap top-bar Search + edge-swipe/button sidebar drawer on iPhone in exchange for removing the 5-tab bottom bar.
 - Pre-seeded default views (`Todos`, `Calendar`, `Contacts`) in the sidebar `Views` section preserve discoverability for existing users.
-- A single ownership model for saved views (either synced household-wide in `.household.json` or personal per-device — to be decided before specification) is clear and predictable for household members.
+- A single ownership model for views (either synced household-wide in `.household.json` or personal per-device — to be decided before specification) is clear and predictable for household members.
 - Checkbox-based todos inside notes can be cleanly exposed as `Type: Todos` (filtering open/done checkboxes with page+item tags/mentions/path/due) without inventing a separate `type: todo` note format.

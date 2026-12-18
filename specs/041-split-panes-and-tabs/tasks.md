@@ -67,7 +67,7 @@ description: "Actionable, dependency-ordered task list for Split Panes and Works
 
 ## Phase 4: User Story 2 - Navigate and Open Any Workspace Item in the Focused Pane (Priority: P1)
 
-**Goal**: Provide unmistakable active-pane focus, spatial focus switching (`⌥⌘Arrow` and click-to-focus), full item-type support (Home, notes, Saved Views, Search, Agent, drafts) in any pane, per-pane Back/Forward history (`⌘[`/`⌘]`), sidebar highlight sync, and "Open in Split Right / Below / New Tab" context menus.
+**Goal**: Provide unmistakable active-pane focus, spatial focus switching (`⌥⌘Arrow` and click-to-focus), full item-type support (Home, notes, Views, Search, Agent, drafts) in any pane, per-pane Back/Forward history (`⌘[`/`⌘]`), sidebar highlight sync, and "Open in Split Right / Below / New Tab" context menus.
 
 **Independent Test**: Focus Pane 1 and open Todos, move focus to Pane 2 with `⌥⌘Right` and open a note via sidebar or `⌘O`, step Back (`⌘[`) in Pane 2 without affecting Pane 1, and open a sidebar note via context menu "Open in Split Below".
 
@@ -76,7 +76,7 @@ description: "Actionable, dependency-ordered task list for Split Panes and Works
 - [X] T012 [US2] Implement live leaf-frame reporting (`PreferenceKey`) and spatial `focusPane(in: SplitDirection, rects:)` plus click-to-focus in `apps/ios/Spiti/WorkspaceLayoutController.swift` and `apps/ios/Spiti/WorkspaceSplitTreeView.swift`.
 - [X] T013 [US2] Route sidebar selection, Quick Open (`⌘O`), New Note (`⌘N`), `⌘1`–`⌘3`, and per-pane Back/Forward (`⌘[`/`⌘]`) to the active pane in `apps/ios/Spiti/WorkspaceViews.swift` and `apps/ios/Spiti/WorkspaceSplitView.swift`, syncing the sidebar highlight whenever `activePaneID` changes.
 - [X] T014 [US2] Add `Focus Pane Left / Right / Up / Down` (`⌥⌘Left` / `Right` / `Up` / `Down`) commands to `apps/ios/Spiti/SpitiCommands.swift` and wire them in `apps/ios/Spiti/WorkspaceViews.swift`.
-- [X] T015 [P] [US2] Add Mac Catalyst native `UIContextMenuConfiguration` `UIAction` items (`Open in Split Right`, `Open in Split Below`, `Open in New Tab`) for notes, folders, pinned items, and Saved Views in `apps/ios/Spiti/WorkspaceSidebarOutlineView.swift` and wire callbacks through `apps/ios/Spiti/WorkspaceSplitView.swift`.
+- [X] T015 [P] [US2] Add Mac Catalyst native `UIContextMenuConfiguration` `UIAction` items (`Open in Split Right`, `Open in Split Below`, `Open in New Tab`) for notes, folders, pinned items, and Views in `apps/ios/Spiti/WorkspaceSidebarOutlineView.swift` and wire callbacks through `apps/ios/Spiti/WorkspaceSplitView.swift`.
 - [X] T016 [P] [US2] Add Mac Catalyst native SwiftUI `.contextMenu` actions (`Open in Split Right`, `Open in Split Below`, `Open in New Tab`) on in-note links in `apps/ios/Spiti/WorkspaceViews.swift`.
 
 ### Tests for User Story 2

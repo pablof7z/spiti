@@ -43,4 +43,4 @@ Household projects with multiple moving parts remain trapped in flat lists, ungr
 - [NEEDS CLARIFICATION: Confirm 37signals' Fizzy is the exact reference app and which of its signature behaviors (folded peripheral columns, Not Now / Maybe? / custom / Done defaults, color-coded columns, card stamps) are essential vs. optional.]
 - [NEEDS CLARIFICATION: Should stage-based boards operate on notes (one note = one card), inline todos, or both?]
 - [NEEDS CLARIFICATION: Should the stage value live in a note's frontmatter property (e.g., `status:` by default, customizable to any property) or `#tags`?]
-- [NEEDS CLARIFICATION: Is this a new layout inside Saved Views (`Notes` → `Board`/`Kanban` or a top-level `View As: Kanban` presentation)?]
+- [NEEDS CLARIFICATION: Is this a new layout inside Views (`Notes` → `Board`/`Kanban` or a top-level `View As: Kanban` presentation)?]

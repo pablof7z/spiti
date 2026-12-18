@@ -14,7 +14,7 @@ Existing enum in `apps/ios/Spiti/SavedViewModels.swift`:
 Existing `Codable` struct persisted in `.settings.json` (household-shared, keyed by view ID) and `personal-views.json` (personal):
 - Added optional property: `var kanbanConfig: KanbanBoardConfig? = nil`
 - Effective accessor: `var effectiveKanbanConfig: KanbanBoardConfig` returns `kanbanConfig ?? .fizzyDefaults`.
-- Backward compatibility: `decodeIfPresent(KanbanBoardConfig.self, forKey: .kanbanConfig)` so existing saved views decode cleanly without migration.
+- Backward compatibility: `decodeIfPresent(KanbanBoardConfig.self, forKey: .kanbanConfig)` so existing views decode cleanly without migration.
 
 ### 3. `KanbanBoardConfig`
 `struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable`

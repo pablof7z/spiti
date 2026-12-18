@@ -68,6 +68,6 @@ Computed live per view from `WorkspaceIndex` + `SeenChangeStore` + current membe
 
 ## State Transitions
 - **Create & Pin**: Search state (`FilterGroup` + sort + presentation + layout) -> `SaveViewSheet` -> saves to household `.settings.json` (if "Pin for everybody") and/or `personal-views.json` (if "Pin for me").
-- **Edit View**: Opening a saved view -> Edit View -> updates the owning store (`.household` or `.personal`) -> reloads `WorkspaceStore` -> triggers `nudgeSync()` if `.household`.
+- **Edit View**: Opening a view -> Edit View -> updates the owning store (`.household` or `.personal`) -> reloads `WorkspaceStore` -> triggers `nudgeSync()` if `.household`.
 - **Delete View**: Removes from owning store; if `.household`, sets `saved_views_seeded = true` so deleted defaults stay deleted.
 - **Unseen Clearing**: Opening a matching note marks it seen via `SeenChangeStore.markSeen` -> recomputes `SavedViewEvaluation.hasUnread` -> sidebar unread dot clears automatically.

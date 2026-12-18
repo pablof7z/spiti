@@ -1,6 +1,6 @@
 # Contract: Kanban Nested Child Notes
 
-## Saved View YAML / JSON Schema Extension
+## View YAML / JSON Schema Extension
 
 Inside `kanbanConfig`:
 

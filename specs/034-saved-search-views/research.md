@@ -5,14 +5,14 @@
 ## Design Decisions
 
 ### 1. Synced Household Storage for "Pin for Everybody" Views
-- **Decision**: Store household-shared saved views in the root `SETTINGS_ROOM` node (`path: ""`, projected to `.settings.json`) under keys `"saved_views"` (JSON array of `SavedView` objects) and `"saved_views_seeded"` (boolean).
+- **Decision**: Store household-shared views in the root `SETTINGS_ROOM` node (`path: ""`, projected to `.settings.json`) under keys `"saved_views"` (JSON array of `SavedView` objects) and `"saved_views_seeded"` (boolean).
 - **Rationale**: `SETTINGS_ROOM` (`NotesWorkspace.pathSettings()` / `setPathSettings(path:settingsJson:)`) already syncs arbitrary JSON objects across all household peers via Loro CRDT, supports offline writes + `nudgeSync()`, and preserves unknown keys in `SettingsNode.raw: [String: SettingsJSONValue]` (`LayeredSettings.swift`). Reusing it requires zero Rust/FFI or XCFramework changes and keeps household config human-readable in `.settings.json`.
 - **Alternatives considered**:
   - Adding a new `saved_views` field to `PeopleFile` / `.household.json` in `crates/notes-peer`: requires Rust changes, UniFFI regeneration, and XCFramework rebuilds for all targets while duplicating what `SETTINGS_ROOM` already solves.
   - Storing views as Markdown files in `/views/*.md`: pollutes the household notes tree and search results unless special-cased everywhere.
 
 ### 2. Local Storage for "Pin for Me" Personal Views
-- **Decision**: Store personal saved views atomically in `<rootDirectory>/personal-views.json` right beside `<rootDirectory>/seen-versions.json` via a dedicated `PersonalViewsStore` class.
+- **Decision**: Store personal views atomically in `<rootDirectory>/personal-views.json` right beside `<rootDirectory>/seen-versions.json` via a dedicated `PersonalViewsStore` class.
 - **Rationale**: Mirrors `SeenChangeStore` (Spec 028): per-group, per-device, atomic write, zero risk of leaking personal views to other household members, and works offline identically to group views.
 - **Alternatives considered**:
   - `UserDefaults`: harder to scope cleanly per household group directory and harder to test with disposable temp directories.

@@ -274,7 +274,7 @@ class DifferentialParityRegressionTests {
     }
 
     @Test
-    fun `saved view decodes explicit null fields, rejects flat todoLayout, and ViewEvaluator treats empty hashtag query as no match`() {
+    fun `view decodes explicit null fields, rejects flat todoLayout, and ViewEvaluator treats empty hashtag query as no match`() {
         val withNullsJson = """
             {
               "id": "views/with-nulls.md",

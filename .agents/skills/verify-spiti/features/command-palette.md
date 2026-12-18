@@ -1,6 +1,6 @@
 # Command palette
 
-Command Palette (`⌘P` on Mac Catalyst and iPadOS, plus the `command` button in the sidebar drawer/footer) lets users fuzzy-search and execute contextual path Quick Actions, active-note commands (`Save Note`, copy relative path, copy full mirror path, copy wikilink, copy `spiti://` link, copy Markdown, pin/unpin, page settings, archive/unarchive, delete note), workspace navigation, saved views, `Show`/`Hide Hidden Paths`, group switching, and Mac pane/tab/properties commands with live hotkey badges and recent-command ordering.
+Command Palette (`⌘P` on Mac Catalyst and iPadOS, plus the `command` button in the sidebar drawer/footer) lets users fuzzy-search and execute contextual path Quick Actions, active-note commands (`Save Note`, copy relative path, copy full mirror path, copy wikilink, copy `spiti://` link, copy Markdown, pin/unpin, page settings, archive/unarchive, delete note), workspace navigation, views, `Show`/`Hide Hidden Paths`, group switching, and Mac pane/tab/properties commands with live hotkey badges and recent-command ordering.
 
 ## Sub-features
 

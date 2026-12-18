@@ -5,7 +5,7 @@
 
 ## Summary
 
-Reconcile the Android app with the current shared peer and keep its persistent data readable by iPhone. Replace Android's superseded editor and Saved View paths at the owning boundary. Verify each member workflow on a pushed revision, including Android and iPhone observing the same synthetic group's state.
+Reconcile the Android app with the current shared peer and keep its persistent data readable by iPhone. Replace Android's superseded editor and View paths at the owning boundary. Verify each member workflow on a pushed revision, including Android and iPhone observing the same synthetic group's state.
 
 ## Technical context
 
@@ -29,7 +29,7 @@ Reconcile the Android app with the current shared peer and keep its persistent d
 
 1. Reconcile Android with master in an isolated worktree. Regenerate the Xcode project to include the shared fixture test. Establish repeatable native, JVM, emulator, Apple and cross-client evidence. Keep release domain association gated on a real signing fingerprint.
 2. Port shared group and document semantics ahead of UI. Update group session ownership, member visibility, explicit saves, path identity, and metadata extraction. Probe scope transitions and stale writes with two synthetic groups.
-3. Replace legacy Saved View persistence and parsing with file-backed views, per-person pins and the shared filter grammar. Implement contextual route/attachment handling and the integrated Todos, Calendar, Contacts and Kanban behaviors.
+3. Replace legacy View persistence and parsing with file-backed views, per-person pins and the shared filter grammar. Implement contextual route/attachment handling and the integrated Todos, Calendar, Contacts and Kanban behaviors.
 4. Use one segmented Android editor session and one document surface. Give native Compose text inputs and Material controls focus ownership. Render interactive structured blocks beside prose, and preserve a draft on failure. Verify with touch, keyboard, screen reader and concurrent peer updates.
 5. Wire navigation, Quick Open, palette, Quick Actions and appearance to the same routes, settings and action owners. Verify the compact and tablet layouts and dark/large-text render.
 6. Run the full acceptance matrix and implementation Interrogate on the exact candidate. Apply verified findings and rerun. Land through a reviewed revision and verify the installed Android app and interoperating current iPhone.
