@@ -14,9 +14,11 @@ struct SegmentedLinkListSection: View {
     var isNoteActivelyEditing: Bool = false
     var focusRequest: SegmentedEditorSession.LinkListFocusRequest? = nil
     var folderSort: FolderSortSetting = .default
+    var collapseWindow: FolderCollapseWindow = .default
     var showArchived: Bool = false
     var showsFolderSortControls: Bool = false
     var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
+    var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
 
     let onOpenLink: (String) -> Void
@@ -41,6 +43,7 @@ struct SegmentedLinkListSection: View {
 
     @State private var controller = SegmentedLinkListController()
     @State private var lastHandledFocusToken: Int = 0
+    @State private var isExpandedForCollapsedItems = false
 
     private func computeVisibleItems() -> [SegmentedLinkListItem] {
         var visible: [SegmentedLinkListItem] = items.filter { item in
@@ -97,6 +100,45 @@ struct SegmentedLinkListSection: View {
             )
             return folderSort.isOrderedBefore(lhsKey, rhsKey)
         }
+    }
+
+    private func partitionVisibleItemsForCollapse(
+        _ sortedItems: [SegmentedLinkListItem],
+        now: Date = Date()
+    ) -> (displayed: [SegmentedLinkListItem], collapsedCount: Int) {
+        guard showsFolderSortControls,
+              !isExpandedForCollapsedItems,
+              sortedItems.count > WorkspaceSidebarTree.siblingCollapseThreshold,
+              let interval = collapseWindow.timeInterval else {
+            return (sortedItems, 0)
+        }
+
+        let recentCutoff = now.addingTimeInterval(-interval)
+        let activeLower = store.activeVisiblePath?.lowercased()
+        let recentOpens = store.recentlyOpenedNoteDates()
+        let unseenLower = Set(store.activeUnseenPaths.map { $0.lowercased() })
+
+        var displayed: [SegmentedLinkListItem] = []
+        displayed.reserveCapacity(sortedItems.count)
+        var collapsedCount = 0
+
+        for item in sortedItems {
+            guard let resolved = store.index.checklistLinkedNote(item.target, from: parentPath) else {
+                displayed.append(item)
+                continue
+            }
+            let lowerPath = resolved.path.lowercased()
+            let staysVisible = (activeLower == lowerPath)
+                || (recentOpens[lowerPath].map { $0 >= recentCutoff } ?? false)
+                || unseenLower.contains(lowerPath)
+                || resolved.updatedAt >= recentCutoff
+            if staysVisible {
+                displayed.append(item)
+            } else {
+                collapsedCount += 1
+            }
+        }
+        return (displayed, collapsedCount)
     }
 
     private static func stableUUID(for key: String) -> UUID {
@@ -185,7 +227,10 @@ struct SegmentedLinkListSection: View {
 
     var body: some View {
         let _ = store.linkMetadataTick
-        let currentVisibleItems = computeVisibleItems()
+        let allVisibleItems = computeVisibleItems()
+        let collapsePartition = partitionVisibleItemsForCollapse(allVisibleItems)
+        let currentVisibleItems = collapsePartition.displayed
+        let collapsedCount = collapsePartition.collapsedCount
         let currentHasAnyIcon = computeHasAnyIcon(for: currentVisibleItems)
         let _ = syncController(visibleItems: currentVisibleItems, hasAnyIcon: currentHasAnyIcon)
         let showListFooter = allowsEditing && controller.isListFocused
@@ -196,10 +241,12 @@ struct SegmentedLinkListSection: View {
                     Spacer(minLength: 0)
                     FolderSortMenuButton(
                         sort: folderSort,
+                        collapseWindow: collapseWindow,
                         showArchived: showArchived,
                         onSelectSort: { newSort in
                             onChangeFolderSort?(newSort)
                         },
+                        onSelectCollapseWindow: onChangeCollapseWindow,
                         onToggleShowArchived: {
                             onToggleShowArchived?()
                         }
@@ -218,10 +265,33 @@ struct SegmentedLinkListSection: View {
                 allowsReordering: allowsEditing && !showsFolderSortControls,
                 editingItemID: controller.editingItemID,
                 hasAnyIcon: currentHasAnyIcon,
-                showsBottomSeparatorOnLastRow: showListFooter,
+                showsBottomSeparatorOnLastRow: showListFooter || collapsedCount > 0,
                 linkMetadataTick: store.linkMetadataTick,
                 isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
             )
+
+            if collapsedCount > 0 {
+                Button {
+                    isExpandedForCollapsedItems = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "ellipsis")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: currentHasAnyIcon ? 24 : nil, alignment: .center)
+                        Text("\(collapsedCount) more")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show \(collapsedCount) more items")
+                .accessibilityIdentifier("link-list-collapsed-more-button")
+            }
 
             if showListFooter {
                 if controller.isComposingNew {
@@ -258,6 +328,9 @@ struct SegmentedLinkListSection: View {
             if !editable {
                 controller.endAllEditing()
             }
+        }
+        .onChange(of: parentPath) { _, _ in
+            isExpandedForCollapsedItems = false
         }
         .confirmationDialog(
             "Remove link?",

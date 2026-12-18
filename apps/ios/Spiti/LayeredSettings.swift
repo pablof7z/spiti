@@ -264,6 +264,61 @@ struct FolderSortKey: Equatable, Hashable, Sendable {
     let tieBreaker: String
 }
 
+enum FolderCollapseWindow: String, CaseIterable, Codable, Equatable, Hashable, Sendable, Identifiable {
+    case oneHour = "1h"
+    case oneDay = "24h"
+    case oneWeek = "7d"
+    case never = "never"
+
+    static let `default`: FolderCollapseWindow = .oneHour
+
+    var id: String { rawValue }
+
+    init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch trimmed {
+        case "1h", "hour", "one_hour":
+            self = .oneHour
+        case "24h", "1d", "day", "one_day":
+            self = .oneDay
+        case "7d", "1w", "week", "one_week":
+            self = .oneWeek
+        case "never", "off", "none":
+            self = .never
+        default:
+            return nil
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .oneHour: return "After 1 Hour"
+        case .oneDay: return "After 1 Day"
+        case .oneWeek: return "After 1 Week"
+        case .never: return "Never"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .oneHour: return "1h"
+        case .oneDay: return "1d"
+        case .oneWeek: return "7d"
+        case .never: return "Never"
+        }
+    }
+
+    /// Time interval before an inactive sibling collapses, or `nil` when `.never`.
+    var timeInterval: TimeInterval? {
+        switch self {
+        case .oneHour: return 3600
+        case .oneDay: return 24 * 3600
+        case .oneWeek: return 7 * 24 * 3600
+        case .never: return nil
+        }
+    }
+}
+
 struct FolderSortSetting: Equatable, Hashable, Sendable {
     var field: FolderSortField
     var direction: FolderSortDirection
@@ -509,6 +564,22 @@ struct SettingsNode: Equatable, Sendable {
                 raw["sort"] = .string(newValue.rawValue)
             } else {
                 raw.removeValue(forKey: "sort")
+            }
+        }
+    }
+
+    var folderCollapseWindow: FolderCollapseWindow? {
+        get {
+            if case .string(let rawWindow) = raw["collapse_after"] {
+                return FolderCollapseWindow(rawValue: rawWindow)
+            }
+            return nil
+        }
+        set {
+            if let newValue {
+                raw["collapse_after"] = .string(newValue.rawValue)
+            } else {
+                raw.removeValue(forKey: "collapse_after")
             }
         }
     }
@@ -1577,6 +1648,88 @@ enum LayeredSettingsResolver {
         let storageKey = existingKey ?? normalized
         var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
         node.folderSort = shouldPrune ? nil : sort
+
+        if node.isEmpty {
+            if let existingKey {
+                groupMap.removeValue(forKey: existingKey)
+            }
+        } else {
+            groupMap[storageKey] = node
+        }
+
+        if groupMap.isEmpty {
+            local.groupPaths.removeValue(forKey: groupKey)
+        } else {
+            local.groupPaths[groupKey] = groupMap
+        }
+    }
+
+    // MARK: - Folder Collapse Window
+
+    /// Resolves the per-folder inactivity window before collapsing siblings (non-inheriting;
+    /// defaults to 1 hour).
+    static func resolveFolderCollapseWindow(
+        groupKey: String,
+        path: String,
+        local: LocalSettingsDocument,
+        shared: [String: SettingsNode]
+    ) -> FolderCollapseWindow {
+        let normalized = normalizePath(path)
+        if let personal = explicitPersonalValue(keyPath: \.folderCollapseWindow, groupKey: groupKey, at: normalized, in: local) {
+            return personal
+        }
+        if let sharedVal = explicitSharedValue(keyPath: \.folderCollapseWindow, at: normalized, in: shared) {
+            return sharedVal
+        }
+        return .default
+    }
+
+    static func updatedSharedDirectoryNodeForFolderCollapseWindow(
+        _ window: FolderCollapseWindow,
+        target: SettingsPathTarget,
+        shared: [String: SettingsNode]
+    ) -> (directoryPath: String, node: SettingsNode?) {
+        let normalized = normalizePath(target.scopePath)
+        let shouldPrune = (window == .default)
+
+        let existingDirKey = shared.keys.first { normalizePath($0).lowercased() == normalized.lowercased() }
+        let writeToOwnDirectory = target.isDirectory || existingDirKey != nil || normalized == "/"
+
+        if writeToOwnDirectory {
+            let dirPath = existingDirKey ?? normalized
+            var node = existingDirKey.flatMap { shared[$0] } ?? SettingsNode()
+            node.folderCollapseWindow = shouldPrune ? nil : window
+            return (dirPath, node.isEmpty ? nil : node)
+        }
+
+        guard let (parentDir, stem) = parentAndStem(of: normalized) else {
+            var node = shared["/"] ?? SettingsNode()
+            node.folderCollapseWindow = shouldPrune ? nil : window
+            return ("/", node.isEmpty ? nil : node)
+        }
+        let existingParentKey = shared.keys.first { normalizePath($0).lowercased() == parentDir.lowercased() }
+        let dirPath = existingParentKey ?? parentDir
+        var parentNode = existingParentKey.flatMap { shared[$0] } ?? SettingsNode()
+        var childNode = parentNode.child(named: stem) ?? SettingsNode()
+        childNode.folderCollapseWindow = shouldPrune ? nil : window
+        parentNode.setChild(childNode.isEmpty ? nil : childNode, named: stem)
+        return (dirPath, parentNode.isEmpty ? nil : parentNode)
+    }
+
+    static func setPersonalPathFolderCollapseWindow(
+        _ window: FolderCollapseWindow,
+        groupKey: String,
+        path: String,
+        local: inout LocalSettingsDocument
+    ) {
+        let normalized = normalizePath(path)
+        let shouldPrune = (window == .default)
+        var groupMap = local.groupPaths[groupKey] ?? [:]
+        let targetKey = normalized.lowercased()
+        let existingKey = groupMap.keys.first { normalizePath($0).lowercased() == targetKey }
+        let storageKey = existingKey ?? normalized
+        var node = existingKey.flatMap { groupMap[$0] } ?? SettingsNode()
+        node.folderCollapseWindow = shouldPrune ? nil : window
 
         if node.isEmpty {
             if let existingKey {

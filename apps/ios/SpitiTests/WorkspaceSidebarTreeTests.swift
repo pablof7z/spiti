@@ -1069,8 +1069,8 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
 
     func testSidebarCollapsesInactiveSiblingsWhenMoreThanFiveSiblings() {
         let now = Date(timeIntervalSince1970: 1_700_500_000)
-        let old = now.addingTimeInterval(-5 * 24 * 3600)
-        let recent = now.addingTimeInterval(-3600)
+        let old = now.addingTimeInterval(-12 * 3600) // 12h ago (outside 1h default, inside 24h)
+        let recent = now.addingTimeInterval(-1800) // 30m ago (inside 1h default)
 
         func makeLeaf(_ name: String, updatedAt: Date) -> WorkspaceSidebarNode {
             WorkspaceSidebarNode(
@@ -1124,25 +1124,52 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
             makeLeaf("stale-2", updatedAt: old),
         ]
 
-        // 8 siblings (> 5): active folder + 4 active/recent/unread leaves stay visible;
-        // stale folder + 2 stale leaves (3 total) collapse
-        let collapsed = WorkspaceSidebarTree.partitionSiblingsForDisplay(
+        // Default 1h window: 12h-old items collapse, 30m-old / open / recent-open / unread stay visible
+        let collapsed1h = WorkspaceSidebarTree.partitionSiblingsForDisplay(
             nodes,
             isExpanded: false,
+            collapseWindow: .oneHour,
             activeNotePaths: ["work/open.md"],
-            recentlyOpenedPaths: ["work/recent-open.md"],
+            recentlyOpenedAtByPath: ["work/recent-open.md": recent],
             unseenPaths: ["work/unread.md"],
             now: now
         )
-        XCTAssertEqual(collapsed.visibleNodes.map(\.title), ["ActiveSubfolder", "open", "recent-open", "recent-mod", "unread"])
-        XCTAssertEqual(collapsed.collapsedCount, 3)
+        XCTAssertEqual(collapsed1h.visibleNodes.map(\.title), ["ActiveSubfolder", "open", "recent-open", "recent-mod", "unread"])
+        XCTAssertEqual(collapsed1h.collapsedCount, 3)
+
+        // 24h window: 12h-old items stay visible
+        let collapsed24h = WorkspaceSidebarTree.partitionSiblingsForDisplay(
+            nodes,
+            isExpanded: false,
+            collapseWindow: .oneDay,
+            activeNotePaths: [],
+            recentlyOpenedAtByPath: [:],
+            unseenPaths: [],
+            now: now
+        )
+        XCTAssertEqual(collapsed24h.visibleNodes.count, nodes.count)
+        XCTAssertEqual(collapsed24h.collapsedCount, 0)
+
+        // Never window: nothing collapses
+        let neverCollapsed = WorkspaceSidebarTree.partitionSiblingsForDisplay(
+            nodes,
+            isExpanded: false,
+            collapseWindow: .never,
+            activeNotePaths: [],
+            recentlyOpenedAtByPath: [:],
+            unseenPaths: [],
+            now: now
+        )
+        XCTAssertEqual(neverCollapsed.visibleNodes.count, nodes.count)
+        XCTAssertEqual(neverCollapsed.collapsedCount, 0)
 
         // Expanded reveals everything
         let expanded = WorkspaceSidebarTree.partitionSiblingsForDisplay(
             nodes,
             isExpanded: true,
+            collapseWindow: .oneHour,
             activeNotePaths: ["work/open.md"],
-            recentlyOpenedPaths: ["work/recent-open.md"],
+            recentlyOpenedAtByPath: ["work/recent-open.md": recent],
             unseenPaths: ["work/unread.md"],
             now: now
         )
@@ -1154,12 +1181,35 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let underThreshold = WorkspaceSidebarTree.partitionSiblingsForDisplay(
             fiveNodes,
             isExpanded: false,
+            collapseWindow: .oneHour,
             activeNotePaths: [],
-            recentlyOpenedPaths: [],
+            recentlyOpenedAtByPath: [:],
             unseenPaths: [],
             now: now
         )
         XCTAssertEqual(underThreshold.visibleNodes.count, 5)
         XCTAssertEqual(underThreshold.collapsedCount, 0)
+    }
+
+    func testFolderCollapseWindowSettingRoundTripAndPruning() {
+        let target = SettingsPathTarget(scopePath: "/projects/spiti/work", isDirectory: true, displayTitle: "Work")
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/projects/spiti/work", local: LocalSettingsDocument(), shared: [:]),
+            .oneHour
+        )
+        let updated = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderCollapseWindow(.never, target: target, shared: [:])
+        let shared = [updated.directoryPath: updated.node!]
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/projects/spiti/work", local: LocalSettingsDocument(), shared: shared),
+            .never
+        )
+        // Subfolder does not inherit
+        XCTAssertEqual(
+            LayeredSettingsResolver.resolveFolderCollapseWindow(groupKey: "g", path: "/projects/spiti/work/sub", local: LocalSettingsDocument(), shared: shared),
+            .oneHour
+        )
+        // Resetting back to default (.oneHour) prunes
+        let reset = LayeredSettingsResolver.updatedSharedDirectoryNodeForFolderCollapseWindow(.oneHour, target: target, shared: shared)
+        XCTAssertNil(reset.node)
     }
 }

@@ -50,8 +50,10 @@ struct SegmentedNoteEditor: View {
     let onOpenTag: (String) -> Void
     var onArchiveLink: ((String) -> Void)? = nil
     var folderSort: FolderSortSetting = .default
+    var collapseWindow: FolderCollapseWindow = .default
     var showArchived: Bool = false
     var onChangeFolderSort: ((FolderSortSetting) -> Void)? = nil
+    var onChangeCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     var onToggleShowArchived: (() -> Void)? = nil
     let onTapImage: (String, String) -> Void
     let onTapAttachmentFile: (URL) -> Void
@@ -399,9 +401,11 @@ struct SegmentedNoteEditor: View {
                                     isNoteActivelyEditing: allowsEditing && (session.isAnyBlockFocused || activeField != nil),
                                     focusRequest: session.linkListFocusRequest?.blockID == blockID ? session.linkListFocusRequest : nil,
                                     folderSort: folderSort,
+                                    collapseWindow: collapseWindow,
                                     showArchived: showArchived,
                                     showsFolderSortControls: isFolderLinkList,
                                     onChangeFolderSort: onChangeFolderSort,
+                                    onChangeCollapseWindow: onChangeCollapseWindow,
                                     onToggleShowArchived: onToggleShowArchived,
                                     onOpenLink: { target in
                                         onOpenLinkedTarget(target, WorkspacePath.isExternalURL(target))

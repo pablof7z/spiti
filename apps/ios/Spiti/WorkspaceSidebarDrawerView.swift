@@ -103,7 +103,11 @@ struct WorkspaceSidebarDrawerOverlay: View {
                     assetRevisionTick: store.assetRevisionTick,
                     quickActionsRevisionTick: store.quickActionsRevisionTick,
                     unseenPaths: store.activeUnseenPaths,
-                    recentlyOpenedPaths: store.recentlyOpenedNotePaths(),
+                    recentlyOpenedAtByPath: store.recentlyOpenedNoteDates(),
+                    collapseWindowForDirectory: { dir in
+                        let scope = dir.isEmpty ? "/" : "/\(dir)"
+                        return store.folderCollapseWindow(forScopePath: scope)
+                    },
                     folderIconImage: { store.folderIconImage(forDirectory: $0) },
                     noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
                     quickActionsForPath: { path in

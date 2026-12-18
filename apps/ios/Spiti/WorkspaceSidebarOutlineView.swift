@@ -16,7 +16,8 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var assetRevisionTick: Int = 0
     var quickActionsRevisionTick: Int = 0
     var unseenPaths: Set<String> = []
-    var recentlyOpenedPaths: Set<String> = []
+    var recentlyOpenedAtByPath: [String: Date] = [:]
+    var collapseWindowForDirectory: ((String) -> FolderCollapseWindow)? = nil
     var hasUnseenContacts: Bool = false
     var folderIconImage: ((String) -> UIImage?)? = nil
     var noteIconImage: ((String, String?) -> UIImage?)? = nil
@@ -66,6 +67,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
         controller.quickActionsForPath = quickActionsForPath
+        controller.collapseWindowForDirectory = collapseWindowForDirectory
         controller.update(
             mode: mode,
             tree: tree,
@@ -75,7 +77,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             assetRevisionTick: assetRevisionTick,
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
-            recentlyOpenedPaths: recentlyOpenedPaths,
+            recentlyOpenedAtByPath: recentlyOpenedAtByPath,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths,
@@ -103,6 +105,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
         controller.folderIconImage = folderIconImage
         controller.noteIconImage = noteIconImage
         controller.quickActionsForPath = quickActionsForPath
+        controller.collapseWindowForDirectory = collapseWindowForDirectory
         controller.onExpandedChange = { updated in
             if expandedNodeIDs != updated {
                 expandedNodeIDs = updated
@@ -117,7 +120,7 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             assetRevisionTick: assetRevisionTick,
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
-            recentlyOpenedPaths: recentlyOpenedPaths,
+            recentlyOpenedAtByPath: recentlyOpenedAtByPath,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths,
@@ -840,7 +843,8 @@ final class WorkspaceSidebarOutlineController: UIViewController,
     }
 
     private var expandedCollapsedLeafParents: Set<String> = []
-    private var recentlyOpenedPathsLower: Set<String> = []
+    private var recentlyOpenedAtByLowerPath: [String: Date] = [:]
+    var collapseWindowForDirectory: ((String) -> FolderCollapseWindow)?
 
     var onSelect: ((WorkspaceSidebarSelection) -> Void)?
     var onToggleFilterPath: ((String) -> Void)?
@@ -1137,7 +1141,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         assetRevisionTick: Int = 0,
         quickActionsRevisionTick: Int = 0,
         unseenPaths: Set<String> = [],
-        recentlyOpenedPaths: Set<String> = [],
+        recentlyOpenedAtByPath: [String: Date] = [:],
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>,
         selectedFilterPaths: Set<String> = [],
@@ -1153,8 +1157,11 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         currentQuickActionsRevisionTick = quickActionsRevisionTick
         let nextUnseenLower = Set(unseenPaths.map { $0.lowercased() })
         let unseenChanged = (nextUnseenLower != self.unseenPathsLower)
-        let nextRecentlyOpenedLower = Set(recentlyOpenedPaths.map { $0.lowercased() })
-        let recentlyOpenedChanged = (nextRecentlyOpenedLower != self.recentlyOpenedPathsLower)
+        let nextRecentlyOpenedLower = Dictionary(
+            recentlyOpenedAtByPath.map { ($0.key.lowercased(), $0.value) },
+            uniquingKeysWith: { max($0, $1) }
+        )
+        let recentlyOpenedChanged = (nextRecentlyOpenedLower != self.recentlyOpenedAtByLowerPath)
         let nextSelectedFilterPathsLower = Set(selectedFilterPaths.map { QuickOpenPathFormatting.normalizedFilterPath($0) })
         let selectedFilterPathsChanged = (nextSelectedFilterPathsLower != self.selectedFilterPathsLower)
         let treeChanged = (tree != currentTree || rootIcon != self.rootIcon || assetsChanged || quickActionsChanged)
@@ -1192,7 +1199,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         currentSelection = selection
         self.expandedNodeIDs = expandedNodeIDs
         self.unseenPathsLower = nextUnseenLower
-        self.recentlyOpenedPathsLower = nextRecentlyOpenedLower
+        self.recentlyOpenedAtByLowerPath = nextRecentlyOpenedLower
         self.selectedFilterPathsLower = nextSelectedFilterPathsLower
         if treeChanged || expandedChanged {
             rebuildAllUnseenKinds()
@@ -2485,15 +2492,17 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if !currentTree.isEmpty {
             let shouldCollapseLeaves = (mode != .pathMultiPicker)
             let activePaths = activeSelectedNotePathsLower()
-            func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String) {
+            func appendNodes(_ nodes: [WorkspaceSidebarNode], to parent: RowID?, parentKey: String, directory: String) {
                 let displayNodes: [WorkspaceSidebarNode]
                 let collapsedCount: Int
                 if shouldCollapseLeaves {
+                    let window = collapseWindowForDirectory?(directory) ?? .default
                     let partition = WorkspaceSidebarTree.partitionSiblingsForDisplay(
                         nodes,
                         isExpanded: expandedCollapsedLeafParents.contains(parentKey),
+                        collapseWindow: window,
                         activeNotePaths: activePaths,
-                        recentlyOpenedPaths: recentlyOpenedPathsLower,
+                        recentlyOpenedAtByPath: recentlyOpenedAtByLowerPath,
                         unseenPaths: unseenPathsLower
                     )
                     displayNodes = partition.visibleNodes
@@ -2511,14 +2520,14 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 for node in displayNodes {
                     if let children = node.children, !children.isEmpty {
                         let rowID = RowID.note(node.id)
-                        appendNodes(children, to: rowID, parentKey: node.id)
+                        appendNodes(children, to: rowID, parentKey: node.id, directory: node.childDirectory)
                         if expandedNodeIDs.contains(node.id) {
                             notesSnapshot.expand([rowID])
                         }
                     }
                 }
             }
-            appendNodes(currentTree, to: nil, parentKey: "__root__")
+            appendNodes(currentTree, to: nil, parentKey: "__root__", directory: "")
         }
         dataSource.apply(notesSnapshot, to: .notes, animatingDifferences: false)
         updateTreeGuidesOverlay()

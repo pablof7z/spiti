@@ -822,8 +822,10 @@ struct PageSettingsSheet: View {
 /// Subtle icon-only dropdown button hinting at the current folder sort and archived visibility.
 struct FolderSortMenuButton: View {
     let sort: FolderSortSetting
+    var collapseWindow: FolderCollapseWindow = .default
     let showArchived: Bool
     let onSelectSort: (FolderSortSetting) -> Void
+    var onSelectCollapseWindow: ((FolderCollapseWindow) -> Void)? = nil
     let onToggleShowArchived: () -> Void
 
     var body: some View {
@@ -856,6 +858,22 @@ struct FolderSortMenuButton: View {
                             Label(sort.field.directionDisplayName(direction), systemImage: "checkmark")
                         } else {
                             Text(sort.field.directionDisplayName(direction))
+                        }
+                    }
+                }
+            }
+
+            if let onSelectCollapseWindow {
+                Menu("Collapse Inactive") {
+                    ForEach(FolderCollapseWindow.allCases) { window in
+                        Button {
+                            onSelectCollapseWindow(window)
+                        } label: {
+                            if collapseWindow == window {
+                                Label(window.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(window.displayName)
+                            }
                         }
                     }
                 }
@@ -905,6 +923,10 @@ struct PathSortContentView: View {
 
     private var currentSort: FolderSortSetting {
         store.folderSort(forScopePath: target.scopePath)
+    }
+
+    private var currentCollapseWindow: FolderCollapseWindow {
+        store.folderCollapseWindow(forScopePath: target.scopePath)
     }
 
     private var showArchived: Bool {
@@ -972,6 +994,30 @@ struct PathSortContentView: View {
             }
 
             Section {
+                ForEach(FolderCollapseWindow.allCases) { window in
+                    Button {
+                        applyCollapseWindow(window)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text(window.displayName)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            if currentCollapseWindow == window {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("path-sort-collapse-\(window.rawValue)")
+                }
+            } header: {
+                Text("Collapse Inactive")
+            } footer: {
+                Text("When a folder has more than 5 items, hides inactive items in the sidebar and link list behind a subtle expand row.")
+            }
+
+            Section {
                 Toggle(isOn: Binding(
                     get: { showArchived },
                     set: { newValue in
@@ -1016,6 +1062,22 @@ struct PathSortContentView: View {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorMessage = "Couldn’t update folder sort."
+        }
+    }
+
+    private func applyCollapseWindow(_ window: FolderCollapseWindow) {
+        guard window != currentCollapseWindow else { return }
+        errorMessage = nil
+        do {
+            if canEditShared {
+                try sync.setSharedPathFolderCollapseWindow(window, for: target)
+            } else {
+                try store.setPersonalPathFolderCollapseWindow(window, forScopePath: target.scopePath)
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            errorMessage = "Couldn’t update collapse setting."
         }
     }
 }

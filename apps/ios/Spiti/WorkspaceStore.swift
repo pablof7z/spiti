@@ -557,6 +557,36 @@ final class WorkspaceStore: ObservableObject {
         )
         try localSettingsStore.save(next)
         localSettings = next
+        quickActionsRevisionTick += 1
+        sidebarRevisionTick += 1
+        linkMetadataTick += 1
+    }
+
+    func folderCollapseWindow(forScopePath scopePath: String) -> FolderCollapseWindow {
+        LayeredSettingsResolver.resolveFolderCollapseWindow(
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: localSettings,
+            shared: sharedPathSettings
+        )
+    }
+
+    func folderCollapseWindow(forNotePath notePath: String) -> FolderCollapseWindow {
+        let scope = LayeredSettingsResolver.scopePath(forNotePath: notePath, in: pathCatalog)
+        return folderCollapseWindow(forScopePath: scope)
+    }
+
+    func setPersonalPathFolderCollapseWindow(_ window: FolderCollapseWindow, forScopePath scopePath: String) throws {
+        var next = localSettings
+        LayeredSettingsResolver.setPersonalPathFolderCollapseWindow(
+            window,
+            groupKey: settingsGroupKey,
+            path: scopePath,
+            local: &next
+        )
+        try localSettingsStore.save(next)
+        localSettings = next
+        quickActionsRevisionTick += 1
         sidebarRevisionTick += 1
         linkMetadataTick += 1
     }
@@ -1123,16 +1153,24 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    func recentlyOpenedNotePaths(within interval: TimeInterval = 24 * 3600, now: Date = Date()) -> Set<String> {
-        let cutoff = now.addingTimeInterval(-interval)
-        var result: Set<String> = []
+    func recentlyOpenedNoteDates() -> [String: Date] {
+        var result: [String: Date] = [:]
         for (key, entry) in launcherHistory.allEntries() {
-            guard entry.lastUsedAt >= cutoff else { continue }
             if case .note(let path) = key {
-                result.insert(path.lowercased())
+                let lower = path.lowercased()
+                if let existing = result[lower] {
+                    if entry.lastUsedAt > existing { result[lower] = entry.lastUsedAt }
+                } else {
+                    result[lower] = entry.lastUsedAt
+                }
             }
         }
         return result
+    }
+
+    func recentlyOpenedNotePaths(within interval: TimeInterval = 3600, now: Date = Date()) -> Set<String> {
+        let cutoff = now.addingTimeInterval(-interval)
+        return Set(recentlyOpenedNoteDates().compactMap { $0.value >= cutoff ? $0.key : nil })
     }
 
     func endViewing(token: UUID) {

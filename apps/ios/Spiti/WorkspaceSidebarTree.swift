@@ -1126,7 +1126,6 @@ enum WorkspaceSidebarTree {
     // MARK: - Sibling Collapsing
 
     static let siblingCollapseThreshold = 5
-    static let recentModificationWindow: TimeInterval = 24 * 3600
 
     struct SiblingDisplayPartition: Equatable {
         let visibleNodes: [WorkspaceSidebarNode]
@@ -1135,21 +1134,24 @@ enum WorkspaceSidebarTree {
 
     /// Collapses inactive sibling nodes (both folders and leaves) when a parent has more than
     /// `siblingCollapseThreshold` (5) siblings and the user has not expanded them. Nodes that
-    /// (themselves or via any descendant) are currently opened, recently opened, recently modified,
-    /// or have unread changes stay visible.
+    /// (themselves or via any descendant) are currently opened, recently opened, recently modified
+    /// within `collapseWindow`, or have unread changes stay visible.
     static func partitionSiblingsForDisplay(
         _ nodes: [WorkspaceSidebarNode],
         isExpanded: Bool,
+        collapseWindow: FolderCollapseWindow = .default,
         activeNotePaths: Set<String>,
-        recentlyOpenedPaths: Set<String>,
+        recentlyOpenedAtByPath: [String: Date] = [:],
         unseenPaths: Set<String>,
         now: Date = Date()
     ) -> SiblingDisplayPartition {
-        guard !isExpanded, nodes.count > siblingCollapseThreshold else {
+        guard !isExpanded,
+              nodes.count > siblingCollapseThreshold,
+              let interval = collapseWindow.timeInterval else {
             return SiblingDisplayPartition(visibleNodes: nodes, collapsedCount: 0)
         }
 
-        let recentCutoff = now.addingTimeInterval(-recentModificationWindow)
+        let recentCutoff = now.addingTimeInterval(-interval)
         var visible: [WorkspaceSidebarNode] = []
         visible.reserveCapacity(nodes.count)
         var collapsedCount = 0
@@ -1158,7 +1160,7 @@ enum WorkspaceSidebarTree {
             if nodeOrDescendantStaysVisible(
                 node,
                 activeNotePaths: activeNotePaths,
-                recentlyOpenedPaths: recentlyOpenedPaths,
+                recentlyOpenedAtByPath: recentlyOpenedAtByPath,
                 unseenPaths: unseenPaths,
                 recentCutoff: recentCutoff
             ) {
@@ -1174,13 +1176,13 @@ enum WorkspaceSidebarTree {
     private static func nodeOrDescendantStaysVisible(
         _ node: WorkspaceSidebarNode,
         activeNotePaths: Set<String>,
-        recentlyOpenedPaths: Set<String>,
+        recentlyOpenedAtByPath: [String: Date],
         unseenPaths: Set<String>,
         recentCutoff: Date
     ) -> Bool {
         let lowerPath = node.notePath.lowercased()
         if activeNotePaths.contains(lowerPath)
-            || recentlyOpenedPaths.contains(lowerPath)
+            || (recentlyOpenedAtByPath[lowerPath].map { $0 >= recentCutoff } ?? false)
             || unseenPaths.contains(lowerPath)
             || (node.updatedAt.map { $0 >= recentCutoff } ?? false) {
             return true
@@ -1190,7 +1192,7 @@ enum WorkspaceSidebarTree {
                 if nodeOrDescendantStaysVisible(
                     child,
                     activeNotePaths: activeNotePaths,
-                    recentlyOpenedPaths: recentlyOpenedPaths,
+                    recentlyOpenedAtByPath: recentlyOpenedAtByPath,
                     unseenPaths: unseenPaths,
                     recentCutoff: recentCutoff
                 ) {
