@@ -490,6 +490,18 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
         }
     }
 
+    @discardableResult
+    mutating func moveColumn(id sourceID: String, toPositionOf targetID: String) -> Bool {
+        guard sourceID != targetID,
+              let fromIndex = columns.firstIndex(where: { $0.id == sourceID }),
+              let toIndex = columns.firstIndex(where: { $0.id == targetID }) else {
+            return false
+        }
+        let moved = columns.remove(at: fromIndex)
+        columns.insert(moved, at: toIndex)
+        return true
+    }
+
     static var fizzyDefaults: KanbanBoardConfig {
         KanbanBoardConfig(
             columns: [

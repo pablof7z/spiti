@@ -39,6 +39,22 @@ struct KanbanBoardInteractionState {
 ///   and per-column native `SwiftUI.List` containers supporting drag-and-drop.
 /// - Compact screens (iPhone): full-width native `SwiftUI.List` (`.insetGrouped`) with collapsible
 ///   `SwiftUI.Section` headers and one-tap "Move to…" actions.
+/// Encodes/decodes column-reorder drag payloads as prefixed strings so each Kanban column can use
+/// a single `.dropDestination(for: String.self)` handler for both card moves and column reorders.
+enum KanbanColumnDragPayload {
+    static let prefix = "spiti-kanban-column://"
+
+    static func encode(columnID: String) -> String {
+        prefix + columnID
+    }
+
+    static func decode(_ raw: String) -> String? {
+        guard raw.hasPrefix(prefix) else { return nil }
+        let id = String(raw.dropFirst(prefix.count))
+        return id.isEmpty ? nil : id
+    }
+}
+
 struct KanbanBoardView<FilterBar: View>: View {
     let board: KanbanBoardResult
     let explicitColumns: [KanbanColumn]
@@ -52,6 +68,8 @@ struct KanbanBoardView<FilterBar: View>: View {
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
+    var onEditColumn: ((String) -> Void)? = nil
+    var onReorderColumns: ((String, String) -> Void)? = nil
     let onEditColumns: (() -> Void)?
     let onEditFilters: (() -> Void)?
     @ViewBuilder let filterBar: () -> FilterBar
@@ -82,6 +100,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                     supportsSplitOpen: supportsSplitOpen,
                     columnValidationIssues: columnValidationIssues,
                     onToggleColumnFolded: onToggleColumnFolded,
+                    onEditColumn: onEditColumn,
                     interaction: $interaction,
                     filterBar: filterBar
                 )
@@ -98,6 +117,8 @@ struct KanbanBoardView<FilterBar: View>: View {
                     supportsSplitOpen: supportsSplitOpen,
                     columnValidationIssues: columnValidationIssues,
                     onToggleColumnFolded: onToggleColumnFolded,
+                    onEditColumn: onEditColumn,
+                    onReorderColumns: onReorderColumns,
                     interaction: $interaction,
                     filterBar: filterBar
                 )
@@ -191,6 +212,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
+    var onEditColumn: ((String) -> Void)? = nil
     @Binding var interaction: KanbanBoardInteractionState
     @ViewBuilder let filterBar: () -> FilterBar
 
@@ -249,6 +271,21 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                         .accessibilityHint(isExpanded ? "Collapse column" : "Expand column")
                         .accessibilityIdentifier("kanban-compact-toggle-\(bucket.id)")
 
+                        if let onEditColumn {
+                            Button {
+                                onEditColumn(bucket.id)
+                            } label: {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(minWidth: 28, minHeight: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Edit \(bucket.title)")
+                            .accessibilityIdentifier("kanban-compact-edit-\(bucket.id)")
+                        }
+
                         KanbanColumnHeaderActionButton(
                             bucket: bucket,
                             validationIssue: columnValidationIssues[bucket.id],
@@ -302,6 +339,8 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
+    var onEditColumn: ((String) -> Void)? = nil
+    var onReorderColumns: ((String, String) -> Void)? = nil
     @Binding var interaction: KanbanBoardInteractionState
     @ViewBuilder let filterBar: () -> FilterBar
 
@@ -392,10 +431,25 @@ struct KanbanWideBoardView<FilterBar: View>: View {
         .accessibilityLabel("\(bucket.title), \(bucket.cards.count) cards, folded")
         .accessibilityHint("Expand column")
         .accessibilityIdentifier("kanban-folded-strip-\(bucket.id)")
+        .contextMenu {
+            if let onEditColumn {
+                Button {
+                    onEditColumn(bucket.id)
+                } label: {
+                    Label("Edit Column", systemImage: "slider.horizontal.3")
+                }
+            }
+        }
+        .modifier(KanbanColumnDraggableModifier(
+            columnID: bucket.id,
+            enabled: onReorderColumns != nil
+        ))
         .modifier(KanbanDropModifier(
+            bucketID: bucket.id,
             column: bucket.column,
             isTargeted: dropTargetBinding(for: bucket.id),
-            onDropPath: { path, target in onMoveCard(path, target) }
+            onDropPath: { path, target in onMoveCard(path, target) },
+            onDropColumn: onReorderColumns
         ))
     }
 
@@ -404,23 +458,35 @@ struct KanbanWideBoardView<FilterBar: View>: View {
         let isTargeted = targetedDropColumnID == bucket.id
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Circle()
-                    .fill(bucket.color.swiftUIColor)
-                    .frame(width: 10, height: 10)
-                    .accessibilityHidden(true)
+                Button {
+                    onEditColumn?(bucket.id)
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(bucket.color.swiftUIColor)
+                            .frame(width: 10, height: 10)
+                            .accessibilityHidden(true)
 
-                Text(bucket.title)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                        Text(bucket.title)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
 
-                Text("\(bucket.cards.count)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(bucket.color.swiftUIColor)
-                    .monospacedDigit()
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(bucket.color.swiftUIColor.opacity(0.14), in: Capsule())
+                        Text("\(bucket.cards.count)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(bucket.color.swiftUIColor)
+                            .monospacedDigit()
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(bucket.color.swiftUIColor.opacity(0.14), in: Capsule())
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(onEditColumn == nil)
+                .help("Edit \(bucket.title) column")
+                .accessibilityLabel("Edit \(bucket.title) column")
+                .accessibilityIdentifier("kanban-column-header-\(bucket.id)")
 
                 Spacer(minLength: 4)
 
@@ -457,6 +523,11 @@ struct KanbanWideBoardView<FilterBar: View>: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .modifier(KanbanColumnDraggableModifier(
+                columnID: bucket.id,
+                enabled: onReorderColumns != nil
+            ))
 
             Divider()
 
@@ -495,9 +566,11 @@ struct KanbanWideBoardView<FilterBar: View>: View {
         )
         .accessibilityIdentifier("kanban-expanded-column-\(bucket.id)")
         .modifier(KanbanDropModifier(
+            bucketID: bucket.id,
             column: bucket.column,
             isTargeted: dropTargetBinding(for: bucket.id),
-            onDropPath: { path, target in onMoveCard(path, target) }
+            onDropPath: { path, target in onMoveCard(path, target) },
+            onDropColumn: onReorderColumns
         ))
     }
 
@@ -664,16 +737,44 @@ private struct KanbanColumnCardsContent: View {
     }
 }
 
+private struct KanbanColumnDraggableModifier: ViewModifier {
+    let columnID: String
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.draggable(KanbanColumnDragPayload.encode(columnID: columnID))
+        } else {
+            content
+        }
+    }
+}
+
 private struct KanbanDropModifier: ViewModifier {
+    let bucketID: String
     let column: KanbanColumn?
     @Binding var isTargeted: Bool
     let onDropPath: (String, KanbanColumn) -> Void
+    let onDropColumn: ((String, String) -> Void)?
+
+    private var acceptsCardDrop: Bool {
+        guard let column else { return false }
+        return !column.rules.isEmpty
+    }
 
     func body(content: Content) -> some View {
-        if let column, !column.rules.isEmpty {
+        if acceptsCardDrop || onDropColumn != nil {
             content.dropDestination(for: String.self) { items, _ in
-                guard let path = items.first, !path.isEmpty else { return false }
-                onDropPath(path, column)
+                guard let payload = items.first, !payload.isEmpty else { return false }
+                if let sourceColumnID = KanbanColumnDragPayload.decode(payload) {
+                    guard let onDropColumn, sourceColumnID != bucketID else { return false }
+                    withAnimation(.snappy(duration: 0.2)) {
+                        onDropColumn(sourceColumnID, bucketID)
+                    }
+                    return true
+                }
+                guard let column, !column.rules.isEmpty else { return false }
+                onDropPath(payload, column)
                 return true
             } isTargeted: { targeted in
                 isTargeted = targeted

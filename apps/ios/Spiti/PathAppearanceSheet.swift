@@ -1,13 +1,23 @@
 import SwiftUI
 import UIKit
 
+private enum PathSettingsSection: Hashable {
+    case sort
+    case appearance
+    case quickActions
+    case advanced
+}
+
 /// Path Settings sheet opened from `... > Settings` or sidebar context menu `Settings`.
+/// Uses an Apple Settings-style `NavigationSplitView` on Mac/iPad and a `NavigationStack` on iPhone.
 struct PathAppearanceSheet<AdditionalRows: View>: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
     let target: SettingsPathTarget
     let additionalRows: () -> AdditionalRows
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var selection: PathSettingsSection? = .sort
 
     init(
         store: WorkspaceStore,
@@ -21,7 +31,139 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
         self.additionalRows = additionalRows
     }
 
+    private var usesSplitLayout: Bool {
+        DevicePlatform.isMac || horizontalSizeClass == .regular
+    }
+
+    private var showsAdvancedSection: Bool {
+        LayeredSettingsResolver.normalizePath(target.scopePath) != "/"
+    }
+
+    private var quickActionsCount: Int {
+        store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup).count
+    }
+
     var body: some View {
+        Group {
+            if usesSplitLayout {
+                splitBody
+            } else {
+                compactBody
+            }
+        }
+    }
+
+    // MARK: - Mac & iPad Split (Apple Settings Style)
+
+    private var splitBody: some View {
+        NavigationSplitView {
+            List(selection: $selection) {
+                Section {
+                    NavigationLink(value: PathSettingsSection.sort) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "arrow.up.arrow.down", color: .indigo, size: 24)
+                            Text("Sort")
+                                .foregroundStyle(Color(.label))
+                            Spacer(minLength: 8)
+                            Text(store.folderSort(forScopePath: target.scopePath).shortSummary)
+                                .font(.subheadline)
+                                .foregroundStyle(Color(.secondaryLabel))
+                        }
+                    }
+                    .accessibilityIdentifier("path-settings-sort-row")
+
+                    NavigationLink(value: PathSettingsSection.appearance) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "textformat.size", color: .purple, size: 24)
+                            Text("Appearance")
+                                .foregroundStyle(Color(.label))
+                        }
+                    }
+                    .accessibilityIdentifier("path-settings-appearance-row")
+
+                    NavigationLink(value: PathSettingsSection.quickActions) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: "bolt.fill", color: .orange, size: 24)
+                            Text("Quick Actions")
+                                .foregroundStyle(Color(.label))
+                            Spacer(minLength: 8)
+                            if quickActionsCount > 0 {
+                                Text("\(quickActionsCount)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color(.secondaryLabel))
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("path-settings-quick-actions-row")
+
+                    if showsAdvancedSection {
+                        NavigationLink(value: PathSettingsSection.advanced) {
+                            HStack(spacing: 10) {
+                                SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 24)
+                                Text("Advanced")
+                                    .foregroundStyle(Color(.label))
+                                Spacer(minLength: 8)
+                                if store.isHidden(scopePath: target.scopePath) {
+                                    Text("Hidden")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color(.secondaryLabel))
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("path-settings-advanced-row")
+                    }
+
+                    additionalRows()
+                }
+            }
+            .listStyle(.sidebar)
+            .tint(Color(.secondarySystemFill))
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 270)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+        } detail: {
+            NavigationStack {
+                splitDetailContent(for: selection ?? .sort)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                dismiss()
+                            } label: {
+                                Label("Close", systemImage: "xmark")
+                            }
+                            .accessibilityLabel("Close")
+                            .accessibilityIdentifier("path-settings-close")
+                        }
+                    }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 740, idealWidth: 820, minHeight: 540, idealHeight: 680)
+        .presentationSizing(.fitted)
+    }
+
+    @ViewBuilder
+    private func splitDetailContent(for section: PathSettingsSection) -> some View {
+        switch section {
+        case .sort:
+            PathSortContentView(store: store, sync: sync, target: target)
+        case .appearance:
+            PathAppearanceContentView(store: store, sync: sync, target: target)
+        case .quickActions:
+            PathQuickActionsManagerView(store: store, sync: sync, target: target)
+        case .advanced:
+            if showsAdvancedSection {
+                PathAdvancedContentView(store: store, sync: sync, target: target)
+            } else {
+                PathSortContentView(store: store, sync: sync, target: target)
+            }
+        }
+    }
+
+    // MARK: - Compact iPhone Stack
+
+    private var compactBody: some View {
         NavigationStack {
             List {
                 Section {
@@ -71,9 +213,8 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                             Text("Quick Actions")
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 8)
-                            let count = store.definedQuickActions(forScopePath: target.scopePath, scope: .everyoneInGroup).count
-                            if count > 0 {
-                                Text("\(count)")
+                            if quickActionsCount > 0 {
+                                Text("\(quickActionsCount)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -81,7 +222,7 @@ struct PathAppearanceSheet<AdditionalRows: View>: View {
                     }
                     .accessibilityIdentifier("path-settings-quick-actions-row")
 
-                    if LayeredSettingsResolver.normalizePath(target.scopePath) != "/" {
+                    if showsAdvancedSection {
                         NavigationLink {
                             PathAdvancedContentView(
                                 store: store,
@@ -495,7 +636,8 @@ struct PageSettingsSheet: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 640, idealWidth: 740, minHeight: 440, idealHeight: 520)
+        .frame(minWidth: 740, idealWidth: 820, minHeight: 540, idealHeight: 680)
+        .presentationSizing(.fitted)
     }
 
     private var compactBody: some View {

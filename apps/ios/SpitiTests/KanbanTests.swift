@@ -1257,4 +1257,95 @@ final class KanbanTests: XCTestCase {
         let kanbanKeys = PropertyKeyPickerView.filterPropertyKeys(keys, matching: "", mode: .kanbanColumn)
         XCTAssertEqual(kanbanKeys.map(\.key), ["status", "phase"])
     }
+
+    func testKanbanBoardConfigMoveColumnReordersDeterministically() {
+        var config = KanbanBoardConfig.fizzyDefaults
+        XCTAssertEqual(config.columns.map(\.id), [
+            KanbanBoardConfig.defaultNotNowID,
+            KanbanBoardConfig.maybeColumnID,
+            KanbanBoardConfig.defaultDoneID
+        ])
+
+        XCTAssertTrue(config.moveColumn(id: KanbanBoardConfig.defaultDoneID, toPositionOf: KanbanBoardConfig.defaultNotNowID))
+        XCTAssertEqual(config.columns.map(\.id), [
+            KanbanBoardConfig.defaultDoneID,
+            KanbanBoardConfig.defaultNotNowID,
+            KanbanBoardConfig.maybeColumnID
+        ])
+
+        XCTAssertTrue(config.moveColumn(id: KanbanBoardConfig.defaultDoneID, toPositionOf: KanbanBoardConfig.maybeColumnID))
+        XCTAssertEqual(config.columns.map(\.id), [
+            KanbanBoardConfig.defaultNotNowID,
+            KanbanBoardConfig.maybeColumnID,
+            KanbanBoardConfig.defaultDoneID
+        ])
+
+        XCTAssertFalse(config.moveColumn(id: KanbanBoardConfig.defaultDoneID, toPositionOf: KanbanBoardConfig.defaultDoneID))
+        XCTAssertFalse(config.moveColumn(id: "missing-id", toPositionOf: KanbanBoardConfig.defaultDoneID))
+    }
+
+    func testKanbanColumnDragPayloadRoundTripsAndIgnoresNotePaths() {
+        let encoded = KanbanColumnDragPayload.encode(columnID: "col-123")
+        XCTAssertEqual(KanbanColumnDragPayload.decode(encoded), "col-123")
+        XCTAssertNil(KanbanColumnDragPayload.decode("projects/spiti/work/task"))
+        XCTAssertNil(KanbanColumnDragPayload.decode(KanbanColumnDragPayload.prefix))
+    }
+
+    func testKanbanColumnsEditorMountsSplitViewOnRegularWidth() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sheet = KanbanColumnsEditorSheet(
+            store: store,
+            config: .fizzyDefaults,
+            initialSelection: .column(KanbanBoardConfig.defaultDoneID)
+        ) { _ in }
+            .environment(\.horizontalSizeClass, .regular)
+
+        let (window, host) = mountInWindow(sheet, size: CGSize(width: 900, height: 700))
+        defer { window.isHidden = true }
+
+        XCTAssertFalse(
+            collectChildViewControllers(of: UISplitViewController.self, in: host).isEmpty,
+            "KanbanColumnsEditorSheet must mount a real UISplitViewController on regular width"
+        )
+        XCTAssertFalse(
+            collectSubviews(of: UICollectionView.self, in: host.view).isEmpty,
+            "KanbanColumnsEditorSheet split view must mount real UICollectionView lists"
+        )
+    }
+
+    func testPathAppearanceSheetMountsSplitViewOnRegularWidth() throws {
+        let dir = try makeTempDir()
+        let store = try WorkspaceStore(rootDirectory: dir)
+        let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
+        let sheet = PathAppearanceSheet(
+            store: store,
+            sync: sync,
+            target: SettingsPathTarget(scopePath: "projects/spiti", isDirectory: true, displayTitle: "spiti")
+        )
+        .environment(\.horizontalSizeClass, .regular)
+
+        let (window, host) = mountInWindow(sheet, size: CGSize(width: 900, height: 700))
+        defer { window.isHidden = true }
+
+        XCTAssertFalse(
+            collectChildViewControllers(of: UISplitViewController.self, in: host).isEmpty,
+            "PathAppearanceSheet must mount a real UISplitViewController on regular width"
+        )
+        XCTAssertFalse(
+            collectSubviews(of: UICollectionView.self, in: host.view).isEmpty,
+            "PathAppearanceSheet split view must mount real UICollectionView lists"
+        )
+    }
+
+    private func collectChildViewControllers<T: UIViewController>(of type: T.Type, in root: UIViewController) -> [T] {
+        var found: [T] = []
+        if let match = root as? T {
+            found.append(match)
+        }
+        for child in root.children {
+            found.append(contentsOf: collectChildViewControllers(of: type, in: child))
+        }
+        return found
+    }
 }

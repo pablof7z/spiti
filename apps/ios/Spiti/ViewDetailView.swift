@@ -21,6 +21,7 @@ struct ViewDetailView: View {
     @State private var saveErrorMessage: String?
     @State private var showingSaveTargetDialog = false
     @State private var showingKanbanColumnsEditor = false
+    @State private var kanbanEditorInitialSelection: KanbanEditorSelection? = nil
     @State private var kanbanAlertTitle = ""
     @State private var kanbanAlertMessage: String?
     @State private var inlineSearchQuery = ""
@@ -213,6 +214,7 @@ struct ViewDetailView: View {
                 .modifier(ViewKanbanPresentationModifier(
                     store: store,
                     showingColumnsEditor: $showingKanbanColumnsEditor,
+                    initialSelection: kanbanEditorInitialSelection,
                     draftKanbanConfig: draftKanbanConfigBinding,
                     viewFilter: activeView.filter,
                     alertTitle: kanbanAlertTitle,
@@ -530,7 +532,10 @@ struct ViewDetailView: View {
             )
         }()
         let editKanbanColumns: (() -> Void)? = activeView.viewAs == .kanban
-            ? { showingKanbanColumnsEditor = true }
+            ? {
+                kanbanEditorInitialSelection = nil
+                showingKanbanColumnsEditor = true
+            }
             : nil
 
         ViewDisplayToolbarControls(
@@ -625,7 +630,20 @@ struct ViewDetailView: View {
                 updated.setColumnFolded(isFolded, forBucketID: bucketID)
                 applyAndPersistKanbanConfig(updated, original: original)
             },
-            onEditKanbanColumns: { showingKanbanColumnsEditor = true },
+            onEditKanbanColumn: { columnID in
+                kanbanEditorInitialSelection = .column(columnID)
+                showingKanbanColumnsEditor = true
+            },
+            onReorderKanbanColumns: { sourceID, targetID in
+                var updated = draftView.effectiveKanbanConfig
+                if updated.moveColumn(id: sourceID, toPositionOf: targetID) {
+                    applyAndPersistKanbanConfig(updated, original: original)
+                }
+            },
+            onEditKanbanColumns: {
+                kanbanEditorInitialSelection = nil
+                showingKanbanColumnsEditor = true
+            },
             onEditKanbanFilters: {
                 if horizontalSizeClass == .compact {
                     compactFilterEditor = .builder
@@ -780,6 +798,8 @@ struct ViewResultsView<FilterBar: View>: View {
     var onCreateKanbanCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
     var supportsKanbanSplitOpen: Bool = false
     var onToggleKanbanColumnFolded: ((String, Bool) -> Void)? = nil
+    var onEditKanbanColumn: ((String) -> Void)? = nil
+    var onReorderKanbanColumns: ((String, String) -> Void)? = nil
     var onEditKanbanColumns: (() -> Void)? = nil
     var onEditKanbanFilters: (() -> Void)? = nil
     var showsFilterBar: Bool = false
@@ -870,6 +890,8 @@ struct ViewResultsView<FilterBar: View>: View {
                     against: activeView.filter
                 ),
                 onToggleColumnFolded: onToggleKanbanColumnFolded,
+                onEditColumn: onEditKanbanColumn,
+                onReorderColumns: onReorderKanbanColumns,
                 onEditColumns: onEditKanbanColumns,
                 onEditFilters: onEditKanbanFilters,
                 filterBar: filterBar
@@ -1068,6 +1090,7 @@ struct ViewInlineTitle: View {
 private struct ViewKanbanPresentationModifier: ViewModifier {
     let store: WorkspaceStore
     @Binding var showingColumnsEditor: Bool
+    let initialSelection: KanbanEditorSelection?
     @Binding var draftKanbanConfig: KanbanBoardConfig
     let viewFilter: FilterGroup
     let alertTitle: String
@@ -1077,7 +1100,12 @@ private struct ViewKanbanPresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $showingColumnsEditor) {
-                KanbanColumnsEditorSheet(store: store, config: draftKanbanConfig, viewFilter: viewFilter) { updatedConfig in
+                KanbanColumnsEditorSheet(
+                    store: store,
+                    config: draftKanbanConfig,
+                    viewFilter: viewFilter,
+                    initialSelection: initialSelection
+                ) { updatedConfig in
                     onSaveKanbanConfig(updatedConfig)
                 }
             }

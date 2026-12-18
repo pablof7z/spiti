@@ -25,6 +25,7 @@ struct WorkspaceSearchView: View {
     @State private var calendarLayout = CalendarViewLayout.month
     @State private var kanbanConfig = KanbanBoardConfig.fizzyDefaults
     @State private var showingKanbanColumnsEditor = false
+    @State private var kanbanEditorInitialSelection: KanbanEditorSelection? = nil
     @State private var kanbanAlertTitle = ""
     @State private var kanbanAlertMessage: String?
     @State private var stickyRetention = ViewStickyRetention()
@@ -182,7 +183,10 @@ struct WorkspaceSearchView: View {
                     calendarLayout: $calendarLayout,
                     showSidebarToggles: false,
                     onEditKanbanColumns: viewAs == .kanban
-                        ? { showingKanbanColumnsEditor = true }
+                        ? {
+                            kanbanEditorInitialSelection = nil
+                            showingKanbanColumnsEditor = true
+                        }
                         : nil,
                     showHiddenPathsToggle: store.hasAnyHiddenPaths || store.showHiddenPaths,
                     showHiddenPaths: $store.showHiddenPaths
@@ -244,7 +248,12 @@ struct WorkspaceSearchView: View {
             Text(saveErrorMessage ?? "Please try again.")
         }
         .sheet(isPresented: $showingKanbanColumnsEditor) {
-            KanbanColumnsEditorSheet(store: store, config: kanbanConfig, viewFilter: filterGroup) { updatedConfig in
+            KanbanColumnsEditorSheet(
+                store: store,
+                config: kanbanConfig,
+                viewFilter: filterGroup,
+                initialSelection: kanbanEditorInitialSelection
+            ) { updatedConfig in
                 kanbanConfig = updatedConfig
             }
         }
@@ -445,7 +454,17 @@ struct WorkspaceSearchView: View {
                 onToggleKanbanColumnFolded: { bucketID, isFolded in
                     kanbanConfig.setColumnFolded(isFolded, forBucketID: bucketID)
                 },
-                onEditKanbanColumns: { showingKanbanColumnsEditor = true },
+                onEditKanbanColumn: { columnID in
+                    kanbanEditorInitialSelection = .column(columnID)
+                    showingKanbanColumnsEditor = true
+                },
+                onReorderKanbanColumns: { sourceID, targetID in
+                    kanbanConfig.moveColumn(id: sourceID, toPositionOf: targetID)
+                },
+                onEditKanbanColumns: {
+                    kanbanEditorInitialSelection = nil
+                    showingKanbanColumnsEditor = true
+                },
                 onEditKanbanFilters: {
                     if horizontalSizeClass == .compact {
                         compactFilterEditor = .builder
