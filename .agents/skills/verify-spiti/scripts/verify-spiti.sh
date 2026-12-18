@@ -437,7 +437,7 @@ cmd_drive() {
     command-palette)
       only_testing=(
         "-only-testing:SpitiTests/LauncherTests"
-        "-only-testing:SpitiTests/HotkeysTests"
+        "-only-testing:SpitiTests/KeymapStoreTests"
       )
       ;;
     archive-items)

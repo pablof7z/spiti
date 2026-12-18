@@ -1,28 +1,31 @@
 # Command palette
 
-Command Palette (`⌘P` on Mac Catalyst and iPadOS, plus the `command` button in the sidebar drawer/footer) lets users fuzzy-search and execute contextual path Quick Actions, active-note commands (`Save Note`, copy relative path, copy full mirror path, copy wikilink, copy `spiti://` link, copy Markdown, pin/unpin, page settings, archive/unarchive, delete note), workspace navigation, views, `Show`/`Hide Hidden Paths`, group switching, and Mac pane/tab/properties commands with live hotkey badges and recent-command ordering.
+The unified Launcher (`⌘P` on Mac Catalyst and iPadOS, plus the sidebar launcher button) lets users fuzzy-search and open notes/folders, run contextual path Quick Actions, active-note commands, workspace navigation, Views, plugin commands, and saved launcher meta-commands — and assign or clear a custom hotkey on any highlighted bindable item inline (`⌘⇧K` by default).
 
 ## Sub-features
 
-- `palette-hotkey`: `⌘P` (`HotkeyAction.commandPalette`, global scope) registered in `HotkeysStore`, `SpitiCommands`, and `MacWorkspaceCommandRouter` with zero global conflicts.
-- `palette-filtering`: Fuzzy matching across title, category, subtitle, and keywords via `CommandPaletteFilter` (`QuickOpenFuzzyMatcher`), plus MRU recent-command ordering on empty query (`CommandPaletteHistoryStore`).
-- `palette-paths`: Pure formatting of relative path, full mirror file path, `[[wikilink]]`, and `spiti://note?...` deep links (`CommandPalettePathFormatter`), plus native capsule confirmation toast (`command-palette-toast`).
-- `palette-context`: Active-note commands appear only when a note is active; Mac layout commands appear only on Mac Catalyst; `Esc` dismisses `FloatingPaletteOverlay` cleanly on Mac Catalyst (`QuickOpenTextField.pressesBegan`, `cancelOperation(_:)`, and `.keyboardShortcut(.cancelAction)`).
+- `command-registry-and-keymap`: `CommandTarget` (`command`, `path`, `scopedCommand`, `quickAction`, `launcherPreset`) backed by `KeymapStore` (`spiti.keymap.v2`), `WorkspaceCommandRouter` (active-scene-first dispatch with `AppCommandHandler` fallback), and dynamic `CommandMenu("Shortcuts")`.
+- `inline-hotkey-recording`: Highlight any bindable item in `LauncherView` and press `⌘⇧K` (or right-click → `Assign Hotkey…`) to mount the inline `HotkeyCaptureView` (`Esc` cancels without dismissing and restores `UITextField` focus, `⌫` clears, conflicts prompt `Replace` / `Cancel`).
+- `launcher-meta-commands`: Run `"Save Current Launcher View as Command…"` to save `{tab, scopePath, query}` as a `LauncherPreset` (cursor at `.end`), re-runnable or bindable to a hotkey to open or mutate an already-open Launcher in-place.
+- `plugin-command-prompts`: `PluginCommandOutcome.promptLauncher(PluginLauncherPrompt)` opens/mutates the Launcher with `scopePath`, `query`, `.selectAll`, and a locked `LauncherCommandPrompt` row so `Return` executes the plugin command with the typed path instead of `"Create note"`.
+- `hotkeys-settings`: Settings → Hotkeys (`HotkeysSettingsView`) lists **Saved Launcher Commands** and **Custom Shortcuts** with live titles (or `lastKnownTitle` fallback), stale indicators, rename/clear, and atomic preset deletion.
 
 ## How to get to it (user POV)
 
-- Press `⌘P` from anywhere in a Spiti+ workspace window (or choose **Go → Command Palette…** in the Mac menu bar).
-- On iPhone or iPad without a hardware keyboard, open the sidebar drawer (or sidebar footer on iPad/Mac) and tap the `command` icon (`sidebar-drawer-command-palette-button` / `sidebar-footer-command-palette-button`).
-- Type to fuzzy-filter, move selection with `↑`/`↓` or `⌃P`/`⌃N`, press `Return` to run, or press `Esc` to dismiss.
+- Press `⌘P` from anywhere in a Spiti+ workspace window (or choose **Go → Launcher…** in the Mac menu bar).
+- On iPhone or iPad without a hardware keyboard, open the sidebar drawer (or sidebar footer on iPad/Mac) and tap the launcher button.
+- Type to fuzzy-filter, move selection with `↑`/`↓` or `⌃P`/`⌃N`, press `Return` to run, `⌘⇧K` to record a hotkey for the highlighted item, `⌥P` to pin/unpin, or `Esc` to dismiss.
+- Open **Settings → Hotkeys** (`⌘,`) to manage Saved Launcher Commands, Custom Shortcuts, and built-in bindings.
 
 ## Driving it with verify-spiti.sh
 
 Preconditions: `.agents/skills/verify-spiti/scripts/verify-spiti.sh doctor` exits `0`.
 
-- Run Command Palette, Hotkeys, and Quick Open verification on Mac Catalyst: `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive command-palette --platform mac --config Debug` → `summary.json` reports `guardrails_exit_code: 0`, `xcodebuild_exit_code: 0`, and all `CommandPaletteTests`, `HotkeysTests`, and `QuickOpenTests` passing.
+- Run Launcher & Keymap verification on Mac Catalyst: `.agents/skills/verify-spiti/scripts/verify-spiti.sh drive command-palette --platform mac --config Debug` → `summary.json` reports `guardrails_exit_code: 0`, `xcodebuild_exit_code: 0`, and all `LauncherTests` and `KeymapStoreTests` passing.
 - Clean up scratch derived data: `.agents/skills/verify-spiti/scripts/verify-spiti.sh cleanup`.
 
 ## Gotchas
 
-- `⌘P` is bound to `.quickOpenTogglePin` inside `QuickOpenView` (`HotkeyScope.quickOpen`), so global `⌘P` must remain in `HotkeyScope.global` and not collide with other global defaults.
-- On Mac Catalyst and regular-width iPad, Command Palette presents as a zero-animation `FloatingPaletteOverlay` and executes commands immediately on selection. On compact iPhone, it presents as a `.sheet` and defers modal commands (e.g. `Quick Open…`, `Page Settings`, `Settings`) via `pendingCommandPaletteAction` until the sheet finishes dismissing so SwiftUI does not drop the second presentation.
+- `LauncherReservedKeys(isMac:)` is the single declarative source of keys reserved inside the Launcher (`Return`, `Esc`, `Tab`, arrows, `⌃N`/`⌃P`, etc.) so `KeyCommandTextField`, `KeymapStore.conflict`, and `KeymapStore.activeBinding` stay aligned.
+- While `KeymapStore.shared.isRecording` is `true`, `FloatingPaletteOverlay` suspends `.cancelAction` and `.onKeyPress(.escape)` so `Esc` cancels recording cleanly instead of dismissing the Launcher.
+- On compact iPhone, Launcher presents as a `.sheet` and defers modal commands (and preserves pending `.promptLauncher` re-open mutations) until the sheet finishes dismissing so SwiftUI does not drop the second presentation.
