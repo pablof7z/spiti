@@ -14,7 +14,7 @@ Enforces architectural and UX invariants learned from repeated corrections:
   10. no-mirror-fullfsync: do not call .sync_all() on recoverable .md mirror files in crates/notes-peer/src/markdown.rs; SQLite WAL + file_projection.pending is authoritative.
   11. no-notesummary-in-sidebar-signature: do not construct NoteSummary(...) in WorkspaceSidebarTree.swift; use NoteSummary.explicitTitle(from:).
   12. no-raw-revisiontick-in-read-or-todos: key TodosView on store.todosRevisionTick instead of store.revisionTick.
-  13. neutral-global-accent-color: keep AccentColor.colorset neutral monochrome so native chrome (dropdowns, labels, icons, carets) never inherits saturated blue; reserve Color.spitiAccent for primary actions only.
+  13. neutral-global-accent-color: keep AccentColor.colorset neutral monochrome so native chrome (dropdowns, labels, icons, carets) never inherits saturated blue; every prominent button (.borderedProminent, .glassProminent, *ProminentButtonStyle, role: .confirm) must specify an explicit non-neutral .tint(Color.spitiAccent) / .tint(SpitiPluginTheme.primaryActionTint).
   14. no-hosting-layoutifneeded-in-sizethatfits: do not call .layoutIfNeeded() inside UIViewRepresentable.sizeThatFits in files hosting UIHostingConfiguration cells; synchronous layout re-enters _UIHostingView.layoutSubviews() inside AG::Graph::with_update and aborts in AG::Graph::value_set.
   15. no-manual-md-stripping: do not manually strip `.md` via `.hasSuffix(".md")` + `.dropLast(...)` in Swift; use `LogicalPathCatalog` (backed by Rust `LogicalPathResolver`) so literal `.md` logical paths like `/projects/workout.md` stay intact.
   16. no-readme-outside-path-layer: keep all `README.md` special-casing inside `apps/ios/Spiti/WorkspacePath.swift`; use `LogicalPathCatalog` / logical paths (`WorkspacePath.isRoot`, `WorkspacePath.rootLogicalPath`, `WorkspacePath.rootStoragePath`, `companionDirectory`, `isFolderReadme`) everywhere else.
@@ -563,6 +563,12 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
     blue_literal_re = re.compile(
         r"(?:\.tint\(\s*(?:[^)]*\.)?blue\b|SettingsIconBadge\([^)]*color:\s*(?:[^,)]*\.)?blue\b|\bColor\.blue\b|\bUIColor\.systemBlue\b|\.systemBlue\b)"
     )
+    prominent_button_re = re.compile(
+        r"\.buttonStyle\(\s*(?:\.\w*Prominent\b|\w*ProminentButtonStyle\s*\()|\bButton\b[^\n]*\brole\s*:\s*\.confirm\b"
+    )
+    neutral_tint_re = re.compile(
+        r"\.tint\(\s*(?:Color)?\.(?:white|primary|accentColor)\s*\)"
+    )
     for swift_file in iter_ios_swift_files(root):
         rel = swift_file.relative_to(root)
         raw_lines = swift_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -590,22 +596,42 @@ def check_accent_color_guardrail(root: pathlib.Path) -> list[str]:
                     errors,
                 )
 
-            # Every .buttonStyle(.borderedProminent) or .buttonStyle(.glassProminent) must carry
-            # an explicit .tint(...) so Dark Mode neutral AccentColor (#E5E5EA/#FFFFFF) never
-            # produces white-on-white CTAs.
-            for prominent_style in (".buttonStyle(.borderedProminent)", ".buttonStyle(.glassProminent)"):
-                if prominent_style in code:
-                    window = "\n".join(code_lines[idx : min(len(code_lines), idx + 5)])
-                    if ".tint(" not in window:
-                        check_line_rule(
-                            rel,
-                            lineno,
-                            raw,
-                            "neutral-global-accent-color",
-                            f"{prominent_style} must specify an explicit .tint(Color.spitiAccent) because global AccentColor is neutral monochrome (#E5E5EA/#FFFFFF in Dark Mode).",
-                            today,
-                            errors,
-                        )
+            # Every prominent button style (.borderedProminent, .glassProminent, *ProminentButtonStyle)
+            # or role: .confirm button must carry an explicit non-neutral .tint(...) so Dark Mode
+            # neutral AccentColor (#E5E5EA/#FFFFFF) never produces white-on-white CTAs.
+            prominent_match = prominent_button_re.search(code)
+            if prominent_match:
+                chain_lines: list[str] = [code]
+                for back in range(idx - 1, max(-1, idx - 4), -1):
+                    prev_stripped = code_lines[back].strip()
+                    if not prev_stripped:
+                        continue
+                    if prev_stripped.startswith("."):
+                        chain_lines.append(code_lines[back])
+                    else:
+                        break
+                for fwd in range(idx + 1, min(len(code_lines), idx + 5)):
+                    fwd_stripped = code_lines[fwd].strip()
+                    if re.match(r"^(?:Button|Toggle|NavigationLink|Menu|Link)\b", fwd_stripped):
+                        break
+                    chain_lines.append(code_lines[fwd])
+                window = "\n".join(chain_lines)
+                is_plugin = str(rel).startswith(("plugins/", "apps/ios/SpitiPluginKit/"))
+                tint_hint = (
+                    ".tint(SpitiPluginTheme.primaryActionTint) (SpitiPluginKit/Sources/SpitiPluginKit/SpitiPlugin.swift)"
+                    if is_plugin
+                    else ".tint(Color.spitiAccent) (apps/ios/Spiti/SpitiTheme.swift)"
+                )
+                if ".tint(" not in window or neutral_tint_re.search(window):
+                    check_line_rule(
+                        rel,
+                        lineno,
+                        raw,
+                        "neutral-global-accent-color",
+                        f"Prominent button ({prominent_match.group(0).strip()}) must specify an explicit non-neutral {tint_hint} because global AccentColor is neutral monochrome (#E5E5EA/#FFFFFF in Dark Mode).",
+                        today,
+                        errors,
+                    )
 
             # Disallow hardcoded .blue / .systemBlue in UI chrome (code syntax highlighting excluded)
             if swift_file.name != "CodeSyntaxHighlighter.swift" and blue_literal_re.search(code):
