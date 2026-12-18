@@ -54,8 +54,6 @@ enum MarkdownBlocks {
     private static let checklistRegex = try! NSRegularExpression(pattern: #"^([ \t]*)([-+*])([ \t]+)\[([ xX])\](?:([ \t]+)(.*)|())$"#)
     private static let bulletRegex = try! NSRegularExpression(pattern: #"^([ \t]*)([-+*])([ \t]+)(.*)$"#)
     private static let orderedRegex = try! NSRegularExpression(pattern: #"^([ \t]*)(\d+)([.)])([ \t]+)(.*)$"#)
-    private static let markdownLinkFullRegex = try! NSRegularExpression(pattern: #"^\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)$"#)
-    private static let bareFileLinkFullRegex = try! NSRegularExpression(pattern: #"^\[([^\[\]\r\n]+\.md)\]$"#, options: .caseInsensitive)
     private static let wikilinkFullRegex = try! NSRegularExpression(pattern: #"^\\?\[\\?\[([^\[\]\r\n]+?)\\?\]\\?\]$"#)
     private static let anyMarkdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\[\]\r\n]+)\]\(([^)\r\n]+)\)"#)
     private static let anyBareFileLinkRegex = try! NSRegularExpression(pattern: #"(?<!\])\[([^\[\]\r\n]+\.md)\](?!\()"#, options: .caseInsensitive)
@@ -287,17 +285,14 @@ enum MarkdownBlocks {
         let ns = trimmed as NSString
         let range = NSRange(location: 0, length: ns.length)
 
-        if let match = markdownLinkFullRegex.firstMatch(in: trimmed, range: range) {
-            let label = ns.substring(with: match.range(at: 1))
-            let target = ns.substring(with: match.range(at: 2))
-            if target.lowercased().hasPrefix("household-member:") {
+        if let mdLink = SegmentedDocumentCodec.parseExactMarkdownLink(trimmed) {
+            if mdLink.href.lowercased().hasPrefix("household-member:") {
                 return (content, nil, false)
             }
-            return (label, target, WorkspacePath.isExternalURL(target))
+            return (mdLink.title, mdLink.href, WorkspacePath.isExternalURL(mdLink.href))
         }
 
-        if let match = bareFileLinkFullRegex.firstMatch(in: trimmed, range: range) {
-            let target = ns.substring(with: match.range(at: 1))
+        if let target = SegmentedDocumentCodec.parseExactBareFileLink(trimmed) {
             return (WorkspacePath.displayName(for: target), target, false)
         }
 

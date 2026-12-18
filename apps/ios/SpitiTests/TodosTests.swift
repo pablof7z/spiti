@@ -584,4 +584,23 @@ final class TodosTests: XCTestCase {
         XCTAssertTrue(updatedText.contains("- [ ] [New Docs](https://example.com) — check"))
         XCTAssertFalse(updatedText.contains("[[New Docs]("))
     }
+
+    func testMarkdownBlocksAndChecklistCodecAgreeOnSingleLinks() throws {
+        // Balanced parentheses in href are parsed identically by both layers
+        let parenLine = "[Spec](docs/spec (v2).md)"
+        let blockParen = MarkdownBlocks.parseItemLink(parenLine)
+        let codecParen = try XCTUnwrap(SegmentedDocumentCodec.parseChecklistLine("- [ ] " + parenLine))
+        XCTAssertEqual(blockParen.target, "docs/spec (v2).md")
+        XCTAssertEqual(codecParen.linkTarget, "docs/spec (v2).md")
+
+        // Multi-link prose is rejected as a single whole-item link by both layers
+        let multiLine = "[A](a.md) and [B](b.md)"
+        XCTAssertNil(MarkdownBlocks.parseItemLink(multiLine).target)
+        XCTAssertNil(SegmentedDocumentCodec.parseChecklistLine("- [ ] " + multiLine)?.linkTarget)
+
+        // Household member mentions are never treated as note link targets by either layer
+        let memberLine = "[@Pablo](household-member:abc-123)"
+        XCTAssertNil(MarkdownBlocks.parseItemLink(memberLine).target)
+        XCTAssertNil(SegmentedDocumentCodec.parseChecklistLine("- [ ] " + memberLine)?.linkTarget)
+    }
 }

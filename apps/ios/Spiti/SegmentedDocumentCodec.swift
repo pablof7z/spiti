@@ -797,7 +797,8 @@ enum SegmentedDocumentCodec {
             )
         }
 
-        if let mdLink = parseExactMarkdownLink(remainder) {
+        if let mdLink = parseExactMarkdownLink(remainder),
+           !mdLink.href.lowercased().hasPrefix("household-member:") {
             return SegmentedChecklistItem(
                 isChecked: isChecked,
                 title: mdLink.title,
