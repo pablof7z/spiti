@@ -125,7 +125,7 @@ data class FolderSortSetting(
     val direction: FolderSortDirection,
 ) {
     val rawValue: String
-        get() = if (direction == FolderSortDirection.DESCENDING) "-${field.rawValue}" else field.rawValue
+        get() = if (direction == FolderSortDirection.DESCENDING) "-${this.field.rawValue}" else this.field.rawValue
 
     companion object {
         val DEFAULT = FolderSortSetting(FolderSortField.ALPHABETICAL, FolderSortDirection.ASCENDING)
@@ -874,28 +874,28 @@ object LayeredSettingsResolver {
         groupKey: String,
         shared: Map<String, SettingsNode>,
         local: LocalSettingsDocument = LocalSettingsDocument(),
-    ): FolderSortSetting = resolveValue(
+    ): FolderSortSetting = resolve(
         getter = { it.folderSort },
         defaultValue = FolderSortSetting.DEFAULT,
-        targetPath = targetPath,
         groupKey = groupKey,
-        shared = shared,
+        path = normalizePath(targetPath),
         local = local,
-    )
+        shared = shared,
+    ).effective
 
     fun resolveFolderCollapseWindow(
         targetPath: String,
         groupKey: String,
         shared: Map<String, SettingsNode>,
         local: LocalSettingsDocument = LocalSettingsDocument(),
-    ): FolderCollapseWindow = resolveValue(
+    ): FolderCollapseWindow = resolve(
         getter = { it.folderCollapseWindow },
         defaultValue = FolderCollapseWindow.DEFAULT,
-        targetPath = targetPath,
         groupKey = groupKey,
-        shared = shared,
+        path = normalizePath(targetPath),
         local = local,
-    )
+        shared = shared,
+    ).effective
 
     fun rootSharedNode(shared: Map<String, SettingsNode>): Pair<String, SettingsNode> {
         val existingKey = shared.keys.firstOrNull { normalizePath(it) == "/" }

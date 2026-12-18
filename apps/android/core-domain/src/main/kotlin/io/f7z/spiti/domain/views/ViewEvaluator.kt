@@ -457,8 +457,8 @@ object ViewEvaluator {
         context: Context,
         todoGroupsByPath: Map<String, WorkspaceTodoPageGroup> = emptyMap(),
         calendarPathsLower: Set<String> = emptySet(),
-        typoCache: MutableMap<String, TypoQuery?> = HashMap(),
     ): Boolean {
+        val typoCache = HashMap<String, TypoQuery?>()
         val lowerPath = entry.path.lowercase(Locale.ROOT)
         val todoGroup = todoGroupsByPath[lowerPath]
         val hasTodo = todoGroup != null

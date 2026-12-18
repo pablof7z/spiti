@@ -73,7 +73,6 @@ object KanbanBoard {
         )
         val todoGroupsByPath = evalContext.index.todos.sourceGroups.associateBy { it.pagePath.lowercase(Locale.ROOT) }
         val calendarPathsLower = evalContext.index.calendar.items.mapTo(HashSet()) { it.pagePath.lowercase(Locale.ROOT) }
-        val typoCache = HashMap<String, TypoQuery?>()
         val placements = entries.mapNotNull { entry ->
             val column = firstMatchingColumn(
                 entry = entry,
@@ -81,7 +80,6 @@ object KanbanBoard {
                 context = evalContext,
                 todoGroupsByPath = todoGroupsByPath,
                 calendarPathsLower = calendarPathsLower,
-                typoCache = typoCache,
             ) ?: fallback
             column?.let { entry to it }
         }
@@ -149,10 +147,9 @@ object KanbanBoard {
         context: ViewEvaluator.Context,
         todoGroupsByPath: Map<String, WorkspaceTodoPageGroup> = emptyMap(),
         calendarPathsLower: Set<String> = emptySet(),
-        typoCache: MutableMap<String, TypoQuery?> = HashMap(),
     ): KanbanColumn? = config.columns.firstOrNull { column ->
         !column.isFallback && column.filter.children.isNotEmpty() &&
-            ViewEvaluator.matchesEntry(column.filter, entry, context, todoGroupsByPath, calendarPathsLower, typoCache)
+            ViewEvaluator.matchesEntry(column.filter, entry, context, todoGroupsByPath, calendarPathsLower)
     }
 
     fun assigneeLabel(entry: WorkspaceEntrySummary): String? =
@@ -195,7 +192,7 @@ object KanbanBoard {
         notePath: String = "note.md",
         roster: HouseholdRoster? = null,
     ): KanbanMove {
-        if (markdown == null) return KanbanMove.Rejected("This note could not be found.")
+        val sourceMarkdown = markdown ?: return KanbanMove.Rejected("This note could not be found.")
         if (target.isFallback || config.columns.none { it == target }) {
             return KanbanMove.Rejected("Choose a column with filters.")
         }
@@ -214,7 +211,7 @@ object KanbanBoard {
             return KanbanMove.Rejected("Set your profile name to use a current-user rule.")
         }
         return try {
-            var edited = markdown
+            var edited: String = sourceMarkdown
             var targetDir: String? = null
             for (action in actions) {
                 if (action is KanbanColumnWriteAction.MoveToDirectory) {
