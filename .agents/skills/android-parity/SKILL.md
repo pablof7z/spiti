@@ -22,7 +22,7 @@ Bring `apps/android` up to behavioral parity with `apps/ios` and `crates/notes-p
    - Recent product decisions and intent via the `digdig` skill (`~/.agents/skills/digdig/SKILL.md`).
    - Open or recently completed Spiti+ work notes under `projects/spiti/work` via `spiti` (`-g personal`).
 4. Group the drift into work items and classify each item into one of four buckets:
-   - `push-to-rust`: non-UI logic (parsing, path rules, metadata, filters, view resolution) that belongs in `crates/notes-peer` so Android stops drifting on it.
+   - `push-to-rust`: shared data/storage invariants (Loro schemas, path rules, metadata, filters, view resolution) where cross-client divergence causes data corruption or silent drift. Be pragmatic, not dogmatic—treat Rust vs. native Swift/Kotlin like a denormalization tradeoff: if reimplementing small or interaction-heavy logic (e.g. editor typing helpers, auto-pairing, focus/gesture heuristics) natively in Swift and Kotlin yields better performance, less FFI/architectural bloat, or more idiomatic UX, keep it native (`android-parity`) instead of forcing it across the Rust boundary.
    - `android-parity`: user-facing capability or contract change needed in `apps/android`.
    - `subtractive`: deleted features, renamed terms, or retired subsystems on iOS that must also be deleted or renamed on Android.
    - `intentional-divergence`: desktop-only or Apple-only chrome (for example Mac split panes). Record it under `capabilities` in `apps/android/parity-state.json` so later runs skip it.
@@ -92,6 +92,7 @@ Run all Android builds, JVM tests, instrumented tests, and USB installs on M1 us
 
 ## Anti-patterns
 
+- **Never dogmatically force everything into `crates/notes-peer`.** Reimplementing logic in Swift and Kotlin is the right tradeoff when it gives better performance (avoiding FFI chatter on hot paths like keystrokes), less architectural bloat, or more native/idiomatic UX. Reserve `push-to-rust` for logic whose divergence would break shared data contracts or create ongoing drift cost that outweighs the FFI/abstraction cost.
 - **Never re-audit from scratch** when `apps/android/parity-state.json` has a valid `high_water_mark`.
 - **Never skip subtractive changes.** Deletions and renames on iOS leave dead code on Android if you only scan for new features.
 - **Never build separate APKs for Pixel and Daylight DC-1** unless ABI splits are explicitly requested.
