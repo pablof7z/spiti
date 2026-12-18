@@ -170,25 +170,47 @@ impl MarkdownRoot {
 
     pub fn list_all(&self) -> Result<WorkspaceDiskListing> {
         let mut listing = WorkspaceDiskListing::default();
-        list_all_files(&self.directory, "", &mut listing)?;
+        walk_workspace_files(&self.directory, "", true, &mut |path, is_settings_file| {
+            if is_settings_file {
+                if SettingsPath::parse(&path).is_ok() {
+                    listing.settings.insert(path);
+                }
+            } else if WorkspacePath::parse(&path).is_ok() {
+                listing.notes.insert(path);
+            } else if AssetPath::parse(&path).is_ok() {
+                listing.assets.insert(path);
+            }
+        })?;
         Ok(listing)
     }
 
     pub fn list(&self) -> Result<BTreeSet<String>> {
         let mut paths = BTreeSet::new();
-        list_markdown(&self.directory, "", &mut paths)?;
+        walk_workspace_files(&self.directory, "", false, &mut |path, _| {
+            if WorkspacePath::parse(&path).is_ok() {
+                paths.insert(path);
+            }
+        })?;
         Ok(paths)
     }
 
     pub fn list_assets(&self) -> Result<BTreeSet<String>> {
         let mut paths = BTreeSet::new();
-        list_asset_files(&self.directory, "", &mut paths)?;
+        walk_workspace_files(&self.directory, "", false, &mut |path, _| {
+            if AssetPath::parse(&path).is_ok() {
+                paths.insert(path);
+            }
+        })?;
         Ok(paths)
     }
 
     pub fn list_settings(&self) -> Result<BTreeSet<String>> {
         let mut paths = BTreeSet::new();
-        list_settings_files(&self.directory, "", &mut paths)?;
+        walk_workspace_files(&self.directory, "", true, &mut |path, is_settings_file| {
+            if is_settings_file && SettingsPath::parse(&path).is_ok() {
+                paths.insert(path);
+            }
+        })?;
         Ok(paths)
     }
 
@@ -426,10 +448,11 @@ fn staged_name(id: Uuid) -> String {
     format!(".household-write-{id}")
 }
 
-fn list_all_files(
+fn walk_workspace_files<F: FnMut(String, bool)>(
     directory: &File,
     prefix: &str,
-    listing: &mut WorkspaceDiskListing,
+    include_settings: bool,
+    on_file: &mut F,
 ) -> Result<()> {
     for entry in fs::Dir::read_from(directory)? {
         let entry = entry?;
@@ -438,7 +461,7 @@ fn list_all_files(
         };
         let normalized: String = name.nfc().collect();
         let is_settings_file = normalized == SETTINGS_FILE_NAME;
-        if normalized.starts_with('.') && !is_settings_file {
+        if normalized.starts_with('.') && !(include_settings && is_settings_file) {
             continue;
         }
         let path = format!("{prefix}{normalized}");
@@ -458,133 +481,17 @@ fn list_all_files(
         match file_type {
             fs::FileType::Directory if !normalized.starts_with('.') => {
                 match fs::openat(directory, name, directory_flags(), Mode::empty()) {
-                    Ok(fd) => list_all_files(&File::from(fd), &format!("{path}/"), listing)?,
+                    Ok(fd) => walk_workspace_files(
+                        &File::from(fd),
+                        &format!("{path}/"),
+                        include_settings,
+                        on_file,
+                    )?,
                     Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
                     Err(error) => return Err(error.into()),
                 }
             }
-            fs::FileType::RegularFile if is_settings_file => {
-                if SettingsPath::parse(&path).is_ok() {
-                    listing.settings.insert(path);
-                }
-            }
-            fs::FileType::RegularFile if !normalized.starts_with('.') => {
-                if WorkspacePath::parse(&path).is_ok() {
-                    listing.notes.insert(path.clone());
-                }
-                if AssetPath::parse(&path).is_ok() {
-                    listing.assets.insert(path);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn list_markdown(directory: &File, prefix: &str, paths: &mut BTreeSet<String>) -> Result<()> {
-    for entry in fs::Dir::read_from(directory)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        let normalized: String = name.nfc().collect();
-        if normalized.starts_with('.') {
-            continue;
-        }
-        let path = format!("{prefix}{normalized}");
-        if path.len() > 1024 {
-            continue;
-        }
-        let stat = match fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => stat,
-            Err(Errno::NOENT) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        match fs::FileType::from_raw_mode(stat.st_mode) {
-            fs::FileType::Directory => {
-                match fs::openat(directory, name, directory_flags(), Mode::empty()) {
-                    Ok(fd) => list_markdown(&File::from(fd), &format!("{path}/"), paths)?,
-                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            fs::FileType::RegularFile if WorkspacePath::parse(&path).is_ok() => {
-                paths.insert(path);
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn list_asset_files(directory: &File, prefix: &str, paths: &mut BTreeSet<String>) -> Result<()> {
-    for entry in fs::Dir::read_from(directory)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        let normalized: String = name.nfc().collect();
-        if normalized.starts_with('.') {
-            continue;
-        }
-        let path = format!("{prefix}{normalized}");
-        if path.len() > 1024 {
-            continue;
-        }
-        let stat = match fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => stat,
-            Err(Errno::NOENT) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        match fs::FileType::from_raw_mode(stat.st_mode) {
-            fs::FileType::Directory => {
-                match fs::openat(directory, name, directory_flags(), Mode::empty()) {
-                    Ok(fd) => list_asset_files(&File::from(fd), &format!("{path}/"), paths)?,
-                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            fs::FileType::RegularFile if AssetPath::parse(&path).is_ok() => {
-                paths.insert(path);
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn list_settings_files(directory: &File, prefix: &str, paths: &mut BTreeSet<String>) -> Result<()> {
-    for entry in fs::Dir::read_from(directory)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        let normalized: String = name.nfc().collect();
-        let is_settings_file = normalized == SETTINGS_FILE_NAME;
-        if normalized.starts_with('.') && !is_settings_file {
-            continue;
-        }
-        let path = format!("{prefix}{normalized}");
-        if path.len() > 1024 {
-            continue;
-        }
-        let stat = match fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => stat,
-            Err(Errno::NOENT) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        match fs::FileType::from_raw_mode(stat.st_mode) {
-            fs::FileType::Directory if !is_settings_file => {
-                match fs::openat(directory, name, directory_flags(), Mode::empty()) {
-                    Ok(fd) => list_settings_files(&File::from(fd), &format!("{path}/"), paths)?,
-                    Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => continue,
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            fs::FileType::RegularFile if is_settings_file && SettingsPath::parse(&path).is_ok() => {
-                paths.insert(path);
-            }
+            fs::FileType::RegularFile => on_file(path, is_settings_file),
             _ => {}
         }
     }

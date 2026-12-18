@@ -5,9 +5,9 @@ use loro::{LoroDoc, LoroValue};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value as JsonValue;
 
-use crate::workspace_path::WorkspacePath;
+use crate::{logical_path::LogicalPath, workspace_path::WorkspacePath};
 
-pub const SEARCH_INDEX_VERSION: &[u8] = b"2";
+pub const SEARCH_INDEX_VERSION: &[u8] = b"3";
 pub const SEARCH_INDEX_VERSION_KEY: &str = "search-index-version";
 
 pub(crate) fn create_tables(db: &Connection) -> Result<()> {
@@ -92,74 +92,84 @@ pub fn canonical_property_key(raw: &str) -> String {
     }
 }
 
-fn companion_dir_lower(path: &str) -> Option<String> {
-    let trimmed = path.trim_matches('/');
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "readme.md" {
-        return None;
-    }
-    if let Some(dir) = lower.strip_suffix("/readme.md") {
-        let dir = dir.trim_matches('/');
-        if dir.is_empty() {
-            None
-        } else {
-            Some(dir.to_owned())
-        }
-    } else {
-        let stem = lower
-            .strip_suffix(".md")
-            .unwrap_or(&lower)
-            .trim_matches('/');
-        if stem.is_empty() {
-            None
-        } else {
-            Some(stem.to_owned())
-        }
-    }
+fn has_sibling_note_for_dir_in_tx(tx: &Transaction<'_>, dir: &str) -> Result<bool> {
+    let Ok(logical) = LogicalPath::parse(dir) else {
+        return Ok(false);
+    };
+    let Ok(sibling) = logical.storage_path_for_create() else {
+        return Ok(false);
+    };
+    let key = sibling.comparison_key();
+    Ok(tx
+        .prepare_cached("SELECT 1 FROM search_catalog WHERE path_lower = ?1 LIMIT 1")?
+        .query_row([&key], |_| Ok(()))
+        .optional()?
+        .is_some())
 }
 
-pub fn path_prefix_keys(path: &str) -> Vec<String> {
-    let trimmed = path.trim_matches('/').to_ascii_lowercase();
-    if trimmed.is_empty() {
-        return Vec::new();
+fn companion_dir_for_storage_in_tx(tx: &Transaction<'_>, wp: &WorkspacePath) -> Result<String> {
+    if wp.is_readme() && !wp.parent_dir().is_empty() {
+        let parent_dir = wp.parent_dir();
+        if has_sibling_note_for_dir_in_tx(tx, parent_dir)? {
+            return Ok(format!("{parent_dir}/README"));
+        }
     }
-    let stem = trimmed.strip_suffix(".md").unwrap_or(&trimmed);
+    Ok(wp.companion_dir().to_owned())
+}
+
+fn companion_dir_prefix_key_in_tx(
+    tx: &Transaction<'_>,
+    path: &WorkspacePath,
+) -> Result<Option<String>> {
+    let dir = companion_dir_for_storage_in_tx(tx, path)?;
+    if dir.is_empty() {
+        return Ok(None);
+    }
+    Ok(LogicalPath::parse(&dir)
+        .ok()
+        .map(|logical| logical.comparison_key()))
+}
+
+fn path_prefix_keys_for_companion(companion: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let mut seen = HashSet::new();
-    let mut push = |k: String| {
-        if !k.is_empty() && seen.insert(k.clone()) {
-            keys.push(k);
-        }
-    };
-    if let Some(dir) = stem.strip_suffix("/readme") {
-        push(format!("/{dir}"));
-    } else if stem != "readme" {
-        push(format!("/{stem}"));
-    }
-    let parts: Vec<&str> = stem.split('/').collect();
-    if parts.len() > 1 {
-        let mut running = String::new();
-        for part in &parts[..parts.len() - 1] {
-            if running.is_empty() {
-                running.push('/');
-                running.push_str(part);
-            } else {
-                running.push('/');
-                running.push_str(part);
+    if !companion.is_empty()
+        && let Ok(mut current) = LogicalPath::parse(companion)
+    {
+        while !current.is_root() {
+            let k = current.comparison_key();
+            if !k.is_empty() && seen.insert(k.clone()) {
+                keys.push(k);
             }
-            push(running.clone());
+            let Some(parent) = current.parent() else {
+                break;
+            };
+            current = parent;
         }
     }
     keys
 }
 
+pub fn path_prefix_keys(path: &str) -> Vec<String> {
+    let Ok(wp) = WorkspacePath::parse_normalized(path) else {
+        return Vec::new();
+    };
+    path_prefix_keys_for_companion(&wp.companion_dir())
+}
+
+fn path_prefix_keys_in_tx(tx: &Transaction<'_>, wp: &WorkspacePath) -> Result<Vec<String>> {
+    let companion = companion_dir_for_storage_in_tx(tx, wp)?;
+    Ok(path_prefix_keys_for_companion(&companion))
+}
+
 pub fn normalize_path_prefix_query(raw: &str) -> String {
-    let trimmed = raw.trim().trim_matches('/').to_ascii_lowercase();
-    let stem = trimmed.strip_suffix(".md").unwrap_or(&trimmed);
-    if stem.is_empty() {
+    let Ok(logical) = LogicalPath::parse(raw) else {
+        return String::new();
+    };
+    if logical.is_root() {
         String::new()
     } else {
-        format!("/{stem}")
+        logical.comparison_key()
     }
 }
 
@@ -386,8 +396,8 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
                         extract_member_uuids(&val, &mut meta.assigned_member_ids);
                     }
                     if canon == "archived" && val.eq_ignore_ascii_case("true") {
-                        meta.is_directly_archived =
-                            !path.trim_matches('/').eq_ignore_ascii_case("readme.md");
+                        meta.is_directly_archived = !WorkspacePath::parse_normalized(path)
+                            .is_ok_and(|wp| wp.is_readme() && wp.parent_dir().is_empty());
                     }
                     if canon == "type" {
                         if val.eq_ignore_ascii_case("contact") {
@@ -446,35 +456,36 @@ fn extract_metadata(path: &str, markdown: &str) -> ExtractedMetadata {
     meta
 }
 
-fn has_archived_ancestor(tx: &Transaction<'_>, path: &str) -> Result<bool> {
-    let mut dirs = Vec::new();
-    let trimmed = path.trim_matches('/').to_ascii_lowercase();
-    let parent = match trimmed.rsplit_once('/') {
-        Some((p, _)) => p,
-        None => return Ok(false),
-    };
-    let mut running = String::new();
-    for seg in parent.split('/') {
-        if running.is_empty() {
-            running.push_str(seg);
-        } else {
-            running.push('/');
-            running.push_str(seg);
-        }
-        dirs.push(format!("{running}/readme.md"));
-        dirs.push(format!("{running}.md"));
+fn has_archived_ancestor(tx: &Transaction<'_>, path: &WorkspacePath) -> Result<bool> {
+    let parent_dir = path.parent_dir();
+    if parent_dir.is_empty() {
+        return Ok(false);
     }
+    let Ok(mut current) = LogicalPath::parse(parent_dir) else {
+        return Ok(false);
+    };
+    let self_key = path.comparison_key();
     let mut stmt = tx.prepare_cached(
         "SELECT 1 FROM search_note WHERE path_lower = ?1 AND is_directly_archived = 1 LIMIT 1",
     )?;
-    for candidate in dirs {
-        if stmt
-            .query_row([&candidate], |_| Ok(()))
-            .optional()?
-            .is_some()
-        {
-            return Ok(true);
+    while !current.is_root() {
+        let sibling_exists = has_sibling_note_for_dir_in_tx(tx, current.inner())?;
+        if let Ok(sibling) = current.storage_path_for_create() {
+            let key = sibling.comparison_key();
+            if key != self_key && stmt.query_row([&key], |_| Ok(())).optional()?.is_some() {
+                return Ok(true);
+            }
         }
+        if !sibling_exists && let Ok(readme) = WorkspacePath::readme_for_dir(current.inner()) {
+            let key = readme.comparison_key();
+            if key != self_key && stmt.query_row([&key], |_| Ok(())).optional()?.is_some() {
+                return Ok(true);
+            }
+        }
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        current = parent;
     }
     Ok(false)
 }
@@ -501,7 +512,7 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
         return Ok(());
     };
 
-    let mut active: HashMap<String, String> = HashMap::with_capacity(paths.len());
+    let mut active: HashMap<String, WorkspacePath> = HashMap::with_capacity(paths.len());
     for (id, value) in paths.iter() {
         if matches!(tombstones.get(id), Some(LoroValue::Bool(true))) {
             continue;
@@ -510,19 +521,23 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
             continue;
         };
         if let Ok(parsed) = WorkspacePath::parse(raw_path.as_ref()) {
-            active.insert(format!("note/{id}"), parsed.as_str().to_owned());
+            active.insert(format!("note/{id}"), parsed);
         }
     }
 
-    let mut existing: HashMap<String, String> = HashMap::new();
+    let mut existing: HashMap<String, (String, String)> = HashMap::new();
     {
-        let mut stmt = tx.prepare_cached("SELECT room, path FROM search_catalog")?;
+        let mut stmt = tx.prepare_cached("SELECT room, path, path_lower FROM search_catalog")?;
         let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         for row in rows {
-            let (room, path) = row?;
-            existing.insert(room, path);
+            let (room, path, path_lower) = row?;
+            existing.insert(room, (path, path_lower));
         }
     }
 
@@ -539,8 +554,12 @@ pub(crate) fn sync_catalog_in_tx(tx: &Transaction<'_>, catalog_doc: &LoroDoc) ->
          ON CONFLICT(room) DO UPDATE SET path = excluded.path, path_lower = excluded.path_lower",
     )?;
     for (room, path) in active {
-        if existing.get(&room).map(String::as_str) != Some(path.as_str()) {
-            upsert_cat.execute(params![room, path, path.to_ascii_lowercase()])?;
+        let path_key = path.comparison_key();
+        let unchanged = existing
+            .get(&room)
+            .is_some_and(|(old_path, old_key)| old_path == path.as_str() && old_key == &path_key);
+        if !unchanged {
+            upsert_cat.execute(params![room, path.as_str(), path_key])?;
         }
     }
     Ok(())
@@ -560,6 +579,9 @@ pub(crate) fn index_note_in_tx(
         return Ok(());
     };
 
+    let Ok(wp) = WorkspacePath::parse(&path) else {
+        return Ok(());
+    };
     let prev_direct_archive: Option<bool> = tx
         .prepare_cached("SELECT is_directly_archived FROM search_note WHERE room = ?1")?
         .query_row([room], |row| row.get::<_, i64>(0).map(|v| v != 0))
@@ -570,11 +592,11 @@ pub(crate) fn index_note_in_tx(
     } else {
         String::new()
     };
-    let meta = extract_metadata(&path, &markdown);
+    let meta = extract_metadata(wp.as_str(), &markdown);
     let inherited_archived = if meta.is_directly_archived {
         true
     } else {
-        has_archived_ancestor(tx, &path)?
+        has_archived_ancestor(tx, &wp)?
     };
     let created_at_ms = crate::history::note_created_at_ms(document);
     let updated_at_ms = crate::history::note_updated_at_ms(document);
@@ -601,8 +623,8 @@ pub(crate) fn index_note_in_tx(
     )?
     .execute(params![
         room,
-        path,
-        path.to_ascii_lowercase(),
+        wp.as_str(),
+        wp.comparison_key(),
         i64::from(has_document),
         i64::from(meta.is_directly_archived),
         i64::from(inherited_archived),
@@ -638,7 +660,7 @@ pub(crate) fn index_note_in_tx(
 
     tx.prepare_cached("DELETE FROM search_path_prefix WHERE room = ?1")?
         .execute([room])?;
-    let prefixes = path_prefix_keys(&path);
+    let prefixes = path_prefix_keys_in_tx(tx, &wp)?;
     if !prefixes.is_empty() {
         let mut ins = tx.prepare_cached(
             "INSERT OR IGNORE INTO search_path_prefix (prefix_lower, room) VALUES (?1, ?2)",
@@ -664,9 +686,8 @@ pub(crate) fn index_note_in_tx(
 
     // If direct archive status flipped on a folder/companion note, propagate to descendants.
     if prev_direct_archive.unwrap_or(false) != meta.is_directly_archived
-        && let Some(dir) = companion_dir_lower(&path)
+        && let Some(prefix) = companion_dir_prefix_key_in_tx(tx, &wp)?
     {
-        let prefix = format!("/{dir}");
         let mut stmt = tx.prepare_cached(
             "SELECT sn.room, sn.path, sn.is_directly_archived
              FROM search_path_prefix sp
@@ -686,7 +707,13 @@ pub(crate) fn index_note_in_tx(
         let mut upd =
             tx.prepare_cached("UPDATE search_note SET is_archived = ?1 WHERE room = ?2")?;
         for (desc_room, desc_path, desc_direct) in descendants {
-            let next_archived = desc_direct || has_archived_ancestor(tx, &desc_path)?;
+            let next_archived = if desc_direct {
+                true
+            } else if let Ok(desc_wp) = WorkspacePath::parse(&desc_path) {
+                has_archived_ancestor(tx, &desc_wp)?
+            } else {
+                false
+            };
             upd.execute(params![i64::from(next_archived), desc_room])?;
         }
     }
@@ -751,6 +778,13 @@ pub fn query_candidate_rooms(
                     "under" | "startsWith" | "in" | "inList" | "=" | "equals"
                 ) =>
             {
+                if clause
+                    .values
+                    .iter()
+                    .any(|v| LogicalPath::parse(v).is_ok_and(|l| l.is_root()))
+                {
+                    continue;
+                }
                 let prefixes: Vec<String> = clause
                     .values
                     .iter()
@@ -1253,5 +1287,169 @@ status: in-progress
         let inv = super::extract_metadata("notes/invalid.md", invalid_md);
         assert!(inv.properties.is_empty());
         assert!(inv.tags.contains("bodytag"));
+    }
+
+    #[test]
+    fn literal_md_logical_path_storage_path_and_unicode_prefix_queries() {
+        assert_eq!(
+            super::normalize_path_prefix_query("/projects/workout.md"),
+            "/projects/workout.md"
+        );
+        assert_eq!(
+            super::normalize_path_prefix_query("Cafe\u{0301}/Plan"),
+            "/caf\u{00e9}/plan"
+        );
+        assert_eq!(super::normalize_path_prefix_query("/"), "");
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("state.sqlite");
+        let notes = LocalNotes::open(db_path.to_string_lossy().into_owned()).unwrap();
+
+        notes
+            .save_note("projects/workout.md.md".into(), "# Workout.md\n".into())
+            .unwrap();
+        notes
+            .save_note(
+                "projects/workout.md/plan.md".into(),
+                "# Workout Plan\n".into(),
+            )
+            .unwrap();
+        notes
+            .save_note("projects/other.md".into(), "# Other\n".into())
+            .unwrap();
+        notes
+            .save_note("Caf\u{00e9}/Menu.md".into(), "# Menu\n".into())
+            .unwrap();
+
+        // Literal `.md` logical path query matches both the note and its child.
+        let workout_query = json!({
+            "viewAs": "notes",
+            "where": ["path", "under", "/projects/workout.md"]
+        });
+        let matched = notes
+            .notes_for_search_view(Some(&workout_query), None)
+            .unwrap();
+        let mut matched_paths: Vec<&str> = matched.iter().map(|n| n.path.as_str()).collect();
+        matched_paths.sort();
+        assert_eq!(
+            matched_paths,
+            vec!["projects/workout.md.md", "projects/workout.md/plan.md"]
+        );
+
+        // Coexisting `projects/workout.md` (logical `/projects/workout`) must NOT falsely match `/projects/workout.md`.
+        notes
+            .save_note("projects/workout.md".into(), "# Workout\n".into())
+            .unwrap();
+        let workout_after = notes
+            .notes_for_search_view(Some(&workout_query), None)
+            .unwrap();
+        let mut workout_after_paths: Vec<&str> =
+            workout_after.iter().map(|n| n.path.as_str()).collect();
+        workout_after_paths.sort();
+        assert_eq!(
+            workout_after_paths,
+            vec!["projects/workout.md.md", "projects/workout.md/plan.md"]
+        );
+
+        // Coexisting `projects/foo.md` + `projects/foo/README.md`: README is leaf `/projects/foo/README`
+        // and archiving it must NOT archive `projects/foo/child.md`.
+        notes
+            .save_note("projects/foo.md".into(), "# Foo\n".into())
+            .unwrap();
+        notes
+            .save_note(
+                "projects/foo/README.md".into(),
+                "---\narchived: true\n---\n# Foo README\n".into(),
+            )
+            .unwrap();
+        notes
+            .save_note("projects/foo/child.md".into(), "# Foo Child\n".into())
+            .unwrap();
+        let readme_query = json!({
+            "viewAs": "notes",
+            "archived": "include",
+            "where": ["path", "under", "/projects/foo/README"]
+        });
+        let readme_matched = notes
+            .notes_for_search_view(Some(&readme_query), None)
+            .unwrap();
+        assert_eq!(
+            readme_matched
+                .iter()
+                .map(|n| n.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["projects/foo/README.md"]
+        );
+        let foo_query = json!({
+            "viewAs": "notes",
+            "where": ["path", "under", "/projects/foo"]
+        });
+        let mut foo_paths: Vec<String> = notes
+            .notes_for_search_view(Some(&foo_query), None)
+            .unwrap()
+            .into_iter()
+            .map(|n| n.path)
+            .collect();
+        foo_paths.sort();
+        assert_eq!(foo_paths, vec!["projects/foo.md", "projects/foo/child.md"]);
+
+        // `path in ["/", "/projects/workout.md"]` must NOT drop "/" and narrow away other notes.
+        let root_in_query = json!({
+            "viewAs": "notes",
+            "where": ["path", "in", ["/", "/projects/workout.md"]]
+        });
+        let root_in_paths: std::collections::HashSet<String> = notes
+            .notes_for_search_view(Some(&root_in_query), None)
+            .unwrap()
+            .into_iter()
+            .map(|n| n.path)
+            .collect();
+        assert!(root_in_paths.contains("projects/other.md"));
+        assert!(root_in_paths.contains("projects/workout.md.md"));
+
+        // Unicode NFD + case-folded query matches NFC storage path.
+        let unicode_query = json!({
+            "viewAs": "notes",
+            "where": ["path", "under", "/CAFE\u{0301}"]
+        });
+        let unicode_matched = notes
+            .notes_for_search_view(Some(&unicode_query), None)
+            .unwrap();
+        assert_eq!(
+            unicode_matched
+                .iter()
+                .map(|n| n.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Caf\u{00e9}/Menu.md"]
+        );
+
+        // Archiving literal `.md` parent propagates to child, and unarchiving restores both.
+        notes
+            .save_note(
+                "projects/workout.md.md".into(),
+                "---\narchived: true\n---\n# Workout.md\n".into(),
+            )
+            .unwrap();
+        assert!(
+            notes
+                .notes_for_search_view(Some(&workout_query), None)
+                .unwrap()
+                .is_empty()
+        );
+        notes
+            .save_note(
+                "projects/workout.md.md".into(),
+                "---\narchived: false\n---\n# Workout.md\n".into(),
+            )
+            .unwrap();
+        let restored = notes
+            .notes_for_search_view(Some(&workout_query), None)
+            .unwrap();
+        let mut restored_paths: Vec<&str> = restored.iter().map(|n| n.path.as_str()).collect();
+        restored_paths.sort();
+        assert_eq!(
+            restored_paths,
+            vec!["projects/workout.md.md", "projects/workout.md/plan.md"]
+        );
     }
 }
