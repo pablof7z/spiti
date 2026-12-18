@@ -1005,6 +1005,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             return pop
         }()
         private var activeAutocompleteTrigger: SegmentedAutocompleteTrigger?
+        private var delimiterPairState = DelimiterPairSessionState()
 
         init(_ parent: SegmentedProseTextView) {
             self.parent = parent
@@ -1014,6 +1015,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
             pendingNativeFastEdit = nil
+            delimiterPairState.reset()
             textView?.endSuppressingNativeUndo()
             activeAutocompleteTrigger = nil
             if hasCreatedAutocompletePopover {
@@ -1060,6 +1062,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 ? SourceDifference(from: projection.source, to: markdown).relocate(sourceSelection)
                 : NSRange(location: 0, length: 0)
             show(markdown, selection: selection)
+            delimiterPairState.reset()
             if !preservingCursor { sourceCaret = nil }
         }
 
@@ -1075,7 +1078,7 @@ struct SegmentedProseTextView: UIViewRepresentable {
             #else
             guard let tv = textView, insideCodeBlock != appliedCodeInputTraits else { return }
             appliedCodeInputTraits = insideCodeBlock
-            tv.smartQuotesType = insideCodeBlock ? .no : .default
+            tv.smartQuotesType = .no
             tv.smartDashesType = insideCodeBlock ? .no : .default
             tv.autocorrectionType = insideCodeBlock ? .no : .default
             tv.autocapitalizationType = insideCodeBlock ? .none : .sentences
@@ -1084,6 +1087,13 @@ struct SegmentedProseTextView: UIViewRepresentable {
         }
 
         func handleCodeBackspace() -> Bool {
+            if let pairEdit = DelimiterPairEditEngine.backspaceEdit(
+                in: projection.source,
+                selection: sourceSelection
+            ) {
+                applyMarkdownEdit(pairEdit)
+                return true
+            }
             guard isCaretInsideCodeBlock else { return false }
             guard let edit = CodeBlockEditEngine.softIndentBackspaceEdit(
                 in: projection.source,
@@ -1558,10 +1568,40 @@ struct SegmentedProseTextView: UIViewRepresentable {
             return true
         }
 
-        private func applyMarkdownEdit(_ edit: MarkdownEdit, source: String? = nil, styled prepared: MarkdownProseStyler.StyledResult? = nil) {
+        private func applyDelimiterPairEdit(_ result: DelimiterPairEditEngine.EditResult) {
+            if let consumed = result.consumedOvertypeOffset {
+                delimiterPairState.consumeOvertype(at: consumed)
+            } else {
+                delimiterPairState.adjustForEdit(
+                    range: result.edit.range,
+                    replacementLength: result.edit.replacement.utf16.count
+                )
+            }
+            if let inserted = result.autoInsertedClosingOffset {
+                delimiterPairState.recordAutoClosed(at: inserted)
+            }
+            applyMarkdownEdit(result.edit, adjustDelimiterState: false)
+        }
+
+        private func applyMarkdownEdit(
+            _ edit: MarkdownEdit,
+            source: String? = nil,
+            styled prepared: MarkdownProseStyler.StyledResult? = nil,
+            adjustDelimiterState: Bool = true
+        ) {
             let base = source ?? projection.source
             let old = base as NSString
             guard edit.range.location >= 0, NSMaxRange(edit.range) <= old.length else { return }
+            if adjustDelimiterState {
+                if source != nil {
+                    delimiterPairState.reset()
+                } else {
+                    delimiterPairState.adjustForEdit(
+                        range: edit.range,
+                        replacementLength: edit.replacement.utf16.count
+                    )
+                }
+            }
             let updated = old.replacingCharacters(in: edit.range, with: edit.replacement)
             let priorSelection = sourceSelection
             if parent.managesOwnUndo, !updated.utf16.elementsEqual(base.utf16), let undo = textView?.undoManager {
@@ -1590,7 +1630,8 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 location: max(0, selection.location + relocated.location - range.location),
                 length: selection.length
             )
-            applyMarkdownEdit(MarkdownEdit(range: relocated, replacement: replacement, selection: restoredSelection))
+            delimiterPairState.reset()
+            applyMarkdownEdit(MarkdownEdit(range: relocated, replacement: replacement, selection: restoredSelection), adjustDelimiterState: false)
         }
 
         // MARK: - Autocomplete
@@ -1932,6 +1973,9 @@ struct SegmentedProseTextView: UIViewRepresentable {
                projection.displayRange(forSourceRange: NSRange(location: sourceCaret, length: 0)) != textView.selectedRange {
                 self.sourceCaret = nil
                 typingBold = false
+                delimiterPairState.reset()
+            } else if textView.selectedRange.length > 0 {
+                delimiterPairState.reset()
             }
             let currentSourceSel = sourceSelection
             parent.onSelectionChanged?(currentSourceSel)
@@ -2027,6 +2071,20 @@ struct SegmentedProseTextView: UIViewRepresentable {
             } else if text.count == 1, let ch = text.first,
                       let closeEdit = CodeBlockEditEngine.closingDelimiterEdit(ch, in: projection.source, selection: mapped) {
                 applyMarkdownEdit(closeEdit)
+            } else if text.count == 1, let ch = text.first,
+                      let pairResult = DelimiterPairEditEngine.typingEdit(
+                          ch,
+                          in: projection.source,
+                          selection: mapped,
+                          state: delimiterPairState
+                      ) {
+                applyDelimiterPairEdit(pairResult)
+            } else if text.isEmpty, mapped.length == 1,
+                      let pairBackspace = DelimiterPairEditEngine.backspaceEdit(
+                          in: projection.source,
+                          selection: NSRange(location: NSMaxRange(mapped), length: 0)
+                      ) {
+                applyMarkdownEdit(pairBackspace)
             } else {
                 applyVisibleEdit(in: range, replacement: text)
             }
@@ -2056,8 +2114,6 @@ struct SegmentedProseTextView: UIViewRepresentable {
             isPlainASCIILetter(codeUnit)
                 || (codeUnit >= 48 && codeUnit <= 57)  // 0-9
                 || codeUnit == 32                      // space
-                || codeUnit == 34                      // "
-                || codeUnit == 39                      // '
                 || codeUnit == 44                      // ,
                 || codeUnit == 46                      // .
                 || codeUnit == 59                      // ;
@@ -2369,6 +2425,16 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let isPlainInsert = range.length == 0 && !text.isEmpty && text.utf16.count <= 8
             let isSingleDelete = range.length == 1 && text.isEmpty
             guard isPlainInsert || isSingleDelete else { return nil }
+            if isSingleDelete {
+                let mappedDel = projection.sourceRange(forDisplayRange: range)
+                if mappedDel.length == 1,
+                   DelimiterPairEditEngine.backspaceEdit(
+                       in: projection.source,
+                       selection: NSRange(location: NSMaxRange(mappedDel), length: 0)
+                   ) != nil {
+                    return nil
+                }
+            }
             if isPlainInsert {
                 guard text.utf16.allSatisfy(Self.isSafePlainASCII) || Self.isSafePlainLetter(text) else { return nil }
                 if alreadyAppliedInStorage {
@@ -2545,11 +2611,21 @@ struct SegmentedProseTextView: UIViewRepresentable {
             let isPlainInsert = range.length == 0 && !text.isEmpty && text.utf16.count <= 8
             let isSingleDelete = range.length == 1 && text.isEmpty
             guard isPlainInsert || isSingleDelete else { return nil }
+            if isSingleDelete {
+                let mappedDel = projection.sourceRange(forDisplayRange: range)
+                if mappedDel.length == 1,
+                   DelimiterPairEditEngine.backspaceEdit(
+                       in: projection.source,
+                       selection: NSRange(location: NSMaxRange(mappedDel), length: 0)
+                   ) != nil {
+                    return nil
+                }
+            }
 
-            // Reject newlines, tabs, and fence characters (` or ~).
+            // Reject newlines, tabs, and delimiter characters so code-block and pair engines run.
             if isPlainInsert {
                 for u in text.utf16 {
-                    if u == 10 || u == 13 || u == 9 || u == 96 || u == 126 {
+                    if u == 10 || u == 13 || u == 9 || DelimiterPairEditEngine.isDelimiterCodeUnit(u) {
                         return nil
                     }
                 }
@@ -2683,6 +2759,10 @@ struct SegmentedProseTextView: UIViewRepresentable {
                 updatedDisplay: fastEdit.expectedDisplayText
             )
             shiftMetadata(afterDisplayRange: fastEdit.displayRange, sourceRange: fastEdit.sourceRange, delta: delta)
+            delimiterPairState.adjustForEdit(
+                range: fastEdit.sourceRange,
+                replacementLength: fastEdit.replacement.utf16.count
+            )
             if let codeBlockIndex = fastEdit.codeBlockIndex {
                 rehighlightCodeBlock(
                     at: codeBlockIndex,
@@ -3079,6 +3159,20 @@ struct SegmentedProseTextView: UIViewRepresentable {
             } else if external == nil, change.replacement.count == 1, let ch = change.replacement.first,
                       let closeEdit = CodeBlockEditEngine.closingDelimiterEdit(ch, in: projection.source, selection: mapped) {
                 applyMarkdownEdit(closeEdit)
+            } else if external == nil, change.replacement.count == 1, let ch = change.replacement.first,
+                      let pairResult = DelimiterPairEditEngine.typingEdit(
+                          ch,
+                          in: projection.source,
+                          selection: mapped,
+                          state: delimiterPairState
+                      ) {
+                applyDelimiterPairEdit(pairResult)
+            } else if external == nil, change.replacement.isEmpty, mapped.length == 1,
+                      let pairBackspace = DelimiterPairEditEngine.backspaceEdit(
+                          in: projection.source,
+                          selection: NSRange(location: NSMaxRange(mapped), length: 0)
+                      ) {
+                applyMarkdownEdit(pairBackspace)
             } else {
                 applyVisibleEdit(in: change.range, replacement: change.replacement, remote: external)
             }
