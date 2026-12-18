@@ -700,6 +700,40 @@ struct SegmentedNoteEditor: View {
                                         .padding(.vertical, 6)
                                 }
 
+                            case .mermaid(let blockID, let rawCode, _):
+                                SegmentedMermaidSection(
+                                    rawCode: rawCode,
+                                    appearance: appearance,
+                                    allowsEditing: allowsEditing,
+                                    onUpdateRawCode: { updatedRaw in
+                                        session.updateMermaidBlock(blockID: blockID, rawCode: updatedRaw)
+                                    },
+                                    onDelete: {
+                                        session.deleteAtomicBlock(blockID: blockID)
+                                    }
+                                )
+                                .overlay {
+                                    if session.selectedBlockID == blockID {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(Color.primary.opacity(0.65), lineWidth: 2.5)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                                .id(blockID)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
+                                .onDrop(
+                                    of: WorkspaceMedia.acceptedDropTypes,
+                                    delegate: EditorImageBlockDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        blockIndex: blockIndex,
+                                        blockHeight: blockHeights[blockID] ?? 160,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
+                                        }
+                                    )
+                                )
+
                             case .inlineView(let blockID, let rawCode, _):
                                 SegmentedInlineViewSection(
                                     rawCode: rawCode,

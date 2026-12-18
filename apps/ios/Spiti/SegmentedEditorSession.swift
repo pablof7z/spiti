@@ -50,7 +50,7 @@ final class SegmentedEditorSession {
 
     static func isAtomicBlock(_ block: SegmentedBlock) -> Bool {
         switch block {
-        case .attachment, .cards, .inlineView, .pluginBlock:
+        case .attachment, .cards, .inlineView, .mermaid, .pluginBlock:
             return true
         case .prose, .checklist, .linkList, .table:
             return false
@@ -1117,6 +1117,7 @@ final class SegmentedEditorSession {
         case .attachment: actionName = "Delete Attachment"
         case .cards: actionName = "Delete Cards"
         case .inlineView: actionName = "Delete View"
+        case .mermaid: actionName = "Delete Diagram"
         case .pluginBlock: actionName = "Delete Block"
         default: actionName = "Delete Block"
         }
@@ -1264,7 +1265,7 @@ final class SegmentedEditorSession {
             } else {
                 focusStartOfBlock(at: index + 1)
             }
-        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .pluginBlock(let id, _, _, _):
+        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .mermaid(let id, _, _), .pluginBlock(let id, _, _, _):
             selectAtomicBlock(id)
         case .table:
             focusStartOfBlock(at: index + 1)
@@ -1336,7 +1337,7 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .attachment, .table, .cards, .inlineView, .pluginBlock:
+                case .attachment, .table, .cards, .inlineView, .mermaid, .pluginBlock:
                     nextIdx += 1
                 }
             }
@@ -1372,7 +1373,7 @@ final class SegmentedEditorSession {
             } else {
                 focusEndOfBlock(at: index - 1)
             }
-        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .pluginBlock(let id, _, _, _):
+        case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .mermaid(let id, _, _), .pluginBlock(let id, _, _, _):
             selectAtomicBlock(id)
         case .table:
             focusEndOfBlock(at: index - 1)
@@ -1455,7 +1456,7 @@ final class SegmentedEditorSession {
                         return true
                     }
                     nextIdx += 1
-                case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .pluginBlock(let id, _, _, _):
+                case .attachment(let id, _, _), .cards(let id, _, _), .inlineView(let id, _, _), .mermaid(let id, _, _), .pluginBlock(let id, _, _, _):
                     selectAtomicBlock(id)
                     return true
                 case .table:
@@ -1592,7 +1593,7 @@ final class SegmentedEditorSession {
                 } else {
                     focusEndOfBlock(at: blockIndex - 1)
                 }
-            case .attachment, .linkList, .table, .cards, .inlineView, .pluginBlock:
+            case .attachment, .linkList, .table, .cards, .inlineView, .mermaid, .pluginBlock:
                 focusEndOfBlock(at: blockIndex - 1)
             }
         } else {
@@ -2042,7 +2043,7 @@ final class SegmentedEditorSession {
                         return
                     }
                     nextBlockIdx += 1
-                case .attachment, .table, .cards, .inlineView, .pluginBlock:
+                case .attachment, .table, .cards, .inlineView, .mermaid, .pluginBlock:
                     nextBlockIdx += 1
                 }
             }
@@ -2225,5 +2226,30 @@ final class SegmentedEditorSession {
         parsed.blocks.remove(at: blockIndex)
         mergeAdjacentProseBlocks()
         persist(scope: .document, undoActionName: "Delete View", isStructural: true)
+    }
+
+    // MARK: - Mermaid Flowchart Widget Mutations
+
+    func updateMermaidBlock(blockID: UUID, rawCode: String) {
+        guard allowsEditing,
+              let blockIndex = parsed.blocks.firstIndex(where: { $0.id == blockID }),
+              case .mermaid(let id, _, let fence) = parsed.blocks[blockIndex] else { return }
+        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            parsed.blocks.remove(at: blockIndex)
+            mergeAdjacentProseBlocks()
+        } else if MermaidFlowchartParser.parse(rawCode) != nil {
+            parsed.blocks[blockIndex] = .mermaid(id: id, rawCode: rawCode, fence: fence)
+        } else {
+            // Preserve non-flowchart or incomplete Mermaid as a fenced prose block so the user never loses edits.
+            let fenced = SegmentedDocumentCodec.formatFencedBlock(
+                language: "mermaid",
+                rawCode: rawCode,
+                preferredFence: fence
+            )
+            parsed.blocks[blockIndex] = .prose(id: id, text: fenced)
+            mergeAdjacentProseBlocks()
+        }
+        persist(scope: .document)
     }
 }

@@ -15,6 +15,7 @@ enum MarkdownBlockRendererRegistry {
     enum ResolvedBlock: Equatable {
         case cards(CardsBlockSpec)
         case inlineView(InlineViewBlockSpec)
+        case mermaid(MermaidFlowchartSpec)
     }
 
     static func normalizedRendererName(_ language: String?) -> String? {
@@ -40,6 +41,11 @@ enum MarkdownBlockRendererRegistry {
                 return nil
             }
             return .inlineView(spec)
+        case "mermaid":
+            guard let spec = MermaidFlowchartParser.parse(code) else {
+                return nil
+            }
+            return .mermaid(spec)
         default:
             return nil
         }
