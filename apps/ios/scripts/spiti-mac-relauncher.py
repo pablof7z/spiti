@@ -343,7 +343,7 @@ def install_launch_agent(script_source: pathlib.Path | None = None) -> pathlib.P
         "RunAtLoad": True,
         "KeepAlive": True,
         "LimitLoadToSessionType": "Aqua",
-        "ProcessType": "Background",
+        "ProcessType": "Interactive",
         "ThrottleInterval": 2,
         "StandardOutPath": str(log_dir / "relauncher.out.log"),
         "StandardErrorPath": str(log_dir / "relauncher.err.log"),
@@ -376,11 +376,12 @@ def ensure_relauncher_running(port: int) -> None:
     if health_check(port) and not needs_upgrade:
         return
     install_launch_agent()
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         if health_check(port):
             return
-        time.sleep(0.1)
+        time.sleep(0.05)
+    raise RuntimeError(f"relauncher failed to answer health check on 127.0.0.1:{port} within 5s")
 
 
 class RelauncherCoordinator:
@@ -611,6 +612,53 @@ def cmd_stage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_notify(args: argparse.Namespace) -> int:
+    target = target_app_path()
+    staged = staged_app_path(target)
+    if not staged.exists():
+        print(f"error: no staged bundle at {staged}; run 'stage' first", file=sys.stderr)
+        return 2
+    port = server_port()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
+    title = args.title.strip()
+    notes = (args.notes or "").strip()
+    with deploy_lock():
+        pending = read_pending()
+        changes = list(pending.get("changes") or [])
+        if title:
+            changes.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "title": title,
+                    "notes": notes,
+                    "timestamp": now_iso,
+                }
+            )
+        elif not changes:
+            changes.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "title": "Update ready",
+                    "notes": notes,
+                    "timestamp": now_iso,
+                }
+            )
+        generation = int(pending.get("generation") or 0) + 1
+        write_json_atomic(
+            pending_json_path(),
+            {
+                "generation": generation,
+                "requestedAt": now_iso,
+                "stagedBuild": pending.get("stagedBuild") or now_iso,
+                "changes": changes,
+            },
+        )
+    ensure_relauncher_running(port)
+    post_darwin_notification()
+    print(json.dumps({"status": "notified", "generation": generation, "changesCount": len(changes)}))
+    return 0
+
+
 def cmd_install_agent(_args: argparse.Namespace) -> int:
     plist = install_launch_agent()
     print(json.dumps({"status": "installed", "plist": str(plist), "port": server_port()}))
@@ -631,6 +679,11 @@ def main() -> int:
     p_stage.add_argument("--notes-file", default=None, help="Optional path to markdown notes file")
     p_stage.add_argument("--build", default=None, help="Optional build/commit identifier")
     p_stage.set_defaults(func=cmd_stage)
+
+    p_notify = sub.add_parser("notify", help="Bump generation and re-notify running Spiti+ without re-copying the app bundle")
+    p_notify.add_argument("--title", default="", help="Optional change summary to append")
+    p_notify.add_argument("--notes", default="", help="Optional markdown details")
+    p_notify.set_defaults(func=cmd_notify)
 
     p_install = sub.add_parser("install-agent", help="Install and start the user LaunchAgent")
     p_install.set_defaults(func=cmd_install_agent)
