@@ -396,17 +396,6 @@ enum MarkdownBlocks {
         return ns.replacingCharacters(in: block.contentRange, with: sanitized)
     }
 
-    static func updateBlockText(in body: String, block: MarkdownBlock, newDisplayText: String) -> String {
-        let sanitized = newDisplayText.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ")
-        let ns = body as NSString
-        if let target = block.linkTarget, block.isListItem {
-            let trimmed = sanitized.trimmingCharacters(in: .whitespaces)
-            let replacement = trimmed.isEmpty ? "" : "[\(sanitized)](\(target))"
-            return ns.replacingCharacters(in: block.contentRange, with: replacement)
-        }
-        return ns.replacingCharacters(in: block.contentRange, with: sanitized)
-    }
-
     static func replaceLinePrefix(in body: String, block: MarkdownBlock, with newPrefix: String) -> String {
         let ns = body as NSString
         return ns.replacingCharacters(in: block.prefixRange, with: newPrefix)
