@@ -21,7 +21,6 @@ enum UIReviewScenario: String {
     case noteImageDisplay = "note-image-display"
     case linkedNoteRendering = "linked-note-rendering"
     case multiHouseholdShowcase = "multi-household-showcase"
-    case agentShowcase = "agent-showcase"
     case gfmShowcase = "gfm-showcase"
     case wysiwygMarkdown = "wysiwyg-markdown"
     case linkListShowcase = "link-list-showcase"
@@ -37,9 +36,6 @@ enum UIReviewScenario: String {
 enum SpitiReviewFixtures {
     @MainActor
     static func configurePool(_ pool: WorkspacePool) {
-        if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "agent-showcase" {
-            pool.customAgentBackendFactory = { gid in ShowcaseAgentBackend(groupID: gid) }
-        }
         if ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_COLLABORATOR"] == "1" {
             pool.onSessionCreated = { session in
                 let coordinator = session.coordinator
@@ -81,24 +77,6 @@ enum SpitiReviewFixtures {
         return URL.temporaryDirectory
             .appendingPathComponent("SpitiUIReview", isDirectory: true)
             .appendingPathComponent(reviewID.uuidString, isDirectory: true)
-    }
-
-    @MainActor
-    static func configureShowcaseAgentStoreIfNeeded(
-        _ agentStore: AgentStore,
-        groupID: UUID?,
-        localSettingsStore: LocalSettingsStore
-    ) -> Bool {
-        guard ProcessInfo.processInfo.environment["SPITI_UI_REVIEW_SCENARIO"] == "agent-showcase",
-              let gid = groupID ?? UUID(uuidString: "550e8400-e293-41d4-a716-446655440000") else {
-            return false
-        }
-        agentStore.configureWithCustomBackend(
-            groupID: gid,
-            backend: ShowcaseAgentBackend(groupID: gid),
-            localSettingsStore: localSettingsStore
-        )
-        return true
     }
 
     @MainActor
@@ -155,7 +133,6 @@ enum SpitiReviewFixtures {
             || scenario == .linkedNoteRendering
             || scenario == .linkListShowcase
             || scenario == .inlinedViewsShowcase
-            || scenario == .agentShowcase
             || scenario == .typingPerfLarge,
            store.groupName == nil {
             let notes = store.notes
@@ -264,20 +241,6 @@ enum SpitiReviewFixtures {
         guard store.paths.isEmpty else { return }
 
         switch scenario {
-        case .agentShowcase:
-            store.edit(WorkspacePath.rootStoragePath, text: """
-            # Household Home
-
-            - [Kitchen](projects/kitchen.md)
-            """)
-            try? store.notes.saveNoteWithAgentSession(
-                path: "projects/kitchen.md",
-                markdown: "# Kitchen\n\n- [ ] Compare porcelain vs ceramic tiles\n- Matte porcelain 60x60 (€34/m²)\n",
-                sessionId: "11111111-1111-1111-1111-111111111111",
-                sessionTitle: "Kitchen tile research"
-            )
-            try? store.reload()
-
         case .wysiwygMarkdown:
             store.edit(WorkspacePath.rootStoragePath, text: """
             # Move to Platy Gialos
@@ -999,145 +962,6 @@ enum SpitiReviewFixtures {
             HouseholdMember(id: garden, name: "Alex", detail: "Garden", active: true),
         ])
     }()
-}
-
-private final class ShowcaseAgentBackend: AgentBackend {
-    private let lock = NSLock()
-    private let groupID: UUID
-    private var sessions: [AgentSessionSummary]
-    private var transcripts: [UUID: [AgentTranscriptItem]]
-
-    init(groupID: UUID) {
-        self.groupID = groupID
-        let s1 = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
-        let s2 = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
-        let now = Date()
-        self.sessions = [
-            AgentSessionSummary(
-                id: s1,
-                groupID: groupID,
-                title: "Kitchen tile research",
-                status: .idle,
-                lastMessagePreview: "Updated projects/kitchen.md with 3 porcelain tile options.",
-                sourceChannels: ["app", "telegram"],
-                createdAt: now.addingTimeInterval(-3600),
-                updatedAt: now.addingTimeInterval(-300)
-            ),
-            AgentSessionSummary(
-                id: s2,
-                groupID: groupID,
-                title: "Summer Crete itinerary",
-                status: .idle,
-                lastMessagePreview: "Drafted flight and ferry times in trips/crete.md.",
-                sourceChannels: ["app"],
-                createdAt: now.addingTimeInterval(-7200),
-                updatedAt: now.addingTimeInterval(-1800)
-            ),
-        ]
-        self.transcripts = [
-            s1: [
-                AgentTranscriptItem(
-                    id: "u1",
-                    turnID: "t1",
-                    role: .user,
-                    text: "Compare porcelain vs ceramic tiles under €40/m² and add the top picks to Kitchen.",
-                    timestamp: now.addingTimeInterval(-400)
-                ),
-                AgentTranscriptItem(
-                    id: "a1",
-                    turnID: "t1",
-                    role: .assistant,
-                    text: "I researched 3 durable porcelain options under €40/m² and added a comparison table to your Kitchen note.",
-                    activities: [
-                        AgentActivityItem(id: "act1", kind: .webSearch, label: "Searched tile durability & EU pricing", notePath: nil, state: .done),
-                        AgentActivityItem(id: "act2", kind: .editingNote, label: "Updated projects/kitchen.md", notePath: "projects/kitchen.md", state: .done),
-                    ],
-                    editedPaths: ["projects/kitchen.md"],
-                    status: .completed,
-                    timestamp: now.addingTimeInterval(-300)
-                ),
-            ],
-            s2: [
-                AgentTranscriptItem(
-                    id: "u2",
-                    turnID: "t2",
-                    role: .user,
-                    text: "Check July ferry schedules to Chania.",
-                    timestamp: now.addingTimeInterval(-1900)
-                ),
-                AgentTranscriptItem(
-                    id: "a2",
-                    turnID: "t2",
-                    role: .assistant,
-                    text: "Overnight ferries depart Piraeus at 21:00 and arrive in Chania at 06:30.",
-                    status: .completed,
-                    timestamp: now.addingTimeInterval(-1800)
-                ),
-            ],
-        ]
-    }
-
-    func fetchStatus(groupID: UUID) async throws -> AgentServerStatus {
-        AgentServerStatus(groupID: groupID, available: true, paused: false, memberID: "alex", memberName: "Alex")
-    }
-
-    func listSessions(groupID: UUID) async throws -> [AgentSessionSummary] {
-        lock.withLock { sessions }
-    }
-
-    func createSession(groupID: UUID, title: String?) async throws -> AgentSessionSummary {
-        let summary = AgentSessionSummary(
-            id: UUID(),
-            groupID: groupID,
-            title: title?.isEmpty == false ? title! : "New session",
-            status: .idle,
-            sourceChannels: ["app"]
-        )
-        lock.withLock {
-            sessions.insert(summary, at: 0)
-            transcripts[summary.id] = []
-        }
-        return summary
-    }
-
-    func fetchSessionDetail(groupID: UUID, sessionID: UUID) async throws -> AgentSessionDetail {
-        lock.withLock {
-            let session = sessions.first(where: { $0.id == sessionID }) ?? sessions[0]
-            return AgentSessionDetail(session: session, transcript: transcripts[sessionID] ?? [], lastEventSeq: 2)
-        }
-    }
-
-    func renameSession(groupID: UUID, sessionID: UUID, title: String) async throws -> AgentSessionSummary {
-        lock.withLock {
-            if let idx = sessions.firstIndex(where: { $0.id == sessionID }) {
-                sessions[idx].title = title
-                return sessions[idx]
-            }
-            return sessions[0]
-        }
-    }
-
-    func deleteSession(groupID: UUID, sessionID: UUID) async throws {
-        lock.withLock {
-            sessions.removeAll { $0.id == sessionID }
-            transcripts.removeValue(forKey: sessionID)
-        }
-    }
-
-    func sendMessage(groupID: UUID, sessionID: UUID, clientMessageID: String, text: String) async throws -> AgentSendResult {
-        AgentSendResult(turnID: "turn-\(clientMessageID)", status: .streaming, sessionID: sessionID, deduplicated: false)
-    }
-
-    func stopTurn(groupID: UUID, sessionID: UUID) async throws {}
-
-    func streamEvents(groupID: UUID, sessionID: UUID, afterSeq: Int) -> AsyncThrowingStream<AgentStreamEvent, Error> {
-        AsyncThrowingStream { continuation in
-            continuation.yield(.textDelta(seq: afterSeq + 1, turnID: "live", delta: "Done — updated the household note."))
-            continuation.yield(.noteLink(seq: afterSeq + 2, turnID: "live", path: "projects/kitchen.md", action: "edited"))
-            continuation.yield(.turnCompleted(seq: afterSeq + 3, turnID: "live", title: nil, editedPaths: ["projects/kitchen.md"]))
-            continuation.finish()
-        }
-    }
 }
 
 private final class SimulatedWorkspaceSaveFault {

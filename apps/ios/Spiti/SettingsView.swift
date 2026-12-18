@@ -32,7 +32,6 @@ enum SettingsDestination: Hashable {
 struct SettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    var agentStore: AgentStore? = nil
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     let changeFolder: (URL?) throws -> Void
@@ -202,7 +201,6 @@ struct SettingsView: View {
             GroupsListView(
                 store: store,
                 sync: sync,
-                agentStore: agentStore,
                 joinedGroups: joinedGroups,
                 activeGroupLocation: activeGroupLocation,
                 switchGroup: switchGroup,
@@ -260,7 +258,6 @@ struct SettingsView: View {
                             GroupsListView(
                                 store: store,
                                 sync: sync,
-                                agentStore: agentStore,
                                 joinedGroups: joinedGroups,
                                 activeGroupLocation: activeGroupLocation,
                                 switchGroup: switchGroup,
@@ -375,7 +372,6 @@ struct SettingsView: View {
 struct GroupsListView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    var agentStore: AgentStore? = nil
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation?
     let switchGroup: (JoinedGroupEntry) async throws -> Void
@@ -421,8 +417,7 @@ struct GroupsListView: View {
                             NavigationLink {
                                 GroupSettingsView(
                                     store: store,
-                                    sync: sync,
-                                    agentStore: agentStore
+                                    sync: sync
                                 )
                                 .id(store.groupID)
                             } label: {
@@ -1054,19 +1049,16 @@ struct ProfileSettingsView: View {
 struct GroupSettingsView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    var agentStore: AgentStore? = nil
     @State private var draftGroupName: String
     @State private var groupNameError: String?
     @FocusState private var isGroupNameFocused: Bool
 
     init(
         store: WorkspaceStore,
-        sync: WorkspaceSyncCoordinator,
-        agentStore: AgentStore? = nil
+        sync: WorkspaceSyncCoordinator
     ) {
         self.store = store
         self.sync = sync
-        self.agentStore = agentStore
         _draftGroupName = State(initialValue: store.groupName ?? "")
     }
 
@@ -1189,7 +1181,7 @@ struct GroupSettingsView: View {
                 .accessibilityIdentifier("group-appearance-row")
 
                 NavigationLink {
-                    GroupAdvancedView(store: store, sync: sync, agentStore: agentStore)
+                    GroupAdvancedView(store: store, sync: sync)
                 } label: {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemImage: "gearshape.2.fill", color: .gray, size: 26)
@@ -1388,12 +1380,11 @@ struct GroupMembersView: View {
     }
 }
 
-// MARK: - Group Advanced (Properties >, Agent >)
+// MARK: - Group Advanced (Properties >, Hidden Paths >)
 
 struct GroupAdvancedView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    var agentStore: AgentStore? = nil
 
     var body: some View {
         Form {
@@ -1428,24 +1419,6 @@ struct GroupAdvancedView: View {
                     }
                 }
                 .accessibilityIdentifier("group-hidden-paths-row")
-
-                if let agentStore, let rawID = try? store.notes.groupId(), let groupID = UUID(uuidString: rawID) {
-                    NavigationLink {
-                        GroupAgentSettingsView(
-                            store: store,
-                            agentStore: agentStore,
-                            groupID: groupID
-                        )
-                        .id(groupID)
-                    } label: {
-                        HStack(spacing: 12) {
-                            SettingsIconBadge(systemImage: "sparkles", color: .purple, size: 26)
-                            Text("Agent")
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                    .accessibilityIdentifier("group-agent-row")
-                }
             }
         }
         .formStyle(.grouped)
@@ -1555,119 +1528,6 @@ struct GroupHiddenPathsSettingsView: View {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             errorMessage = "Couldn’t unhide \(entry.scopePath)."
-        }
-    }
-}
-
-struct GroupAgentSettingsView: View {
-    @ObservedObject var store: WorkspaceStore
-    @ObservedObject var agentStore: AgentStore
-    let groupID: UUID
-    @State private var endpoint: URL
-    @State private var draftEndpoint: String
-    @State private var endpointError: String?
-    @FocusState private var endpointFocused: Bool
-
-    init(store: WorkspaceStore, agentStore: AgentStore, groupID: UUID) {
-        self.store = store
-        self.agentStore = agentStore
-        self.groupID = groupID
-        let endpoint = store.agentURL(for: groupID)
-        _endpoint = State(initialValue: endpoint)
-        _draftEndpoint = State(initialValue: endpoint.absoluteString)
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle("Enable Agent", isOn: Binding(
-                    get: { agentStore.isEnabled },
-                    set: { enabled in
-                        try? store.setAgentEnabled(enabled, for: groupID)
-                        agentStore.syncPreferences(for: groupID, peer: store.notes, in: store.localSettings)
-                    }
-                ))
-                .accessibilityHint("Shows Agent in the sidebar for this group on this device.")
-                .accessibilityIdentifier("group-agent-enabled")
-            } footer: {
-                Text("Only affects this device.")
-                    .accessibilityIdentifier("group-agent-device-local-footer")
-            }
-
-            if agentStore.isEnabled {
-                Section {
-                    LabeledContent("Status") {
-                        Text(agentStore.statusText)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                    }
-                    LabeledContent("Server Address") {
-                        TextField(HTTPAAgentClient.defaultBaseURL.absoluteString, text: $draftEndpoint)
-                            .multilineTextAlignment(DevicePlatform.isMac ? .trailing : .leading)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.done)
-                            .focused($endpointFocused)
-                            .onSubmit(saveEndpoint)
-                            .onChange(of: draftEndpoint) { _, _ in
-                                if endpointError != nil {
-                                    endpointError = nil
-                                }
-                            }
-                            .onChange(of: endpointFocused) { _, focused in
-                                if !focused { saveEndpoint() }
-                            }
-                            .accessibilityIdentifier("group-agent-endpoint-field")
-                    }
-                    if let endpointError {
-                        Text(endpointError)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("group-agent-endpoint-error")
-                    }
-                    if let message = agentStore.unavailabilityMessage, !agentStore.isLoadingSessions {
-                        Text(message)
-                            .foregroundStyle(HighContrastTint.secondaryText)
-                        Button("Try Again") {
-                            Task { await agentStore.refreshSessions() }
-                        }
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .navigationTitle("Agent")
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: agentStore.isEnabled ? endpoint : nil) {
-            guard agentStore.isEnabled else { return }
-            await agentStore.refreshSessions()
-        }
-    }
-
-    private func saveEndpoint() {
-        let trimmed = draftEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != endpoint.absoluteString else {
-            endpointError = nil
-            draftEndpoint = endpoint.absoluteString
-            return
-        }
-        do {
-            switch try store.setAgentURLString(draftEndpoint, for: groupID) {
-            case .useDefault:
-                endpointError = nil
-                agentStore.syncPreferences(for: groupID, peer: store.notes, in: store.localSettings)
-                endpoint = store.agentURL(for: groupID)
-                draftEndpoint = endpoint.absoluteString
-            case .custom(let validURL):
-                endpointError = nil
-                agentStore.syncPreferences(for: groupID, peer: store.notes, in: store.localSettings)
-                endpoint = validURL
-                draftEndpoint = validURL.absoluteString
-            case .invalid(let message):
-                endpointError = message
-            }
-        } catch {
-            endpointError = "Couldn’t save server address. Try again."
         }
     }
 }

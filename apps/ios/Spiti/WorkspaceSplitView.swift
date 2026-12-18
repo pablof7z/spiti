@@ -2,7 +2,6 @@ import SwiftUI
 
 enum WorkspaceSidebarSelection: Hashable {
     case home
-    case agent
     case search
     case note(path: String)
     case newDraft(NewNoteDraft)
@@ -16,7 +15,7 @@ enum WorkspaceSidebarSelection: Hashable {
             return WorkspacePath.rootStoragePath
         case .note(let path):
             return path
-        case .agent, .search, .newDraft, .web, .whatsNew, .pendingUpdates:
+        case .search, .newDraft, .web, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -35,7 +34,7 @@ enum WorkspaceSidebarSelection: Hashable {
         switch self {
         case .whatsNew, .pendingUpdates:
             return true
-        case .home, .agent, .search, .note, .newDraft, .web:
+        case .home, .search, .note, .newDraft, .web:
             return false
         }
     }
@@ -49,7 +48,6 @@ enum WorkspaceSidebarSelection: Hashable {
 struct WorkspaceSplitView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    @ObservedObject var agentStore: AgentStore
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let onSwitchGroup: (JoinedGroupEntry) async throws -> Void
@@ -94,7 +92,6 @@ struct WorkspaceSplitView: View {
     @State private var deleteErrorMessage: String?
     @State private var switchGroupErrorMessage: String?
     @State private var isSwitchingGroup = false
-    @State private var agentNavPath: [AgentSessionsView.AgentSessionRoute] = []
     #if targetEnvironment(macCatalyst)
     @State private var macTopBarHeight: CGFloat = 0
     @State private var macBottomBarHeight: CGFloat = 0
@@ -128,7 +125,6 @@ struct WorkspaceSplitView: View {
         .environment(propertiesInspector)
         .onChange(of: selection) { _, newValue in
             detailNavPath = []
-            agentNavPath = []
             if showsSidebar {
                 expandAncestorsIfNeeded(for: newValue, in: tree)
             }
@@ -414,7 +410,6 @@ struct WorkspaceSplitView: View {
             assetRevisionTick: store.assetRevisionTick,
             quickActionsRevisionTick: store.quickActionsRevisionTick,
             unseenPaths: store.activeUnseenPaths,
-            showsAgent: agentStore.isEnabled,
             folderIconImage: { store.folderIconImage(forDirectory: $0) },
             noteIconImage: { store.noteIconImage(forPath: $0, frontmatterIcon: $1) },
             quickActionsForPath: { path in
@@ -842,67 +837,39 @@ struct WorkspaceSplitView: View {
 
     @ViewBuilder
     private var detailPane: some View {
-        if case .agent = selection {
-            NavigationStack(path: $agentNavPath) {
-                AgentSessionsView(
-                    agentStore: agentStore,
-                    groupName: store.groupName,
-                    onOpenNote: handleEntryOpen,
-                    onShowSettings: nil,
-                    onOpenSession: { route in
-                        agentNavPath.append(route)
+        NavigationStack(path: $detailNavPath) {
+            if showsSidebar {
+                detailRootContent
+                    .modifier(detailHistoryToolbarModifier)
+                    .navigationDestination(for: WorkspaceDestination.self) { destination in
+                        detailDestinationRouter(for: destination)
                     }
-                )
-                .modifier(detailHistoryToolbarModifier)
-                .navigationDestination(for: AgentSessionsView.AgentSessionRoute.self) { route in
-                    AgentChatView(
-                        agentStore: agentStore,
-                        initialSessionID: {
-                            if case .existing(let id) = route { return id }
-                            return nil
-                        }(),
-                        onOpenNote: handleEntryOpen
-                    )
-                    #if targetEnvironment(macCatalyst)
-                    .modifier(MacRestartToolbarModifier(onOpenPendingChanges: openPendingChangesPane))
-                    #endif
-                }
+            } else {
+                detailRootContent
+                    .modifier(detailHistoryToolbarModifier)
+                    .inspector(isPresented: inspectorPresentedBinding(isActive: detailNavPath.isEmpty)) {
+                        propertiesInspectorContent
+                    }
+                    .navigationDestination(for: WorkspaceDestination.self) { destination in
+                        detailDestinationRouter(for: destination)
+                            .inspector(isPresented: inspectorPresentedBinding(isActive: detailNavPath.last == destination)) {
+                                propertiesInspectorContent
+                            }
+                    }
             }
-        } else {
-            NavigationStack(path: $detailNavPath) {
-                if showsSidebar {
-                    detailRootContent
-                        .modifier(detailHistoryToolbarModifier)
-                        .navigationDestination(for: WorkspaceDestination.self) { destination in
-                            detailDestinationRouter(for: destination)
-                        }
-                } else {
-                    detailRootContent
-                        .modifier(detailHistoryToolbarModifier)
-                        .inspector(isPresented: inspectorPresentedBinding(isActive: detailNavPath.isEmpty)) {
-                            propertiesInspectorContent
-                        }
-                        .navigationDestination(for: WorkspaceDestination.self) { destination in
-                            detailDestinationRouter(for: destination)
-                                .inspector(isPresented: inspectorPresentedBinding(isActive: detailNavPath.last == destination)) {
-                                    propertiesInspectorContent
-                                }
-                        }
-                }
-            }
-            .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
-                { resolved in handler(resolved, nil) }
-            })
-            .environment(\.workspaceConsumeAutoFocus, { path in
-                if pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {
-                    pendingAutoFocusPath = nil
-                }
-                if let controller = layoutController,
-                   controller.activePane.pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {
-                    controller.updatePane(id: controller.activePaneID) { $0.pendingAutoFocusPath = nil }
-                }
-            })
         }
+        .environment(\.workspaceRunQuickAction, onRunQuickAction.map { handler in
+            { resolved in handler(resolved, nil) }
+        })
+        .environment(\.workspaceConsumeAutoFocus, { path in
+            if pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {
+                pendingAutoFocusPath = nil
+            }
+            if let controller = layoutController,
+               controller.activePane.pendingAutoFocusPath?.caseInsensitiveCompare(path) == .orderedSame {
+                controller.updatePane(id: controller.activePaneID) { $0.pendingAutoFocusPath = nil }
+            }
+        })
     }
 
     @ViewBuilder
@@ -1029,9 +996,6 @@ struct WorkspaceSplitView: View {
                     onSelectHistoryTarget(.note(path: created.id))
                 }
             )
-
-        case .agent:
-            EmptyView()
 
         case .web(let urlString):
             #if targetEnvironment(macCatalyst)
@@ -1329,8 +1293,6 @@ struct WorkspaceSplitView: View {
             let img = store.noteIconImage(forPath: path, frontmatterIcon: rawIcon)
             let emoji = (img == nil && rawIcon.map { !$0.isEmpty && WorkspacePath.attachmentKind(for: $0) != .image } == true) ? rawIcon : nil
             return ("house", emoji, img, rawIcon)
-        case .agent:
-            return ("sparkles", nil, nil, nil)
         case .search:
             return ("magnifyingglass", nil, nil, nil)
         case .note(let path):
@@ -1559,25 +1521,7 @@ struct WorkspaceSplitView: View {
             handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: pane.id)
         }
 
-        Group {
-            if case .agent = pane.selection {
-                AgentSessionsView(
-                    agentStore: agentStore,
-                    groupName: store.groupName,
-                    onOpenNote: { path in
-                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
-                            ? .home
-                            : .note(path: path)
-                        if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
-                        controller.navigatePane(id: pane.id, to: target)
-                    },
-                    onShowSettings: nil,
-                    onOpenSession: nil
-                )
-            } else {
-                macSplitLeafRootContent(pane: pane, isActive: true, controller: controller)
-            }
-        }
+        macSplitLeafRootContent(pane: pane, isActive: true, controller: controller)
         .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
         .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
         .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
@@ -1744,12 +1688,6 @@ struct WorkspaceSplitView: View {
                 controller.updatePane(id: pane.id) { $0.detailNavPath = updated }
             }
         )
-        let agentPathBinding = Binding<[AgentSessionsView.AgentSessionRoute]>(
-            get: { controller.activeTab.root.pane(id: pane.id)?.agentNavPath ?? [] },
-            set: { updated in
-                controller.updatePane(id: pane.id) { $0.agentNavPath = updated }
-            }
-        )
         let isMultiPane = controller.hasMultiplePanesInActiveTab
         let paneTitle = pane.displayTitle(using: store)
         let perPaneLinkHandler: (String, OpenDisposition) -> Void = { target, disposition in
@@ -1766,116 +1704,63 @@ struct WorkspaceSplitView: View {
             handleMacOpenWebLink(url: url, disposition: disposition, sourcePaneID: pane.id)
         }
 
-        if case .agent = pane.selection {
-            NavigationStack(path: agentPathBinding) {
-                AgentSessionsView(
-                    agentStore: agentStore,
-                    groupName: store.groupName,
-                    onOpenNote: { path in
-                        let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
-                            ? .home
-                            : .note(path: path)
-                        if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
-                        controller.navigatePane(id: pane.id, to: target)
-                    },
-                    onShowSettings: nil,
-                    onOpenSession: { route in
-                        controller.focusPane(id: pane.id)
-                        controller.updatePane(id: pane.id) { $0.agentNavPath.append(route) }
-                    }
-                )
+        let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
+        NavigationStack(path: navPathBinding) {
+            macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
                 .navigationTitle(paneTitle)
                 .navigationBarTitleDisplayMode(.inline)
                 .safeAreaBar(edge: .top, spacing: 0) {
-                    if isMultiPane {
+                    if showsGenericPaneHeader {
                         macGenericPaneHeaderBar(pane: pane, isActive: isActive, controller: controller)
                     }
                 }
-                .navigationDestination(for: AgentSessionsView.AgentSessionRoute.self) { route in
-                    AgentChatView(
-                        agentStore: agentStore,
-                        initialSessionID: {
-                            if case .existing(let id) = route { return id }
-                            return nil
-                        }(),
-                        onOpenNote: { path in
-                            let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
-                                ? .home
-                                : .note(path: path)
-                            if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
-                            controller.navigatePane(id: pane.id, to: target)
-                        }
+                .navigationDestination(for: WorkspaceDestination.self) { destination in
+                    WorkspaceDestinationRouter(
+                        destination: destination,
+                        store: store,
+                        sync: sync,
+                        onNavigate: { next in
+                            controller.focusPane(id: pane.id)
+                            if case .file(let path, _, _) = next {
+                                let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
+                                    ? .home
+                                    : .note(path: path)
+                                if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
+                            }
+                            controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
+                        },
+                        onNavigateBack: {
+                            controller.updatePane(id: pane.id) {
+                                if !$0.detailNavPath.isEmpty { $0.detailNavPath.removeLast() }
+                            }
+                        },
+                        onJumpToHierarchy: { target in
+                            switch target {
+                            case .note(let path):
+                                controller.navigatePane(id: pane.id, to: .note(path: path))
+                            case .contactsRoot:
+                                if let contactsViewPath {
+                                    controller.navigatePane(id: pane.id, to: .note(path: contactsViewPath))
+                                }
+                            }
+                        },
+                        onOpenTagSearch: { tag in
+                            controller.focusPane(id: pane.id)
+                            onShowSearch(tag, false)
+                        },
+                        onOpenPluginSettings: onShowSettings
                     )
                 }
-            }
-            .environment(\.isActiveWorkspacePane, isActive)
-            .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
-            .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
-            .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
-                { targetSelection in
-                    handler(targetSelection, false, nil)
-                }
-            })
-            .id(pane.id)
-        } else {
-            let showsGenericPaneHeader = isMultiPane && !pane.selection.isWeb
-            NavigationStack(path: navPathBinding) {
-                macSplitLeafRootContent(pane: pane, isActive: isActive, controller: controller)
-                    .navigationTitle(paneTitle)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .safeAreaBar(edge: .top, spacing: 0) {
-                        if showsGenericPaneHeader {
-                            macGenericPaneHeaderBar(pane: pane, isActive: isActive, controller: controller)
-                        }
-                    }
-                    .navigationDestination(for: WorkspaceDestination.self) { destination in
-                        WorkspaceDestinationRouter(
-                            destination: destination,
-                            store: store,
-                            sync: sync,
-                            onNavigate: { next in
-                                controller.focusPane(id: pane.id)
-                                if case .file(let path, _, _) = next {
-                                    let target: WorkspaceSidebarSelection = WorkspacePath.isRoot(path)
-                                        ? .home
-                                        : .note(path: path)
-                                    if handleMacModifiedOpen(target: target, sourcePaneID: pane.id) { return }
-                                }
-                                controller.updatePane(id: pane.id) { $0.detailNavPath.append(next) }
-                            },
-                            onNavigateBack: {
-                                controller.updatePane(id: pane.id) {
-                                    if !$0.detailNavPath.isEmpty { $0.detailNavPath.removeLast() }
-                                }
-                            },
-                            onJumpToHierarchy: { target in
-                                switch target {
-                                case .note(let path):
-                                    controller.navigatePane(id: pane.id, to: .note(path: path))
-                                case .contactsRoot:
-                                    if let contactsViewPath {
-                                        controller.navigatePane(id: pane.id, to: .note(path: contactsViewPath))
-                                    }
-                                }
-                            },
-                            onOpenTagSearch: { tag in
-                                controller.focusPane(id: pane.id)
-                                onShowSearch(tag, false)
-                            },
-                            onOpenPluginSettings: onShowSettings
-                        )
-                    }
-            }
-            .environment(\.isActiveWorkspacePane, isActive)
-            .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
-            .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
-            .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
-                { targetSelection in
-                    handler(targetSelection, false, nil)
-                }
-            })
-            .id(pane.id)
         }
+        .environment(\.isActiveWorkspacePane, isActive)
+        .environment(\.workspaceOpenLinkInSplit, perPaneLinkHandler)
+        .environment(\.workspaceOpenWebLink, perPaneWebLinkHandler)
+        .environment(\.workspaceOpenInNewWindow, onOpenInNewWindow.map { handler in
+            { targetSelection in
+                handler(targetSelection, false, nil)
+            }
+        })
+        .id(pane.id)
     }
 
     @ViewBuilder
@@ -2028,9 +1913,6 @@ struct WorkspaceSplitView: View {
                     controller.navigatePane(id: pane.id, to: .note(path: created.id))
                 }
             )
-
-        case .agent:
-            EmptyView()
 
         case .web(let urlString):
             if let validURL = WorkspacePath.browserPaneURL(from: urlString) {

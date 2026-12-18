@@ -174,7 +174,7 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         // Create two more tabs and test selectTab(at:) and closeOtherTabs
         let tab2bID = controller.createTab(opening: .search)
-        let tab3ID = controller.createTab(opening: .agent)
+        let tab3ID = controller.createTab(opening: .note(path: "c.md"))
         XCTAssertEqual(controller.tabs.count, 3)
         controller.selectTab(at: 0)
         XCTAssertEqual(controller.activeTabID, tab1ID)
@@ -253,7 +253,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         controller.ratioSaveDebounceNanoseconds = 0
         XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "delete-me.md")))
         _ = controller.createTab(opening: .note(path: "move-me.md"))
-        XCTAssertTrue(controller.splitActivePane(axis: .horizontal, opening: .agent))
+        XCTAssertTrue(controller.splitActivePane(axis: .horizontal, opening: .search))
 
         // Restore into a fresh controller
         let restored = WorkspaceLayoutController(layoutStore: layoutStore)
@@ -265,14 +265,12 @@ final class WorkspaceLayoutTests: XCTestCase {
         restored.remapMovedPaths(["move-me.md": "archive/moved.md"])
         XCTAssertTrue(restored.tabs[1].root.allLeaves.contains { $0.selection == .note(path: "archive/moved.md") })
 
-        // Delete & Agent disable fall back cleanly to Home
+        // Delete falls back cleanly to Home
         restored.handleDeletedNotes(["delete-me.md"])
         XCTAssertTrue(restored.tabs[0].root.allLeaves.contains { $0.selection == .home })
-        restored.handleAgentDisabled()
-        XCTAssertFalse(restored.tabs[1].root.allLeaves.contains { $0.selection == .agent })
 
         // Sanitize against store removes non-existent notes
-        restored.sanitizeAgainstStore(store, agentEnabled: false)
+        restored.sanitizeAgainstStore(store)
         XCTAssertFalse(restored.tabs[1].root.allLeaves.contains { $0.selection == .note(path: "archive/moved.md") })
 
         // Corrupt JSON recovers safely to single-tab Home
@@ -434,7 +432,7 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(controller.activeSelection, .note(path: "recipes/sauce.md"))
     }
 
-    func testDeleteNotePrunesHistoryReconcilesInactiveTabsAndPreservesAgentWhenEnabled() throws {
+    func testDeleteNotePrunesHistoryReconcilesInactiveTabsAndPreservesSiblingPane() throws {
         let dir = try makeTempDirectory()
         let store = try WorkspaceStore(rootDirectory: dir)
         store.edit("a.md", text: "# A\n")
@@ -442,12 +440,12 @@ final class WorkspaceLayoutTests: XCTestCase {
 
         let controller = WorkspaceLayoutController(initialSelection: .note(path: "a.md"))
         controller.navigateActivePane(to: .note(path: "b.md"))
-        _ = controller.createTab(opening: .agent)
+        _ = controller.createTab(opening: .search)
         XCTAssertTrue(controller.splitActivePane(axis: .vertical, opening: .note(path: "a.md")))
 
-        // Sanitize with agentEnabled == true keeps .agent pane intact
-        controller.sanitizeAgainstStore(store, agentEnabled: true)
-        XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .agent })
+        // Sanitize keeps .search pane intact
+        controller.sanitizeAgainstStore(store)
+        XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .search })
 
         // Delete a.md directly in store (simulating in-note or remote delete) and reconcile
         try store.softDelete("a.md")
@@ -456,9 +454,9 @@ final class WorkspaceLayoutTests: XCTestCase {
         // Inactive Tab 1 history no longer contains deleted a.md
         let tab1Pane = controller.tabs[0].activePane
         XCTAssertFalse(tab1Pane.history.contains(where: { $0.selection == .note(path: "a.md") }))
-        // Active Tab 2 leaf showing a.md fell back to .home while keeping .agent sibling
+        // Active Tab 2 leaf showing a.md fell back to .home while keeping .search sibling
         XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .home })
-        XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .agent })
+        XCTAssertTrue(controller.tabs[1].root.allLeaves.contains { $0.selection == .search })
     }
 
     func testSwapPanesReordersLeavesAndPreservesState() {
@@ -635,7 +633,6 @@ final class WorkspaceLayoutTests: XCTestCase {
         store.edit("README.md", text: "# Home\n")
         store.edit("projects/spiti/README.md", text: "# Spiti+\n\nDetached body\n")
         let sync = WorkspaceSyncCoordinator(store: store, sharingEnabled: false)
-        let agentStore = AgentStore()
         let controller = WorkspaceLayoutController(
             layoutStore: nil,
             initialSelection: .note(path: "projects/spiti/README.md")
@@ -644,7 +641,6 @@ final class WorkspaceLayoutTests: XCTestCase {
         let view = WorkspaceSplitView(
             store: store,
             sync: sync,
-            agentStore: agentStore,
             joinedGroups: [],
             activeGroupLocation: .legacyRoot,
             onSwitchGroup: { _ in },

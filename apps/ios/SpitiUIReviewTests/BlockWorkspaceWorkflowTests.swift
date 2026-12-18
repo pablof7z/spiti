@@ -2070,88 +2070,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    func testGroupAgentSwitchHidesSidebarDestinationAndPersists() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["SPITI_UI_REVIEW_ID"] = UUID().uuidString
-        app.launchEnvironment["SPITI_UI_REVIEW_SCENARIO"] = "agent-showcase"
-        app.launch()
-
-        let agentRow = app.descendants(matching: .any)["sidebar-agent"].firstMatch
-        let homeRow = app.descendants(matching: .any)["sidebar-home"].firstMatch
-        let sidebarButton = app.buttons["scope-title-button"].firstMatch
-        let settingsDone = app.buttons["settings-done-button"].firstMatch
-        let connected = app.staticTexts["Status, Connected"].firstMatch
-
-        func showSidebar() {
-            if sidebarButton.exists && !homeRow.isHittable { sidebarButton.tap() }
-            XCTAssertTrue(homeRow.waitForExistence(timeout: 5), app.debugDescription)
-        }
-
-        func openAgentSettings() {
-            if sidebarButton.exists {
-                showSidebar()
-                let drawerSettings = app.buttons["tree-sheet-settings-button"].firstMatch
-                XCTAssertTrue(drawerSettings.waitForExistence(timeout: 5), app.debugDescription)
-                drawerSettings.tap()
-            } else {
-                openSettings(app)
-            }
-            for identifier in ["settings-groups-row", "settings-group-row", "group-advanced-row", "group-agent-row"] {
-                let row = app.buttons[identifier].firstMatch
-                XCTAssertTrue(scrollToFind(row, in: app), app.debugDescription)
-                row.tap()
-            }
-        }
-
-        func closeSettings() {
-            for _ in 0..<4 where !settingsDone.isHittable {
-                let back = app.navigationBars.buttons["BackButton"].firstMatch
-                XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
-                back.tap()
-            }
-            XCTAssertTrue(settingsDone.waitForExistence(timeout: 5), app.debugDescription)
-            settingsDone.tap()
-        }
-
-        showSidebar()
-        XCTAssertTrue(agentRow.waitForExistence(timeout: 5))
-        capture("Agent visible in sidebar", in: app)
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            agentRow.tap()
-            XCTAssertTrue(app.staticTexts["Kitchen tile research"].waitForExistence(timeout: 5))
-        }
-
-        openAgentSettings()
-        let toggle = app.switches["group-agent-enabled"].firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(toggle.value as? String, "1")
-        XCTAssertTrue(connected.waitForExistence(timeout: 5), app.debugDescription)
-        capture("Group Agent enabled", in: app)
-        toggle.switches.firstMatch.tap()
-        XCTAssertEqual(toggle.value as? String, "0")
-        XCTAssertFalse(app.textFields["group-agent-endpoint-field"].exists)
-        capture("Group Agent disabled", in: app)
-
-        closeSettings()
-        showSidebar()
-        XCTAssertTrue(agentRow.waitForNonExistence(timeout: 5), app.debugDescription)
-        capture("Sidebar with Agent disabled", in: app)
-
-        app.terminate()
-        app.launch()
-        showSidebar()
-        XCTAssertFalse(agentRow.exists)
-        openAgentSettings()
-        XCTAssertEqual(toggle.value as? String, "0")
-        toggle.switches.firstMatch.tap()
-        XCTAssertTrue(connected.waitForExistence(timeout: 5), app.debugDescription)
-        closeSettings()
-        showSidebar()
-        XCTAssertTrue(agentRow.waitForExistence(timeout: 5))
-    }
-
-    @MainActor
     func testSettingsProfileSaveUpdatesGroupMembers() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -3394,7 +3312,6 @@ final class BlockWorkspaceWorkflowTests: XCTestCase {
         XCTAssertTrue(app.buttons["sidebar-drawer-header"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["tree-sheet-settings-button"].exists)
         XCTAssertFalse(app.cells["sidebar-home"].exists)
-        XCTAssertFalse(app.cells["sidebar-agent"].exists)
         capture("Variant F Sidebar Drawer with profile footer and Settings", in: app)
         let projectsToggle = app.buttons["sidebar-disclosure-projects/README.md"]
         if projectsToggle.waitForExistence(timeout: 3) {

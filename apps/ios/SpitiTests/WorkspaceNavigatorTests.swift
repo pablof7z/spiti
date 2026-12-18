@@ -90,7 +90,6 @@ final class WorkspaceNavigatorTests: XCTestCase {
         // Plain-click defaults
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: note, surface: .note), .currentPane)
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .note), .externalApp)
-        XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .agent), .externalApp)
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: web, surface: .webPane), .currentPane)
         // about:blank is an in-app browser tab, not an external web link
         XCTAssertEqual(WorkspaceNavigationPolicy.resolve(selection: blankWeb, surface: .note), .currentPane)

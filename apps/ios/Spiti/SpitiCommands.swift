@@ -6,7 +6,6 @@ import UIKit
 struct WorkspaceCommandActions {
     let openLauncher: () -> Void
     let showHome: () -> Void
-    let showAgent: (() -> Void)?
     let newNote: () -> Void
     var newContact: (() -> Void)? = nil
     var newView: (() -> Void)? = nil
@@ -191,7 +190,6 @@ final class WorkspaceCommandActionsBox {
 
 struct FocusedWorkspaceCommands: Equatable {
     let boxID: ObjectIdentifier
-    let hasShowAgent: Bool
     let canGoBack: Bool
     let canGoForward: Bool
     let hasNewTab: Bool
@@ -216,7 +214,6 @@ struct FocusedWorkspaceCommands: Equatable {
         box.actions = actions
         self.box = box
         self.boxID = ObjectIdentifier(box)
-        self.hasShowAgent = actions.showAgent != nil
         self.canGoBack = actions.goBack != nil
         self.canGoForward = actions.goForward != nil
         self.hasNewTab = actions.newTab != nil
@@ -243,7 +240,6 @@ struct FocusedWorkspaceCommands: Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.boxID == rhs.boxID
-            && lhs.hasShowAgent == rhs.hasShowAgent
             && lhs.canGoBack == rhs.canGoBack
             && lhs.canGoForward == rhs.canGoForward
             && lhs.hasNewTab == rhs.hasNewTab
@@ -411,12 +407,6 @@ struct SpitiCommands: Commands {
             }
             .hotkeyShortcut(hotkeys.activeShortcut(for: .goHome))
             .disabled(actions == nil || actions?.isLauncherOpen == true)
-
-            Button("Agent") {
-                actions?.showAgent?()
-            }
-            .hotkeyShortcut(hotkeys.activeShortcut(for: .goAgent))
-            .disabled(actions?.showAgent == nil || actions?.isLauncherOpen == true)
 
             Button("Search") {
                 actions?.showSearch()

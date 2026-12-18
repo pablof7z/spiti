@@ -681,7 +681,6 @@ def check_architecture_guardrails(root: pathlib.Path) -> list[str]:
     # Ceiling counts may only decrease (delete legacy shims on sight; never add new ones).
     legacy_re = re.compile(r"\blegacy[a-z0-9_]*|backward[s]?[-_ ]?compat|compat[-_ ]?shim", re.IGNORECASE)
     legacy_ceilings: dict[str, int] = {
-        "apps/ios/Spiti/AgentStore.swift": 20,
         "apps/ios/Spiti/AppleCalendarMirror.swift": 1,
         "apps/ios/Spiti/DevicePairingCoordinator.swift": 3,
         "apps/ios/Spiti/GroupRegistry.swift": 9,

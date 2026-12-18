@@ -23,7 +23,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import io.f7z.spiti.domain.invites.NotesInviteLinkParser
-import io.f7z.spiti.state.AgentStore
 import io.f7z.spiti.state.ExternalLinkPrompt
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.ui.commands.WorkspaceHotkeys
@@ -35,7 +34,6 @@ import io.f7z.spiti.ui.theme.SpitiTheme
 class MainActivity : ComponentActivity() {
 
     private lateinit var store: WorkspaceStore
-    private lateinit var agentStore: AgentStore
     private var deepLinkSignal by mutableIntStateOf(0)
     private var commandPaletteRequested by mutableStateOf(false)
 
@@ -44,7 +42,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val app = application as SpitiApplication
         store = app.workspaceStore
-        agentStore = app.agentStore
         routeIntent(intent)
 
         setContent {
@@ -65,7 +62,6 @@ class MainActivity : ComponentActivity() {
             SpitiTheme(appearance = appearance) {
                 SpitiAppRoot(
                     store = store,
-                    agentStore = agentStore,
                     showingSettings = showingSettings,
                     commandPaletteRequested = commandPaletteRequested,
                     onCommandPaletteHandled = { commandPaletteRequested = false },
@@ -104,7 +100,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SpitiAppRoot(
     store: WorkspaceStore,
-    agentStore: AgentStore,
     showingSettings: Boolean,
     commandPaletteRequested: Boolean,
     onCommandPaletteHandled: () -> Unit,
@@ -112,14 +107,6 @@ private fun SpitiAppRoot(
     onCloseSettings: () -> Unit,
 ) {
     val state by store.uiState.collectAsState()
-
-    LaunchedEffect(state.activeGroupId) {
-        agentStore.configure(
-            groupId = state.activeGroupId,
-            peer = store.activeLocalNotesOrNull(),
-            cacheDirectory = store.activeGroupDirOrNull(),
-        )
-    }
 
     when {
         !state.isInitialized -> {
@@ -147,7 +134,6 @@ private fun SpitiAppRoot(
         showingSettings -> {
             SettingsScreen(
                 store = store,
-                agentStore = agentStore,
                 state = state,
                 onClose = onCloseSettings,
             )
@@ -155,7 +141,6 @@ private fun SpitiAppRoot(
         else -> {
             WorkspaceShellScreen(
                 store = store,
-                agentStore = agentStore,
                 state = state,
                 onOpenSettings = onOpenSettings,
                 commandPaletteRequested = commandPaletteRequested,

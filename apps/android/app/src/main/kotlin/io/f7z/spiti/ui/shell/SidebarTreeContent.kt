@@ -178,22 +178,6 @@ fun SidebarTreeContent(
                 )
             }
 
-            item(key = "nav-agent") {
-                SidebarDestinationRow(
-                    label = "Agent",
-                    selected = state.destination is WorkspaceDestination.Agent,
-                    leadingContent = {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                    onClick = { onSelectDestination(WorkspaceDestination.Agent) },
-                    modifier = Modifier.testTag("sidebar-agent"),
-                )
-            }
-
             if (state.viewSummaries.isNotEmpty()) {
                 item(key = "section-views") {
                     SidebarSectionLabel(title = "Views")

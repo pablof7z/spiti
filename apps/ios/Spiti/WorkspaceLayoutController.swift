@@ -340,7 +340,6 @@ final class WorkspaceLayoutController: ObservableObject {
             pane.selection = .home
             pane.webTitle = nil
             pane.detailNavPath = []
-            pane.agentNavPath = []
             pane.history = [WorkspaceHistoryEntry(selection: .home)]
             pane.historyIndex = 0
             pane.pendingAutoFocusPath = nil
@@ -678,31 +677,7 @@ final class WorkspaceLayoutController: ObservableObject {
         }
     }
 
-    func handleAgentDisabled() {
-        var changed = false
-        for idx in tabs.indices {
-            tabs[idx].root = tabs[idx].root.mappingLeaves { pane in
-                var updated = pane
-                if case .agent = pane.selection {
-                    updated.navigate(to: .home, recordHistory: false)
-                    changed = true
-                }
-                updated.history.removeAll { $0.selection == .agent }
-                if updated.history.isEmpty {
-                    updated.history = [WorkspaceHistoryEntry(selection: .home)]
-                    updated.historyIndex = 0
-                } else {
-                    updated.historyIndex = min(updated.historyIndex, updated.history.count - 1)
-                }
-                return updated
-            }
-        }
-        if changed {
-            persistImmediately()
-        }
-    }
-
-    func sanitizeAgainstStore(_ store: WorkspaceStore, agentEnabled: Bool) {
+    func sanitizeAgainstStore(_ store: WorkspaceStore) {
         var changed = false
         for idx in tabs.indices {
             tabs[idx].root = tabs[idx].root.mappingLeaves { pane in
@@ -710,11 +685,6 @@ final class WorkspaceLayoutController: ObservableObject {
                 switch pane.selection {
                 case .note(let path):
                     if !store.exists(path) && !store.pluginHost.isKnownVirtualOrUnavailablePath(path) {
-                        updated.navigate(to: .home, recordHistory: false)
-                        changed = true
-                    }
-                case .agent:
-                    if !agentEnabled {
                         updated.navigate(to: .home, recordHistory: false)
                         changed = true
                     }

@@ -227,30 +227,16 @@ final class LayeredSettingsTests: XCTestCase {
         XCTAssertGreaterThan(distinctH1.pointSize, matchHeading.pointSize)
     }
 
-    func testLocalSettingsDocumentBackwardCompatibilityAndGroupPruning() throws {
-        // Legacy local-settings.json without `groupAgent` decodes cleanly
-        let legacyJSON = """
-        {
-          "app": {},
-          "groupPaths": {},
-          "schemaVersion": 1
-        }
-        """
-        let decodedLegacy = try JSONDecoder().decode(LocalSettingsDocument.self, from: Data(legacyJSON.utf8))
-        XCTAssertTrue(decodedLegacy.groupAgent.isEmpty)
-
+    func testLocalSettingsDocumentGroupPruning() throws {
         let groupA = UUID()
         let groupB = UUID()
         var doc = LocalSettingsDocument()
         LayeredSettingsResolver.setPersonalPathFont(.serif, groupKey: groupA.uuidString, path: "/notes", local: &doc, shared: [:])
-        AgentPreferences.setEnabled(false, for: groupA, in: &doc)
-        AgentPreferences.setURLString("https://a.example.com/agent", for: groupA, in: &doc)
-        AgentPreferences.setEnabled(false, for: groupB, in: &doc)
+        LayeredSettingsResolver.setPersonalPathFont(.mono, groupKey: groupB.uuidString, path: "/notes", local: &doc, shared: [:])
 
         XCTAssertTrue(doc.pruneGroup(groupA))
         XCTAssertNil(doc.groupPaths[groupA.uuidString])
-        XCTAssertNil(doc.groupAgent[groupA.uuidString])
-        XCTAssertEqual(doc.groupAgent[groupB.uuidString]?.isEnabled, false)
+        XCTAssertNotNil(doc.groupPaths[groupB.uuidString])
         // Second prune for same group is a no-op
         XCTAssertFalse(doc.pruneGroup(groupA))
     }

@@ -788,7 +788,7 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
     }
 
     @MainActor
-    func testCompactDrawerModeShowsHomeAgentViewsAndDisablesMultiSelection() {
+    func testCompactDrawerModeShowsHomeViewsAndDisablesMultiSelection() {
         let child = WorkspaceSidebarNode(
             id: "note:projects/kitchen.md",
             title: "Kitchen",
@@ -852,9 +852,9 @@ final class WorkspaceSidebarTreeTests: XCTestCase {
         let collectionView = controller.view.subviews.compactMap { $0 as? UICollectionView }.first
         XCTAssertNotNil(collectionView)
         XCTAssertEqual(collectionView?.allowsMultipleSelection, false)
-        // Sections: top (Home, Agent), views (Todos, Calendar, Contacts), notes (Projects)
+        // Sections: top (Home), views (Todos, Calendar, Contacts), notes (Projects)
         XCTAssertEqual(collectionView?.numberOfSections, 3)
-        XCTAssertEqual(collectionView?.numberOfItems(inSection: 0), 2)
+        XCTAssertEqual(collectionView?.numberOfItems(inSection: 0), 1)
         XCTAssertEqual(collectionView?.numberOfItems(inSection: 1), 3)
         XCTAssertEqual(collectionView?.numberOfItems(inSection: 2), 1)
     }

@@ -17,7 +17,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
     var quickActionsRevisionTick: Int = 0
     var unseenPaths: Set<String> = []
     var hasUnseenContacts: Bool = false
-    var showsAgent: Bool = true
     var folderIconImage: ((String) -> UIImage?)? = nil
     var noteIconImage: ((String, String?) -> UIImage?)? = nil
     var quickActionsForPath: ((String) -> [ResolvedPathQuickAction])? = nil
@@ -75,7 +74,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             assetRevisionTick: assetRevisionTick,
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
-            showsAgent: showsAgent,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths,
@@ -117,7 +115,6 @@ struct WorkspaceSidebarOutlineView: UIViewControllerRepresentable {
             assetRevisionTick: assetRevisionTick,
             quickActionsRevisionTick: quickActionsRevisionTick,
             unseenPaths: unseenPaths,
-            showsAgent: showsAgent,
             selection: selection,
             expandedNodeIDs: expandedNodeIDs,
             selectedFilterPaths: selectedFilterPaths,
@@ -832,7 +829,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
 
     private enum RowID: Hashable {
         case home
-        case agent
         case search
         case pinned(String)
         case pinnedDropPlaceholder
@@ -1054,8 +1050,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             switch itemID {
             case .home:
                 onSelect?(.home)
-            case .agent:
-                onSelect?(.agent)
             case .note(let id):
                 if let node = nodeByID[id] {
                     onSelect?(.note(path: node.notePath))
@@ -1127,8 +1121,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         }
     }
 
-    private var showsAgent = true
-
     func update(
         mode: WorkspaceSidebarMode = .fullSidebar,
         tree: [WorkspaceSidebarNode],
@@ -1138,7 +1130,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         assetRevisionTick: Int = 0,
         quickActionsRevisionTick: Int = 0,
         unseenPaths: Set<String> = [],
-        showsAgent: Bool = true,
         selection: WorkspaceSidebarSelection?,
         expandedNodeIDs: Set<String>,
         selectedFilterPaths: Set<String> = [],
@@ -1147,8 +1138,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         desiredExtraContentInsets = extraContentInsets
         applyExtraContentInsetsIfNeeded()
         let modeChanged = (mode != self.mode)
-        let agentVisibilityChanged = (showsAgent != self.showsAgent)
-        self.showsAgent = showsAgent
         self.mode = mode
         let assetsChanged = (assetRevisionTick != currentAssetRevisionTick)
         currentAssetRevisionTick = assetRevisionTick
@@ -1164,7 +1153,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         let expandedChanged = (expandedNodeIDs != self.expandedNodeIDs)
         let selectionChanged = (selection != currentSelection)
 
-        guard modeChanged || agentVisibilityChanged || treeChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || selectedFilterPathsChanged else { return }
+        guard modeChanged || treeChanged || pinnedChanged || expandedChanged || selectionChanged || unseenChanged || selectedFilterPathsChanged else { return }
         let previousUnseenByNode = unseenKindByNodeID
         let previousUnseenLower = self.unseenPathsLower
         let previousSelectedFilterPathsLower = self.selectedFilterPathsLower
@@ -1224,7 +1213,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 stillMatchesSelection = WorkspacePath.isRoot(pinnedPath)
             case .note(let path):
                 stillMatchesSelection = pinnedPath.caseInsensitiveCompare(path) == .orderedSame
-            case .agent, .search, .newDraft, .web, .whatsNew, .pendingUpdates, .none:
+            case .search, .newDraft, .web, .whatsNew, .pendingUpdates, .none:
                 stillMatchesSelection = false
             }
             if !stillPinned || (selectionChanged && !stillMatchesSelection) {
@@ -1237,7 +1226,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             collectionView.allowsMultipleSelection = (mode == .fullSidebar)
             collectionView.dragInteractionEnabled = (mode == .fullSidebar)
         }
-        if modeChanged || agentVisibilityChanged || treeChanged || pinnedChanged || expandedChanged {
+        if modeChanged || treeChanged || pinnedChanged || expandedChanged {
             var changedNodeIDs: [String] = []
             if treeChanged {
                 if assetsChanged || quickActionsChanged || modeChanged {
@@ -1278,7 +1267,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 expandedChanged: expandedChanged || modeChanged,
                 changedNodeIDs: changedNodeIDs,
                 changedPinnedPaths: changedPinnedPaths,
-                homeChanged: homeChanged || modeChanged || agentVisibilityChanged
+                homeChanged: homeChanged || modeChanged
             )
         }
         if unseenChanged || expandedChanged {
@@ -1365,7 +1354,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             return unseenPathsLower.contains(path.lowercased()) ? .direct : .none
         case .note(let id):
             return unseenKindByNodeID[id] ?? .none
-        case .agent, .search, .pinnedDropPlaceholder:
+        case .search, .pinnedDropPlaceholder:
             return .none
         }
     }
@@ -1840,15 +1829,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             icon = rootIcon
             customIconImage = noteIconImage?(WorkspacePath.rootStoragePath, rootIcon)
             accessibilityID = "sidebar-home"
-            hasChildren = false
-            childCount = 0
-            depth = 0
-        case .agent:
-            title = "Agent"
-            systemImage = "sparkles"
-            icon = nil
-            customIconImage = nil
-            accessibilityID = "sidebar-agent"
             hasChildren = false
             childCount = 0
             depth = 0
@@ -2412,7 +2392,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         if showsTopSection && (sectionsReset || homeChanged || treeChanged) {
             var topSnapshot = NSDiffableDataSourceSectionSnapshot<RowID>()
             topSnapshot.append([.home])
-            if showsAgent { topSnapshot.append([.agent]) }
             if mode == .fullSidebar { topSnapshot.append([.search]) }
             dataSource.apply(topSnapshot, to: .top, animatingDifferences: false)
         }
@@ -2486,8 +2465,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
                 return .pinned(pinnedPath)
             }
             return .home
-        case .agent:
-            return .agent
         case .search:
             return .search
         case .note(let path):
@@ -2585,10 +2562,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = nil
             onSelect?(.home)
-        case .agent:
-            lastSelectedPinnedPath = nil
-            selectionAnchorNoteID = nil
-            onSelect?(.agent)
         case .search:
             lastSelectedPinnedPath = nil
             selectionAnchorNoteID = nil
@@ -2804,12 +2777,6 @@ final class WorkspaceSidebarOutlineController: UIViewController,
         switch itemID {
         case .pinnedDropPlaceholder:
             return nil
-        case .agent:
-            let splitActions = splitMenuActions(for: .agent)
-            guard !splitActions.isEmpty else { return nil }
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-                UIMenu(children: splitActions)
-            }
         case .search:
             let splitActions = splitMenuActions(for: .search)
             guard !splitActions.isEmpty else { return nil }
@@ -3064,7 +3031,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             dragItem.localObject = SidebarDragItem.pinned(path)
             return [dragItem]
 
-        case .home, .agent, .search, .pinnedDropPlaceholder:
+        case .home, .search, .pinnedDropPlaceholder:
             return []
         }
     }
@@ -3174,7 +3141,7 @@ final class WorkspaceSidebarOutlineController: UIViewController,
             }
             if let itemID = dataSource.itemIdentifier(for: indexPath) {
                 switch itemID {
-                case .agent, .search:
+                case .search:
                     return .topNonHome
                 case .home:
                     return .home

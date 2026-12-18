@@ -107,7 +107,6 @@ enum class SyncStatus(val label: String) {
 
 sealed interface WorkspaceDestination {
     data object Home : WorkspaceDestination
-    data object Agent : WorkspaceDestination
     data class Draft(
         val draft: NewNoteDraft,
         val persistedPath: String? = null,
@@ -123,7 +122,6 @@ sealed interface WorkspaceDestination {
             Home -> WorkspacePath.ROOT_README
             is Note -> path
             is Draft -> persistedPath
-            Agent -> null
         }
 }
 

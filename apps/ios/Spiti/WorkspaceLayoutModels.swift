@@ -31,8 +31,6 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
         switch self {
         case .home, .newDraft, .whatsNew, .pendingUpdates:
             return .home
-        case .agent:
-            return .agent
         case .search:
             return .search
         case .note(let path):
@@ -51,8 +49,6 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
         switch kind {
         case "home":
             self = .home
-        case "agent":
-            self = .agent
         case "search":
             self = .search
         case "note":
@@ -76,8 +72,6 @@ extension WorkspaceSidebarSelection: Codable, Sendable {
         switch persistedSelection {
         case .home, .newDraft, .whatsNew, .pendingUpdates:
             try container.encode("home", forKey: .kind)
-        case .agent:
-            try container.encode("agent", forKey: .kind)
         case .search:
             try container.encode("search", forKey: .kind)
         case .note(let path):
@@ -99,7 +93,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
     var selection: WorkspaceSidebarSelection
     var webTitle: String? = nil
     var detailNavPath: [WorkspaceDestination] = []
-    var agentNavPath: [AgentSessionsView.AgentSessionRoute] = []
     var history: [WorkspaceHistoryEntry]
     var historyIndex: Int
     var pendingAutoFocusPath: String?
@@ -109,7 +102,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
         selection: WorkspaceSidebarSelection = .home,
         webTitle: String? = nil,
         detailNavPath: [WorkspaceDestination] = [],
-        agentNavPath: [AgentSessionsView.AgentSessionRoute] = [],
         history: [WorkspaceHistoryEntry]? = nil,
         historyIndex: Int? = nil,
         pendingAutoFocusPath: String? = nil
@@ -118,7 +110,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
         self.selection = selection
         self.webTitle = selection.isWeb ? webTitle : nil
         self.detailNavPath = detailNavPath
-        self.agentNavPath = agentNavPath
         let resolvedHistory: [WorkspaceHistoryEntry]
         if let history, !history.isEmpty {
             resolvedHistory = history
@@ -155,7 +146,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
         }
         selection = target
         detailNavPath = []
-        agentNavPath = []
         guard recordHistory else { return }
         if case .newDraft = target { return }
         let entry = WorkspaceHistoryEntry(selection: target)
@@ -172,7 +162,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
     mutating func goBack() -> Bool {
         pendingAutoFocusPath = nil
         detailNavPath = []
-        agentNavPath = []
         if historyIndex > 0 {
             historyIndex -= 1
             selection = history[historyIndex].selection
@@ -190,7 +179,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
         guard historyIndex < history.count - 1 else { return false }
         pendingAutoFocusPath = nil
         detailNavPath = []
-        agentNavPath = []
         historyIndex += 1
         selection = history[historyIndex].selection
         return true
@@ -201,8 +189,6 @@ struct WorkspacePaneState: Equatable, Identifiable {
         switch selection {
         case .home:
             return store.index.entry(forPath: WorkspacePath.rootStoragePath)?.title ?? "Home"
-        case .agent:
-            return "Agent"
         case .search:
             return "Search"
         case .newDraft(let draft):

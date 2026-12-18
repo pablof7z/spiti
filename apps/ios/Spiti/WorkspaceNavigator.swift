@@ -87,7 +87,6 @@ enum NavigationSurface: Equatable, Hashable, Sendable {
     case kanban
     case view
     case search
-    case agent
     case launcher
     case breadcrumb
     case quickAction
@@ -189,7 +188,7 @@ enum WorkspaceNavigator {
         }
     }
 
-    /// Resolves current Mac modifiers for a web link opened from a non-web surface (notes, contacts, agent, properties).
+    /// Resolves current Mac modifiers for a web link opened from a non-web surface (notes, contacts, properties).
     /// Returns true if handled in-app, false if the caller should fall through to the external default browser.
     @discardableResult
     static func handleModifiedWebURLClick(

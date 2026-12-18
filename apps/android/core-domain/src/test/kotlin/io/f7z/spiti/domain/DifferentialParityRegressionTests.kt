@@ -1,11 +1,5 @@
 package io.f7z.spiti.domain
 
-import io.f7z.spiti.domain.agent.AgentActivityItem
-import io.f7z.spiti.domain.agent.AgentAuthSigning
-import io.f7z.spiti.domain.agent.AgentSessionStatus
-import io.f7z.spiti.domain.agent.AgentSessionSummary
-import io.f7z.spiti.domain.agent.AgentTranscriptItem
-import io.f7z.spiti.domain.agent.AgentTurnStatus
 import io.f7z.spiti.domain.markdown.NoteDocument
 import io.f7z.spiti.domain.markdown.SmartURLPaste
 import io.f7z.spiti.domain.views.CalendarDateGrid
@@ -436,71 +430,5 @@ class DifferentialParityRegressionTests {
             "Before &#xD800; &#55296; &#xDFFF; After ★",
             SmartURLPaste.extractHtmlTitle(htmlWithSurrogates),
         )
-    }
-
-    @Test
-    fun `AgentAuthSigning preserves trailing question mark and AgentModels tolerates unknown enums and null arrays`() {
-        val groupId = "11111111-2222-3333-4444-555555555555"
-        assertEquals(
-            "/v1/groups/$groupId/sessions?",
-            AgentAuthSigning.canonicalRoutePathAndQuery("/v1/groups/$groupId/sessions?"),
-        )
-        assertEquals(
-            "/v1/groups/$groupId/sessions?",
-            AgentAuthSigning.canonicalRoutePathAndQuery(
-                "https://notes.f7z.io/agent/v1/groups/$groupId/sessions?#frag",
-                baseUrl = "https://notes.f7z.io/agent",
-            ),
-        )
-        val payload = String(
-            AgentAuthSigning.canonicalPayload(
-                method = "GET",
-                pathAndQuery = "/v1/groups/$groupId/sessions?",
-                groupId = groupId,
-                timestampSeconds = 1765280000L,
-            ),
-            Charsets.UTF_8,
-        )
-        assertTrue(payload.contains("\n/v1/groups/$groupId/sessions?\n"))
-
-        val strictJson = Json { ignoreUnknownKeys = true }
-        val sessionJson = """
-            {
-              "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-              "group_id": "$groupId",
-              "title": "Test Session",
-              "status": "unknown_future_status",
-              "last_message_preview": null,
-              "source_channels": null,
-              "created_at_ms": 1765280000000,
-              "updated_at_ms": 1765280001000
-            }
-        """.trimIndent()
-        val session = strictJson.decodeFromString<AgentSessionSummary>(sessionJson)
-        assertEquals(AgentSessionStatus.IDLE, session.status)
-        assertEquals(emptyList<String>(), session.sourceChannels)
-
-        val transcriptJson = """
-            {
-              "id": "item-1",
-              "turn_id": "turn-1",
-              "role": "assistant",
-              "text": "Done",
-              "activities": null,
-              "edited_paths": null,
-              "status": "unknown_turn_status",
-              "timestamp_ms": null
-            }
-        """.trimIndent()
-        val transcript = strictJson.decodeFromString<AgentTranscriptItem>(transcriptJson)
-        assertEquals(AgentTurnStatus.COMPLETED, transcript.status)
-        assertEquals(emptyList<AgentActivityItem>(), transcript.activities)
-        assertEquals(emptyList<String>(), transcript.editedPaths)
-        assertTrue(transcript.timestampMs > 0L)
-
-        val activityJson = """{"id":"a1","kind":"futureTool","label":"Working","state":"futureState"}"""
-        val activity = strictJson.decodeFromString<AgentActivityItem>(activityJson)
-        assertEquals(AgentActivityItem.Kind.TOOL, activity.kind)
-        assertEquals(AgentActivityItem.State.RUNNING, activity.state)
     }
 }

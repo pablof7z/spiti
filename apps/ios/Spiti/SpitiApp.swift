@@ -356,7 +356,6 @@ struct SpitiApp: App {
             SettingsView(
                 store: session.store,
                 sync: session.coordinator,
-                agentStore: session.agentStore,
                 joinedGroups: pool.groupRegistry.sortedGroups,
                 activeGroupLocation: targetLocation,
                 changeFolder: { url in
@@ -693,8 +692,6 @@ private struct WorkspaceWindowHost: View {
             let sync = session.coordinator
             SpitiRoot(
                 sync: sync,
-                agentStore: session.agentStore,
-                storageDirectory: storageDirectory,
                 incomingURL: $incomingURL,
                 pendingDeepLink: $pendingDeepLink,
                 joinedGroups: pool.groupRegistry.sortedGroups,
@@ -729,7 +726,6 @@ private struct WorkspaceWindowHost: View {
                 SettingsView(
                     store: sync.store,
                     sync: sync,
-                    agentStore: session.agentStore,
                     joinedGroups: pool.groupRegistry.sortedGroups,
                     activeGroupLocation: activeLocation,
                     changeFolder: { url in
@@ -936,7 +932,6 @@ private struct DetachedWorkspaceWindowHost: View {
                 WorkspaceRootView(
                     store: session.store,
                     sync: session.coordinator,
-                    agentStore: session.agentStore,
                     joinedGroups: pool.groupRegistry.sortedGroups,
                     activeGroupLocation: session.location,
                     switchGroup: { _ in },
@@ -1060,8 +1055,6 @@ private struct SpitiRoot: View {
     }
 
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    @ObservedObject var agentStore: AgentStore
-    let storageDirectory: URL
     @Binding var incomingURL: URL?
     @Binding var pendingDeepLink: SpitiNoteDeepLink?
     let joinedGroups: [JoinedGroupEntry]
@@ -1084,28 +1077,6 @@ private struct SpitiRoot: View {
         sync.needsOnboarding
     }
 
-    private func configureAgentStore() {
-        let groupID = (try? sync.store.notes.groupId()).flatMap(UUID.init(uuidString:))
-        #if DEBUG && (targetEnvironment(simulator) || targetEnvironment(macCatalyst))
-        if SpitiReviewFixtures.configureShowcaseAgentStoreIfNeeded(
-            agentStore,
-            groupID: groupID,
-            localSettingsStore: sync.store.localSettingsStore
-        ) {
-            return
-        }
-        #endif
-        let cacheDir = activeGroupLocation.directory(in: storageDirectory)
-        let isLocalFolderOnly = !sync.isLinked && sync.store.folder != nil
-        agentStore.configure(
-            groupID: groupID,
-            peer: sync.store.notes,
-            isLocalFolderOnly: isLocalFolderOnly,
-            cacheDirectory: cacheDir,
-            localSettingsStore: sync.store.localSettingsStore
-        )
-    }
-
     var body: some View {
         Group {
             if needsOnboarding {
@@ -1126,7 +1097,6 @@ private struct SpitiRoot: View {
                 WorkspaceRootView(
                     store: sync.store,
                     sync: sync,
-                    agentStore: agentStore,
                     joinedGroups: joinedGroups,
                     activeGroupLocation: activeGroupLocation,
                     switchGroup: switchGroup,
@@ -1143,9 +1113,6 @@ private struct SpitiRoot: View {
                 )
             }
         }
-        .onAppear { configureAgentStore() }
-        .onChange(of: activeGroupLocation) { _, _ in configureAgentStore() }
-        .onChange(of: sync.isLinked) { _, _ in configureAgentStore() }
         .onChange(of: incomingURL, initial: true) { _, url in
             guard let url else { return }
             incomingURL = nil

@@ -219,7 +219,7 @@ final class SettingsTests: XCTestCase {
         )
     }
 
-    func testPrunePersonalSettingsRemovesAgentPreferencesAndPathOverridesForRemovedGroup() throws {
+    func testPrunePersonalSettingsRemovesPathOverridesForRemovedGroup() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -227,28 +227,20 @@ final class SettingsTests: XCTestCase {
         let groupA = UUID()
         let groupB = UUID()
 
-        try store.setAgentEnabled(false, for: groupA)
-        let savedA = try store.setAgentURLString("https://group-a.example.com/agent", for: groupA)
-        XCTAssertEqual(savedA, .custom(URL(string: "https://group-a.example.com/agent")!))
-        try store.setAgentEnabled(false, for: groupB)
-        _ = try store.setAgentURLString("https://group-b.example.com/agent", for: groupB)
+        var doc = store.localSettingsStore.load()
+        LayeredSettingsResolver.setPersonalPathFont(.serif, groupKey: groupA.uuidString, path: "/notes", local: &doc, shared: [:])
+        LayeredSettingsResolver.setPersonalPathFont(.mono, groupKey: groupB.uuidString, path: "/notes", local: &doc, shared: [:])
+        try store.localSettingsStore.save(doc)
 
-        XCTAssertFalse(store.agentIsEnabled(for: groupA))
-        XCTAssertEqual(store.agentURL(for: groupA).absoluteString, "https://group-a.example.com/agent")
-
-        // Prune groupA -> removes groupA's agent preferences on disk and in memory, keeps groupB
+        // Prune groupA -> removes groupA's path overrides on disk and in memory, keeps groupB
         store.prunePersonalSettings(forGroupID: groupA)
-        XCTAssertTrue(store.agentIsEnabled(for: groupA))
-        XCTAssertEqual(store.agentURL(for: groupA), HTTPAAgentClient.defaultBaseURL)
-        XCTAssertFalse(store.agentIsEnabled(for: groupB))
-        XCTAssertEqual(store.agentURL(for: groupB).absoluteString, "https://group-b.example.com/agent")
+        XCTAssertNil(store.localSettings.groupPaths[groupA.uuidString])
+        XCTAssertNotNil(store.localSettings.groupPaths[groupB.uuidString])
 
         // Verify persisted across WorkspaceStore reload
         let reloaded = try WorkspaceStore(rootDirectory: dir)
-        XCTAssertTrue(reloaded.agentIsEnabled(for: groupA))
-        XCTAssertEqual(reloaded.agentURL(for: groupA), HTTPAAgentClient.defaultBaseURL)
-        XCTAssertFalse(reloaded.agentIsEnabled(for: groupB))
-        XCTAssertEqual(reloaded.agentURL(for: groupB).absoluteString, "https://group-b.example.com/agent")
+        XCTAssertNil(reloaded.localSettings.groupPaths[groupA.uuidString])
+        XCTAssertNotNil(reloaded.localSettings.groupPaths[groupB.uuidString])
     }
 
     private func makeRectImage(size: CGSize, color: UIColor) -> UIImage {

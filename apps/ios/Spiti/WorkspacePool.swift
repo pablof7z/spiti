@@ -8,43 +8,16 @@ final class WorkspaceSession: Identifiable {
     let id = UUID()
     let location: WorkspaceLocation
     let coordinator: WorkspaceSyncCoordinator
-    let agentStore: AgentStore
 
     var store: WorkspaceStore { coordinator.store }
     var isLinked: Bool { coordinator.isLinked }
 
     init(
         location: WorkspaceLocation,
-        coordinator: WorkspaceSyncCoordinator,
-        agentStore: AgentStore? = nil
+        coordinator: WorkspaceSyncCoordinator
     ) {
         self.location = location
         self.coordinator = coordinator
-        self.agentStore = agentStore ?? AgentStore()
-    }
-
-    func configureAgentStore(
-        storageDirectory: URL,
-        customBackendFactory: ((UUID) -> AgentBackend)? = nil
-    ) {
-        let groupID = (try? store.notes.groupId()).flatMap(UUID.init(uuidString:))
-        if let customBackendFactory, let gid = groupID {
-            agentStore.configureWithCustomBackend(
-                groupID: gid,
-                backend: customBackendFactory(gid),
-                localSettingsStore: store.localSettingsStore
-            )
-            return
-        }
-        let cacheDir = location.directory(in: storageDirectory)
-        let isLocalFolderOnly = !coordinator.isLinked && store.folder != nil
-        agentStore.configure(
-            groupID: groupID,
-            peer: store.notes,
-            isLocalFolderOnly: isLocalFolderOnly,
-            cacheDirectory: cacheDir,
-            localSettingsStore: store.localSettingsStore
-        )
     }
 }
 
@@ -116,9 +89,6 @@ final class WorkspacePool: ObservableObject {
     private var prewarmTask: Task<Void, Never>?
     private var memoryWarningObserver: NSObjectProtocol?
     private var wasAnyWindowActive = false
-
-    /// Optional custom agent backend hook for DEBUG UI review scenarios.
-    var customAgentBackendFactory: ((UUID) -> AgentBackend)?
 
     /// Optional custom review fixture hook invoked when a new session is activated.
     var onSessionCreated: ((WorkspaceSession) -> Void)?
@@ -564,10 +534,6 @@ final class WorkspacePool: ObservableObject {
         let coordinator = makeCoordinator(store: store, location: location)
         coordinator.stampDeviceMetadata(pairingCoordinator.localIdentity)
         let session = WorkspaceSession(location: location, coordinator: coordinator)
-        session.configureAgentStore(
-            storageDirectory: storageDirectory,
-            customBackendFactory: customAgentBackendFactory
-        )
         onSessionCreated?(session)
         return session
     }
@@ -794,10 +760,6 @@ final class WorkspacePool: ObservableObject {
                 : displayName
             try session.coordinator.createGroup(name: name, displayName: resolvedDisplayName)
             store.seedStarterHomeIfEmpty(groupName: name)
-            session.configureAgentStore(
-                storageDirectory: storageDirectory,
-                customBackendFactory: customAgentBackendFactory
-            )
         } catch {
             try? FileManager.default.removeItem(at: directory)
             throw error
@@ -859,10 +821,6 @@ final class WorkspacePool: ObservableObject {
             )
             session = makeSession(from: store, location: location)
             try await session.coordinator.enroll(invite)
-            session.configureAgentStore(
-                storageDirectory: storageDirectory,
-                customBackendFactory: customAgentBackendFactory
-            )
         } catch {
             try? FileManager.default.removeItem(at: directory)
             throw error

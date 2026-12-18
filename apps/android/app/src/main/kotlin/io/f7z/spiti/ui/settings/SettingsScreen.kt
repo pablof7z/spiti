@@ -91,10 +91,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.f7z.spiti.domain.workspace.HouseholdMember
-import io.f7z.spiti.state.AgentStore
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
-import io.f7z.spiti.ui.agent.AgentGroupSettingsSection
 import io.f7z.spiti.ui.commands.WorkspaceHotkeySettings
 import io.f7z.spiti.ui.onboarding.CreateGroupScreen
 import io.f7z.spiti.ui.onboarding.JoinGroupScreen
@@ -122,7 +120,6 @@ private enum class SettingsRoute {
 @Composable
 fun SettingsScreen(
     store: WorkspaceStore,
-    agentStore: AgentStore,
     state: WorkspaceUiState,
     onClose: () -> Unit,
 ) {
@@ -185,7 +182,6 @@ fun SettingsScreen(
         SettingsRoute.GROUP_DETAIL -> GroupDetailPage(
             state = state,
             store = store,
-            agentStore = agentStore,
             onBack = navigateBack,
             onOpenMembers = { route = SettingsRoute.GROUP_MEMBERS },
             onOpenProperties = { route = SettingsRoute.GROUP_PROPERTIES },
@@ -724,7 +720,6 @@ private fun GroupsManagementPage(
 private fun GroupDetailPage(
     state: WorkspaceUiState,
     store: WorkspaceStore,
-    agentStore: AgentStore,
     onBack: () -> Unit,
     onOpenMembers: () -> Unit,
     onOpenProperties: () -> Unit,
@@ -829,14 +824,6 @@ private fun GroupDetailPage(
                     }
                     Icon(Icons.Default.ChevronRight, contentDescription = null)
                 }
-            }
-
-            if (state.activeGroupId != null) {
-                AgentGroupSettingsSection(
-                    agentStore = agentStore,
-                    groupId = state.activeGroupId,
-                    peer = store.activeLocalNotesOrNull(),
-                )
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))

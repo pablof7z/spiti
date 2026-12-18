@@ -199,7 +199,7 @@ final class WorkspaceStore: ObservableObject {
         self.profileStore = resolvedProfileStore
         let resolvedSettingsStore = LocalSettingsStore(storageDirectory: resolvedProfileStore.storageDirectory)
         self.localSettingsStore = resolvedSettingsStore
-        self.localSettings = AgentPreferences.migrateLegacyUserDefaultsIfNeeded(into: resolvedSettingsStore)
+        self.localSettings = resolvedSettingsStore.load()
         self.seenStore = SeenChangeStore(rootDirectory: directory)
         let resolvedRecentSearches = RecentSearchesStore(rootDirectory: directory)
         self.recentSearchesStore = resolvedRecentSearches
@@ -757,35 +757,6 @@ final class WorkspaceStore: ObservableObject {
     func executeQuickAction(_ resolved: ResolvedPathQuickAction) throws -> String {
         let draft = prepareQuickActionDraft(resolved)
         return try commitNewNoteDraft(draft, markdown: draft.initialMarkdown)
-    }
-
-    // MARK: - Per-Group Agent Preferences
-
-    func agentIsEnabled(for groupID: UUID) -> Bool {
-        AgentPreferences.isEnabled(for: groupID, in: localSettings)
-    }
-
-    func agentURL(for groupID: UUID) -> URL {
-        AgentPreferences.url(for: groupID, in: localSettings)
-    }
-
-    func setAgentEnabled(_ enabled: Bool, for groupID: UUID) throws {
-        var next = localSettingsStore.load()
-        AgentPreferences.setEnabled(enabled, for: groupID, in: &next)
-        try localSettingsStore.save(next)
-        localSettings = next
-    }
-
-    @discardableResult
-    func setAgentURLString(_ raw: String, for groupID: UUID) throws -> AgentEndpointValidationResult {
-        var next = localSettingsStore.load()
-        let result = AgentPreferences.setURLString(raw, for: groupID, in: &next)
-        if case .invalid = result {
-            return result
-        }
-        try localSettingsStore.save(next)
-        localSettings = next
-        return result
     }
 
     func prunePersonalSettings(forGroupID removedGroupID: UUID) {

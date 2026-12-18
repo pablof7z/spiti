@@ -268,7 +268,6 @@ struct WorkspaceRootView: View {
     @Environment(\.openURL) private var openURL
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var sync: WorkspaceSyncCoordinator
-    @ObservedObject var agentStore: AgentStore
     let joinedGroups: [JoinedGroupEntry]
     let activeGroupLocation: WorkspaceLocation
     let switchGroup: (JoinedGroupEntry) async throws -> Void
@@ -285,7 +284,6 @@ struct WorkspaceRootView: View {
     init(
         store: WorkspaceStore,
         sync: WorkspaceSyncCoordinator,
-        agentStore: AgentStore,
         joinedGroups: [JoinedGroupEntry],
         activeGroupLocation: WorkspaceLocation,
         switchGroup: @escaping (JoinedGroupEntry) async throws -> Void,
@@ -300,7 +298,6 @@ struct WorkspaceRootView: View {
     ) {
         self.store = store
         self.sync = sync
-        self.agentStore = agentStore
         self.joinedGroups = joinedGroups
         self.activeGroupLocation = activeGroupLocation
         self.switchGroup = switchGroup
@@ -351,7 +348,6 @@ struct WorkspaceRootView: View {
     @State private var macSplitContainerSize: CGSize = .zero
 
     @State private var showingTreeSheet = false
-    @State private var showingAgentSheet = false
     @State private var compactNavPath: [WorkspaceDestination] = []
     @State private var splitDetailNavPath: [WorkspaceDestination] = []
     @State private var sidebarSelection: WorkspaceSidebarSelection? = .home
@@ -430,7 +426,7 @@ struct WorkspaceRootView: View {
             return store.pathCatalog.companionDirectory(forStorage: path)
         case .newDraft(let draft):
             return draft.directory
-        case .home, .agent, .search, .web, .whatsNew, .pendingUpdates:
+        case .home, .search, .web, .whatsNew, .pendingUpdates:
             return ""
         }
     }
@@ -445,14 +441,6 @@ struct WorkspaceRootView: View {
                 compactNavPath = []
                 navigateSidebar(to: .home)
             },
-            showAgent: (!showingLauncher && agentStore.isEnabled) ? {
-                if usesSidebarNavigation {
-                    splitDetailNavPath = []
-                    navigateSidebar(to: .agent)
-                } else {
-                    showingAgentSheet = true
-                }
-            } : nil,
             newNote: {
                 createNewNote(inDirectory: activeNewNoteDirectory)
             },
@@ -503,7 +491,6 @@ struct WorkspaceRootView: View {
                 WorkspaceSplitView(
                     store: store,
                     sync: sync,
-                    agentStore: agentStore,
                     joinedGroups: joinedGroups,
                     activeGroupLocation: activeGroupLocation,
                     onSwitchGroup: { entry in
@@ -582,16 +569,11 @@ struct WorkspaceRootView: View {
                         fallbackGroupName: store.groupName,
                         joinedGroups: joinedGroups,
                         activeGroupLocation: activeGroupLocation,
-                        showsAgent: agentStore.isEnabled,
                         currentSelection: sidebarSelection ?? .home,
                         onSelectDestination: { destination in
                             showingTreeSheet = false
-                            if destination == .agent {
-                                showingAgentSheet = agentStore.isEnabled
-                            } else {
-                                compactNavPath = []
-                                navigateSidebar(to: destination)
-                            }
+                            compactNavPath = []
+                            navigateSidebar(to: destination)
                         },
                         onSwitchGroup: switchGroup,
                         onCreateNote: { directory in
@@ -631,26 +613,6 @@ struct WorkspaceRootView: View {
             guard let newValue else { return }
             recordSidebarHistoryIfNeeded(newValue)
         }
-        .onChange(of: agentStore.isEnabled) { _, enabled in
-            guard !enabled else { return }
-            showingAgentSheet = false
-            #if targetEnvironment(macCatalyst)
-            layoutController.handleAgentDisabled()
-            sidebarSelection = layoutController.activeSelection
-            #else
-            let previousAgentEntries = sidebarHistory.prefix(sidebarHistoryIndex + 1).filter { $0.selection == .agent }
-            sidebarHistory.removeAll { $0.selection == .agent }
-            if sidebarHistory.isEmpty {
-                sidebarHistory = [WorkspaceHistoryEntry(selection: .home)]
-                sidebarHistoryIndex = 0
-            } else {
-                sidebarHistoryIndex = min(sidebarHistory.count - 1, max(0, sidebarHistoryIndex - previousAgentEntries.count))
-            }
-            if sidebarSelection == .agent {
-                navigateSidebar(to: .home)
-            }
-            #endif
-        }
         #if targetEnvironment(macCatalyst)
         .onChange(of: layoutController.activeSelection) { _, next in
             if sidebarSelection != next {
@@ -680,30 +642,12 @@ struct WorkspaceRootView: View {
         #endif
         .onChange(of: usesSidebarNavigation) { _, isSidebar in
             if isSidebar {
-                if showingAgentSheet {
-                    showingAgentSheet = false
-                    sidebarSelection = .agent
-                }
                 splitDetailNavPath = compactNavPath
             } else {
                 compactNavPath = splitDetailNavPath
             }
         }
         .focusedSceneValue(\.workspaceCommands, focusedCommands)
-        .sheet(isPresented: $showingAgentSheet) {
-            NavigationStack {
-                AgentSessionsView(
-                    agentStore: agentStore,
-                    groupName: store.groupName,
-                    onOpenNote: { path in
-                        showingAgentSheet = false
-                        openEntry(path)
-                    },
-                    onShowSettings: nil,
-                    onDismiss: { showingAgentSheet = false }
-                )
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .spitiCreateNewNote)) { notification in
             if let targetSceneID = notification.object as? String,
                let windowSceneID,
@@ -724,11 +668,8 @@ struct WorkspaceRootView: View {
         #endif
         .onAppear {
             #if targetEnvironment(macCatalyst)
-            let isLocalFolderOnly = !sync.isLinked && store.folder != nil
-            let initialAgentEnabled = !isLocalFolderOnly
-                && store.groupID.map { AgentPreferences.isEnabled(for: $0, in: store.localSettings) } == true
             if initialDetachedTarget?.draft == nil {
-                layoutController.sanitizeAgainstStore(store, agentEnabled: initialAgentEnabled || agentStore.isEnabled)
+                layoutController.sanitizeAgainstStore(store)
             }
             sidebarSelection = layoutController.activeSelection
             publishDetachedTitleIfNeeded()
@@ -982,7 +923,7 @@ struct WorkspaceRootView: View {
     @ViewBuilder
     private func compactRootDestination(for selection: WorkspaceSidebarSelection) -> some View {
         switch selection {
-        case .home, .agent:
+        case .home:
             WorkspaceDocumentScreen(
                 path: WorkspacePath.rootStoragePath,
                 isRoot: true,
@@ -1146,7 +1087,6 @@ struct WorkspaceRootView: View {
             return
         }
         showingTreeSheet = false
-        showingAgentSheet = false
         showingLauncher = false
         openDeepLinkSelection(target, disposition: deepLink.disposition)
     }
@@ -1511,7 +1451,7 @@ struct WorkspaceRootView: View {
                 return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
             case .note(let path):
                 return store.exists(path) ? path : nil
-            case .newDraft, .search, .agent, .web, .whatsNew, .pendingUpdates:
+            case .newDraft, .search, .web, .whatsNew, .pendingUpdates:
                 return nil
             }
         }
@@ -1537,7 +1477,7 @@ struct WorkspaceRootView: View {
             return store.exists(WorkspacePath.rootStoragePath) ? WorkspacePath.rootStoragePath : nil
         case .note(let path):
             return store.exists(path) ? path : nil
-        case .newDraft, .search, .agent, .web, .whatsNew, .pendingUpdates:
+        case .newDraft, .search, .web, .whatsNew, .pendingUpdates:
             return nil
         }
     }
@@ -1998,18 +1938,6 @@ struct WorkspaceRootView: View {
                 category: .views, systemImage: view.systemIcon,
                 keywords: ["view", view.title, view.viewAs.rawValue], footerVerb: "open") {
                 openEntry(viewPath)
-            }
-        }
-
-        if agentStore.isEnabled {
-            add("open-agent", title: "Open Agent", category: .navigation, systemImage: "sparkles",
-                keywords: ["agent", "ai", "assistant", "chat"], hotkeyAction: .goAgent, footerVerb: "open") {
-                if usesSidebarNavigation {
-                    splitDetailNavPath = []
-                    navigateSidebar(to: .agent)
-                } else {
-                    showingAgentSheet = true
-                }
             }
         }
 

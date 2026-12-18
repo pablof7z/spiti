@@ -72,7 +72,6 @@ class OnboardingAndShellUiTest {
             hasText("Casa Athens") and androidx.compose.ui.test.hasTestTag("sidebar-group-switcher")
         ).assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-home").assertIsDisplayed()
-        composeRule.onNodeWithTag("sidebar-agent").assertIsDisplayed()
 
         composeRule.onNodeWithText("Todos").performClick()
         composeRule.onNodeWithText("No open todos").assertIsDisplayed()

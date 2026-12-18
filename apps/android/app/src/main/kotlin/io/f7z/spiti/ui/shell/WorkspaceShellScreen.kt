@@ -76,12 +76,10 @@ import io.f7z.spiti.domain.views.ViewDocument
 import io.f7z.spiti.domain.views.ViewResolution
 import io.f7z.spiti.domain.workspace.NoteChangeEntry
 import io.f7z.spiti.domain.workspace.WorkspacePath
-import io.f7z.spiti.state.AgentStore
 import io.f7z.spiti.state.SyncStatus
 import io.f7z.spiti.state.WorkspaceDestination
 import io.f7z.spiti.state.WorkspaceStore
 import io.f7z.spiti.state.WorkspaceUiState
-import io.f7z.spiti.ui.agent.AgentSessionsScreen
 import io.f7z.spiti.ui.commands.QuickActionsSettings
 import io.f7z.spiti.ui.commands.WorkspaceCommand
 import io.f7z.spiti.ui.commands.WorkspaceCommandPalette
@@ -105,7 +103,6 @@ import kotlinx.coroutines.launch
 @Composable
 fun WorkspaceShellScreen(
     store: WorkspaceStore,
-    agentStore: AgentStore,
     state: WorkspaceUiState,
     onOpenSettings: () -> Unit,
     commandPaletteRequested: Boolean = false,
@@ -155,7 +152,6 @@ fun WorkspaceShellScreen(
             ) {
                 ShellMainContent(
                     store = store,
-                    agentStore = agentStore,
                     state = state,
                     showMenuButton = false,
                     onOpenSidebar = {},
@@ -209,7 +205,6 @@ fun WorkspaceShellScreen(
             ) {
                 ShellMainContent(
                     store = store,
-                    agentStore = agentStore,
                     state = state,
                     showMenuButton = true,
                     drawerOpen = drawerState.isOpen,
@@ -349,7 +344,6 @@ fun WorkspaceShellScreen(
 @Composable
 private fun ShellMainContent(
     store: WorkspaceStore,
-    agentStore: AgentStore,
     state: WorkspaceUiState,
     showMenuButton: Boolean,
     drawerOpen: Boolean = false,
@@ -448,7 +442,6 @@ private fun ShellMainContent(
         when (val dest = state.destination) {
             WorkspaceDestination.Home -> state.resolvedGroupTitle
             is WorkspaceDestination.Draft -> parsedDoc.title?.takeIf(String::isNotBlank) ?: dest.draft.displayTitle
-            WorkspaceDestination.Agent -> "Agent"
             is WorkspaceDestination.Note -> {
                 if (activeView != null) {
                     activeView.title
@@ -792,14 +785,6 @@ private fun ShellMainContent(
                         }
                     }
                 }
-                WorkspaceDestination.Agent -> {
-                    AgentSessionsScreen(
-                        agentStore = agentStore,
-                        groupName = state.resolvedGroupTitle,
-                        onOpenNote = { store.openNote(it) },
-                        onOpenSettings = onOpenSettings,
-                    )
-                }
             }
         }
     }
@@ -842,7 +827,6 @@ private fun ShellMainContent(
             }
             addCommand("open-search", "Quick Open and Search", "Navigation", perform = onOpenSearch)
             addCommand("open-home", "Home", "Navigation") { store.selectDestination(WorkspaceDestination.Home) }
-            addCommand("open-agent", "Agent", "Navigation") { store.selectDestination(WorkspaceDestination.Agent) }
             for (view in state.allViews) {
                 addCommand("view:${view.id}", view.title, "Views") { store.selectDestination(WorkspaceDestination.Note(view.id)) }
             }
