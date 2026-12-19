@@ -1224,7 +1224,7 @@ struct ViewResultsView<FilterBar: View>: View {
                 showsFilterBar: showsFilterBar,
                 hasActiveFilters: hasActiveFilters,
                 assigneeLabel: { entry in
-                    Self.kanbanAssigneeLabel(for: entry, roster: store.roster)
+                    Self.kanbanAssigneeLabel(for: entry, roster: store.roster, registry: store.propertyRegistry)
                 },
                 onOpenPage: onOpenPage,
                 onMoveCard: { path, target in
@@ -1254,9 +1254,22 @@ struct ViewResultsView<FilterBar: View>: View {
 
     static func kanbanAssigneeLabel(
         for entry: WorkspaceEntrySummary,
-        roster: HouseholdRoster?
+        roster: HouseholdRoster?,
+        registry: PropertyRegistry = .empty
     ) -> String? {
-        NoteDocument.resolveAssigneeDisplayName(in: entry.frontmatterProperties, roster: roster)
+        for key in entry.frontmatterProperties.keys.sorted() {
+            guard let raw = entry.frontmatterProperties[key],
+                  registry.resolvedType(forKey: key, sampleRawValue: raw) == .entityMember else {
+                continue
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let roster, let member = roster.member(for: trimmed) {
+                return member.choiceLabel(in: roster)
+            }
+            return HouseholdMember.fallbackName(for: trimmed)
+        }
+        return nil
     }
 
     private var notesCardsBody: some View {
@@ -1420,7 +1433,7 @@ struct ViewResultsView<FilterBar: View>: View {
                                 Text(WorkspaceArchiveDisplay.titled(item.title, isArchived: store.isArchived(path: item.pagePath)))
                                     .font(.body)
                                     .foregroundStyle(.primary)
-                                Text(item.kind.badgeLabel)
+                                Text(item.propertyKey.capitalized)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }

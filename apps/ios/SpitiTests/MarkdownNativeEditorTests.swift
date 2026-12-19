@@ -945,7 +945,7 @@ final class MarkdownNativeEditorTests: XCTestCase {
 
         // Editing frontmatter DOES invalidate pinned view summaries.
         let viewsAfterTag = store.pinnedViewSummariesTick
-        let withFrontmatter = try NoteDocument(withTag).settingDueDate("2026-12-20")
+        let withFrontmatter = try NoteDocument(withTag).settingProperty(key: "due", value: "2026-12-20", propertyType: .date)
         store.edit(path, text: withFrontmatter)
         XCTAssertEqual(store.pinnedViewSummariesTick, viewsAfterTag + 1)
     }

@@ -665,7 +665,6 @@ struct SegmentedInlineViewSection: View {
     private func inlineListRow(section: WorkspaceTodoOutline.Section) -> some View {
         let group = section.page
         let breadcrumb = WorkspaceScope.home.relativeBreadcrumb(for: group.pagePath, in: store.index)
-        let dueLabel = group.dueLabel()
         return Button {
             onOpenPage(group.pagePath)
         } label: {
@@ -682,44 +681,11 @@ struct SegmentedInlineViewSection: View {
                             .foregroundStyle(.primary)
                             .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     }
-                    if breadcrumb != nil || dueLabel != nil {
-                        if typeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 2) {
-                                if let breadcrumb {
-                                    Text(breadcrumb)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if let dueLabel {
-                                    Text(dueLabel.text)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(
-                                            dueLabel.isOverdue
-                                                ? HighContrastTint.overdueText
-                                                : (dueLabel.isToday ? HighContrastTint.todayText : .secondary)
-                                        )
-                                }
-                            }
-                        } else {
-                            HStack(spacing: 6) {
-                                if let breadcrumb {
-                                    Text(breadcrumb)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                if let dueLabel {
-                                    Text(dueLabel.text)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(
-                                            dueLabel.isOverdue
-                                                ? HighContrastTint.overdueText
-                                                : (dueLabel.isToday ? HighContrastTint.todayText : .secondary)
-                                        )
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
+                    if let breadcrumb {
+                        Text(breadcrumb)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     }
                 }
                 Spacer(minLength: 8)
@@ -752,7 +718,6 @@ struct SegmentedInlineViewSection: View {
         let preview = WorkspaceIndex.checklistPreview(for: row.linkedNote, itemTitle: row.displayTitle)
         let rowID = item.isChecked ? "completed-\(item.occurrenceIndex)" : "\(item.occurrenceIndex)"
         let sourceTitle = store.index.entry(forPath: item.pagePath)?.displayTitle ?? sectionTitle
-        let itemDueLabel = row.linkedNote?.dueLabel()
         let effectiveDepth = todoLayout == .grouped ? 0 : row.depth
 
         return ChecklistItemRow(
@@ -792,15 +757,6 @@ struct SegmentedInlineViewSection: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                         .onTapGesture { openTodoRow(row) }
-                }
-                if let itemDueLabel {
-                    ChecklistItemMetadataRow(
-                        dueText: itemDueLabel.text,
-                        isDueEmphasized: itemDueLabel.isOverdue || itemDueLabel.isToday
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture { openTodoRow(row) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

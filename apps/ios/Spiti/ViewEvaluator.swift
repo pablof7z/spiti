@@ -121,6 +121,7 @@ enum ViewEvaluator {
         let unseenPaths: Set<String>
         let presenceByPath: [String: NotePresenceInfo]
         let pluginPropertiesByPath: [String: [String: String]]
+        let propertyRegistry: PropertyRegistry
         let now: Date
         let calendar: Calendar
         let includeHidden: Bool
@@ -135,6 +136,7 @@ enum ViewEvaluator {
             unseenPaths: Set<String> = [],
             presenceByPath: [String: NotePresenceInfo] = [:],
             pluginPropertiesByPath: [String: [String: String]] = [:],
+            propertyRegistry: PropertyRegistry = .empty,
             now: Date = Date(),
             calendar: Calendar = .current,
             includeHidden: Bool = false,
@@ -162,6 +164,7 @@ enum ViewEvaluator {
                 normalizedPluginProps[path.lowercased()] = props
             }
             self.pluginPropertiesByPath = normalizedPluginProps
+            self.propertyRegistry = propertyRegistry
             self.now = now
             self.calendar = calendar
             self.includeHidden = includeHidden
@@ -171,7 +174,9 @@ enum ViewEvaluator {
         var itemSortContext: ItemSortContext {
             ItemSortContext(
                 pluginPropertiesByPath: pluginPropertiesByPath,
-                presenceByPath: presenceByPath
+                presenceByPath: presenceByPath,
+                propertyRegistry: propertyRegistry,
+                roster: roster
             )
         }
     }
@@ -518,21 +523,21 @@ enum ViewEvaluator {
     static func formattedChildPropertyValue(
         forKey rawKey: String,
         in entry: WorkspaceEntrySummary,
-        roster: HouseholdRoster?
+        roster: HouseholdRoster?,
+        propertyRegistry: PropertyRegistry = .empty
     ) -> String? {
         let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
-
-        if NoteDocument.isAssigneePropertyKey(key) {
-            return NoteDocument.resolveAssigneeDisplayName(in: entry.frontmatterProperties, roster: roster)
-        }
 
         guard let raw = frontmatterPropertyValue(forKey: key, in: entry)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {
             return nil
         }
-        return raw
+        let resolvedType = propertyRegistry.resolvedType(forKey: key, sampleRawValue: raw)
+        let parsed = PropertySchema.parseValue(raw, as: resolvedType)
+        let formatted = PropertySchema.formattedSummaryValue(parsed, raw: raw, roster: roster)
+        return formatted.isEmpty ? raw : formatted
     }
 
     static func firstMatchingColumn(
@@ -614,8 +619,7 @@ enum ViewEvaluator {
         let hasCalendar = calendarPathsLower.contains(lowerPath)
         let kind = entry.isView ? "view" : (entry.isContact ? "contact" : "note")
         let logicalPath = context.index.pathCatalog.logicalPath(forStorage: entry.path)
-        let searchable = [entry.title, logicalPath, entry.preview, entry.phone, entry.email, entry.role]
-            .compactMap { $0 }
+        let searchable = ([entry.title, logicalPath, entry.preview].compactMap { $0 } + entry.frontmatterProperties.values)
             .joined(separator: "\n")
 
         return EvalTarget(
@@ -628,11 +632,7 @@ enum ViewEvaluator {
             title: entry.title,
             searchableText: searchable,
             tags: Set(entry.tags.map { $0.lowercased() }),
-            assignedMemberIDs: entry.assignedMemberIDs,
             mentionedMemberIDs: entry.mentionedMemberIDs,
-            dueDate: entry.dueDate,
-            calendarDate: entry.calendarDate,
-            dateRange: entry.dateRange,
             createdAt: entry.createdAt,
             updatedAt: entry.updatedAt,
             properties: entry.frontmatterProperties,
@@ -713,40 +713,37 @@ enum ViewEvaluator {
             guard matchesArchiveMode(entry?.isArchived ?? false, mode: archived) else { continue }
             guard includeHidden || !(entry?.isHidden ?? false) else { continue }
             let createdAt = entry?.createdAt
-            let calendarDate = entry?.calendarDate
-            let dateRange = entry?.dateRange
+            let hasCalendarDate = context.index.searchIndex.calendarLowerPaths.contains(pageGroup.pagePath.lowercased())
             let pageText = needsPageText ? context.textForPath(pageGroup.pagePath) : nil
 
             var matchedOpen: [WorkspaceTodoItem] = []
             var matchedCompleted: [WorkspaceTodoItem] = []
 
             for item in pageGroup.allItems {
-                var assignedMemberIDs = item.assignedMemberIDs
                 var mentionedMemberIDs = item.effectiveMentionedMemberIDs
+                var itemProperties = pageGroup.frontmatterProperties
                 if let linkTarget = item.linkTarget,
                    let resolvedChild = context.index.pathCatalog.resolveNoteLink(linkTarget, from: pageGroup.pagePath),
                    let childEntry = context.index.entry(forPath: resolvedChild) {
-                    assignedMemberIDs.formUnion(childEntry.assignedMemberIDs)
                     mentionedMemberIDs.formUnion(childEntry.mentionedMemberIDs)
+                    for (k, v) in childEntry.frontmatterProperties {
+                        itemProperties[k] = v
+                    }
                 }
                 let target = EvalTarget(
                     itemKind: "todo",
                     isContact: pageGroup.isContact,
                     hasTodo: true,
-                    hasCalendarDate: pageGroup.dueDate != nil || calendarDate != nil || dateRange != nil,
+                    hasCalendarDate: hasCalendarDate,
                     status: item.isChecked ? "done" : "open",
                     path: pageGroup.pagePath,
                     title: pageGroup.title,
                     searchableText: "\(pageGroup.title)\n\(item.displayText)\n\(pageGroup.pagePath)",
                     tags: item.effectiveTags,
-                    assignedMemberIDs: assignedMemberIDs,
                     mentionedMemberIDs: mentionedMemberIDs,
-                    dueDate: pageGroup.dueDate,
-                    calendarDate: calendarDate,
-                    dateRange: dateRange,
                     createdAt: createdAt,
                     updatedAt: pageGroup.updatedAt,
-                    properties: pageGroup.frontmatterProperties,
+                    properties: itemProperties,
                     fallbackPageText: pageText
                 )
                 if evaluateGroup(group, against: target, context: context, typoCache: typoCache) {
@@ -773,10 +770,8 @@ enum ViewEvaluator {
                     directoryLabel: pageGroup.directoryLabel,
                     topLevelFolder: pageGroup.topLevelFolder,
                     updatedAt: pageGroup.updatedAt,
-                    dueDate: pageGroup.dueDate,
                     pageTags: pageGroup.pageTags,
-                    assignedToMemberID: pageGroup.assignedToMemberID,
-                    assignedToFallbackName: pageGroup.assignedToFallbackName,
+                    memberEntityIDs: pageGroup.memberEntityIDs,
                     frontmatterProperties: pageGroup.frontmatterProperties,
                     items: visibleItems,
                     completedItems: collapsedCompleted
@@ -792,10 +787,8 @@ enum ViewEvaluator {
                         directoryLabel: pageGroup.directoryLabel,
                         topLevelFolder: pageGroup.topLevelFolder,
                         updatedAt: pageGroup.updatedAt,
-                        dueDate: pageGroup.dueDate,
                         pageTags: pageGroup.pageTags,
-                        assignedToMemberID: pageGroup.assignedToMemberID,
-                        assignedToFallbackName: pageGroup.assignedToFallbackName,
+                        memberEntityIDs: pageGroup.memberEntityIDs,
                         frontmatterProperties: pageGroup.frontmatterProperties,
                         items: (matchedOpen + matchedCompleted).sorted { $0.lineLocation < $1.lineLocation },
                         completedItems: []
@@ -853,11 +846,7 @@ enum ViewEvaluator {
                 title: item.title,
                 searchableText: "\(item.title)\n\(item.pagePath)",
                 tags: item.effectiveTags,
-                assignedMemberIDs: item.assignedMemberIDs,
                 mentionedMemberIDs: item.mentionedMemberIDs,
-                dueDate: item.dueDate,
-                calendarDate: item.kind == .date ? item.startDate : entry?.calendarDate,
-                dateRange: item.kind == .dateRange ? WorkspaceDateRange(start: item.startDate, end: item.endDate, hasTime: !item.isAllDay) : entry?.dateRange,
                 createdAt: entry?.createdAt,
                 updatedAt: item.updatedAt,
                 properties: item.frontmatterProperties,
@@ -874,13 +863,13 @@ enum ViewEvaluator {
                         directoryLabel: item.directoryLabel,
                         topLevelFolder: item.topLevelFolder,
                         updatedAt: item.updatedAt,
-                        dueDate: item.dueDate,
-                        kind: item.kind,
+                        propertyKey: item.propertyKey,
+                        propertyType: item.propertyType,
                         startDate: item.startDate,
                         endDate: item.endDate,
                         isAllDay: item.isAllDay,
                         effectiveTags: item.effectiveTags,
-                        assignedMemberIDs: item.assignedMemberIDs,
+                        memberEntityIDs: item.memberEntityIDs,
                         mentionedMemberIDs: item.mentionedMemberIDs,
                         mentionedFallbackNames: item.mentionedFallbackNames,
                         frontmatterProperties: item.frontmatterProperties
@@ -976,8 +965,7 @@ enum ViewEvaluator {
             let hasCalendar = calendarPathsLower.contains(lowerPath)
             let kind = entry.isView ? "view" : (entry.isContact ? "contact" : "note")
             let logicalPath = context.index.pathCatalog.logicalPath(forStorage: entry.path)
-            let searchable = [entry.title, logicalPath, entry.preview, entry.phone, entry.email, entry.role]
-                .compactMap { $0 }
+            let searchable = ([entry.title, logicalPath, entry.preview].compactMap { $0 } + entry.frontmatterProperties.values)
                 .joined(separator: "\n")
 
             let target = EvalTarget(
@@ -990,11 +978,7 @@ enum ViewEvaluator {
                 title: entry.title,
                 searchableText: searchable,
                 tags: Set(entry.tags.map { $0.lowercased() }),
-                assignedMemberIDs: entry.assignedMemberIDs,
                 mentionedMemberIDs: entry.mentionedMemberIDs,
-                dueDate: entry.dueDate,
-                calendarDate: entry.calendarDate,
-                dateRange: entry.dateRange,
                 createdAt: entry.createdAt,
                 updatedAt: entry.updatedAt,
                 properties: entry.frontmatterProperties,
@@ -1053,11 +1037,7 @@ enum ViewEvaluator {
         let title: String
         let searchableText: String
         let tags: Set<String>
-        let assignedMemberIDs: Set<UUID>
         let mentionedMemberIDs: Set<UUID>
-        let dueDate: Date?
-        let calendarDate: Date?
-        let dateRange: WorkspaceDateRange?
         let createdAt: Date?
         let updatedAt: Date
         let properties: [String: String]
@@ -1121,20 +1101,12 @@ enum ViewEvaluator {
             return evaluateTypeRule(op: rule.op, value: rule.value, target: target)
         case .status:
             return evaluateStatusRule(op: rule.op, value: rule.value, target: target)
-        case .assigned:
-            return evaluateAssignedRule(op: rule.op, value: rule.value, target: target, context: context)
         case .mentions:
             return evaluateMentionsRule(op: rule.op, value: rule.value, target: target, currentMemberID: context.currentMemberID)
         case .path:
             return evaluatePathRule(op: rule.op, value: rule.value, path: target.path, catalog: context.index.pathCatalog)
         case .tags:
             return evaluateTagsRule(op: rule.op, value: rule.value, tags: target.tags)
-        case .due:
-            return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.dueDate, context: context)
-        case .date:
-            return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.calendarDate ?? target.dateRange?.start, context: context)
-        case .dateRange:
-            return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.dateRange?.start, context: context)
         case .createdAt:
             return evaluateDateRule(op: rule.op, value: rule.value, candidate: target.createdAt, context: context)
         case .updatedAt:
@@ -1206,8 +1178,10 @@ enum ViewEvaluator {
         return false
     }
 
+    /// `FilterField.status` is strictly checklist/todo completion state (`open`/`done`).
+    /// Frontmatter `status:` is evaluated via `.property("status")`.
     private static func evaluateStatusRule(op: FilterOperator, value: FilterValue, target: EvalTarget) -> Bool {
-        let actual = (target.status ?? target.properties["status"] ?? "").lowercased()
+        let actual = (target.status ?? "").lowercased()
         let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
         switch op {
         case .exists:
@@ -1241,75 +1215,6 @@ enum ViewEvaluator {
             return true
         }
         return false
-    }
-
-    private static func assigneeRawValues(in properties: [String: String]) -> [String] {
-        var values: [String] = []
-        for (existingKey, value) in properties where NoteDocument.isAssigneePropertyKey(existingKey) {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            values.append(trimmed)
-            let fallback = HouseholdMember.fallbackName(for: trimmed)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !fallback.isEmpty && fallback.caseInsensitiveCompare(trimmed) != .orderedSame {
-                values.append(fallback)
-            }
-        }
-        return values
-    }
-
-    private static func evaluateAssignedRule(
-        op: FilterOperator,
-        value: FilterValue,
-        target: EvalTarget,
-        context: Context
-    ) -> Bool {
-        let propertyAssignees = assigneeRawValues(in: target.properties)
-        let hasAnyAssignee = !target.assignedMemberIDs.isEmpty || !propertyAssignees.isEmpty
-
-        switch op {
-        case .isEmpty:
-            return !hasAnyAssignee
-        case .exists:
-            return hasAnyAssignee
-        default:
-            break
-        }
-
-        let tokens = value.listValue
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !tokens.isEmpty else { return true }
-
-        func matchesToken(_ token: String) -> Bool {
-            let lower = token.lowercased()
-            if lower == ViewAssigneeToken.unassigned {
-                return !hasAnyAssignee
-            }
-            if lower == ViewAssigneeToken.currentUser || lower == "me" {
-                if let currentMemberID = context.currentMemberID,
-                   target.assignedMemberIDs.contains(currentMemberID) {
-                    return true
-                }
-                return propertyAssignees.contains { matchesCurrentUserPropertyValue($0, context: context) }
-            }
-            if let uuid = UUID(uuidString: token) {
-                if target.assignedMemberIDs.contains(uuid) {
-                    return true
-                }
-                return propertyAssignees.contains { HouseholdMember.id(for: $0) == uuid }
-            }
-            return propertyAssignees.contains { $0.caseInsensitiveCompare(token) == .orderedSame }
-        }
-
-        switch op {
-        case .equals, .inList:
-            return tokens.contains(where: matchesToken)
-        case .notEquals, .notInList:
-            return !tokens.contains(where: matchesToken)
-        default:
-            return tokens.contains(where: matchesToken)
-        }
     }
 
     private static func evaluateMentionsRule(
@@ -1575,61 +1480,176 @@ enum ViewEvaluator {
         properties: [String: String],
         context: Context
     ) -> Bool {
-        let normalizedKey = WorkspaceSearchIndex.canonicalPropertyKey(key)
-        let candidateValues: [String]
-        if NoteDocument.isPluginComputedPropertyKey(key) {
-            if let computed = context.pluginPropertiesByPath[path.lowercased()]?[normalizedKey],
-               !computed.isEmpty {
-                candidateValues = [computed]
-            } else {
-                candidateValues = []
-            }
-        } else if NoteDocument.isAssigneePropertyKey(key) {
-            candidateValues = assigneeRawValues(in: properties)
-        } else if let direct = properties[normalizedKey] ?? properties[key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] {
-            candidateValues = [direct]
+        let normalizedKey = PropertySchema.normalizeKey(key)
+        let actual: String?
+        if PropertySchema.isPluginComputedKey(key) {
+            actual = context.pluginPropertiesByPath[path.lowercased()]?[normalizedKey]
         } else {
-            candidateValues = []
+            actual = properties[normalizedKey]
         }
-        let actual = candidateValues.first
+        let trimmedActual = actual?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasValue = !(trimmedActual?.isEmpty ?? true)
         switch op {
         case .exists:
-            return actual != nil && !(actual?.isEmpty ?? true)
+            return hasValue
         case .isEmpty:
-            return actual == nil || (actual?.isEmpty ?? true)
+            return !hasValue
         default:
             break
         }
-        let isDateComparison: Bool = {
-            if case .date = value { return true }
-            return op == .lessThan || op == .lessThanOrEqual || op == .greaterThan || op == .greaterThanOrEqual
-        }()
-        if isDateComparison {
-            let parsedCandidate = actual.flatMap { NoteDocument.parseFlexibleDate($0) }
-            return evaluateDateRule(op: op, value: value, candidate: parsedCandidate, context: context)
-        }
-        guard !candidateValues.isEmpty else {
-            return op == .notEquals || op == .notInList
-        }
-        let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        guard !wanted.isEmpty else { return true }
-        func matchesWanted(_ token: String) -> Bool {
-            if token.lowercased() == ViewAssigneeToken.currentUser {
-                return candidateValues.contains { matchesCurrentUserPropertyValue($0, context: context) }
+
+        let resolvedType = context.propertyRegistry.resolvedType(forKey: normalizedKey, sampleRawValue: trimmedActual)
+
+        switch resolvedType {
+        case .date, .datetime, .dateRange:
+            if let trimmedActual,
+               case .dateRange(let range) = PropertySchema.parseValue(trimmedActual, as: resolvedType, calendar: context.calendar) {
+                if (op == .equals || op == .notEquals) {
+                    let rawTarget = value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !rawTarget.isEmpty,
+                       let targetDate = NoteDocument.parseISODate(rawTarget, calendar: context.calendar) {
+                        let cal = context.calendar
+                        let targetDay = cal.startOfDay(for: targetDate)
+                        let startDay = cal.startOfDay(for: range.start)
+                        let endDay = cal.startOfDay(for: range.end)
+                        let overlaps = targetDay >= startDay && targetDay <= endDay
+                        return op == .notEquals ? !overlaps : overlaps
+                    }
+                }
+                return evaluateDateRule(op: op, value: value, candidate: range.start, context: context)
             }
-            return candidateValues.contains { $0.caseInsensitiveCompare(token) == .orderedSame }
-        }
-        switch op {
-        case .equals, .inList:
-            return wanted.contains(where: matchesWanted)
-        case .notEquals, .notInList:
-            return !wanted.contains(where: matchesWanted)
-        case .contains:
-            return wanted.contains { token in candidateValues.contains { $0.localizedCaseInsensitiveContains(token) } }
-        case .startsWith:
-            return wanted.contains { token in candidateValues.contains { $0.lowercased().hasPrefix(token.lowercased()) } }
-        default:
-            return true
+            let candidateDate: Date?
+            if let trimmedActual {
+                switch PropertySchema.parseValue(trimmedActual, as: resolvedType, calendar: context.calendar) {
+                case .date(_, let d): candidateDate = d
+                case .datetime(_, let d, _): candidateDate = d
+                default: candidateDate = nil
+                }
+            } else {
+                candidateDate = nil
+            }
+            return evaluateDateRule(op: op, value: value, candidate: candidateDate, context: context)
+
+        case .number:
+            guard let trimmedActual,
+                  case .number(let actualNum, _) = PropertySchema.parseValue(trimmedActual, as: .number) else {
+                return op == .notEquals || op == .notInList
+            }
+            let wantedNums = value.listValue.compactMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            guard let targetNum = wantedNums.first else { return true }
+            switch op {
+            case .equals, .inList: return wantedNums.contains(actualNum)
+            case .notEquals, .notInList: return !wantedNums.contains(actualNum)
+            case .lessThan: return actualNum < targetNum
+            case .lessThanOrEqual: return actualNum <= targetNum
+            case .greaterThan: return actualNum > targetNum
+            case .greaterThanOrEqual: return actualNum >= targetNum
+            default: return true
+            }
+
+        case .boolean:
+            guard let trimmedActual,
+                  case .boolean(let actualBool) = PropertySchema.parseValue(trimmedActual, as: .boolean) else {
+                return op == .notEquals || op == .notInList
+            }
+            let wantedBools = value.listValue.compactMap { raw -> Bool? in
+                switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "true", "yes", "1": return true
+                case "false", "no", "0": return false
+                default: return nil
+                }
+            }
+            guard !wantedBools.isEmpty else { return true }
+            switch op {
+            case .equals, .inList: return wantedBools.contains(actualBool)
+            case .notEquals, .notInList: return !wantedBools.contains(actualBool)
+            default: return true
+            }
+
+        case .entityMember:
+            guard let trimmedActual, !trimmedActual.isEmpty else {
+                return op == .notEquals || op == .notInList
+            }
+            let parsed = PropertySchema.parseValue(trimmedActual, as: .entityMember)
+            let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard !wanted.isEmpty else { return true }
+            func matchesMemberToken(_ token: String) -> Bool {
+                let lower = token.lowercased()
+                if lower == ViewAssigneeToken.currentUser || lower == "me" {
+                    return matchesCurrentUserPropertyValue(trimmedActual, context: context)
+                }
+                if let uuid = UUID(uuidString: token) {
+                    if case .entityMember(let actualID, _) = parsed {
+                        return actualID == uuid
+                    }
+                    return false
+                }
+                if case .entityMember(let actualID, let fallback) = parsed {
+                    if let member = context.roster?.members.first(where: { $0.id == actualID }),
+                       member.name.caseInsensitiveCompare(token) == .orderedSame {
+                        return true
+                    }
+                    if let fallback, fallback.caseInsensitiveCompare(token) == .orderedSame {
+                        return true
+                    }
+                }
+                return trimmedActual.caseInsensitiveCompare(token) == .orderedSame
+            }
+            switch op {
+            case .equals, .inList: return wanted.contains(where: matchesMemberToken)
+            case .notEquals, .notInList: return !wanted.contains(where: matchesMemberToken)
+            case .contains: return wanted.contains { trimmedActual.localizedCaseInsensitiveContains($0) }
+            default: return true
+            }
+
+        case .path:
+            guard let trimmedActual, !trimmedActual.isEmpty else {
+                return op == .notEquals || op == .notInList
+            }
+            let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard !wanted.isEmpty else { return true }
+            let cleanActual = trimmedActual.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            func matchesPathToken(_ token: String) -> Bool {
+                let cleanToken = token.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                if op == .startsWith {
+                    return cleanActual.lowercased() == cleanToken.lowercased()
+                        || cleanActual.lowercased().hasPrefix(cleanToken.lowercased() + "/")
+                }
+                return cleanActual.caseInsensitiveCompare(cleanToken) == .orderedSame
+            }
+            switch op {
+            case .equals, .inList, .startsWith: return wanted.contains(where: matchesPathToken)
+            case .notEquals, .notInList: return !wanted.contains(where: matchesPathToken)
+            case .contains: return wanted.contains { cleanActual.localizedCaseInsensitiveContains($0) }
+            default: return true
+            }
+
+        case .string:
+            guard let trimmedActual, !trimmedActual.isEmpty else {
+                return op == .notEquals || op == .notInList
+            }
+            if case .date = value {
+                return evaluateDateRule(op: op, value: value, candidate: NoteDocument.parseFlexibleDate(trimmedActual), context: context)
+            }
+            let wanted = value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard !wanted.isEmpty else { return true }
+            func matchesWanted(_ token: String) -> Bool {
+                if token.lowercased() == ViewAssigneeToken.currentUser {
+                    return matchesCurrentUserPropertyValue(trimmedActual, context: context)
+                }
+                return trimmedActual.caseInsensitiveCompare(token) == .orderedSame
+            }
+            switch op {
+            case .equals, .inList: return wanted.contains(where: matchesWanted)
+            case .notEquals, .notInList: return !wanted.contains(where: matchesWanted)
+            case .contains: return wanted.contains { trimmedActual.localizedCaseInsensitiveContains($0) }
+            case .startsWith: return wanted.contains { trimmedActual.lowercased().hasPrefix($0.lowercased()) }
+            case .lessThan: return trimmedActual.localizedStandardCompare(wanted[0]) == .orderedAscending
+            case .lessThanOrEqual: return trimmedActual.localizedStandardCompare(wanted[0]) != .orderedDescending
+            case .greaterThan: return trimmedActual.localizedStandardCompare(wanted[0]) == .orderedDescending
+            case .greaterThanOrEqual: return trimmedActual.localizedStandardCompare(wanted[0]) != .orderedAscending
+            default: return true
+            }
         }
     }
 
@@ -1658,11 +1678,12 @@ enum ViewEvaluator {
                 canonicalPath: group.pagePath,
                 createdAt: entry?.createdAt,
                 updatedAt: group.updatedAt,
-                dueDate: group.dueDate,
                 lastPresence: sortContext.lastPresence(forPath: group.pagePath),
                 matchingCount: group.items.count,
                 properties: entry?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: group.pagePath)
+                pluginProperties: sortContext.pluginProperties(forPath: group.pagePath),
+                propertyRegistry: sortContext.propertyRegistry,
+                roster: sortContext.roster
             )
         }
     }
@@ -1680,11 +1701,12 @@ enum ViewEvaluator {
                 canonicalPath: "\(item.pagePath)#\(item.id)",
                 createdAt: entry?.createdAt,
                 updatedAt: item.updatedAt,
-                dueDate: item.startDate,
                 lastPresence: sortContext.lastPresence(forPath: item.pagePath),
                 matchingCount: nil,
                 properties: entry?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: item.pagePath)
+                pluginProperties: sortContext.pluginProperties(forPath: item.pagePath),
+                propertyRegistry: sortContext.propertyRegistry,
+                roster: sortContext.roster
             )
         }
     }
@@ -1877,10 +1899,8 @@ struct ViewStickyRetention: Equatable {
                     directoryLabel: pageGroup.directoryLabel,
                     topLevelFolder: pageGroup.topLevelFolder,
                     updatedAt: pageGroup.updatedAt,
-                    dueDate: pageGroup.dueDate,
                     pageTags: pageGroup.pageTags,
-                    assignedToMemberID: pageGroup.assignedToMemberID,
-                    assignedToFallbackName: pageGroup.assignedToFallbackName,
+                    memberEntityIDs: pageGroup.memberEntityIDs,
                     frontmatterProperties: pageGroup.frontmatterProperties,
                     items: groupItems,
                     completedItems: []

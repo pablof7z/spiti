@@ -747,48 +747,24 @@ enum PathQuickActionResolver {
         if normKey == "icon" {
             return (try? NoteDocument(markdown).settingRawIconProperty(value)) ?? markdown
         }
-        if normKey == "assigned to" {
-            let resolvedRef = resolveMemberReference(value, roster: roster)
-            return (try? NoteDocument(markdown).settingPerson(.assignedTo, reference: resolvedRef)) ?? markdown
-        }
-        if NoteDocument.BuiltInField.isDueKey(key) {
-            guard NoteDocument.isValidISODate(value) else { return markdown }
-            return (try? NoteDocument(markdown).settingDueDate(value)) ?? markdown
-        }
-        if NoteDocument.BuiltInField.isDateKey(key) {
-            guard let iso = NoteDocument.extractCalendarISODate(from: value) else { return markdown }
-            return (try? NoteDocument(markdown).settingCalendarDate(iso)) ?? markdown
-        }
-        if NoteDocument.BuiltInField.isDateRangeKey(key) {
-            guard let range = WorkspaceDateRange.parse(value) else { return markdown }
-            return (try? NoteDocument(markdown).settingDateRange(range)) ?? markdown
-        }
-        guard !NoteDocument.BuiltInField.isReserved(key) else { return markdown }
-        return applyProperty(key: key, value: value, to: markdown)
+        guard !PropertySchema.isSystemKey(key) else { return markdown }
+        let resolvedValue = resolveMemberReferenceIfMatched(value, roster: roster)
+        return applyProperty(key: key, value: resolvedValue, to: markdown)
     }
 
-    private static func resolveMemberReference(_ raw: String, roster: HouseholdRoster?) -> String {
+    private static func resolveMemberReferenceIfMatched(_ raw: String, roster: HouseholdRoster?) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let roster, !trimmed.isEmpty else { return trimmed }
         if let member = roster.member(for: trimmed) {
             return member.reference(in: roster)
-        }
-        if let match = roster.choices.first(where: {
-            $0.name.caseInsensitiveCompare(trimmed) == .orderedSame
-                || $0.choiceLabel(in: roster).caseInsensitiveCompare(trimmed) == .orderedSame
-        }) {
-            return match.reference(in: roster)
         }
         return trimmed
     }
 
     private static func applyProperty(key: String, value: String, to markdown: String) -> String {
         let doc = NoteDocument(markdown)
-        let norm = NoteDocument.normalizedKey(key)
-        if let existing = doc.customProperties.first(where: { $0.id == norm }) {
-            return (try? doc.settingProperty(key: key, value: value, renaming: existing.key)) ?? markdown
-        }
-        return (try? doc.settingProperty(key: key, value: value)) ?? markdown
+        let existing = doc.propertyKey(matching: key)
+        return (try? doc.settingProperty(key: existing ?? key, value: value, renaming: existing)) ?? markdown
     }
 
     static func suggestedSlug(actionName: String, renderedTitle: String) -> String {

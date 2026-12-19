@@ -129,11 +129,6 @@ struct FilterCriterionEditorState: Equatable {
 
         // Smart per-field defaults for new date expressions.
         switch field {
-        case .due:
-            self.dateComparisonOp = .lessThan
-            self.relativeAmountText = "0"
-            self.relativeUnit = .days
-            self.relativeDirection = .fromNow
         case .createdAt, .updatedAt:
             self.dateComparisonOp = .greaterThan
             self.relativeAmountText = "7"
@@ -221,8 +216,6 @@ struct FilterCriterionEditorState: Equatable {
         switch field {
         case .tags:
             return FilterRule(field: .tags, op: .inList, value: .stringList([]))
-        case .assigned:
-            return FilterRule(field: .assigned, op: .inList, value: .stringList([]))
         case .mentions:
             return FilterRule(field: .mentions, op: .inList, value: .stringList([]))
         case .type:
@@ -233,8 +226,6 @@ struct FilterCriterionEditorState: Equatable {
             return FilterRule(field: .path, op: .inList, value: .stringList([]))
         case .text:
             return FilterRule(field: .text, op: .contains, value: .string(""))
-        case .due:
-            return FilterRule(field: .due, op: .equals, value: .none)
         case .createdAt:
             return FilterRule(field: .createdAt, op: .equals, value: .none)
         case .updatedAt:
@@ -247,10 +238,6 @@ struct FilterCriterionEditorState: Equatable {
                 op: .greaterThanOrEqual,
                 value: .date(.relative(amount: 5, unit: .minutes, direction: .ago))
             )
-        case .date:
-            return FilterRule(field: .date, op: .equals, value: .none)
-        case .dateRange:
-            return FilterRule(field: .dateRange, op: .equals, value: .none)
         case .property(let key):
             return FilterRule(field: .property(key), op: .inList, value: .stringList([]))
         }
@@ -332,7 +319,7 @@ struct FilterCriterionEditorState: Equatable {
             return candidateDateRule
         }
         switch field {
-        case .tags, .assigned, .mentions, .type, .status, .path:
+        case .tags, .mentions, .type, .status, .path:
             guard !selectedValues.isEmpty else { return nil }
             let pathsOrValues = selectedValues.sorted()
             let value: FilterValue
@@ -363,7 +350,7 @@ struct FilterCriterionEditorState: Equatable {
                 op: isNegated ? .isEmpty : .exists,
                 value: .none
             )
-        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
+        case .createdAt, .updatedAt, .lastPresence:
             return nil
         case .property:
             let trimmedValues = selectedValues
@@ -393,12 +380,10 @@ struct FilterCriterionEditorState: Equatable {
 enum FilterBuilderCategory: String, CaseIterable, Identifiable {
     case tags
     case properties
-    case assigned
     case mentions
     case status
     case type
     case path
-    case due
     case createdAt
     case updatedAt
     case presence
@@ -412,12 +397,10 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         switch self {
         case .tags: return .tags
         case .properties: return nil
-        case .assigned: return .assigned
         case .mentions: return .mentions
         case .status: return .status
         case .type: return .type
         case .path: return .path
-        case .due: return .due
         case .createdAt: return .createdAt
         case .updatedAt: return .updatedAt
         case .presence: return .presence
@@ -431,12 +414,10 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         switch self {
         case .tags: return "Tags"
         case .properties: return "Properties"
-        case .assigned: return "Assigned to"
         case .mentions: return "Mentions"
         case .status: return "Todo status"
         case .type: return "Type"
         case .path: return "Folder / Path"
-        case .due: return "Due date"
         case .createdAt: return "Created date"
         case .updatedAt: return "Updated date"
         case .presence: return "Active presence"
@@ -450,12 +431,10 @@ enum FilterBuilderCategory: String, CaseIterable, Identifiable {
         switch self {
         case .tags: return "number"
         case .properties: return "list.bullet.rectangle"
-        case .assigned: return "person"
         case .mentions: return "at"
         case .status: return "checkmark.circle"
         case .type: return "doc.on.doc"
         case .path: return "folder"
-        case .due: return "calendar.badge.clock"
         case .createdAt: return "clock"
         case .updatedAt: return "clock.arrow.circlepath"
         case .presence: return "person.wave.2"
@@ -1708,8 +1687,22 @@ struct FilterCriterionEditorView: View {
         if case .property(let key) = field {
             if store.pluginHost.computedPropertyDescriptor(forKey: key)?.kind == .boolean {
                 defaultPropertyMode = .values
+            } else if let explicit = store.propertyRegistry.registeredType(forKey: key) {
+                switch explicit {
+                case .date, .datetime, .dateRange:
+                    defaultPropertyMode = .date
+                default:
+                    defaultPropertyMode = .values
+                }
             } else {
-                defaultPropertyMode = Self.inferredPropertyMode(forKey: key, in: store.index)
+                let sample = store.index.propertyValueSummaries(forKey: key).first?.value
+                let inferred = store.propertyRegistry.resolvedType(forKey: key, sampleRawValue: sample)
+                switch inferred {
+                case .date, .datetime, .dateRange:
+                    defaultPropertyMode = .date
+                default:
+                    defaultPropertyMode = Self.inferredPropertyMode(forKey: key, in: store.index)
+                }
             }
         } else {
             defaultPropertyMode = .values
@@ -1958,18 +1951,26 @@ struct FilterCriterionEditorView: View {
         return false
     }
 
+    private var resolvedPropertyType: PropertyType? {
+        guard case .property(let key) = field else { return nil }
+        if isBooleanComputedProperty { return .boolean }
+        let sample = store.index.propertyValueSummaries(forKey: key).first?.value
+        return store.propertyRegistry.resolvedType(forKey: key, sampleRawValue: sample)
+    }
+
     private var inlineSearchPrompt: String {
         switch field {
         case .tags: return "Search tags"
-        case .assigned: return "Search people"
-        case .property: return "Search or enter value"
+        case .property:
+            if resolvedPropertyType == .entityMember { return "Search people" }
+            return "Search or enter value"
         default: return "Search"
         }
     }
 
     private var standardListBody: some View {
         List {
-            if isPropertyField && !isBooleanComputedProperty {
+            if isPropertyField && !isBooleanComputedProperty && resolvedPropertyType != .entityMember && resolvedPropertyType != .boolean {
                 Section {
                     Picker("Filter as", selection: $state.propertyMode) {
                         ForEach(PropertyFilterMode.allCases) { mode in
@@ -1982,7 +1983,7 @@ struct FilterCriterionEditorView: View {
                 }
             }
 
-            if field == .tags || field == .assigned || (isPropertyField && !isBooleanComputedProperty && state.propertyMode == .values) {
+            if field == .tags || (isPropertyField && !isBooleanComputedProperty && resolvedPropertyType != .boolean && state.propertyMode == .values) {
                 Section {
                     inlineSearchBar(
                         prompt: inlineSearchPrompt,
@@ -2085,8 +2086,6 @@ struct FilterCriterionEditorView: View {
         switch field {
         case .tags:
             tagsPickerSection
-        case .assigned:
-            assignedPickerSection
         case .mentions:
             mentionsPickerSection
         case .type:
@@ -2100,12 +2099,14 @@ struct FilterCriterionEditorView: View {
         case .property(let key):
             if state.propertyMode == .date {
                 datePickerSection
+            } else if resolvedPropertyType == .entityMember {
+                memberPropertyPickerSection(forKey: key)
             } else {
                 propertyPickerSection(forKey: key)
             }
         case .presence:
             EmptyView()
-        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
+        case .createdAt, .updatedAt, .lastPresence:
             datePickerSection
         }
     }
@@ -2167,38 +2168,37 @@ struct FilterCriterionEditorView: View {
         }
     }
 
-    // MARK: - Assigned to
+    // MARK: - Entity: Member Property
 
-    private var assignedPickerSection: some View {
+    private func memberPropertyPickerSection(forKey key: String) -> some View {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let members = (store.roster?.choices ?? []).filter { member in
             trimmed.isEmpty || member.name.lowercased().contains(trimmed)
         }
-        return Section {
-            if trimmed.isEmpty || "current user".contains(trimmed) || "me".contains(trimmed) {
-                optionSwitch(
-                    title: "Current user",
-                    token: ViewAssigneeToken.currentUser,
-                    leadingIcon: "person.fill"
-                )
-            }
-            if trimmed.isEmpty || "unassigned".contains(trimmed) || "not assigned".contains(trimmed) {
-                optionSwitch(
-                    title: "Unassigned",
-                    token: ViewAssigneeToken.unassigned,
-                    leadingIcon: "person.slash"
-                )
-            }
-            ForEach(members) { member in
-                Toggle(isOn: selection(for: member.id.uuidString)) {
-                    HStack(spacing: 12) {
-                        ContactAvatarBadge(name: member.name, size: 26)
-                            .accessibilityHidden(true)
-                        Text(member.name)
-                    }
+        return Group {
+            Section {
+                if trimmed.isEmpty || "current user".contains(trimmed) || "me".contains(trimmed) {
+                    optionSwitch(
+                        title: "Current user",
+                        token: ViewAssigneeToken.currentUser,
+                        leadingIcon: "person.fill"
+                    )
                 }
-                .toggleStyle(.switch)
-                .accessibilityIdentifier("criterion-member-\(member.name)")
+                ForEach(members) { member in
+                    Toggle(isOn: selection(for: member.id.uuidString)) {
+                        HStack(spacing: 12) {
+                            ContactAvatarBadge(name: member.name, size: 26)
+                                .accessibilityHidden(true)
+                            Text(member.name)
+                        }
+                    }
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("criterion-member-\(member.name)")
+                }
+            }
+            Section {
+                presenceSwitch(title: "Any person", op: .exists, leadingIcon: "person.fill.checkmark")
+                presenceSwitch(title: "Empty", op: .isEmpty, leadingIcon: "person.slash")
             }
         }
     }
@@ -2332,7 +2332,7 @@ struct FilterCriterionEditorView: View {
     private func propertyPickerSection(forKey key: String) -> some View {
         let allValues: [WorkspacePropertyValueSummary] = {
             if isBooleanComputedProperty {
-                let canonical = WorkspaceSearchIndex.canonicalPropertyKey(key)
+                let canonical = PropertySchema.normalizeKey(key)
                 let snapshot = store.pathMetadata.pluginPropertySnapshot()
                 var counts: [String: Int] = ["true": 0, "false": 0]
                 for fields in snapshot.values {
@@ -2343,6 +2343,15 @@ struct FilterCriterionEditorView: View {
                 return [
                     WorkspacePropertyValueSummary(value: "true", count: counts["true"] ?? 0),
                     WorkspacePropertyValueSummary(value: "false", count: counts["false"] ?? 0),
+                ]
+            }
+            if resolvedPropertyType == .boolean {
+                let summaries = store.index.propertyValueSummaries(forKey: key)
+                let trueCount = summaries.first { $0.value.lowercased() == "true" }?.count ?? 0
+                let falseCount = summaries.first { $0.value.lowercased() == "false" }?.count ?? 0
+                return [
+                    WorkspacePropertyValueSummary(value: "true", count: trueCount),
+                    WorkspacePropertyValueSummary(value: "false", count: falseCount),
                 ]
             }
             return store.index.propertyValueSummaries(forKey: key)
@@ -2445,12 +2454,6 @@ struct FilterCriterionEditorView: View {
 
     private var contextualDatePresets: [DateQuickPreset] {
         switch field {
-        case .due:
-            return [
-                DateQuickPreset(id: "overdue", title: "Overdue", op: .lessThan, amount: 0, unit: .days, direction: .fromNow),
-                DateQuickPreset(id: "today", title: "Today", op: .equals, amount: 0, unit: .days, direction: .ago),
-                DateQuickPreset(id: "next7days", title: "Next 7 days", op: .lessThanOrEqual, amount: 7, unit: .days, direction: .fromNow),
-            ]
         case .createdAt, .updatedAt:
             return [
                 DateQuickPreset(id: "last24h", title: "Last 24 hours", op: .greaterThanOrEqual, amount: 24, unit: .hours, direction: .ago),

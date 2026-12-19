@@ -35,7 +35,7 @@ final class NoteDocumentTests: XCTestCase {
         let document = NoteDocument(changed)
         XCTAssertTrue(document.isPinned)
         XCTAssertEqual(document.icon, "🏗️")
-        XCTAssertEqual(document.dueDateString, "2027-01-15")
+        XCTAssertEqual(document.propertyValue(forKey: "due"), "2027-01-15")
         XCTAssertFalse(document.hasUnsupportedProperties)
         XCTAssertEqual(document.body, NoteDocument(original).body)
         XCTAssertThrowsError(try document.settingIcon("ab"))
@@ -83,19 +83,19 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertEqual(plain.bodyOffset, 0)
         XCTAssertTrue(plain.canEditProperties)
         XCTAssertEqual(document.body, body)
-        XCTAssertEqual(document.customProperties, [.init(key: "Store", value: "Market")])
+        XCTAssertEqual(document.userProperties, [.init(key: "Store", value: "Market")])
         XCTAssertEqual(document.replacingBody(with: body), updated)
         XCTAssertEqual(try document.removingProperty(key: "Store"), body)
     }
 
     func testFreeformKeysAndMultilineUnicodeValuesRoundTrip() throws {
-        let key = " Shelf: # \"a\" "
+        let key = " Shelf # \"a\" "
         let value = "Café 👩🏽‍🤝‍👩🏻\nSecond line\t# text\r\nLast line\u{2028}After separator"
         let document = try NoteDocument(NoteDocument("Notes").settingProperty(key: key, value: value))
         let renamed = try NoteDocument(document.settingProperty(key: "Budget?", value: "", renaming: key))
 
-        XCTAssertEqual(document.customProperties, [.init(key: key, value: value)])
-        XCTAssertEqual(renamed.customProperties, [.init(key: "Budget?", value: "")])
+        XCTAssertEqual(document.userProperties, [.init(key: key, value: value)])
+        XCTAssertEqual(renamed.userProperties, [.init(key: "Budget?", value: "")])
         XCTAssertEqual(renamed.body, "Notes")
     }
 
@@ -107,7 +107,8 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertEqual(document.body, "Packing")
         XCTAssertEqual(document.bodyOffset, prefix.utf16.count)
         XCTAssertEqual(document.replacingBody(with: "Updated body"), prefix + "Updated body")
-        XCTAssertEqual(updated, prefix.replacingOccurrences(of: "\"🌿\" : \"old\"", with: "\"🌿\": \"new\"") + "Packing")
+        XCTAssertEqual(NoteDocument(updated).propertyValue(forKey: "🌿"), "new")
+        XCTAssertTrue(updated.contains("Tags: [one, {two: \"a ] # b\"}] # preserve\r\n"))
         XCTAssertTrue(NoteDocument(updated).hasUnsupportedProperties)
     }
 
@@ -115,10 +116,11 @@ final class NoteDocumentTests: XCTestCase {
         let source = "---\nLocation: Athens # trip\nNotes: \"a # b\" # comment\nTags: [gear, food]\nArchived: true\nCount: 3\n---\nBody"
         let document = NoteDocument(source)
 
-        XCTAssertEqual(document.customProperties, [.init(key: "Location", value: "Athens"),
-                                                   .init(key: "Notes", value: "a # b")])
+        XCTAssertEqual(document.userProperties, [.init(key: "Location", value: "Athens"),
+                                                   .init(key: "Notes", value: "a # b"),
+                                                   .init(key: "Count", value: "3")])
         XCTAssertTrue(document.hasUnsupportedProperties)
-        XCTAssertThrowsError(try document.removingProperty(key: "Count")) {
+        XCTAssertThrowsError(try document.removingProperty(key: "Tags")) {
             XCTAssertEqual($0 as? NoteDocument.EditError, .unsupportedProperty)
         }
     }
@@ -130,7 +132,7 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertThrowsError(try document.settingProperty(key: "  CAFE\u{0301}\u{FEFF}", value: "Other")) {
             XCTAssertEqual($0 as? NoteDocument.EditError, .duplicateKey)
         }
-        XCTAssertThrowsError(try document.settingProperty(key: " Assigned to ", value: "Jordan")) {
+        XCTAssertThrowsError(try document.settingProperty(key: " archived ", value: "true")) {
             XCTAssertEqual($0 as? NoteDocument.EditError, .reservedKey)
         }
         for key in ["  ", "Broken\nKey", "Broken\u{000B}Key", "Broken\0Key"] {
@@ -175,27 +177,23 @@ final class NoteDocumentTests: XCTestCase {
         let updated = NoteDocument(try document.removingProperty(key: "Label"))
 
         XCTAssertEqual(updated.body, body)
-        XCTAssertTrue(updated.customProperties.isEmpty)
+        XCTAssertTrue(updated.userProperties.isEmpty)
     }
 
     func testAssignedToCanBeSetAndCleared() throws {
         let assignee = "[@Jordan](household-member:47a8121f-609a-4602-8cf0-5d92880ede85)"
-        let assigned = try NoteDocument(NoteDocument("Packing").settingPerson(.assignedTo, reference: assignee))
-        let cleared = try NoteDocument(assigned.settingPerson(.assignedTo, reference: nil))
+        let assigned = try NoteDocument(NoteDocument("Packing").settingProperty(key: "Assigned to", value: assignee, propertyType: .entityMember))
+        let cleared = try NoteDocument(assigned.settingProperty(key: "Assigned to", value: nil, propertyType: .entityMember))
 
-        XCTAssertEqual(assigned.assignedTo, assignee)
-        XCTAssertNil(cleared.assignedTo)
-        XCTAssertTrue(cleared.customProperties.isEmpty)
+        XCTAssertEqual(assigned.propertyValue(forKey: "Assigned to"), assignee)
+        XCTAssertNil(cleared.propertyValue(forKey: "Assigned to"))
+        XCTAssertTrue(cleared.userProperties.isEmpty)
         XCTAssertEqual(cleared.body, "Packing")
     }
 
     func testUnsupportedBuiltInValueIsPreserved() throws {
         let source = "---\nAssigned to: [Marina, Jordan]\n---\nPacking"
         let document = NoteDocument(source)
-        XCTAssertFalse(document.canEditPerson(.assignedTo))
-        XCTAssertThrowsError(try document.settingPerson(.assignedTo, reference: nil)) {
-            XCTAssertEqual($0 as? NoteDocument.EditError, .unsupportedProperty)
-        }
         XCTAssertTrue(try document.settingProperty(key: "Saved", value: "")
             .contains("Assigned to: [Marina, Jordan]\n"))
     }
@@ -211,12 +209,11 @@ final class NoteDocumentTests: XCTestCase {
         """
         let doc = NoteDocument(source)
         XCTAssertFalse(doc.hasUnsupportedProperties)
-        XCTAssertEqual(doc.calendarDateString, "2026-12-15")
-        XCTAssertEqual(doc.dueDateString, "2026-12-10")
-        XCTAssertNotNil(doc.dateRange)
-        XCTAssertEqual(doc.dateRange?.hasTime, true)
-        XCTAssertTrue(doc.canEditCalendarDate)
-        XCTAssertTrue(doc.canEditDateRange)
+        XCTAssertEqual(doc.propertyValue(forKey: "date"), "2026-12-15")
+        XCTAssertEqual(doc.propertyValue(forKey: "due"), "2026-12-10")
+        let parsedRange = WorkspaceDateRange.parse(doc.propertyValue(forKey: "date-range") ?? "")
+        XCTAssertNotNil(parsedRange)
+        XCTAssertEqual(parsedRange?.hasTime, true)
 
         // Alternative syntax: ISO slash, dots, same-day shorthand, inline YAML array, quoted
         XCTAssertNotNil(WorkspaceDateRange.parse("2026-12-20..2026-12-24"))
@@ -227,17 +224,17 @@ final class NoteDocumentTests: XCTestCase {
         XCTAssertNil(WorkspaceDateRange.parse("not-a-date"))
 
         // Programmatic write and clear
-        let setDate = try NoteDocument("# Plan\n").settingCalendarDate("2026-12-18")
-        XCTAssertEqual(NoteDocument(setDate).calendarDateString, "2026-12-18")
+        let setDate = try NoteDocument("# Plan\n").settingProperty(key: "date", value: "2026-12-18", propertyType: .date)
+        XCTAssertEqual(NoteDocument(setDate).propertyValue(forKey: "date"), "2026-12-18")
         XCTAssertTrue(setDate.contains("date: 2026-12-18"))
-        let clearedDate = try NoteDocument(setDate).settingCalendarDate(nil)
-        XCTAssertNil(NoteDocument(clearedDate).calendarDateString)
+        let clearedDate = try NoteDocument(setDate).settingProperty(key: "date", value: nil, propertyType: .date)
+        XCTAssertNil(NoteDocument(clearedDate).propertyValue(forKey: "date"))
         XCTAssertEqual(clearedDate, "# Plan\n")
 
         let range = WorkspaceDateRange.parse("2026-12-20 to 2026-12-24")!
-        let setRange = try NoteDocument("# Trip\n").settingDateRange(range)
+        let setRange = try NoteDocument("# Trip\n").settingProperty(key: "date-range", value: range.formattedYAML(), propertyType: .dateRange)
         XCTAssertTrue(setRange.contains("date-range: 2026-12-20 to 2026-12-24"))
-        XCTAssertEqual(NoteDocument(setRange).dateRange?.hasTime, false)
+        XCTAssertEqual(WorkspaceDateRange.parse(NoteDocument(setRange).propertyValue(forKey: "date-range") ?? "")?.hasTime, false)
     }
 
     func testFrontmatterAbsorbsTrailingBlankLinesAndRoundTripsLosslessly() throws {

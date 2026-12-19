@@ -278,7 +278,7 @@ struct CalendarCompactMonthView: View {
                     } else {
                         ForEach(dotItems) { item in
                             Circle()
-                                .fill(CalendarItemStyling.dotColor(for: item, isOverdue: item.isOverdue(relativeTo: now, calendar: calendar)))
+                                .fill(CalendarItemStyling.dotColor(for: item, isOverdue: false))
                                 .frame(width: 5, height: 5)
                         }
                     }
@@ -338,7 +338,7 @@ struct CalendarEventPillView: View {
     let onOpenPage: (String) -> Void
 
     var body: some View {
-        let isOverdue = item.isOverdue(relativeTo: now, calendar: calendar)
+        let isOverdue = false
         let tintColor = CalendarItemStyling.pillBackgroundColor(for: item, isOverdue: isOverdue)
         let textColor = CalendarItemStyling.pillForegroundColor(for: item, isOverdue: isOverdue)
 

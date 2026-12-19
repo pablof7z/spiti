@@ -40,7 +40,8 @@ pub fn normalize_property_keys(keys: &[String]) -> Result<Vec<String>> {
     let mut seen = std::collections::BTreeSet::new();
     for raw in keys {
         let trimmed = label(raw)?;
-        if seen.insert(trimmed.to_lowercase()) {
+        let canonical = crate::property_schema::normalize_property_key_str(trimmed);
+        if seen.insert(canonical) {
             normalized.push(trimmed.to_owned());
         }
     }

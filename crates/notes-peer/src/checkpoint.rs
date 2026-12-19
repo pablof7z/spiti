@@ -1036,6 +1036,12 @@ impl CheckpointStore {
         member_id: Option<&str>,
     ) -> Result<Option<Vec<String>>> {
         self.ensure_search_index_populated()?;
-        search_index::query_candidate_rooms(&self.db, view_json, member_id)
+        let registry = if self.contains(crate::property_schema::PROPERTY_SCHEMA_ROOM)? {
+            let checkpoint = self.load(crate::property_schema::PROPERTY_SCHEMA_ROOM)?;
+            crate::property_schema::read_property_registry(&checkpoint.document)
+        } else {
+            std::collections::HashMap::new()
+        };
+        search_index::query_candidate_rooms(&self.db, view_json, member_id, &registry)
     }
 }

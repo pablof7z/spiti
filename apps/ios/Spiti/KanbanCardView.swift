@@ -61,7 +61,7 @@ struct KanbanCardView: View {
                         .multilineTextAlignment(.leading)
                 }
 
-                if entry.dueLabel() != nil || assigneeLabel != nil || !entry.tags.isEmpty {
+                if assigneeLabel != nil || !entry.tags.isEmpty {
                     metadataRow
                 }
             }
@@ -112,20 +112,11 @@ struct KanbanCardView: View {
     @ViewBuilder
     private var metadataRow: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                if let due = entry.dueLabel() {
-                    Label(due.text, systemImage: due.isOverdue ? "exclamationmark.circle.fill" : "calendar")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(due.isOverdue ? .red : (due.isToday ? HighContrastTint.todayText : .secondary))
-                        .lineLimit(1)
-                }
-
-                if let assigneeLabel, !assigneeLabel.isEmpty {
-                    Label(assigneeLabel, systemImage: "person.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+            if let assigneeLabel, !assigneeLabel.isEmpty {
+                Label(assigneeLabel, systemImage: "person.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
             if !entry.tags.isEmpty {

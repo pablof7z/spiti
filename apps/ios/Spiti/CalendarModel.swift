@@ -1,27 +1,5 @@
 import Foundation
 
-enum WorkspaceCalendarItemKind: String, Equatable, Hashable, CaseIterable, Sendable {
-    case date
-    case due
-    case dateRange = "date-range"
-
-    var sortPriority: Int {
-        switch self {
-        case .dateRange: return 0
-        case .date: return 1
-        case .due: return 2
-        }
-    }
-
-    var badgeLabel: String {
-        switch self {
-        case .date: return "All day"
-        case .due: return "Due"
-        case .dateRange: return "Range"
-        }
-    }
-}
-
 struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
     let id: String
     let pagePath: String
@@ -31,16 +9,29 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
     let directoryLabel: String?
     let topLevelFolder: String?
     let updatedAt: Date
-    let dueDate: Date?
-    let kind: WorkspaceCalendarItemKind
+    let propertyKey: String
+    let propertyType: PropertyType
     let startDate: Date
     let endDate: Date
     let isAllDay: Bool
     let effectiveTags: Set<String>
-    let assignedMemberIDs: Set<UUID>
+    let memberEntityIDs: Set<UUID>
     let mentionedMemberIDs: Set<UUID>
     let mentionedFallbackNames: [String]
     let frontmatterProperties: [String: String]
+
+    var sortPriority: Int {
+        switch propertyType {
+        case .dateRange: return 0
+        case .datetime: return 1
+        case .date: return 2
+        default: return 3
+        }
+    }
+
+    var badgeLabel: String {
+        propertyKey
+    }
 
     func spansDay(_ day: Date, calendar: Calendar = .current) -> Bool {
         let dayStart = calendar.startOfDay(for: day)
@@ -106,12 +97,8 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
         return (startMin, endMin)
     }
 
-    func isOverdue(relativeTo now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        kind == .due && calendar.startOfDay(for: startDate) < calendar.startOfDay(for: now)
-    }
-
-    func isDueToday(relativeTo now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        kind == .due && calendar.isDate(startDate, inSameDayAs: now)
+    func isPastDay(relativeTo now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        calendar.startOfDay(for: endDate) < calendar.startOfDay(for: now)
     }
 
     func shortTimeLabel(for day: Date, calendar: Calendar = .current) -> String? {
@@ -128,29 +115,24 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
     }
 
     func timeSubtitle(for day: Date, relativeTo now: Date = Date(), calendar: Calendar = .current) -> String {
-        switch kind {
+        _ = now
+        switch propertyType {
         case .date:
-            return "All day"
-        case .due:
-            if isOverdue(relativeTo: now, calendar: calendar) {
-                return "Due · Overdue"
-            }
-            if isDueToday(relativeTo: now, calendar: calendar) {
-                return "Due today"
-            }
-            return "Due"
+            return "\(propertyKey) · All day"
+        case .datetime:
+            return "\(propertyKey) · \(startDate.formatted(date: .omitted, time: .shortened))"
         case .dateRange:
             if isAllDay {
                 if isMultiDay(calendar: calendar) {
-                    return "\(startDate.formatted(.dateTime.month(.abbreviated).day())) – \(endDate.formatted(.dateTime.month(.abbreviated).day()))"
+                    return "\(propertyKey) · \(startDate.formatted(.dateTime.month(.abbreviated).day())) – \(endDate.formatted(.dateTime.month(.abbreviated).day()))"
                 }
-                return "All day"
+                return "\(propertyKey) · All day"
             }
             guard let segment = timedSegment(on: day, calendar: calendar) else {
-                return "\(startDate.formatted(date: .abbreviated, time: .shortened)) – \(endDate.formatted(date: .abbreviated, time: .shortened))"
+                return "\(propertyKey) · \(startDate.formatted(date: .abbreviated, time: .shortened)) – \(endDate.formatted(date: .abbreviated, time: .shortened))"
             }
             if segment.startMinute == 0 && segment.endMinute == 1440 {
-                return "All day · \(startDate.formatted(.dateTime.month(.abbreviated).day())) – \(endDate.formatted(.dateTime.month(.abbreviated).day()))"
+                return "\(propertyKey) · All day · \(startDate.formatted(.dateTime.month(.abbreviated).day())) – \(endDate.formatted(.dateTime.month(.abbreviated).day()))"
             }
             let dayStart = calendar.startOfDay(for: day)
             let segStart = calendar.date(byAdding: .minute, value: segment.startMinute, to: dayStart) ?? startDate
@@ -160,9 +142,11 @@ struct WorkspaceCalendarItem: Equatable, Identifiable, Hashable, Sendable {
                 ? "12:00 AM"
                 : segEnd.formatted(date: .omitted, time: .shortened)
             if isMultiDay(calendar: calendar) {
-                return "\(startText) – \(endText) · \(startDate.formatted(.dateTime.month(.abbreviated).day())) – \(endDate.formatted(.dateTime.month(.abbreviated).day()))"
+                return "\(propertyKey) · \(startText) – \(endText) · \(startDate.formatted(.dateTime.month(.abbreviated).day())) – \(endDate.formatted(.dateTime.month(.abbreviated).day()))"
             }
-            return "\(startText) – \(endText)"
+            return "\(propertyKey) · \(startText) – \(endText)"
+        default:
+            return propertyKey
         }
     }
 
@@ -222,8 +206,8 @@ struct WorkspaceCalendarSnapshot: Equatable {
                 let rightStart = rhs.timedSegment(on: day, calendar: calendar)?.startMinute ?? 0
                 if leftStart != rightStart { return leftStart < rightStart }
             }
-            if lhs.kind.sortPriority != rhs.kind.sortPriority {
-                return lhs.kind.sortPriority < rhs.kind.sortPriority
+            if lhs.propertyKey != rhs.propertyKey {
+                return lhs.propertyKey.localizedCaseInsensitiveCompare(rhs.propertyKey) == .orderedAscending
             }
             let titleOrder = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
             if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
@@ -255,26 +239,40 @@ enum WorkspaceCalendarExtractor {
         document: NoteDocument,
         pageMetadata: WorkspacePageFilterMetadata? = nil,
         roster: HouseholdRoster? = nil,
+        propertyRegistry: PropertyRegistry = .empty,
         calendar: Calendar = .current
     ) -> (items: [WorkspaceCalendarItem], fallbackNames: [UUID: String]) {
-        let calDate = document.calendarDate
-        let dueDate = document.dueDate
-        let dateRange = document.dateRange
-        guard calDate != nil || dueDate != nil || dateRange != nil else {
+        let typed = document.typedProperties(registry: propertyRegistry, calendar: calendar)
+        var temporalEntries: [(key: String, type: PropertyType, start: Date, end: Date, isAllDay: Bool)] = []
+        for entry in typed {
+            switch entry.parsed {
+            case .date(_, let date):
+                let day = calendar.startOfDay(for: date)
+                temporalEntries.append((entry.property.key, .date, day, day, true))
+            case .datetime(_, let date, _):
+                let end = calendar.date(byAdding: .minute, value: 30, to: date) ?? date
+                temporalEntries.append((entry.property.key, .datetime, date, end, false))
+            case .dateRange(let range):
+                temporalEntries.append((entry.property.key, .dateRange, range.start, range.end, !range.hasTime))
+            default:
+                break
+            }
+        }
+        guard !temporalEntries.isEmpty else {
             return ([], [:])
         }
 
-        let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(summary: summary, document: document, roster: roster)
+        let metadata = pageMetadata ?? WorkspacePageFilterMetadata.extract(
+            summary: summary,
+            document: document,
+            roster: roster,
+            propertyRegistry: propertyRegistry
+        )
         let mentionedFallbackNames = metadata.bodyMentionedFallbackNames
 
-        func makeItem(
-            kind: WorkspaceCalendarItemKind,
-            startDate: Date,
-            endDate: Date,
-            isAllDay: Bool
-        ) -> WorkspaceCalendarItem {
+        let extracted = temporalEntries.map { item in
             WorkspaceCalendarItem(
-                id: "\(summary.path)#\(kind.rawValue)",
+                id: "\(summary.path)#\(PropertySchema.normalizeKey(item.key))",
                 pagePath: summary.path,
                 title: summary.title,
                 icon: summary.icon,
@@ -282,35 +280,17 @@ enum WorkspaceCalendarExtractor {
                 directoryLabel: summary.directoryLabel,
                 topLevelFolder: metadata.topLevelFolder,
                 updatedAt: summary.updatedAt,
-                dueDate: summary.dueDate,
-                kind: kind,
-                startDate: startDate,
-                endDate: endDate,
-                isAllDay: isAllDay,
+                propertyKey: item.key,
+                propertyType: item.type,
+                startDate: item.start,
+                endDate: item.end,
+                isAllDay: item.isAllDay,
                 effectiveTags: metadata.allPageTagSet,
-                assignedMemberIDs: metadata.assignedMemberIDs,
+                memberEntityIDs: metadata.memberEntityIDs,
                 mentionedMemberIDs: metadata.allMentionedMemberIDs,
                 mentionedFallbackNames: mentionedFallbackNames,
                 frontmatterProperties: metadata.frontmatterProperties
             )
-        }
-
-        var extracted: [WorkspaceCalendarItem] = []
-        if let calDate {
-            let day = calendar.startOfDay(for: calDate)
-            extracted.append(makeItem(kind: .date, startDate: day, endDate: day, isAllDay: true))
-        }
-        if let dueDate {
-            let day = calendar.startOfDay(for: dueDate)
-            extracted.append(makeItem(kind: .due, startDate: day, endDate: day, isAllDay: true))
-        }
-        if let dateRange {
-            extracted.append(makeItem(
-                kind: .dateRange,
-                startDate: dateRange.start,
-                endDate: dateRange.end,
-                isAllDay: !dateRange.hasTime
-            ))
         }
 
         return (extracted, [:])
@@ -324,8 +304,8 @@ enum WorkspaceCalendarExtractor {
         let sortedItems = items.sorted { lhs, rhs in
             if lhs.startDate != rhs.startDate { return lhs.startDate < rhs.startDate }
             if lhs.isAllDay != rhs.isAllDay { return lhs.isAllDay }
-            if lhs.kind.sortPriority != rhs.kind.sortPriority {
-                return lhs.kind.sortPriority < rhs.kind.sortPriority
+            if lhs.sortPriority != rhs.sortPriority {
+                return lhs.sortPriority < rhs.sortPriority
             }
             let titleOrder = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
             if titleOrder != .orderedSame { return titleOrder == .orderedAscending }

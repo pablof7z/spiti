@@ -134,8 +134,29 @@ final class WorkspaceStore: ObservableObject {
     private var markdown: [String: String] = [:]
     private var createdAtByPath: [String: Date] = [:]
     private var modifiedAtByPath: [String: Date] = [:]
+    @Published private(set) var propertyRegistry: PropertyRegistry = .empty
+    private var cachedIndexPropertyRegistry: PropertyRegistry?
     private(set) var pathMetadata = PathMetadataStore()
     let pluginHost = SpitiPluginHost()
+
+    func setPropertyType(_ type: PropertyType?, forKey key: String) throws {
+        let normalized = PropertySchema.normalizeKey(key)
+        guard !normalized.isEmpty, !PropertySchema.isSystemKey(normalized) else {
+            throw NoteDocument.EditError.reservedKey
+        }
+        try notes.setPropertyType(key: normalized, valueType: type?.rawValue)
+        var next = propertyRegistry
+        next.setType(type, forKey: normalized)
+        if next != propertyRegistry {
+            propertyRegistry = next
+            todosRevisionTick += 1
+            viewsDefinitionRevisionTick += 1
+            pinnedViewSummariesTick += 1
+            sidebarRevisionTick += 1
+            linkMetadataTick += 1
+            revisionTick += 1
+        }
+    }
 
     func replacePluginMetadata(
         pluginID: String,
@@ -1050,6 +1071,7 @@ final class WorkspaceStore: ObservableObject {
         let groupName: String?
         let hiddenProperties: [String]
         let decodedPathSettings: [String: SettingsNode]
+        let propertyRegistry: PropertyRegistry
         let peerAssets: [PeerAssetMeta]?
         let folderIcons: [String: String]
         let syncSnapshot: PeerSyncSnapshot
@@ -1082,6 +1104,7 @@ final class WorkspaceStore: ObservableObject {
                 decodedPathSettings[path] = node
             }
         }
+        let decodedPropertyRegistry = PropertyRegistry(wireMap: (try? notes.propertyRegistry()) ?? [:])
         let peerAssets = try? notes.listAssets()
         let folderIcons = (try? notes.folderIconAssets()) ?? [:]
         let syncSnapshot = notes.syncSnapshot()
@@ -1092,6 +1115,7 @@ final class WorkspaceStore: ObservableObject {
             groupName: name,
             hiddenProperties: hiddenProperties,
             decodedPathSettings: decodedPathSettings,
+            propertyRegistry: decodedPropertyRegistry,
             peerAssets: peerAssets,
             folderIcons: folderIcons,
             syncSnapshot: syncSnapshot
@@ -1206,6 +1230,10 @@ final class WorkspaceStore: ObservableObject {
         if autoHidePropertyKeys != snapshot.hiddenProperties { autoHidePropertyKeys = snapshot.hiddenProperties }
         let previousHiddenSig = hiddenSettingsSignature
         let previousSortCollapseSig = folderSortAndCollapseSignature
+        let propertyRegistryChanged = (propertyRegistry != snapshot.propertyRegistry)
+        if propertyRegistryChanged {
+            propertyRegistry = snapshot.propertyRegistry
+        }
         var pathSettingsChanged = false
         if sharedPathSettings != snapshot.decodedPathSettings {
             sharedPathSettings = snapshot.decodedPathSettings
@@ -1222,11 +1250,14 @@ final class WorkspaceStore: ObservableObject {
         let sortCollapseSettingsChanged = (folderSortAndCollapseSignature != previousSortCollapseSig)
         let changed = (previous != files)
         updateFiles(files, createdAt: createdDates, modifiedAt: dates)
-        if hiddenSettingsChanged {
+        if hiddenSettingsChanged || propertyRegistryChanged {
             sidebarRevisionTick += 1
             todosRevisionTick += 1
+            viewsDefinitionRevisionTick += 1
             linkMetadataTick += 1
-            directoryTopologyRevision += 1
+            if hiddenSettingsChanged {
+                directoryTopologyRevision += 1
+            }
             pinnedViewSummariesTick += 1
             revisionTick += 1
         } else if pathSettingsChanged {
@@ -1564,8 +1595,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private struct TodoFrontmatterSignature: Equatable {
-        let due: String?
-        let assignedTo: String?
+        let propertiesSource: String
         let isArchived: Bool
     }
 
@@ -1574,10 +1604,10 @@ final class WorkspaceStore: ObservableObject {
               markdown == "---"
                 || markdown.utf8.starts(with: "---\n".utf8)
                 || markdown.utf8.starts(with: "---\r\n".utf8) else {
-            return TodoFrontmatterSignature(due: nil, assignedTo: nil, isArchived: false)
+            return TodoFrontmatterSignature(propertiesSource: "", isArchived: false)
         }
         let doc = NoteDocument(markdown)
-        return TodoFrontmatterSignature(due: doc.dueDateString, assignedTo: doc.assignedTo, isArchived: doc.isArchived)
+        return TodoFrontmatterSignature(propertiesSource: doc.propertiesSource, isArchived: doc.isArchived)
     }
 
     var currentMemberReference: String? {
@@ -1594,7 +1624,8 @@ final class WorkspaceStore: ObservableObject {
         if cachedIndexTick != revisionTick
             || cachedIndexAssetTick != assetRevisionTick
             || cachedIndexRosterSignature != currentRosterSignature
-            || cachedIndexHiddenSignature != currentHiddenSignature {
+            || cachedIndexHiddenSignature != currentHiddenSignature
+            || cachedIndexPropertyRegistry != propertyRegistry {
             let hasAnyHidden = currentHiddenSignature.hasAnyHiddenPath
             indexBuildCount += 1
             cachedIndex = indexPages.build(
@@ -1603,6 +1634,7 @@ final class WorkspaceStore: ObservableObject {
                 modifiedAtForPath: { self.modifiedAtByPath[$0] ?? .distantPast },
                 createdAtForPath: { self.createdAtByPath[$0] },
                 roster: roster,
+                propertyRegistry: propertyRegistry,
                 isHiddenScope: hasAnyHidden ? { scopePath in
                     currentHiddenSignature.isHidden(scopePath: scopePath)
                 } : nil,
@@ -1612,6 +1644,7 @@ final class WorkspaceStore: ObservableObject {
             cachedIndexAssetTick = assetRevisionTick
             cachedIndexRosterSignature = currentRosterSignature
             cachedIndexHiddenSignature = currentHiddenSignature
+            cachedIndexPropertyRegistry = propertyRegistry
         }
         return cachedIndex
     }
@@ -2419,8 +2452,8 @@ final class WorkspaceStore: ObservableObject {
                                   (prevDoc.body.contains("@") || nextDoc.body.contains("@")) {
                             let placeholder = WorkspaceEntrySummary(
                                 path: path, title: "", preview: "", updatedAt: now,
-                                dueDateString: nil, dueDate: nil, tags: [],
-                                isContact: false, isView: false, phone: nil, email: nil, role: nil,
+                                tags: [],
+                                isContact: false, isView: false,
                                 directoryLabel: "", icon: nil, isPinned: false
                             )
                             let prevMentions = WorkspacePageFilterMetadata.extract(summary: placeholder, document: prevDoc, roster: roster).allMentionedMemberIDs
@@ -3174,6 +3207,7 @@ final class WorkspaceStore: ObservableObject {
             unseenPaths: unseenPaths,
             presenceByPath: presenceByPath,
             pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
+            propertyRegistry: propertyRegistry,
             now: now,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }
@@ -3219,12 +3253,9 @@ final class WorkspaceStore: ObservableObject {
             working = (try? doc.settingType(typeVal)) ?? working
             doc = NoteDocument(working)
         }
-        if let assignedTo = defaults.assignedTo, !assignedTo.isEmpty {
-            working = (try? doc.settingPerson(.assignedTo, reference: assignedTo)) ?? working
-            doc = NoteDocument(working)
-        }
         for (key, value) in defaults.properties {
-            working = (try? doc.settingProperty(key: key, value: value)) ?? working
+            let propType = propertyRegistry.resolvedType(forKey: key, sampleRawValue: value)
+            working = (try? doc.settingProperty(key: key, value: value, propertyType: propType)) ?? working
             doc = NoteDocument(working)
         }
         var bodySections: [String] = ["# \(cleanTitle)"]
@@ -3272,43 +3303,8 @@ final class WorkspaceStore: ObservableObject {
                         targetDirectory = dir
                     }
 
-                case .clearAssignee:
-                    if doc.assignedTo != nil {
-                        workingText = try doc.settingPerson(.assignedTo, reference: nil)
-                        doc = NoteDocument(workingText)
-                    }
-                    for custom in doc.customProperties where NoteDocument.isAssigneePropertyKey(custom.key) {
-                        workingText = try doc.removingProperty(key: custom.key)
-                        doc = NoteDocument(workingText)
-                    }
-
-                case .setAssignee(let token):
-                    let lower = token.lowercased()
-                    let resolvedRef: String
-                    if lower == ViewAssigneeToken.currentUser || lower == "me" {
-                        guard let ref = currentMemberReference, !ref.isEmpty else {
-                            return .missingCurrentUser
-                        }
-                        resolvedRef = ref
-                    } else if let uuid = UUID(uuidString: token),
-                              let roster,
-                              let member = roster.members.first(where: { $0.id == uuid }) {
-                        resolvedRef = member.reference(in: roster)
-                    } else {
-                        resolvedRef = token
-                    }
-                    workingText = try applyAssigneeValue(resolvedRef, preferredKey: "assigned_to", to: doc)
-
                 case .removeProperty(let key):
-                    let existingKey = existingPropertyKey(matching: key, in: doc)
-                    let normalizedKey = key.lowercased()
-                    if normalizedKey == "due" {
-                        workingText = try doc.settingDueDate(nil)
-                    } else if normalizedKey == "date" {
-                        workingText = try doc.settingCalendarDate(nil)
-                    } else if normalizedKey == "date-range" {
-                        workingText = try doc.settingDateRange(nil)
-                    } else if let existingKey {
+                    if let existingKey = existingPropertyKey(matching: key, in: doc) {
                         workingText = try doc.removingProperty(key: existingKey)
                     }
 
@@ -3316,23 +3312,34 @@ final class WorkspaceStore: ObservableObject {
                     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { continue }
                     let existingKey = existingPropertyKey(matching: key, in: doc)
-                    let normalizedKey = key.lowercased()
-                    if normalizedKey == "due", NoteDocument.isValidISODate(trimmed) {
-                        workingText = try doc.settingDueDate(trimmed)
-                    } else if normalizedKey == "date", let iso = NoteDocument.extractCalendarISODate(from: trimmed) {
-                        workingText = try doc.settingCalendarDate(iso)
-                    } else if normalizedKey == "date-range", let parsed = WorkspaceDateRange.parse(trimmed) {
-                        workingText = try doc.settingDateRange(parsed)
+                    let propType = propertyRegistry.resolvedType(forKey: existingKey ?? key, sampleRawValue: trimmed)
+                    let finalValue: String
+                    if propType == .entityMember,
+                       let uuid = UUID(uuidString: trimmed),
+                       let roster,
+                       let member = roster.members.first(where: { $0.id == uuid }) {
+                        finalValue = member.reference(in: roster)
                     } else {
-                        workingText = try doc.settingProperty(key: existingKey ?? key, value: trimmed, renaming: existingKey)
+                        finalValue = trimmed
                     }
+                    workingText = try doc.settingProperty(
+                        key: existingKey ?? key,
+                        value: finalValue,
+                        propertyType: propType,
+                        renaming: existingKey
+                    )
 
                 case .setPropertyToCurrentUser(let key):
                     guard let ref = currentMemberReference, !ref.isEmpty else {
                         return .missingCurrentUser
                     }
                     let existingKey = existingPropertyKey(matching: key, in: doc)
-                    workingText = try doc.settingProperty(key: existingKey ?? key, value: ref, renaming: existingKey)
+                    workingText = try doc.settingProperty(
+                        key: existingKey ?? key,
+                        value: ref,
+                        propertyType: .entityMember,
+                        renaming: existingKey
+                    )
 
                 case .addTags(let tagsToAdd):
                     let existingTags = Set((index.entry(forPath: path)?.tags ?? []).map { $0.lowercased() })
@@ -3408,18 +3415,6 @@ final class WorkspaceStore: ObservableObject {
         return nil
     }
 
-    private func applyAssigneeValue(_ value: String, preferredKey: String, to doc: NoteDocument) throws -> String {
-        // Write canonical built-in "Assigned to" and remove any redundant custom assignee alias keys
-        // (e.g. "assigned_to" / "assigned-to") so stale duplicate aliases never interfere with matching.
-        var workingText = try doc.settingPerson(.assignedTo, reference: value)
-        var updatedDoc = NoteDocument(workingText)
-        for custom in updatedDoc.customProperties where NoteDocument.isAssigneePropertyKey(custom.key) {
-            workingText = try updatedDoc.removingProperty(key: custom.key)
-            updatedDoc = NoteDocument(workingText)
-        }
-        return workingText
-    }
-
     @discardableResult
     func updateShortDescription(forPath rawPath: String, value: String?) -> Bool {
         guard let path = notePath(rawPath), exists(path) else { return false }
@@ -3456,16 +3451,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func existingPropertyKey(matching key: String, in doc: NoteDocument) -> String? {
-        let target = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let custom = doc.customProperties.first(where: { $0.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target }) {
-            return custom.key
-        }
-        for builtIn in doc.builtInSummaryPropertyKeys {
-            if builtIn.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target {
-                return builtIn
-            }
-        }
-        return nil
+        doc.propertyKey(matching: key)
     }
 
     private struct PinnedViewSummariesFastKey: Equatable {
@@ -3606,6 +3592,7 @@ final class WorkspaceStore: ObservableObject {
             unseenPaths: key.unseenPaths,
             presenceByPath: presenceByPath,
             pluginPropertiesByPath: pathMetadata.pluginPropertySnapshot(),
+            propertyRegistry: propertyRegistry,
             includeHidden: showHiddenPaths,
             isScopeHidden: { self.isHidden(scopePath: $0) }
         )

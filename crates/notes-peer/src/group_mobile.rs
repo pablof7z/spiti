@@ -28,6 +28,7 @@ use crate::{
         plugin_data_room,
     },
     presence::{self, Presence},
+    property_schema::PROPERTY_SCHEMA_ROOM,
     session::{RoomDeclined, accept_join, accept_next_join, exchange, receive_document},
     transport::{ALPN, BLOB_ALPN, PeerNetwork},
     workspace::{
@@ -946,6 +947,13 @@ async fn catch_up(
         }
         Err(err) => return Err(err),
     }
+    match exchange(conn, PROPERTY_SCHEMA_ROOM, auth, true, &mut rooms).await {
+        Ok(()) => {}
+        Err(err) if is_approval_required(&err) => {
+            // Remote peer is an older version that does not know PROPERTY_SCHEMA_ROOM yet.
+        }
+        Err(err) => return Err(err),
+    }
     Ok(())
 }
 
@@ -998,9 +1006,10 @@ async fn push_rooms(
                 && (room == SETTINGS_ROOM
                     || room.starts_with("settings/")
                     || room == PLUGIN_DATA_ROOM
-                    || room.starts_with(PLUGIN_DATA_ROOM_PREFIX))
+                    || room.starts_with(PLUGIN_DATA_ROOM_PREFIX)
+                    || room == PROPERTY_SCHEMA_ROOM)
             {
-                // Older peers reject SETTINGS_ROOM / PLUGIN_DATA_ROOM; tombstoned rooms are skipped.
+                // Older peers reject SETTINGS_ROOM / PLUGIN_DATA_ROOM / PROPERTY_SCHEMA_ROOM; tombstoned rooms are skipped.
                 continue;
             }
             return Err(err);
@@ -1654,6 +1663,7 @@ fn room_permission(
         || room == ASSETS_ROOM
         || room == SETTINGS_ROOM
         || room == PLUGIN_DATA_ROOM
+        || room == PROPERTY_SCHEMA_ROOM
     {
         return Ok(Some(Permission::Write));
     }

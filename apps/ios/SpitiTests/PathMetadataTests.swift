@@ -120,7 +120,7 @@ final class PathMetadataTests: XCTestCase {
         let legacy = NoteDocument(
             "---\nCreated by: \"[@Pablo](household-member:11111111-1111-4111-8111-111111111111)\"\ncreated_at: 2026-12-01\nstatus: open\n---\n# Body\n"
         )
-        XCTAssertEqual(legacy.customProperties.map(\.key), ["status"])
+        XCTAssertEqual(legacy.userProperties.map(\.key), ["status"])
         for key in ["created_at", "Created by", "created_by", "updated_at", "updated_by"] {
             XCTAssertThrowsError(try NoteDocument("# Body\n").settingProperty(key: key, value: "x"))
         }

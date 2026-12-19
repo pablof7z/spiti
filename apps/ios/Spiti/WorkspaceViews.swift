@@ -4296,7 +4296,8 @@ struct WorkspaceDocumentScreen: View {
                 in: newBody,
                 previousBody: doc.body,
                 isContact: isContact,
-                roster: store.roster
+                roster: store.roster,
+                registry: store.propertyRegistry
             ) {
                 let promotedDoc = NoteDocument(promoted.source)
                 sync.recordLocalBodyEdit(from: doc.body, to: promotedDoc.body, for: activePath)
@@ -4349,7 +4350,8 @@ struct WorkspaceDocumentScreen: View {
             in: createdDoc.body,
             previousBody: "",
             isContact: false,
-            roster: store.roster
+            roster: store.roster,
+            registry: store.propertyRegistry
         ) {
             current = promoted.source
             store.edit(created, text: current)

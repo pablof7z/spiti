@@ -654,6 +654,59 @@ impl LocalNotes {
         Self::path_settings_locked(&store)
     }
 
+    /// Reads the synced workspace property type registry from `PROPERTY_SCHEMA_ROOM`
+    /// as `<normalized_key> -> <wire_type>` (e.g. `"due" -> "date"`).
+    pub fn property_registry(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
+        let store = self.store.lock().map_err(|_| WorkspaceError::Read)?;
+        if !store
+            .contains(crate::property_schema::PROPERTY_SCHEMA_ROOM)
+            .map_err(|_| WorkspaceError::Read)?
+        {
+            return Ok(std::collections::HashMap::new());
+        }
+        let checkpoint = store
+            .load(crate::property_schema::PROPERTY_SCHEMA_ROOM)
+            .map_err(|_| WorkspaceError::Read)?;
+        Ok(crate::property_schema::read_property_registry_wire(
+            &checkpoint.document,
+        ))
+    }
+
+    /// Sets or removes a property's registered type in `PROPERTY_SCHEMA_ROOM`.
+    /// Rejects system/read-only property keys and invalid wire type strings.
+    pub fn set_property_type(
+        &self,
+        key: String,
+        value_type: Option<String>,
+    ) -> Result<(), WorkspaceError> {
+        let parsed_type = match value_type {
+            None => None,
+            Some(ref wire) => Some(
+                crate::property_schema::FfiPropertyType::from_wire(wire)
+                    .ok_or(WorkspaceError::Save)?,
+            ),
+        };
+        let mut store = self.store.lock().map_err(|_| WorkspaceError::Save)?;
+        if let Some(people) = GroupMobile::people(&store).map_err(|_| WorkspaceError::Save)?
+            && !people.is_active_peer(&self.peer.endpoint_id())
+        {
+            return Err(WorkspaceError::ApprovalRequired);
+        }
+        let checkpoint = store
+            .load(crate::property_schema::PROPERTY_SCHEMA_ROOM)
+            .map_err(|_| WorkspaceError::Save)?;
+        crate::property_schema::set_property_type_in_doc(&checkpoint.document, &key, parsed_type)
+            .map_err(|_| WorkspaceError::Save)?;
+        store
+            .save(crate::property_schema::PROPERTY_SCHEMA_ROOM, &checkpoint)
+            .map_err(|_| WorkspaceError::Save)?;
+        drop(store);
+        self.peer.nudge_sync();
+        Ok(())
+    }
+
     pub fn set_path_settings(
         &self,
         path: String,

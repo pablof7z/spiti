@@ -285,7 +285,7 @@ final class PathQuickActionsTests: XCTestCase {
 
         let doc = NoteDocument(rendered.markdown)
         XCTAssertEqual(doc.noteType, "bug")
-        XCTAssertEqual(doc.customProperties.first(where: { $0.id == "status" })?.value, "open")
+        XCTAssertEqual(doc.userProperties.first(where: { $0.id == "status" })?.value, "open")
         XCTAssertFalse(doc.isArchived)
         XCTAssertFalse(rendered.markdown.contains("created_at:"))
         XCTAssertFalse(rendered.markdown.contains("Created by:"))
@@ -323,7 +323,7 @@ final class PathQuickActionsTests: XCTestCase {
 
         let createdDoc = NoteDocument(store.text(for: created1))
         XCTAssertEqual(createdDoc.noteType, "bug")
-        XCTAssertEqual(createdDoc.customProperties.first(where: { $0.id == "status" })?.value, "open")
+        XCTAssertEqual(createdDoc.userProperties.first(where: { $0.id == "status" })?.value, "open")
         XCTAssertTrue(createdDoc.body.contains("## Steps to reproduce (Spiti+)"))
 
         // Running a second time allocates a unique path (`bug-2.md`) without clobbering.
@@ -551,7 +551,7 @@ final class PathQuickActionsTests: XCTestCase {
         let rendered = PathQuickActionResolver.renderNote(resolved: resolved, context: context)
         let doc = NoteDocument(rendered.markdown)
         XCTAssertNil(doc.noteType)
-        XCTAssertEqual(doc.assignedTo, roster.members[0].reference(in: roster))
+        XCTAssertEqual(doc.propertyValue(forKey: "assigned_to"), roster.members[0].reference(in: roster))
         XCTAssertFalse(QuickActionPropertySpec.isSupportedKey("views"))
         XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("severity"))
         XCTAssertTrue(QuickActionPropertySpec.isSupportedKey("type"))
@@ -663,7 +663,7 @@ final class PathQuickActionsTests: XCTestCase {
         )
         let created = try store.commitNewNoteDraft(draft, markdown: fmPropertyEdited)
         XCTAssertEqual(created, "projects/spiti/item.md")
-        XCTAssertEqual(NoteDocument(store.text(for: created)).customProperties.first(where: { $0.id == "severity" })?.value, "high")
+        XCTAssertEqual(NoteDocument(store.text(for: created)).userProperties.first(where: { $0.id == "severity" })?.value, "high")
     }
 
     @MainActor

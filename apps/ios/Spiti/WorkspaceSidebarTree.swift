@@ -1160,11 +1160,12 @@ enum WorkspaceSidebarTree {
                 canonicalPath: node.notePath,
                 createdAt: node.createdAt ?? entry?.createdAt,
                 updatedAt: node.updatedAt ?? entry?.updatedAt,
-                dueDate: entry?.dueDate,
                 lastPresence: sortContext.lastPresence(forPath: node.notePath),
                 matchingCount: nil,
                 properties: entry?.frontmatterProperties ?? [:],
-                pluginProperties: sortContext.pluginProperties(forPath: node.notePath)
+                pluginProperties: sortContext.pluginProperties(forPath: node.notePath),
+                propertyRegistry: sortContext.propertyRegistry,
+                roster: sortContext.roster
             )
         }
     }

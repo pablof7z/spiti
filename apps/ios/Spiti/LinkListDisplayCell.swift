@@ -191,7 +191,7 @@ struct LinkListDisplayRow {
         let emoji = iconImage == nil ? emojiIcon(from: entry?.icon) : nil
         let descriptions = SegmentedProseTextView.bulletLinkDescriptions(for: entry)
         let subtitle = descriptions.short ?? descriptions.long
-        let statusBadge = entry?.statusProperty ?? (entry?.isArchived == true ? "Archived" : nil)
+        let statusBadge = entry?.isArchived == true ? "Archived" : nil
         return LinkListDisplayRow(
             title: title,
             subtitle: subtitle,

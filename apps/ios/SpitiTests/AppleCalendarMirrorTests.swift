@@ -156,7 +156,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
             title: title,
             icon: "calendar",
             filter: FilterGroup(),
-            sort: .defaultDueAscending,
+            sort: .defaultRecent,
             viewAs: .calendar,
             calendarLayout: .month,
             showMatchingCount: false,
@@ -168,7 +168,8 @@ final class AppleCalendarMirrorTests: XCTestCase {
         id: String,
         path: String,
         title: String,
-        kind: WorkspaceCalendarItemKind = .date,
+        propertyKey: String = "date",
+        propertyType: PropertyType = .date,
         start: Date,
         end: Date? = nil,
         isAllDay: Bool = true
@@ -182,13 +183,13 @@ final class AppleCalendarMirrorTests: XCTestCase {
             directoryLabel: nil,
             topLevelFolder: nil,
             updatedAt: start,
-            dueDate: kind == .due ? start : nil,
-            kind: kind,
+            propertyKey: propertyKey,
+            propertyType: propertyType,
             startDate: start,
             endDate: end ?? start,
             isAllDay: isAllDay,
             effectiveTags: [],
-            assignedMemberIDs: [],
+            memberEntityIDs: [],
             mentionedMemberIDs: [],
             mentionedFallbackNames: [],
             frontmatterProperties: [:]
@@ -452,8 +453,8 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let view = makeCalendarView(title: "Family Calendar")
         let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
 
-        let item1 = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Ferry to Chania", kind: .date, start: baseDate)
-        let item2 = makeItem(id: "due:bills/rent.md", path: "bills/rent.md", title: "Pay Rent", kind: .due, start: baseDate.addingTimeInterval(86_400))
+        let item1 = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Ferry to Chania", propertyKey: "date", propertyType: .date, start: baseDate)
+        let item2 = makeItem(id: "due:bills/rent.md", path: "bills/rent.md", title: "Pay Rent", propertyKey: "due", propertyType: .date, start: baseDate.addingTimeInterval(86_400))
 
         let firstStats = try await coordinator.enable(
             view: view,
@@ -469,7 +470,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         XCTAssertEqual(client.calendars[calID]?.title, "Spiti+ · Home · Family Calendar")
         let savedEvents = client.eventsByCalendar[calID] ?? []
         XCTAssertEqual(savedEvents.count, 2)
-        XCTAssertTrue(savedEvents.contains(where: { $0.title == "Due: Pay Rent" }))
+        XCTAssertTrue(savedEvents.contains(where: { $0.title == "Pay Rent" }))
         XCTAssertTrue(savedEvents.allSatisfy { SpitiNoteDeepLink.isSpitiNoteURL($0.url) })
 
         // Unrelated non-Spiti event must never be touched
@@ -495,7 +496,7 @@ final class AppleCalendarMirrorTests: XCTestCase {
         )
         XCTAssertEqual(secondStats, AppleCalendarReconcileStats(inserted: 0, updated: 0, deleted: 0, unchanged: 2))
 
-        let item1Updated = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Overnight Ferry to Chania", kind: .date, start: baseDate)
+        let item1Updated = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Overnight Ferry to Chania", propertyKey: "date", propertyType: .date, start: baseDate)
         let thirdStats = try await coordinator.reconcile(
             view: view,
             items: [item1Updated],
@@ -520,8 +521,8 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let view = makeCalendarView(title: "Calendar")
         let dayStart = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
         let multiEnd = Calendar.current.date(byAdding: .day, value: 2, to: dayStart)!
-        let single = makeItem(id: "date:a.md", path: "a.md", title: "Single Day", kind: .date, start: dayStart, end: dayStart, isAllDay: true)
-        let multi = makeItem(id: "range:b.md", path: "b.md", title: "Multi Day", kind: .dateRange, start: dayStart, end: multiEnd, isAllDay: true)
+        let single = makeItem(id: "date:a.md", path: "a.md", title: "Single Day", propertyKey: "date", propertyType: .date, start: dayStart, end: dayStart, isAllDay: true)
+        let multi = makeItem(id: "range:b.md", path: "b.md", title: "Multi Day", propertyKey: "date-range", propertyType: .dateRange, start: dayStart, end: multiEnd, isAllDay: true)
 
         _ = try await coordinator.enable(view: view, items: [single, multi], groupID: nil, groupName: nil, now: dayStart)
         let second = try await coordinator.reconcile(view: view, items: [single, multi], groupID: nil, groupName: nil, now: dayStart)
@@ -730,8 +731,8 @@ final class AppleCalendarMirrorTests: XCTestCase {
         let start = utc.date(from: DateComponents(year: 2026, month: 7, day: 10, hour: 14, minute: 30))!
         let end = utc.date(from: DateComponents(year: 2026, month: 7, day: 10, hour: 16, minute: 0))!
 
-        let allDay = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Arrival, Crete; Day 1\rBonus", kind: .date, start: start, end: start, isAllDay: true)
-        let timed = makeItem(id: "range:trips/dinner.md", path: "trips/dinner.md", title: "Dinner", kind: .dateRange, start: start, end: end, isAllDay: false)
+        let allDay = makeItem(id: "date:trips/crete.md", path: "trips/crete.md", title: "Arrival, Crete; Day 1\rBonus", propertyKey: "date", propertyType: .date, start: start, end: start, isAllDay: true)
+        let timed = makeItem(id: "range:trips/dinner.md", path: "trips/dinner.md", title: "Dinner", propertyKey: "date-range", propertyType: .dateRange, start: start, end: end, isAllDay: false)
 
         let data = try XCTUnwrap(ICalendarExporter.export(
             items: [allDay, timed],

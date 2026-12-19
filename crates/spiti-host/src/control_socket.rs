@@ -500,20 +500,31 @@ async fn dispatch(request: ControlRequest, manager: &Arc<GroupManager>) -> Contr
                             })
                         })
                         .collect();
-                    ControlResponse::Ok {
-                        ok: true,
-                        body: serde_json::json!({
-                            "group_id": group_id_str,
-                            "memberId": current_member_id,
-                            "members": members,
-                            "presence": presence_json,
-                            "notes": notes.into_iter().map(|note| serde_json::json!({
+                    let property_types = entry.peer.property_registry().unwrap_or_default();
+                    let notes_json: Vec<serde_json::Value> = notes
+                        .into_iter()
+                        .map(|note| {
+                            serde_json::json!({
                                 "path": note.path,
                                 "text": note.markdown,
                                 "createdAtMs": note.created_at_ms,
                                 "updatedAtMs": note.updated_at_ms,
-                            })).collect::<Vec<_>>(),
-                        }),
+                            })
+                        })
+                        .collect();
+                    ControlResponse::Ok {
+                        ok: true,
+                        body: crate::hooks::build_search_engine_snapshot_json(
+                            &group_id_str,
+                            current_member_id.as_deref(),
+                            members,
+                            Some(presence_json),
+                            &property_types,
+                            notes_json,
+                            None,
+                            None,
+                            None,
+                        ),
                     }
                 }
                 _ => ControlResponse::Error {

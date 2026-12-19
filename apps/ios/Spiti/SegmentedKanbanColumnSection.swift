@@ -439,7 +439,8 @@ struct SegmentedKanbanColumnSection: View {
                             moveTargets: explicitColumns,
                             assigneeLabel: ViewResultsView<EmptyView>.kanbanAssigneeLabel(
                                 for: card.entry,
-                                roster: store.roster
+                                roster: store.roster,
+                                registry: store.propertyRegistry
                             ),
                             onOpen: {
                                 openCardNote(card.entry.path, openTarget: openTarget)

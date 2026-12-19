@@ -65,8 +65,6 @@ enum KanbanColumnWriteAction: Equatable, Hashable, Sendable {
     case setProperty(key: String, value: String)
     case removeProperty(key: String)
     case setPropertyToCurrentUser(key: String)
-    case setAssignee(token: String)
-    case clearAssignee
     case addTags([String])
     case moveToDirectory(String)
 }
@@ -278,20 +276,6 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
                 actions.append(.moveToDirectory(dir))
             }
 
-        case .assigned:
-            if rule.op == .isEmpty {
-                actions.append(.clearAssignee)
-                return
-            }
-            guard rule.op == .equals || rule.op == .inList else { return }
-            guard let token = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !token.isEmpty else { return }
-            if token.lowercased() == ViewAssigneeToken.unassigned {
-                actions.append(.clearAssignee)
-            } else {
-                actions.append(.setAssignee(token: token))
-            }
-
         case .tags:
             guard rule.op == .equals || rule.op == .inList else { return }
             let tags = rule.value.listValue
@@ -305,17 +289,7 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty,
                   NoteDocument.isValidKey(key),
-                  !NoteDocument.isNonWritableReservedPropertyKey(key) else { return }
-            if NoteDocument.isAssigneePropertyKey(key) {
-                if rule.op == .isEmpty {
-                    actions.append(.clearAssignee)
-                } else if rule.op == .equals || rule.op == .inList,
-                          let val = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !val.isEmpty {
-                    actions.append(.setAssignee(token: val))
-                }
-                return
-            }
+                  !PropertySchema.isSystemKey(key) else { return }
             if rule.op == .isEmpty {
                 actions.append(.removeProperty(key: key))
             } else if rule.op == .equals || rule.op == .inList {
@@ -554,13 +528,9 @@ struct NotePresenceInfo: Equatable, Hashable, Sendable {
 enum FilterField: Codable, Equatable, Hashable, Sendable {
     case type
     case status
-    case assigned
     case mentions
     case path
     case tags
-    case due
-    case date
-    case dateRange
     case createdAt
     case updatedAt
     case presence
@@ -571,14 +541,10 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
     var label: String {
         switch self {
         case .type: return "Type"
-        case .status: return "Status"
-        case .assigned: return "Assigned"
+        case .status: return "Todo Status"
         case .mentions: return "Mentions"
         case .path: return "Path"
         case .tags: return "Tags"
-        case .due: return "Due Date"
-        case .date: return "Date"
-        case .dateRange: return "Date Range"
         case .createdAt: return "Created"
         case .updatedAt: return "Updated"
         case .presence: return "Active Presence"
@@ -589,27 +555,46 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
     }
 
     static var standardFields: [FilterField] {
-        [.type, .status, .assigned, .mentions, .path, .tags, .due, .date, .createdAt, .updatedAt, .presence, .lastPresence, .text]
+        [.type, .status, .mentions, .path, .tags, .createdAt, .updatedAt, .presence, .lastPresence, .text]
     }
 
     var isDateField: Bool {
         switch self {
-        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
+        case .createdAt, .updatedAt, .lastPresence:
             return true
         default:
             return false
         }
     }
 
+    func isDateField(in registry: PropertyRegistry) -> Bool {
+        if isDateField { return true }
+        if case .property(let key) = self {
+            return registry.resolvedType(forKey: key).isTemporal
+        }
+        return false
+    }
+
     var defaultOperator: FilterOperator {
         switch self {
         case .type, .status: return .equals
-        case .assigned, .mentions, .tags, .path: return .inList
+        case .mentions, .tags, .path: return .inList
         case .text: return .contains
-        case .due, .date, .dateRange, .createdAt, .updatedAt: return .lessThanOrEqual
+        case .createdAt, .updatedAt: return .lessThanOrEqual
         case .presence: return .exists
         case .lastPresence: return .greaterThanOrEqual
         case .property: return .equals
+        }
+    }
+
+    func defaultOperator(for propertyType: PropertyType) -> FilterOperator {
+        switch propertyType {
+        case .date, .datetime, .dateRange: return .lessThanOrEqual
+        case .entityMember: return .inList
+        case .boolean: return .equals
+        case .number: return .equals
+        case .path: return .inList
+        case .string: return .equals
         }
     }
 
@@ -617,7 +602,7 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         switch self {
         case .type, .status:
             return [.equals, .notEquals]
-        case .assigned, .tags:
+        case .tags:
             return [.inList, .notInList, .isEmpty, .exists]
         case .mentions:
             return [.inList, .notInList, .equals, .notEquals, .isEmpty, .exists]
@@ -627,10 +612,27 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
             return [.contains, .notEquals]
         case .presence:
             return [.exists, .isEmpty]
-        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
+        case .createdAt, .updatedAt, .lastPresence:
             return [.lessThanOrEqual, .lessThan, .greaterThanOrEqual, .greaterThan, .equals, .exists, .isEmpty]
         case .property:
             return [.equals, .notEquals, .inList, .notInList, .contains, .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual, .exists, .isEmpty]
+        }
+    }
+
+    func allowedOperators(for propertyType: PropertyType) -> [FilterOperator] {
+        switch propertyType {
+        case .date, .datetime, .dateRange:
+            return [.lessThanOrEqual, .lessThan, .greaterThanOrEqual, .greaterThan, .equals, .exists, .isEmpty]
+        case .entityMember:
+            return [.inList, .notInList, .equals, .notEquals, .isEmpty, .exists]
+        case .boolean:
+            return [.equals, .notEquals, .exists, .isEmpty]
+        case .number:
+            return [.equals, .notEquals, .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual, .exists, .isEmpty]
+        case .path:
+            return [.inList, .notInList, .startsWith, .equals, .notEquals, .exists, .isEmpty]
+        case .string:
+            return [.equals, .notEquals, .inList, .notInList, .contains, .startsWith, .exists, .isEmpty]
         }
     }
 
@@ -671,13 +673,9 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         switch self {
         case .type: return "type"
         case .status: return "status"
-        case .assigned: return "assigned"
         case .mentions: return "mentions"
         case .path: return "path"
         case .tags: return "tags"
-        case .due: return "due"
-        case .date: return "date"
-        case .dateRange: return "date_range"
         case .createdAt: return "created_at"
         case .updatedAt: return "updated_at"
         case .presence: return "presence"
@@ -691,13 +689,9 @@ enum FilterField: Codable, Equatable, Hashable, Sendable {
         switch raw.lowercased() {
         case "type": return .type
         case "status": return .status
-        case "assigned": return .assigned
         case "mentions": return .mentions
         case "path": return .path
         case "tags": return .tags
-        case "due": return .due
-        case "date": return .date
-        case "date_range", "daterange", "date-range": return .dateRange
         case "created_at", "createdat": return .createdAt
         case "updated_at", "updatedat": return .updatedAt
         case "presence", "active_presence": return .presence
@@ -1346,7 +1340,6 @@ indirect enum FilterNode: Codable, Equatable, Hashable, Identifiable, Sendable {
 
 enum ViewAssigneeToken {
     static let currentUser = "current_user"
-    static let unassigned = "unassigned"
 }
 
 enum ArchiveFilterMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
@@ -1549,7 +1542,7 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
                         .rule(FilterRule(id: "default-calendar-type", field: .type, op: .equals, value: .string("calendar")))
                     ]
                 ),
-                sort: .defaultDueAscending,
+                sort: .defaultRecent,
                 viewAs: .calendar,
                 todoLayout: .nested,
                 calendarLayout: .month,
@@ -1602,9 +1595,8 @@ struct WorkspaceView: Codable, Equatable, Hashable, Identifiable, Sendable {
 
         let sort: SortSpec
         switch viewAs {
-        case .calendar: sort = .defaultDueAscending
         case .contacts: sort = .defaultTitle
-        case .notes, .todos, .kanban: sort = .defaultRecent
+        case .notes, .todos, .kanban, .calendar: sort = .defaultRecent
         }
 
         return WorkspaceView(
@@ -2129,25 +2121,6 @@ enum KanbanColumnValidator {
                 } else {
                     continue
                 }
-            case .assigned:
-                displayKey = "assigned_to"
-                if rule.op == .isEmpty {
-                    next = .empty(displayKey: displayKey)
-                } else if (rule.op == .equals || rule.op == .inList),
-                          rule.value.listValue.count == 1,
-                          let raw = rule.value.listValue.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !raw.isEmpty {
-                    let lower = raw.lowercased()
-                    if lower == ViewAssigneeToken.unassigned {
-                        next = .empty(displayKey: displayKey)
-                    } else if lower == ViewAssigneeToken.currentUser || lower == "me" {
-                        next = .currentUser(displayKey: displayKey)
-                    } else {
-                        next = .value(displayKey: displayKey, value: raw)
-                    }
-                } else {
-                    continue
-                }
             default:
                 continue
             }
@@ -2220,12 +2193,6 @@ enum KanbanColumnValidator {
                 let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 guard let constraint = constraints[key] else { continue }
                 if let reason = propertyConflictReason(rule: rule, constraint: constraint) {
-                    return reason
-                }
-            case .assigned:
-                let assigneeConstraint = constraints.first { NoteDocument.isAssigneePropertyKey($0.key) }?.value
-                guard let constraint = assigneeConstraint else { continue }
-                if let reason = assignedConflictReason(rule: rule, constraint: constraint) {
                     return reason
                 }
             default:
@@ -2397,61 +2364,6 @@ enum KanbanColumnValidator {
         return nil
     }
 
-    private static func assignedConflictReason(
-        rule: FilterRule,
-        constraint: ColumnConstraint
-    ) -> String? {
-        let key = constraint.displayKey
-        switch constraint {
-        case .empty:
-            switch rule.op {
-            case .exists:
-                return "'\(key)' must be empty, but the view requires an assignee"
-            case .equals:
-                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if !val.isEmpty && val != ViewAssigneeToken.unassigned {
-                    return "'\(key)' must be empty, but the view requires an assignee"
-                }
-            case .inList:
-                let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
-                if !list.isEmpty && !list.contains(ViewAssigneeToken.unassigned) {
-                    return "'\(key)' must be empty, but the view requires an assignee"
-                }
-            default:
-                break
-            }
-        case .value(_, let colVal):
-            switch rule.op {
-            case .isEmpty:
-                return "'\(key)' = '\(colVal)' conflicts with the view requiring unassigned items"
-            case .equals:
-                let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if val == ViewAssigneeToken.unassigned {
-                    return "'\(key)' = '\(colVal)' conflicts with the view requiring unassigned items"
-                }
-            case .inList:
-                let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
-                if list == [ViewAssigneeToken.unassigned] {
-                    return "'\(key)' = '\(colVal)' conflicts with the view requiring unassigned items"
-                }
-            default:
-                break
-            }
-        case .currentUser:
-            switch rule.op {
-            case .isEmpty:
-                return "'\(key)' requires current user, but the view requires unassigned items"
-            case .inList:
-                let list = rule.value.listValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
-                if list == [ViewAssigneeToken.unassigned] {
-                    return "'\(key)' requires current user, but the view requires unassigned items"
-                }
-            default:
-                break
-            }
-        }
-        return nil
-    }
 }
 
 /// Computes deterministic initial folder path & frontmatter properties when creating a new card/note inside a view.
@@ -2459,7 +2371,6 @@ struct ViewCreationDefaults: Equatable {
     var folderPath: String
     var properties: [(key: String, value: String)]
     var tags: [String]
-    var assignedTo: String?
     var type: String?
 
     static func == (lhs: ViewCreationDefaults, rhs: ViewCreationDefaults) -> Bool {
@@ -2467,7 +2378,6 @@ struct ViewCreationDefaults: Equatable {
             && lhs.properties.count == rhs.properties.count
             && zip(lhs.properties, rhs.properties).allSatisfy { $0.key == $1.key && $0.value == $1.value }
             && lhs.tags == rhs.tags
-            && lhs.assignedTo == rhs.assignedTo
             && lhs.type == rhs.type
     }
 
@@ -2480,7 +2390,6 @@ struct ViewCreationDefaults: Equatable {
         var folderPath = defaultFolder
         var propertyMap: [String: (key: String, value: String)] = [:]
         var tags: [String] = []
-        var assignedTo: String?
         var typeValue: String?
 
         func applyRule(_ rule: FilterRule) {
@@ -2509,8 +2418,11 @@ struct ViewCreationDefaults: Equatable {
                     if values.count == 1 {
                         let val = values[0]
                         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmedKey.isEmpty, !val.isEmpty, !NoteDocument.isNonWritableReservedPropertyKey(trimmedKey) {
-                            propertyMap[trimmedKey.lowercased()] = (trimmedKey, val)
+                        if !trimmedKey.isEmpty, !val.isEmpty, !PropertySchema.isSystemKey(trimmedKey) {
+                            let resolvedVal = (val.lowercased() == ViewAssigneeToken.currentUser)
+                                ? (currentMemberReference ?? val)
+                                : val
+                            propertyMap[PropertySchema.normalizeKey(trimmedKey)] = (trimmedKey, resolvedVal)
                         }
                     }
                 }
@@ -2519,18 +2431,6 @@ struct ViewCreationDefaults: Equatable {
                     let val = rule.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     if !val.isEmpty, val != "note", val != "todo", val != "calendar" {
                         typeValue = val
-                    }
-                }
-            case .assigned:
-                if rule.op == .inList || rule.op == .equals {
-                    let tokens = rule.value.listValue.filter { $0.lowercased() != ViewAssigneeToken.unassigned }
-                    if tokens.count == 1 {
-                        let token = tokens[0]
-                        if token.lowercased() == ViewAssigneeToken.currentUser {
-                            assignedTo = currentMemberReference
-                        } else {
-                            assignedTo = token
-                        }
                     }
                 }
             case .tags:
@@ -2571,22 +2471,14 @@ struct ViewCreationDefaults: Equatable {
                 switch action {
                 case .moveToDirectory(let dir):
                     folderPath = normalizedFolder(dir)
-                case .clearAssignee:
-                    assignedTo = nil
-                case .setAssignee(let token):
-                    if token.lowercased() == ViewAssigneeToken.currentUser || token.lowercased() == "me" {
-                        assignedTo = currentMemberReference
-                    } else {
-                        assignedTo = token
-                    }
                 case .removeProperty(let key):
-                    propertyMap.removeValue(forKey: key.lowercased())
+                    propertyMap.removeValue(forKey: PropertySchema.normalizeKey(key))
                 case .setPropertyToCurrentUser(let key):
                     if let ref = currentMemberReference, !ref.isEmpty {
-                        propertyMap[key.lowercased()] = (key, ref)
+                        propertyMap[PropertySchema.normalizeKey(key)] = (key, ref)
                     }
                 case .setProperty(let key, let value):
-                    propertyMap[key.lowercased()] = (key, value)
+                    propertyMap[PropertySchema.normalizeKey(key)] = (key, value)
                 case .addTags(let newTags):
                     for tag in newTags where !tags.contains(tag) {
                         tags.append(tag)
@@ -2600,7 +2492,6 @@ struct ViewCreationDefaults: Equatable {
             folderPath: folderPath,
             properties: orderedProperties,
             tags: tags,
-            assignedTo: assignedTo,
             type: typeValue
         )
     }
@@ -2636,37 +2527,6 @@ enum ViewRuleFormatter {
             guard !tags.isEmpty else { return isNegated ? "Not tagged" : "Any tag" }
             let joined = joinWithOr(tags)
             return isNegated ? "Not tagged \(joined)" : "Tagged \(joined)"
-
-        case .assigned:
-            if rule.op == .isEmpty { return "Unassigned" }
-            if rule.op == .exists { return "Assigned" }
-            let tokens = rule.value.listValue
-            let hasUnassigned = tokens.contains { $0.lowercased() == ViewAssigneeToken.unassigned }
-            let people = tokens
-                .filter { $0.lowercased() != ViewAssigneeToken.unassigned }
-                .map { displayAssigneeName($0, roster: roster) }
-            if isNegated {
-                if hasUnassigned && people.isEmpty {
-                    return "Assigned to someone"
-                }
-                if !hasUnassigned && !people.isEmpty {
-                    return "Not assigned to \(joinWithOr(people))"
-                }
-                if hasUnassigned && !people.isEmpty {
-                    return "Assigned to someone other than \(joinWithOr(people))"
-                }
-                return "Anyone"
-            }
-            if hasUnassigned && people.isEmpty {
-                return "Unassigned"
-            }
-            if !hasUnassigned && !people.isEmpty {
-                return "Assigned to \(joinWithOr(people))"
-            }
-            if hasUnassigned && !people.isEmpty {
-                return "Unassigned or assigned to \(joinWithOr(people))"
-            }
-            return "Anyone"
 
         case .mentions:
             if rule.op == .isEmpty { return "No mentions" }
@@ -2709,11 +2569,8 @@ enum ViewRuleFormatter {
         case .presence:
             return rule.op == .isEmpty ? "No active presence" : "Has active presence"
 
-        case .due, .date, .dateRange, .createdAt, .updatedAt, .lastPresence:
+        case .createdAt, .updatedAt, .lastPresence:
             let fieldName: String = switch rule.field {
-            case .due: "Due"
-            case .date: "Date"
-            case .dateRange: "Date"
             case .createdAt: "Created"
             case .updatedAt: "Updated"
             case .lastPresence: "Last presence"
@@ -2808,8 +2665,7 @@ enum ViewRuleFormatter {
             }
             return preset.label
         case .hasDate:
-            let noun = (field == .due) ? "due date" : "date"
-            return isNegated ? "No \(noun)" : "Has a \(noun)"
+            return isNegated ? "No date" : "Has a date"
         }
     }
 
@@ -2844,7 +2700,6 @@ enum ViewRuleFormatter {
     private static func displayAssigneeName(_ token: String, roster: HouseholdRoster?) -> String {
         let lower = token.lowercased()
         if lower == ViewAssigneeToken.currentUser || lower == "me" { return "current user" }
-        if lower == ViewAssigneeToken.unassigned { return "unassigned" }
         if let uuid = UUID(uuidString: token),
            let member = roster?.members.first(where: { $0.id == uuid }) {
             return member.name

@@ -16,13 +16,8 @@ final class LauncherTests: XCTestCase {
             title: title ?? QuickOpenPathFormatting.initialTitle(forNotePath: path),
             preview: nil,
             updatedAt: updatedAt,
-            dueDateString: nil,
-            dueDate: nil,
             tags: [],
             isContact: false,
-            phone: nil,
-            email: nil,
-            role: nil,
             directoryLabel: nil,
             icon: icon,
             isPinned: isPinned
