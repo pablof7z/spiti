@@ -160,7 +160,7 @@ public final class PadUIPlugin: SpitiUIPlugin {
             PluginLauncherCommand(
                 id: "pad.all-comments",
                 title: "All Comments",
-                subtitle: "Browse open, resolved, and orphaned comments on this note",
+                subtitle: "Browse anchored and orphaned comments on this note",
                 systemImage: "text.bubble.fill",
                 perform: { [weak self, weak context] _ in
                     guard let self, let context else { return .handled }
@@ -404,14 +404,6 @@ private struct PadAnnotationCardView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 4)
-                    if thread.needsReply {
-                        Text("Needs reply")
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.18), in: Capsule())
-                            .foregroundStyle(.orange)
-                    }
                     if isFocused {
                         Button {
                             onDismiss()
@@ -468,13 +460,6 @@ private struct PadAnnotationCardView: View {
                         }
 
                     HStack(spacing: 8) {
-                        Button(thread.status == "open" ? "Resolve" : "Reopen") {
-                            toggleResolve(for: thread)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(isSubmitting)
-
                         Spacer()
 
                         Button("Reply") {
@@ -536,24 +521,6 @@ private struct PadAnnotationCardView: View {
             )
             if ok {
                 replyText = ""
-            }
-        }
-    }
-
-    private func toggleResolve(for thread: PadThreadDTO) {
-        guard !isSubmitting else { return }
-        isSubmitting = true
-        let action = thread.status == "open" ? "resolve" : "reopen"
-        Task { @MainActor in
-            defer { isSubmitting = false }
-            let ok = await plugin.invokeAction(
-                action: action,
-                payload: ["thread_id": thread.id],
-                logicalPath: logicalPath,
-                context: context
-            )
-            if ok && action == "resolve" {
-                onDismiss()
             }
         }
     }
@@ -654,12 +621,10 @@ private struct PadNewCommentCardView: View {
     }
 }
 
-// MARK: - Full Comments Sheet (Open / Needs Reply / Resolved / Orphaned)
+// MARK: - Full Comments Sheet (All / Orphaned)
 
 private enum PadThreadSheetFilter: String, CaseIterable, Identifiable {
-    case open = "Open"
-    case needsReply = "Needs Reply"
-    case resolved = "Resolved"
+    case all = "All"
     case orphaned = "Orphaned"
 
     var id: String { rawValue }
@@ -670,7 +635,7 @@ private struct PadThreadsSheetView: View {
     let logicalPath: String
     let context: any PluginHostContext
 
-    @State private var filter: PadThreadSheetFilter = .open
+    @State private var filter: PadThreadSheetFilter = .all
     @State private var threads: [PadThreadDTO] = []
     @State private var isLoading: Bool = true
     @State private var replyDraftByThread: [String: String] = [:]
@@ -678,12 +643,8 @@ private struct PadThreadsSheetView: View {
 
     private var filteredThreads: [PadThreadDTO] {
         switch filter {
-        case .open:
-            return threads.filter { $0.status == "open" && $0.resolvedAnchor.status != "orphaned" }
-        case .needsReply:
-            return threads.filter { $0.needsReply }
-        case .resolved:
-            return threads.filter { $0.status == "resolved" }
+        case .all:
+            return threads.filter { $0.status == "open" }
         case .orphaned:
             return threads.filter { $0.resolvedAnchor.status == "orphaned" }
         }
@@ -691,9 +652,7 @@ private struct PadThreadsSheetView: View {
 
     private var emptyTitle: String {
         switch filter {
-        case .open: return "No Open Comments"
-        case .needsReply: return "All Caught Up"
-        case .resolved: return "No Resolved Comments"
+        case .all: return "No Comments"
         case .orphaned: return "No Orphaned Comments"
         }
     }
@@ -833,34 +792,23 @@ private struct PadThreadsSheetView: View {
                     set: { replyDraftByThread[thread.id] = $0 }
                 )
                 HStack(spacing: 8) {
-                    if thread.status == "open" {
-                        TextField("Reply…", text: draftBinding)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.callout)
-                            .onSubmit {
-                                submitReply(for: thread)
-                            }
-                        Button("Reply") {
+                    TextField("Reply…", text: draftBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout)
+                        .onSubmit {
                             submitReply(for: thread)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(
-                            busyThreadIDs.contains(thread.id)
-                                || (replyDraftByThread[thread.id] ?? "")
-                                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                                    .isEmpty
-                        )
-                    } else {
-                        Spacer()
-                    }
-
-                    Button(thread.status == "open" ? "Resolve" : "Reopen") {
-                        toggleStatus(for: thread)
+                    Button("Reply") {
+                        submitReply(for: thread)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(busyThreadIDs.contains(thread.id))
+                    .disabled(
+                        busyThreadIDs.contains(thread.id)
+                            || (replyDraftByThread[thread.id] ?? "")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                                .isEmpty
+                    )
                 }
             }
             .padding(.vertical, 2)
@@ -881,14 +829,6 @@ private struct PadThreadsSheetView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if thread.needsReply {
-                Text("Needs reply")
-                    .font(.caption2.weight(.medium))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.orange.opacity(0.18), in: Capsule())
-                    .foregroundStyle(.orange)
-            }
             if thread.resolvedAnchor.status == "orphaned" {
                 Text("Orphaned")
                     .font(.caption2)
@@ -945,24 +885,6 @@ private struct PadThreadsSheetView: View {
             )
             if ok {
                 replyDraftByThread[thread.id] = ""
-                await reload()
-            }
-        }
-    }
-
-    private func toggleStatus(for thread: PadThreadDTO) {
-        guard !busyThreadIDs.contains(thread.id) else { return }
-        busyThreadIDs.insert(thread.id)
-        let action = thread.status == "open" ? "resolve" : "reopen"
-        Task { @MainActor in
-            defer { busyThreadIDs.remove(thread.id) }
-            let ok = await plugin.invokeAction(
-                action: action,
-                payload: ["thread_id": thread.id],
-                logicalPath: logicalPath,
-                context: context
-            )
-            if ok {
                 await reload()
             }
         }
