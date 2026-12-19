@@ -494,11 +494,11 @@ final class PluginHostTests: XCTestCase {
             )
         )
 
-        // Launcher commands expose both Comment Here and All Comments
+        // Launcher commands expose Comment Here and Annotations
         store.pluginHost.selectedLogicalPathProvider = { logicalPath }
         let commands = store.pluginHost.launcherCommands()
         XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Comment Here" })
-        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: All Comments" })
+        XCTAssertTrue(commands.contains { $0.pluginID == "pad" && $0.command.title == "Pad: Annotations" })
 
         let padSettings = try XCTUnwrap(
             store.pluginHost.appSettingsEntries().first(where: { $0.id == "pad" && $0.title == "Pad" }),

@@ -391,7 +391,7 @@ struct PadThreadDTO: Identifiable, Decodable, Equatable, Sendable {
     let messages: [PadMessageDTO]
 
     var isHighlight: Bool { messages.isEmpty }
-    var commentPrompt: String { isHighlight ? "Write a comment…" : "Reply…" }
+    var commentPrompt: String { isHighlight ? "Comment…" : "Reply…" }
     var commentAction: String { isHighlight ? "Add Comment" : "Reply" }
 
     enum CodingKeys: String, CodingKey {
@@ -455,6 +455,8 @@ private struct PadAnnotationCardView: View {
     @State private var replyText: String = ""
     @State private var isSubmitting = false
     @State private var error: String?
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -531,19 +533,27 @@ private struct PadAnnotationCardView: View {
                     if let error {
                         Text(error).font(.caption).foregroundStyle(.red)
                     }
-                    HStack(spacing: 8) {
+                    let actions = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 8))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    actions {
                         if thread.isHighlight {
-                            Button("Remove Highlight", role: .destructive) {
+                            Button(role: .destructive) {
                                 removeHighlight(thread)
+                            } label: {
+                                Text("Remove Highlight")
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .buttonStyle(.borderless)
                             .controlSize(.small)
                             .disabled(isSubmitting)
                         }
-                        Spacer()
 
-                        Button(thread.commentAction) {
+                        Button {
                             submitReply(for: thread)
+                        } label: {
+                            Text(thread.commentAction)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(SpitiPluginTheme.primaryActionTint)
@@ -553,6 +563,7 @@ private struct PadAnnotationCardView: View {
                                 || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         )
                     }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             } else {
                 HStack(spacing: 8) {
