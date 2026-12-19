@@ -15,6 +15,7 @@ enum MarkdownBlockRendererRegistry {
     enum ResolvedBlock: Equatable {
         case cards(CardsBlockSpec)
         case inlineView(InlineViewBlockSpec)
+        case kanbanColumn(KanbanColumnBlockParseResult)
         case mermaid(MermaidFlowchartSpec)
     }
 
@@ -41,6 +42,8 @@ enum MarkdownBlockRendererRegistry {
                 return nil
             }
             return .inlineView(spec)
+        case KanbanColumnBlockSpec.fenceLanguage:
+            return .kanbanColumn(KanbanColumnBlockParser.parse(code))
         case "mermaid":
             guard let spec = MermaidFlowchartParser.parse(code) else {
                 return nil

@@ -249,7 +249,8 @@ object ViewDocument {
         val childNotes = data["childNotes"]?.takeUnless { it == JsonNull }?.let {
             runCatching { wireJson.decodeFromJsonElement<KanbanChildNotesMode>(it) }.getOrNull()
         } ?: KanbanChildNotesMode.SEPARATE
-        return KanbanBoardConfig(columns, childNotes)
+        val openTarget = data.string("openTarget")?.trim()?.takeIf(String::isNotEmpty)
+        return KanbanBoardConfig(columns, childNotes, openTarget)
     }
 
     private fun encodeKanban(config: KanbanBoardConfig): JsonObject {
@@ -274,6 +275,9 @@ object ViewDocument {
             put("columns", JsonArray(columns))
             if (config.childNotes != KanbanChildNotesMode.SEPARATE) {
                 put("childNotes", wireJson.encodeToJsonElement(config.childNotes))
+            }
+            config.openTarget?.trim()?.takeIf { it.isNotEmpty() && it != "current_pane" }?.let {
+                put("openTarget", JsonPrimitive(it))
             }
         })
     }

@@ -66,6 +66,7 @@ struct KanbanBoardView<FilterBar: View>: View {
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
+    var openTarget: KanbanNoteOpenTarget = .currentPane
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
@@ -98,6 +99,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                     onOpenPage: onOpenPage,
                     onMoveCard: onMoveCard,
                     onCreateCard: onCreateCard,
+                    openTarget: openTarget,
                     supportsSplitOpen: supportsSplitOpen,
                     columnValidationIssues: columnValidationIssues,
                     onToggleColumnFolded: onToggleColumnFolded,
@@ -115,6 +117,7 @@ struct KanbanBoardView<FilterBar: View>: View {
                     onOpenPage: onOpenPage,
                     onMoveCard: onMoveCard,
                     onCreateCard: onCreateCard,
+                    openTarget: openTarget,
                     supportsSplitOpen: supportsSplitOpen,
                     columnValidationIssues: columnValidationIssues,
                     onToggleColumnFolded: onToggleColumnFolded,
@@ -210,6 +213,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
+    var openTarget: KanbanNoteOpenTarget = .currentPane
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
@@ -310,6 +314,7 @@ struct KanbanCompactBoardView<FilterBar: View>: View {
                             bucket: bucket,
                             explicitColumns: explicitColumns,
                             isCompact: true,
+                            openTarget: openTarget,
                             supportsSplitOpen: supportsSplitOpen,
                             assigneeLabel: assigneeLabel,
                             onOpenPage: onOpenPage,
@@ -337,6 +342,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
     let onOpenPage: (String) -> Void
     let onMoveCard: (String, KanbanColumn) -> Void
     var onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)? = nil
+    var openTarget: KanbanNoteOpenTarget = .currentPane
     var supportsSplitOpen: Bool = false
     var columnValidationIssues: [String: String] = [:]
     var onToggleColumnFolded: ((String, Bool) -> Void)? = nil
@@ -627,6 +633,7 @@ struct KanbanWideBoardView<FilterBar: View>: View {
                     bucket: bucket,
                     explicitColumns: explicitColumns,
                     isCompact: false,
+                    openTarget: openTarget,
                     supportsSplitOpen: supportsSplitOpen,
                     assigneeLabel: assigneeLabel,
                     onOpenPage: onOpenPage,
@@ -796,6 +803,7 @@ private struct KanbanColumnCardsContent: View {
     let bucket: KanbanColumnBucket
     let explicitColumns: [KanbanColumn]
     let isCompact: Bool
+    var openTarget: KanbanNoteOpenTarget = .currentPane
     let supportsSplitOpen: Bool
     let assigneeLabel: (WorkspaceEntrySummary) -> String?
     let onOpenPage: (String) -> Void
@@ -803,6 +811,26 @@ private struct KanbanColumnCardsContent: View {
     let onCreateCard: ((KanbanColumn, String, String, Bool) -> Void)?
     @Binding var expandedCardChildrenIDs: Set<String>
     @Binding var composingColumnID: String?
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.workspaceOpenLinkInSplit) private var openLinkInSplit
+    #endif
+
+    private func openCardNote(_ path: String) {
+        #if targetEnvironment(macCatalyst)
+        WorkspaceNavigator.openKanbanCardNote(
+            path: path,
+            openTarget: openTarget,
+            openLinkInSplit: openLinkInSplit,
+            onOpenPage: onOpenPage
+        )
+        #else
+        WorkspaceNavigator.openKanbanCardNote(
+            path: path,
+            openTarget: openTarget,
+            onOpenPage: onOpenPage
+        )
+        #endif
+    }
 
     var body: some View {
         if let column = bucket.column, composingColumnID == bucket.id, let onCreateCard {
@@ -861,7 +889,7 @@ private struct KanbanColumnCardsContent: View {
             currentColumnID: bucket.id,
             moveTargets: explicitColumns,
             assigneeLabel: assigneeLabel(card.entry),
-            onOpen: { onOpenPage(card.entry.path) },
+            onOpen: { openCardNote(card.entry.path) },
             onMove: { target in onMoveCard(card.entry.path, target) }
         )
 
@@ -876,7 +904,7 @@ private struct KanbanColumnCardsContent: View {
                 child: child,
                 parentPath: card.entry.path,
                 isCompactIndented: isCompact,
-                onOpen: { onOpenPage(child.entry.path) }
+                onOpen: { openCardNote(child.entry.path) }
             )
         }
 

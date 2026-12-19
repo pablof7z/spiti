@@ -134,6 +134,7 @@ enum SegmentedBlock: Identifiable, Equatable {
     case table(id: UUID = UUID(), table: SegmentedTable)
     case cards(id: UUID = UUID(), rawCode: String, fence: String = "```")
     case inlineView(id: UUID = UUID(), rawCode: String, fence: String = "```")
+    case kanbanColumn(id: UUID = UUID(), rawCode: String, fence: String = "```")
     case mermaid(id: UUID = UUID(), rawCode: String, fence: String = "```")
     case pluginBlock(id: UUID = UUID(), language: String, rawCode: String, fence: String = "```")
     case attachment(id: UUID = UUID(), label: String, target: String)
@@ -146,6 +147,7 @@ enum SegmentedBlock: Identifiable, Equatable {
         case .table(let id, _): return id
         case .cards(let id, _, _): return id
         case .inlineView(let id, _, _): return id
+        case .kanbanColumn(let id, _, _): return id
         case .mermaid(let id, _, _): return id
         case .pluginBlock(let id, _, _, _): return id
         case .attachment(let id, _, _): return id
@@ -311,6 +313,8 @@ enum SegmentedDocumentCodec {
                                 blocks.append(.cards(rawCode: rawCode, fence: fenceStr))
                             case .inlineView:
                                 blocks.append(.inlineView(rawCode: rawCode, fence: fenceStr))
+                            case .kanbanColumn:
+                                blocks.append(.kanbanColumn(rawCode: rawCode, fence: fenceStr))
                             case .mermaid:
                                 blocks.append(.mermaid(rawCode: rawCode, fence: fenceStr))
                             }
@@ -532,6 +536,8 @@ enum SegmentedDocumentCodec {
             return Self.formatFencedBlock(language: "cards", rawCode: rawCode, preferredFence: fence)
         case .inlineView(_, let rawCode, let fence):
             return Self.formatFencedBlock(language: ViewDocument.fenceLanguage, rawCode: rawCode, preferredFence: fence)
+        case .kanbanColumn(_, let rawCode, let fence):
+            return Self.formatFencedBlock(language: KanbanColumnBlockSpec.fenceLanguage, rawCode: rawCode, preferredFence: fence)
         case .mermaid(_, let rawCode, let fence):
             return Self.formatFencedBlock(language: "mermaid", rawCode: rawCode, preferredFence: fence)
         case .pluginBlock(_, let language, let rawCode, let fence):
@@ -618,7 +624,7 @@ enum SegmentedDocumentCodec {
     }
 
     static func reconcileIDs(from oldBlocks: [SegmentedBlock], into newBlocks: [SegmentedBlock]) -> [SegmentedBlock] {
-        enum Kind { case prose, checklist, linkList, table, cards, inlineView, mermaid, pluginBlock, image }
+        enum Kind { case prose, checklist, linkList, table, cards, inlineView, kanbanColumn, mermaid, pluginBlock, image }
         func kind(of block: SegmentedBlock) -> Kind {
             switch block {
             case .prose: return .prose
@@ -627,6 +633,7 @@ enum SegmentedDocumentCodec {
             case .table: return .table
             case .cards: return .cards
             case .inlineView: return .inlineView
+            case .kanbanColumn: return .kanbanColumn
             case .mermaid: return .mermaid
             case .pluginBlock: return .pluginBlock
             case .attachment: return .image
@@ -646,6 +653,8 @@ enum SegmentedDocumentCodec {
                 return c1 == c2
             case (.inlineView(_, let v1, _), .inlineView(_, let v2, _)):
                 return v1 == v2
+            case (.kanbanColumn(_, let k1, _), .kanbanColumn(_, let k2, _)):
+                return k1 == k2
             case (.mermaid(_, let m1, _), .mermaid(_, let m2, _)):
                 return m1 == m2
             case (.pluginBlock(_, let l1, let c1, _), .pluginBlock(_, let l2, let c2, _)):
@@ -712,6 +721,8 @@ enum SegmentedDocumentCodec {
                 return .cards(id: id, rawCode: rawCode, fence: fence)
             case (.inlineView(let id, _, _), .inlineView(_, let rawCode, let fence)):
                 return .inlineView(id: id, rawCode: rawCode, fence: fence)
+            case (.kanbanColumn(let id, _, _), .kanbanColumn(_, let rawCode, let fence)):
+                return .kanbanColumn(id: id, rawCode: rawCode, fence: fence)
             case (.mermaid(let id, _, _), .mermaid(_, let rawCode, let fence)):
                 return .mermaid(id: id, rawCode: rawCode, fence: fence)
             case (.pluginBlock(let id, _, _, _), .pluginBlock(_, let language, let rawCode, let fence)):

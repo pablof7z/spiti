@@ -906,6 +906,49 @@ struct SegmentedNoteEditor: View {
                                     )
                                 )
 
+                            case .kanbanColumn(let blockID, let rawCode, _):
+                                SegmentedKanbanColumnSection(
+                                    rawCode: rawCode,
+                                    store: store,
+                                    parentPath: path,
+                                    allowsEditing: allowsEditing,
+                                    onOpenPage: { targetPath in
+                                        if let onOpenWorkspacePage {
+                                            onOpenWorkspacePage(targetPath)
+                                        } else {
+                                            let rootTarget = targetPath.hasPrefix("/") ? targetPath : "/\(targetPath)"
+                                            onOpenLinkedTarget(rootTarget)
+                                        }
+                                    },
+                                    onUpdateRawCode: { updatedRaw in
+                                        session.updateKanbanColumnBlock(blockID: blockID, rawCode: updatedRaw)
+                                    },
+                                    onDelete: {
+                                        session.deleteKanbanColumnBlock(blockID: blockID)
+                                    }
+                                )
+                                .overlay {
+                                    if session.selectedBlockID == blockID {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(Color.primary.opacity(0.65), lineWidth: 2.5)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                                .id(blockID)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { blockHeights[blockID] = $0 }
+                                .onDrop(
+                                    of: WorkspaceMedia.acceptedDropTypes,
+                                    delegate: EditorImageBlockDropDelegate(
+                                        allowsEditing: allowsEditing,
+                                        blockIndex: blockIndex,
+                                        blockHeight: blockHeights[blockID] ?? 180,
+                                        insertionIndex: $imageDropInsertionIndex,
+                                        onDropAttachments: { result, targetIndex in
+                                            session.insertAttachments(result, at: .atBlockIndex(targetIndex))
+                                        }
+                                    )
+                                )
+
                             case .checklist(let blockID, let items):
                                 SegmentedChecklistSection(
                                     items: items,
@@ -1458,7 +1501,10 @@ struct SegmentedNoteEditor: View {
         .onChange(of: pendingInsertToken) { _, newVal in
             guard newVal != lastInsertToken, let inserted = pendingInsertText, !inserted.isEmpty else { return }
             lastInsertToken = newVal
-            session.insertExternalSnippet(inserted)
+            let undoName = inserted.contains("```\(KanbanColumnBlockSpec.fenceLanguage)")
+                ? "Insert Kanban Column"
+                : nil
+            session.insertExternalSnippet(inserted, undoActionName: undoName)
         }
     }
 }

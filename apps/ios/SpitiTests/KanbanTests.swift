@@ -1367,6 +1367,424 @@ final class KanbanTests: XCTestCase {
         )
     }
 
+    // MARK: - Inline Kanban Column & Note Open Target Tests
+
+    func testKanbanNoteOpenTargetRoundTripAndDefaults() throws {
+        for target in KanbanNoteOpenTarget.allCases {
+            var view = WorkspaceView(title: "Board", viewAs: .kanban)
+            var config = KanbanBoardConfig.fizzyDefaults
+            config.openTarget = target
+            view.kanbanConfig = config
+
+            let markdown = ViewDocument.serialize(view)
+            if target == .currentPane {
+                XCTAssertFalse(
+                    markdown.contains("openTarget"),
+                    "Default currentPane openTarget should be omitted from serialized view JSON"
+                )
+            } else {
+                XCTAssertTrue(
+                    markdown.contains("\"openTarget\" : \"\(target.rawValue)\""),
+                    "Expected serialized JSON to include openTarget \(target.rawValue)"
+                )
+            }
+
+            let parsed = try XCTUnwrap(ViewDocument.parse(path: "board.md", markdown: markdown))
+            XCTAssertEqual(parsed.effectiveKanbanConfig.openTarget, target)
+        }
+
+        // Legacy board without openTarget defaults to .currentPane
+        let legacyMarkdown = """
+        ---
+        type: view
+        ---
+
+        # Legacy Board
+
+        ```spiti-view
+        {"viewAs":"kanban","kanbanConfig":{"columns":[{"id":"done","title":"Done","color":"green","startsFolded":false}]}}
+        ```
+        """
+        let legacyParsed = try XCTUnwrap(ViewDocument.parse(path: "legacy.md", markdown: legacyMarkdown))
+        XCTAssertEqual(legacyParsed.effectiveKanbanConfig.openTarget, .currentPane)
+    }
+
+    func testKanbanColumnBlockParserValidAndInvalid() {
+        let valid = KanbanColumnBlockParser.parse("""
+        # comment
+        path: /projects/spiti/work/kanban
+        column: col-backlog
+        """)
+        XCTAssertEqual(
+            valid,
+            .valid(KanbanColumnBlockSpec(path: "/projects/spiti/work/kanban", column: "col-backlog"))
+        )
+
+        let quoted = KanbanColumnBlockParser.parse("""
+        PATH: "/board"
+        Column: 'In Progress'
+        """)
+        XCTAssertEqual(
+            quoted,
+            .valid(KanbanColumnBlockSpec(path: "/board", column: "In Progress"))
+        )
+
+        if case .valid(let spec) = valid {
+            let serialized = KanbanColumnBlockParser.serialize(spec)
+            XCTAssertEqual(serialized, "path: /projects/spiti/work/kanban\ncolumn: col-backlog")
+            XCTAssertEqual(KanbanColumnBlockParser.parse(serialized), .valid(spec))
+        }
+
+        if case .invalid = KanbanColumnBlockParser.parse("path: /board") {
+            // expected
+        } else {
+            XCTFail("Expected missing column to be invalid")
+        }
+
+        if case .invalid = KanbanColumnBlockParser.parse("column: col1") {
+            // expected
+        } else {
+            XCTFail("Expected missing path to be invalid")
+        }
+
+        if case .invalid = KanbanColumnBlockParser.parse("not-a-key-value") {
+            // expected
+        } else {
+            XCTFail("Expected malformed line to be invalid")
+        }
+    }
+
+    func testKanbanColumnResolutionMatchesFullBoardFirstMatchWinsRenameReorderAndExtends() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("work/item-a.md", text: "---\nstatus: active\npriority: high\n---\n# Item A\n")
+        store.edit("work/item-b.md", text: "---\npriority: high\n---\n# Item B\n")
+        store.edit("work/item-c.md", text: "---\nstatus: done\n---\n# Item C\n")
+
+        // Overlapping filters: item-a matches both col-1 (status=active) and col-2 (priority=high).
+        // Full-board first-match-wins places item-a ONLY in col-1, so col-2 must contain ONLY item-b.
+        var boardView = WorkspaceView(
+            id: "work/board.md",
+            title: "Work Board",
+            filter: FilterGroup(children: [
+                .rule(FilterRule(field: .path, op: .startsWith, value: .string("work/")))
+            ]),
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(
+                columns: [
+                    KanbanColumn(
+                        id: "col-active",
+                        title: "Active",
+                        color: .blue,
+                        filter: FilterGroup(children: [
+                            .rule(FilterRule(field: .property("status"), op: .equals, value: .string("active")))
+                        ])
+                    ),
+                    KanbanColumn(
+                        id: "col-high",
+                        title: "High Priority",
+                        color: .orange,
+                        filter: FilterGroup(children: [
+                            .rule(FilterRule(field: .property("priority"), op: .equals, value: .string("high")))
+                        ])
+                    ),
+                    KanbanColumn(
+                        id: "col-dup-a",
+                        title: "Done",
+                        color: .green,
+                        filter: FilterGroup(children: [
+                            .rule(FilterRule(field: .property("status"), op: .equals, value: .string("done")))
+                        ])
+                    ),
+                    KanbanColumn(
+                        id: "col-dup-b",
+                        title: "Done",
+                        color: .teal,
+                        filter: FilterGroup(children: [
+                            .rule(FilterRule(field: .property("status"), op: .equals, value: .string("archived-done")))
+                        ])
+                    ),
+                ],
+                openTarget: .backgroundTab
+            )
+        )
+        store.edit("work/board.md", text: ViewDocument.serialize(boardView))
+
+        // Embedded by logical path and stable column ID
+        let specHigh = KanbanColumnBlockSpec(path: "/work/board", column: "col-high")
+        let resHigh = specHigh.resolve(in: store, hostPath: "README.md")
+        guard case .resolved(_, _, let logicalPath, let bucket, _, let openTarget) = resHigh else {
+            return XCTFail("Expected resolved kanban column, got \(resHigh)")
+        }
+        XCTAssertEqual(logicalPath, "/work/board")
+        XCTAssertEqual(bucket.id, "col-high")
+        XCTAssertEqual(bucket.entries.map(\.path), ["work/item-b.md"])
+        XCTAssertEqual(openTarget, .backgroundTab)
+
+        // Duplicate column titles resolve unambiguously by stable ID
+        let specDupB = KanbanColumnBlockSpec(path: "/work/board", column: "col-dup-b")
+        if case .resolved(_, _, _, let dupBucket, _, _) = specDupB.resolve(in: store, hostPath: "README.md") {
+            XCTAssertEqual(dupBucket.id, "col-dup-b")
+            XCTAssertTrue(dupBucket.cards.isEmpty)
+        } else {
+            XCTFail("Expected duplicate-title column to resolve unambiguously by ID")
+        }
+
+        // Rename and reorder column -> stable ID still resolves and reflects new title & openTarget
+        boardView.kanbanConfig?.columns[1].title = "Urgent"
+        boardView.kanbanConfig?.columns.swapAt(0, 1)
+        boardView.kanbanConfig?.openTarget = .splitRight
+        store.edit("work/board.md", text: ViewDocument.serialize(boardView))
+
+        let afterRename = specHigh.resolve(in: store, hostPath: "README.md")
+        guard case .resolved(_, _, _, let renamedBucket, _, let updatedTarget) = afterRename else {
+            return XCTFail("Expected renamed/reordered column to still resolve by ID")
+        }
+        XCTAssertEqual(renamedBucket.title, "Urgent")
+        // Now col-high is first, so item-a moves into it too!
+        XCTAssertEqual(Set(renamedBucket.entries.map(\.path)), Set(["work/item-a.md", "work/item-b.md"]))
+        XCTAssertEqual(updatedTarget, .splitRight)
+
+        // Hand-authored title fallback works
+        let byTitle = KanbanColumnBlockSpec(path: "/work/board", column: "Urgent")
+        if case .resolved(_, _, _, let titleBucket, _, _) = byTitle.resolve(in: store, hostPath: "README.md") {
+            XCTAssertEqual(titleBucket.id, "col-high")
+        } else {
+            XCTFail("Expected title fallback to resolve")
+        }
+
+        // Error states
+        let missingBoard = KanbanColumnBlockSpec(path: "/does-not-exist", column: "col-high")
+        if case .boardNotFound = missingBoard.resolve(in: store, hostPath: "README.md") {} else {
+            XCTFail("Expected boardNotFound")
+        }
+
+        let missingColumn = KanbanColumnBlockSpec(path: "/work/board", column: "nonexistent")
+        if case .columnNotFound = missingColumn.resolve(in: store, hostPath: "README.md") {} else {
+            XCTFail("Expected columnNotFound")
+        }
+
+        let todosView = WorkspaceView(id: "work/todos.md", title: "Todos", viewAs: .todos)
+        store.edit("work/todos.md", text: ViewDocument.serialize(todosView))
+        let wrongType = KanbanColumnBlockSpec(path: "/work/todos", column: "col-high")
+        if case .notAKanbanBoard = wrongType.resolve(in: store, hostPath: "README.md") {} else {
+            XCTFail("Expected notAKanbanBoard")
+        }
+    }
+
+    func testSegmentedCodecAndSessionKanbanColumnInsertUpdateDeleteAndUndo() throws {
+        let initial = "# Dashboard\n\nIntro line.\n"
+        let session = SegmentedEditorSession()
+        session.path = "dashboard.md"
+        session.allowsEditing = true
+        var savedBody = initial
+        session.onEdit = { _, updated in
+            savedBody = updated
+            return true
+        }
+        session.loadFromBody(initial, preserveBlockIDs: false)
+
+        let rawCode = KanbanColumnBlockParser.serialize(
+            KanbanColumnBlockSpec(path: "/work/board", column: "col-active")
+        )
+        session.insertKanbanColumnBlock(rawCode: rawCode)
+
+        let insertedBlock = session.parsed.blocks.first { block in
+            if case .kanbanColumn = block { return true }
+            return false
+        }
+        let blockID = try XCTUnwrap(insertedBlock?.id)
+        XCTAssertTrue(savedBody.contains("```kanban-column\npath: /work/board\ncolumn: col-active\n```"))
+
+        // Round-trip through codec
+        let reparsed = SegmentedDocumentCodec.parse(savedBody)
+        XCTAssertTrue(reparsed.blocks.contains { block in
+            if case .kanbanColumn(_, let code, _) = block {
+                return code == rawCode
+            }
+            return false
+        })
+
+        // Undo reverts the insertion cleanly
+        session.undoManager.undo()
+        XCTAssertFalse(savedBody.contains("```kanban-column"))
+
+        // Redo restores it, then update & delete work
+        session.undoManager.redo()
+        XCTAssertTrue(savedBody.contains("column: col-active"))
+
+        let updatedCode = KanbanColumnBlockParser.serialize(
+            KanbanColumnBlockSpec(path: "/work/board", column: "col-done")
+        )
+        let currentBlockID = try XCTUnwrap(session.parsed.blocks.first {
+            if case .kanbanColumn = $0 { return true }
+            return false
+        }?.id)
+        session.updateKanbanColumnBlock(blockID: currentBlockID, rawCode: updatedCode)
+        XCTAssertTrue(savedBody.contains("column: col-done"))
+
+        session.deleteKanbanColumnBlock(blockID: currentBlockID)
+        XCTAssertFalse(savedBody.contains("```kanban-column"))
+        _ = blockID
+    }
+
+    func testInsertKanbanColumnCommandIsRegistered() {
+        let def = CommandRegistry.definition(for: .command(id: CommandID.insertKanbanColumn))
+        XCTAssertNotNil(def)
+        XCTAssertEqual(def?.title, "Insert Kanban Column")
+    }
+
+    #if targetEnvironment(macCatalyst)
+    func testWorkspaceNavigationPolicyPrecedenceWithBoardDefaultDisposition() {
+        let selection = WorkspaceSidebarSelection.note(path: "work/item.md")
+
+        // Plain click uses board default disposition
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                selection: selection,
+                surface: .kanban,
+                modifiers: [],
+                defaultDisposition: .backgroundTab
+            ),
+            .backgroundTab
+        )
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                selection: selection,
+                surface: .kanban,
+                modifiers: [],
+                defaultDisposition: .split(.right)
+            ),
+            .split(.right)
+        )
+
+        // Modifier clicks override board default disposition
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                selection: selection,
+                surface: .kanban,
+                modifiers: [.command, .option],
+                defaultDisposition: .split(.right)
+            ),
+            .newWindow
+        )
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                selection: selection,
+                surface: .kanban,
+                modifiers: [.command],
+                defaultDisposition: .newWindow
+            ),
+            .backgroundTab
+        )
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                selection: selection,
+                surface: .kanban,
+                modifiers: [.shift],
+                defaultDisposition: .backgroundTab
+            ),
+            .split(.right)
+        )
+
+        // Explicit disposition overrides both modifiers and board default
+        XCTAssertEqual(
+            WorkspaceNavigationPolicy.resolve(
+                selection: selection,
+                surface: .kanban,
+                modifiers: [.shift],
+                explicitDisposition: .newWindow,
+                defaultDisposition: .backgroundTab
+            ),
+            .newWindow
+        )
+    }
+
+    func testBackgroundTabOpenFromKanbanLeavesInitiatingPaneFocused() {
+        let controller = WorkspaceLayoutController(initialSelection: .note(path: "work/board.md"))
+        let initiatingTabID = controller.activeTabID
+        let initiatingPaneID = controller.activePaneID
+
+        let handled = WorkspaceNavigator.execute(
+            selection: .note(path: "work/card-1.md"),
+            disposition: KanbanNoteOpenTarget.backgroundTab.openDisposition,
+            sourcePaneID: initiatingPaneID,
+            controller: controller,
+            availableSize: CGSize(width: 1200, height: 800),
+            openExternalURL: { _ in }
+        )
+        XCTAssertTrue(handled)
+        XCTAssertEqual(controller.tabs.count, 2)
+        XCTAssertEqual(controller.activeTabID, initiatingTabID, "Background tab open must leave initiating tab active")
+        XCTAssertEqual(controller.activePaneID, initiatingPaneID, "Background tab open must leave initiating pane focused")
+
+        // Also test nested child note open into split right, and fallback to new tab when container is too narrow
+        let narrowHandled = WorkspaceNavigator.execute(
+            selection: .note(path: "work/card-1/child.md"),
+            disposition: KanbanNoteOpenTarget.splitRight.openDisposition,
+            sourcePaneID: initiatingPaneID,
+            controller: controller,
+            availableSize: CGSize(width: 320, height: 800),
+            openExternalURL: { _ in }
+        )
+        XCTAssertTrue(narrowHandled)
+        XCTAssertEqual(controller.tabs.count, 3, "Split that cannot fit must fall back to a new tab")
+    }
+    #endif
+
+    func testSegmentedKanbanColumnSectionAndPickerMountCleanly() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try WorkspaceStore(rootDirectory: dir)
+        store.edit("work/task.md", text: "---\nstatus: in-progress\n---\n# Ship Feature\n")
+        store.edit("work/task/sub.md", text: "---\nstatus: review\n---\n# Subtask\n")
+        let board = WorkspaceView(
+            id: "work/board.md",
+            title: "Sprint",
+            viewAs: .kanban,
+            kanbanConfig: KanbanBoardConfig(
+                columns: [
+                    KanbanColumn(
+                        id: "in-progress",
+                        title: "In Progress",
+                        color: .blue,
+                        filter: FilterGroup(children: [
+                            .rule(FilterRule(field: .property("status"), op: .equals, value: .string("in-progress")))
+                        ])
+                    )
+                ],
+                childNotes: .grouped,
+                openTarget: .splitRight
+            )
+        )
+        store.edit("work/board.md", text: ViewDocument.serialize(board))
+
+        let section = SegmentedKanbanColumnSection(
+            rawCode: "path: /work/board\ncolumn: in-progress",
+            store: store,
+            parentPath: "README.md",
+            allowsEditing: true,
+            onOpenPage: { _ in },
+            onUpdateRawCode: { _ in },
+            onDelete: {}
+        )
+        let (window, _) = mountInWindow(section, size: CGSize(width: 420, height: 500))
+        defer { window.isHidden = true }
+
+        let picker = KanbanColumnPickerSheet(
+            store: store,
+            initialBoardPath: nil,
+            initialColumnID: nil,
+            mode: .insert,
+            onSelect: { _ in }
+        )
+        let (pickerWindow, _) = mountInWindow(picker, size: CGSize(width: 420, height: 640))
+        defer { pickerWindow.isHidden = true }
+    }
+
     private func collectChildViewControllers<T: UIViewController>(of type: T.Type, in root: UIViewController) -> [T] {
         var found: [T] = []
         if let match = root as? T {

@@ -10,6 +10,7 @@ enum CommandID {
     static let newContact = "workspace.new-contact"
     static let newView = "workspace.new-view"
     static let saveNote = "note.save"
+    static let insertKanbanColumn = "kanban.insert-column"
     static let settings = "app.settings"
     static let addDevice = "app.add-device"
     static let close = "window.close"

@@ -184,6 +184,7 @@ data class KanbanColumn(
 data class KanbanBoardConfig(
     val columns: List<KanbanColumn>,
     val childNotes: KanbanChildNotesMode = KanbanChildNotesMode.SEPARATE,
+    val openTarget: String? = null,
 ) {
     fun withColumnFolded(id: String, folded: Boolean): KanbanBoardConfig =
         copy(columns = columns.map { if (it.id == id) it.copy(startsFolded = folded) else it })

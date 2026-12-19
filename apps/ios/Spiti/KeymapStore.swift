@@ -535,6 +535,12 @@ enum CommandRegistry {
             iPadDefault: HotkeyBinding(key: .character("s"), modifiers: .command)
         ),
         BuiltInCommandDefinition(
+            id: CommandID.insertKanbanColumn, title: "Insert Kanban Column", subtitle: "Embed a Kanban board column in the current note",
+            category: .general, scope: .global, host: .viewLocal, isMacOnly: false,
+            macDefault: nil,
+            iPadDefault: nil
+        ),
+        BuiltInCommandDefinition(
             id: CommandID.settings, title: "Settings", subtitle: nil,
             category: .general, scope: .global, host: .menuBar, isMacOnly: false,
             macDefault: HotkeyBinding(key: .character(","), modifiers: .command),

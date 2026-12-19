@@ -126,6 +126,36 @@ enum WorkspaceNavigator {
             }
         }
     }
+
+    /// Opens a Kanban card or nested child note using the board's configured `openTarget`
+    /// while preserving keyboard modifier overrides (`⌘`, `⇧`, `⌘⇧`, `⌘⌥`) on Mac Catalyst
+    /// and degrading cleanly to native `onOpenPage` on iOS/iPadOS.
+    static func openKanbanCardNote(
+        path: String,
+        openTarget: KanbanNoteOpenTarget,
+        openLinkInSplit: ((_ target: String, _ disposition: OpenDisposition) -> Void)? = nil,
+        onOpenPage: (String) -> Void
+    ) {
+        #if targetEnvironment(macCatalyst)
+        if let openLinkInSplit {
+            let modifiers = MacKeyModifiers.consumeCurrent()
+            let targetSelection: WorkspaceSidebarSelection =
+                WorkspacePath.isRoot(path) ? .home : .note(path: path)
+            let disposition = WorkspaceNavigationPolicy.resolve(
+                selection: targetSelection,
+                surface: .kanban,
+                modifiers: modifiers,
+                defaultDisposition: openTarget.openDisposition
+            )
+            if disposition != .currentPane {
+                let rootTarget = path.hasPrefix("/") ? path : "/\(path)"
+                openLinkInSplit(rootTarget, disposition)
+                return
+            }
+        }
+        #endif
+        onOpenPage(path)
+    }
 }
 
 #if targetEnvironment(macCatalyst)
@@ -152,13 +182,14 @@ struct NavigationModifiers: OptionSet, Equatable, Hashable, Sendable {
 }
 
 /// Pure, deterministic navigation policy for Mac Catalyst.
-/// Precedence: explicit disposition > global modifier grammar > plain-click surface/target default.
+/// Precedence: explicit disposition > global modifier grammar > surface/board default disposition > built-in target default.
 enum WorkspaceNavigationPolicy {
     static func resolve(
         selection: WorkspaceSidebarSelection,
         surface: NavigationSurface,
         modifiers: NavigationModifiers = [],
-        explicitDisposition: OpenDisposition? = nil
+        explicitDisposition: OpenDisposition? = nil,
+        defaultDisposition: OpenDisposition? = nil
     ) -> OpenDisposition {
         if let explicitDisposition {
             return explicitDisposition
@@ -181,6 +212,9 @@ enum WorkspaceNavigationPolicy {
         }
         if isExternalWebLink {
             return surface == .webPane ? .currentPane : .externalApp
+        }
+        if let defaultDisposition {
+            return defaultDisposition
         }
         return .currentPane
     }

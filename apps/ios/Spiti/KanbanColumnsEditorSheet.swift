@@ -3,6 +3,7 @@ import SwiftUI
 enum KanbanEditorSelection: Hashable {
     case filters
     case nestedNotes
+    case openTarget
     case column(String)
 }
 
@@ -166,6 +167,19 @@ struct KanbanColumnsEditorSheet: View {
                         }
                     }
                     .accessibilityIdentifier("kanban-editor-nested-notes-row")
+
+                    NavigationLink(value: KanbanEditorSelection.openTarget) {
+                        HStack(spacing: 10) {
+                            SettingsIconBadge(systemImage: draft.openTarget.systemImage, color: .teal, size: 24)
+                            Text("Open Cards In")
+                                .foregroundStyle(Color(.label))
+                            Spacer(minLength: 8)
+                            Text(draft.openTarget.displayName)
+                                .font(.subheadline)
+                                .foregroundStyle(Color(.secondaryLabel))
+                        }
+                    }
+                    .accessibilityIdentifier("kanban-editor-open-target-row")
                 }
 
                 Section("Columns") {
@@ -231,6 +245,8 @@ struct KanbanColumnsEditorSheet: View {
             boardFiltersDetailView(navigationPath: $detailNavigationPath)
         case .nestedNotes:
             nestedNotesDetailView
+        case .openTarget:
+            openTargetDetailView
         case .column(let columnID):
             if let binding = columnBinding(for: columnID) {
                 KanbanColumnRuleEditorView(
@@ -296,6 +312,39 @@ struct KanbanColumnsEditorSheet: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    private var openTargetDetailView: some View {
+        Form {
+            Section {
+                ForEach(KanbanNoteOpenTarget.allCases) { target in
+                    Button {
+                        draft.openTarget = target
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: target.systemImage)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22)
+                            Text(target.displayName)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if draft.openTarget == target {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("kanban-open-target-\(target.rawValue)")
+                }
+            } header: {
+                Text("Open Cards In")
+            } footer: {
+                Text("Applies when clicking a card on this board or in an embedded column. Modifier clicks still override.")
+            }
+        }
+        .navigationTitle("Open Cards In")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
     // MARK: - Compact iPhone Stack
 
     private var compactBody: some View {
@@ -319,6 +368,14 @@ struct KanbanColumnsEditorSheet: View {
 
                     KanbanChildNotesModePicker(selection: $draft.childNotes)
                         .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
+
+                    Picker("Open Cards In", selection: $draft.openTarget) {
+                        ForEach(KanbanNoteOpenTarget.allCases) { target in
+                            Label(target.displayName, systemImage: target.systemImage)
+                                .tag(target)
+                        }
+                    }
+                    .accessibilityIdentifier("kanban-editor-open-target-picker")
                 }
 
                 Section("Columns") {
@@ -350,6 +407,8 @@ struct KanbanColumnsEditorSheet: View {
                     boardFiltersDetailView(navigationPath: $compactNavigationPath)
                 case .nestedNotes:
                     nestedNotesDetailView
+                case .openTarget:
+                    openTargetDetailView
                 case .column(let columnID):
                     if let binding = columnBinding(for: columnID) {
                         KanbanColumnRuleEditorView(
@@ -542,6 +601,20 @@ struct KanbanColumnsSettingsContentView: View {
                 Text("Nested Notes")
             } footer: {
                 Text(draft.childNotes.accessibilityDescription)
+            }
+
+            Section {
+                Picker("Open Cards In", selection: $draft.openTarget) {
+                    ForEach(KanbanNoteOpenTarget.allCases) { target in
+                        Label(target.displayName, systemImage: target.systemImage)
+                            .tag(target)
+                    }
+                }
+                .accessibilityIdentifier("kanban-settings-open-target-picker")
+            } header: {
+                Text("Card Opening")
+            } footer: {
+                Text("Applies when clicking a card on this board or in an embedded column. Modifier clicks still override.")
             }
 
             Section {

@@ -97,6 +97,7 @@
 		626F0778EBDA0E68CD1C8D82 /* PathMetadataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00A97A2F4A16201DFE8FFD4E /* PathMetadataTests.swift */; };
 		678F024C6AB342BA735875AD /* WorkspaceWebPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14B88E77569467485DC4912E /* WorkspaceWebPaneView.swift */; };
 		68F43C70EF2E00D104431C4A /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0728F5F579CBFDCD8B55F5D1 /* MarkdownBlocks.swift */; };
+		6BEBEE7574A2AAD9C67FE8A9 /* SegmentedKanbanColumnSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD37CB8E82267BB40F669A2D /* SegmentedKanbanColumnSection.swift */; };
 		6D7C8EC2191DBFF8F2B2D8B5 /* MainThreadHitchWatchdog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8EE2BA8A74DFA46C03018E6 /* MainThreadHitchWatchdog.swift */; };
 		6F00388BB3A306AC77F9E40B /* WorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1409930AE889F3887684000 /* WorkspaceStore.swift */; };
 		6F548054FE770FB6E77336FD /* NoteMarkdownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07F8F23905429F67AB76E4F2 /* NoteMarkdownTests.swift */; };
@@ -407,6 +408,7 @@
 		BCC0B3FF0FA7EE9F7871C0D1 /* MarkdownBlocksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlocksTests.swift; sourceTree = "<group>"; };
 		BCE0B057ACF86999A44E5412 /* SegmentedNoteEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedNoteEditor.swift; sourceTree = "<group>"; };
 		BD04EC852E2AD01648D2F9E6 /* SegmentedDocumentCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedDocumentCodec.swift; sourceTree = "<group>"; };
+		BD37CB8E82267BB40F669A2D /* SegmentedKanbanColumnSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentedKanbanColumnSection.swift; sourceTree = "<group>"; };
 		BFE7DBE66D5A50A3883B0A73 /* NoteChangesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteChangesTests.swift; sourceTree = "<group>"; };
 		C1A1DBBFD385CEEDB949DBE1 /* RecentSearchesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentSearchesStore.swift; sourceTree = "<group>"; };
 		C24DB784F44869A3EFC63E28 /* IdleRenderWorkflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IdleRenderWorkflowTests.swift; sourceTree = "<group>"; };
@@ -576,6 +578,7 @@
 				BD04EC852E2AD01648D2F9E6 /* SegmentedDocumentCodec.swift */,
 				A75407DF69B4443BB0C52EEE /* SegmentedEditorSession.swift */,
 				14830A3E91D09FE694331F2B /* SegmentedInlineViewSection.swift */,
+				BD37CB8E82267BB40F669A2D /* SegmentedKanbanColumnSection.swift */,
 				0716B201CBB0788904A1268C /* SegmentedLinkListSection.swift */,
 				B56E8828472D6150C6D839B0 /* SegmentedMermaidSection.swift */,
 				BCE0B057ACF86999A44E5412 /* SegmentedNoteEditor.swift */,
@@ -1090,6 +1093,7 @@
 				9D988B871392537623A60245 /* SegmentedDocumentCodec.swift in Sources */,
 				E23A0D60A0DB5C6385439884 /* SegmentedEditorSession.swift in Sources */,
 				58938AE605923BB120DEB5E3 /* SegmentedInlineViewSection.swift in Sources */,
+				6BEBEE7574A2AAD9C67FE8A9 /* SegmentedKanbanColumnSection.swift in Sources */,
 				44743E627716C41532AAE226 /* SegmentedLinkListSection.swift in Sources */,
 				0EF018C0AF2DF55C50808673 /* SegmentedMermaidSection.swift in Sources */,
 				4040849B50CC6C314C6CB9F5 /* SegmentedNoteEditor.swift in Sources */,

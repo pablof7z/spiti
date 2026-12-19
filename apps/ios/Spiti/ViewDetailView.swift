@@ -1226,6 +1226,7 @@ struct ViewResultsView<FilterBar: View>: View {
                     }
                 },
                 onCreateCard: onCreateKanbanCard,
+                openTarget: activeView.effectiveKanbanConfig.openTarget,
                 supportsSplitOpen: supportsKanbanSplitOpen,
                 columnValidationIssues: KanbanColumnValidator.validate(
                     columns: activeView.effectiveKanbanConfig.columns,

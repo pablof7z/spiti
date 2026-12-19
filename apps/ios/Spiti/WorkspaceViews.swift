@@ -282,10 +282,23 @@ struct PullDownQuickOpenModifier: ViewModifier {
     }
 }
 
+@MainActor
+private final class KanbanColumnInsertPayload {
+    let path: String
+    let markdown: String
+    var consumed = false
+
+    init(path: String, markdown: String) {
+        self.path = path
+        self.markdown = markdown
+    }
+}
+
 extension Notification.Name {
     static let spitiToggleSidebar = Notification.Name("app.pfer.spiti.toggleSidebar")
     static let spitiToggleProperties = Notification.Name("app.pfer.spiti.toggleProperties")
     static let spitiSaveActiveNote = Notification.Name("app.pfer.spiti.saveActiveNote")
+    static let spitiInsertKanbanColumn = Notification.Name("app.pfer.spiti.insertKanbanColumn")
 }
 
 /// Stable reference bridge registered on `WorkspaceCommandRouter.shared` per scene.
@@ -413,6 +426,7 @@ struct WorkspaceRootView: View {
     @State private var commandPaletteToast: String? = nil
     @State private var commandPaletteToastTask: Task<Void, Never>? = nil
     @State private var commandPalettePageSettingsPath: String? = nil
+    @State private var kanbanColumnInsertTargetPath: String? = nil
     @State private var drawerPathSettingsTarget: SettingsPathTarget? = nil
     @State private var commandPaletteDeletePath: String? = nil
     @State private var commandPaletteAlertMessage: String? = nil
@@ -835,6 +849,30 @@ struct WorkspaceRootView: View {
                             commandPalettePageSettingsPath = nil
                         }
                     )
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { kanbanColumnInsertTargetPath != nil },
+            set: { if !$0 { kanbanColumnInsertTargetPath = nil } }
+        )) {
+            if let targetPath = kanbanColumnInsertTargetPath {
+                KanbanColumnPickerSheet(
+                    store: store,
+                    initialBoardPath: nil,
+                    initialColumnID: nil,
+                    mode: .insert
+                ) { spec in
+                    let payload = KanbanColumnInsertPayload(
+                        path: targetPath,
+                        markdown: KanbanColumnBlockParser.formatFencedBlock(spec)
+                    )
+                    NotificationCenter.default.post(
+                        name: .spitiInsertKanbanColumn,
+                        object: store,
+                        userInfo: ["payload": payload]
+                    )
+                    kanbanColumnInsertTargetPath = nil
                 }
             }
         }
@@ -1867,6 +1905,15 @@ struct WorkspaceRootView: View {
                     footerVerb: "save") { _ in
                     saveActiveNote()
                 }
+                if !store.isViewNote(notePath) {
+                    add(CommandID.insertKanbanColumn, target: .command(id: CommandID.insertKanbanColumn),
+                        title: "Insert Kanban Column",
+                        category: .note, systemImage: "rectangle.split.3x1",
+                        keywords: ["insert", "kanban", "column", "embed", "board", "inline", "view"],
+                        footerVerb: "insert") { _ in
+                        kanbanColumnInsertTargetPath = notePath
+                    }
+                }
             }
 
             #if targetEnvironment(macCatalyst)
@@ -2369,6 +2416,13 @@ struct WorkspaceRootView: View {
                 return .executed
             case CommandID.saveNote:
                 saveActiveNote()
+                return .executed
+            case CommandID.insertKanbanColumn:
+                guard let activePath = activeNotePathForCommands,
+                      !store.isViewNote(activePath) else {
+                    return .unavailable(reason: "Open an editable note to insert a Kanban column")
+                }
+                kanbanColumnInsertTargetPath = activePath
                 return .executed
             case CommandID.searchWorkspace, CommandID.findInAllNotes, CommandID.goSearch:
                 openSearch(tag: nil, focusField: true)
@@ -2900,6 +2954,7 @@ struct WorkspaceDocumentScreen: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingInsertToken = 0
     @State private var pendingInsertText: String?
+    @State private var showingInsertKanbanColumnPicker = false
     @State private var lightboxItem: PhotoLightboxItem?
     @State private var quickLookItem: QuickLookPreviewItem?
 
@@ -3373,6 +3428,30 @@ struct WorkspaceDocumentScreen: View {
                 markExplicitSave(for: activePath, force: true)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .spitiInsertKanbanColumn)) { notification in
+            if let senderStore = notification.object as? WorkspaceStore, senderStore !== store {
+                return
+            }
+            guard let payload = notification.userInfo?["payload"] as? KanbanColumnInsertPayload,
+                  !payload.consumed,
+                  activePath == payload.path else {
+                return
+            }
+            payload.consumed = true
+            pendingInsertText = payload.markdown
+            pendingInsertToken += 1
+        }
+        .sheet(isPresented: $showingInsertKanbanColumnPicker) {
+            KanbanColumnPickerSheet(
+                store: store,
+                initialBoardPath: nil,
+                initialColumnID: nil,
+                mode: .insert
+            ) { spec in
+                pendingInsertText = KanbanColumnBlockParser.formatFencedBlock(spec)
+                pendingInsertToken += 1
+            }
+        }
     }
 
     private func flushAndCommitDraftIfNeeded(notifyRoute: Bool = true) {
@@ -3607,6 +3686,7 @@ struct WorkspaceDocumentScreen: View {
                 usesInspectorSidebar: usesInspectorSidebar,
                 isPropertiesPresented: isPropertiesPresented,
                 showsContactEdit: showsContactEdit,
+                showsInsertKanbanColumn: !documentIsContact && !document.isView,
                 pluginOverflowActions: resolvedPluginOverflowActions.map {
                     DocumentPluginOverflowActionDescriptor(
                         id: $0.id,
@@ -3668,6 +3748,9 @@ struct WorkspaceDocumentScreen: View {
             toolbarActions.onStartContactEdit = {
                 isEditing = true
                 focusEditorTrigger += 1
+            }
+            toolbarActions.onInsertKanbanColumn = {
+                showingInsertKanbanColumnPicker = true
             }
             toolbarActions.pluginOverflowPerformByID = Dictionary(
                 uniqueKeysWithValues: resolvedPluginOverflowActions.map { ($0.id, $0.perform) }
@@ -4398,6 +4481,7 @@ private struct DocumentToolbarState: Equatable {
     let usesInspectorSidebar: Bool
     let isPropertiesPresented: Bool
     let showsContactEdit: Bool
+    let showsInsertKanbanColumn: Bool
     let pluginOverflowActions: [DocumentPluginOverflowActionDescriptor]
 
     static let inactive = DocumentToolbarState(
@@ -4419,6 +4503,7 @@ private struct DocumentToolbarState: Equatable {
         usesInspectorSidebar: false,
         isPropertiesPresented: false,
         showsContactEdit: false,
+        showsInsertKanbanColumn: false,
         pluginOverflowActions: []
     )
 }
@@ -4442,6 +4527,7 @@ private final class DocumentToolbarActionsBox {
     var onOpenSettings: () -> Void = {}
     var onRequestDelete: (String) -> Void = { _ in }
     var onStartContactEdit: () -> Void = {}
+    var onInsertKanbanColumn: () -> Void = {}
     var pluginOverflowPerformByID: [String: @MainActor () -> Void] = [:]
 }
 
@@ -4511,7 +4597,7 @@ private struct DocumentToolbarModifier: ViewModifier {
                             archivedAncestorPath: state.archivedAncestorPath,
                             usesInspectorSidebar: state.usesInspectorSidebar,
                             isPropertiesPresented: state.isPropertiesPresented,
-                            hasViewContributions: state.showsContactEdit,
+                            hasViewContributions: state.showsContactEdit || state.showsInsertKanbanColumn,
                             pluginActions: pluginMenuActions,
                             onToggleProperties: { actions.onToggleProperties() },
                             onTogglePinned: { path, pinned in actions.onTogglePinned(path, pinned) },
@@ -4527,6 +4613,14 @@ private struct DocumentToolbarModifier: ViewModifier {
                                     Label("Edit", systemImage: "pencil")
                                 }
                                 .accessibilityIdentifier("note-edit-toggle")
+                            }
+                            if state.showsInsertKanbanColumn {
+                                Button {
+                                    actions.onInsertKanbanColumn()
+                                } label: {
+                                    Label("Insert Kanban Column…", systemImage: "rectangle.split.3x1")
+                                }
+                                .accessibilityIdentifier("note-insert-kanban-column")
                             }
                         }
                     }

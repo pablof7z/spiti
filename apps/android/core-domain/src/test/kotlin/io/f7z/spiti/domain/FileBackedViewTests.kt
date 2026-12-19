@@ -177,6 +177,30 @@ class FileBackedViewTests {
     }
 
     @Test
+    fun `kanban view round-trip preserves openTarget across unrelated board edits`() {
+        val originalMarkdown = """
+            ---
+            type: view
+            ---
+
+            # Work Board
+
+            ```spiti-view
+            {"viewAs":"kanban","kanbanConfig":{"columns":[{"id":"todo","title":"To Do","color":"blue","startsFolded":false}],"openTarget":"background_tab"}}
+            ```
+        """.trimIndent()
+
+        val parsed = checkNotNull(ViewDocument.parse("work/board.md", originalMarkdown))
+        assertEquals("background_tab", parsed.kanbanConfig?.openTarget)
+
+        val folded = parsed.copy(kanbanConfig = parsed.kanbanConfig?.withColumnFolded("todo", true))
+        val serialized = ViewDocument.serialize(folded, existingMarkdown = originalMarkdown)
+        val reparsed = checkNotNull(ViewDocument.parse("work/board.md", serialized))
+        assertEquals(true, reparsed.kanbanConfig?.columns?.first()?.startsFolded)
+        assertEquals("background_tab", reparsed.kanbanConfig?.openTarget)
+    }
+
+    @Test
     fun `explicitly empty pins are distinct from unset pins and keep other settings intact`() {
         val original = checkNotNull(SettingsNode.fromJson(
             """{"pinned_by_person":{"friend":["old.md"],"extra":{"keep":true}},"appearance":{"font":"serif"}}"""

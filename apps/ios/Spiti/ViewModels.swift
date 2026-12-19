@@ -335,6 +335,50 @@ struct KanbanColumn: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
+enum KanbanNoteOpenTarget: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case currentPane = "current_pane"
+    case splitRight = "split_right"
+    case splitBelow = "split_below"
+    case foregroundTab = "foreground_tab"
+    case backgroundTab = "background_tab"
+    case newWindow = "new_window"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .currentPane: return "Current Pane"
+        case .splitRight: return "Split Right"
+        case .splitBelow: return "Split Below"
+        case .foregroundTab: return "Foreground Tab"
+        case .backgroundTab: return "Background Tab"
+        case .newWindow: return "New Window"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .currentPane: return "rectangle"
+        case .splitRight: return "rectangle.split.2x1"
+        case .splitBelow: return "rectangle.split.1x2"
+        case .foregroundTab: return "plus.rectangle.on.rectangle"
+        case .backgroundTab: return "rectangle.on.rectangle"
+        case .newWindow: return "macwindow.badge.plus"
+        }
+    }
+
+    var openDisposition: OpenDisposition {
+        switch self {
+        case .currentPane: return .currentPane
+        case .splitRight: return .split(.right)
+        case .splitBelow: return .split(.down)
+        case .foregroundTab: return .newTab
+        case .backgroundTab: return .backgroundTab
+        case .newWindow: return .newWindow
+        }
+    }
+}
+
 struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
     static let maybeColumnID = "__maybe__"
     static let defaultNotNowID = "not-now"
@@ -342,24 +386,29 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
 
     var columns: [KanbanColumn]
     var childNotes: KanbanChildNotesMode
+    var openTarget: KanbanNoteOpenTarget
 
     init(
         columns: [KanbanColumn],
-        childNotes: KanbanChildNotesMode = .separate
+        childNotes: KanbanChildNotesMode = .separate,
+        openTarget: KanbanNoteOpenTarget = .currentPane
     ) {
         self.columns = columns
         self.childNotes = childNotes
+        self.openTarget = openTarget
     }
 
     private enum CodingKeys: String, CodingKey {
         case columns
         case childNotes
+        case openTarget
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         columns = try c.decode([KanbanColumn].self, forKey: .columns)
         childNotes = try c.decodeIfPresent(KanbanChildNotesMode.self, forKey: .childNotes) ?? .separate
+        openTarget = try c.decodeIfPresent(KanbanNoteOpenTarget.self, forKey: .openTarget) ?? .currentPane
     }
 
     func encode(to encoder: Encoder) throws {
@@ -367,6 +416,9 @@ struct KanbanBoardConfig: Codable, Equatable, Hashable, Sendable {
         try c.encode(columns, forKey: .columns)
         if childNotes != .separate {
             try c.encode(childNotes, forKey: .childNotes)
+        }
+        if openTarget != .currentPane {
+            try c.encode(openTarget, forKey: .openTarget)
         }
     }
 
